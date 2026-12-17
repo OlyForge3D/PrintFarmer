@@ -104,8 +104,8 @@ function omitted<T extends object>(value: T, ...keys: Array<keyof T>): T {
   return copy;
 }
 
-function renderCatalog(url = '/files?source=printers') {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function renderCatalog(url = '/files?source=printers',
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   const tree = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[url]}>
@@ -1596,9 +1596,37 @@ describe('Printer file catalog', () => {
     expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
     await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000); });
     act(() => view.rerenderCatalog());
+    const cachedDetail = (id: string) => queryClient.getQueryCache()
+      .find({ predicate: query => query.queryKey[0] === 'printer-file-operation' && query.queryKey[2] === id });
+    expect(cachedDetail('operation')).toBeUndefined();
     expect(screen.getByText('Failed to load recent operations: History unavailable')).toBeVisible();
     expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument();
     expect(within(selector).getByRole('option', { name: 'Queue · AwaitingSourceConfirmation · other-operation' })).toBeVisible();
+
+    await act(async () => { await clearSensitiveUserQueries(queryClient); });
+    expect(queryClient.getQueryCache().findAll({ queryKey: ['printer-file-operation-denials'] })).toHaveLength(0);
+  });
+
+  it('keeps a history denial after its query is evicted, until a detail read started after it', async () => {
+    mocks.operations.mockResolvedValue([captured]);
+    const view = renderCatalog('/files?source=printers&operation=operation');
+    const { queryClient } = view;
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    mocks.operations.mockRejectedValue({ statusCode: 403, message: 'Forbidden' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] }); });
+    expect(await screen.findByText('Failed to load recent operations: Forbidden')).toBeVisible();
+    view.unmount();
+
+    queryClient.removeQueries({ queryKey: ['printer-file-operations'] });
+    let finishDetail!: (value: PrinterFileOperation) => void;
+    mocks.operation.mockImplementationOnce(() => new Promise(resolve => { finishDetail = resolve; }));
+    mocks.operations.mockRejectedValue(new Error('History unavailable'));
+    renderCatalog('/files?source=printers&operation=operation', queryClient);
+    expect(await screen.findByText('Failed to load recent operations: History unavailable')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+
+    await act(async () => { finishDetail(captured); });
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
   });
 
   it('keeps the active deep-link history cadence and error independent of detail responses', async () => {

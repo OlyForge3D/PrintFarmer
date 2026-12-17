@@ -32,6 +32,8 @@ import { bumpAuthEpoch } from './authEpoch';
  *   useSliceJobsRealtime.ts).
  * - printer-file-operations and printer-file-operation: actor-owned Copy and
  *   Queue history and details in PrinterFileCatalog.tsx.
+ * - printer-file-operation-denials: that actor's denial tombstones, which
+ *   are kept indefinitely until this purge.
  */
 const SENSITIVE_QUERY_KEY_PREFIXES: QueryKey[] = [
   // Admin-only host and release evidence must not survive an identity transition.
@@ -44,6 +46,7 @@ const SENSITIVE_QUERY_KEY_PREFIXES: QueryKey[] = [
   ['slice-jobs'],
   ['printer-file-operations'],
   ['printer-file-operation'],
+  ['printer-file-operation-denials'],
 ];
 
 function matchesSensitivePrefix(queryKey: QueryKey): boolean {

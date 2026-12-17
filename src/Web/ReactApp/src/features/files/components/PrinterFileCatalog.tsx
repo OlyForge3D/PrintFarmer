@@ -49,6 +49,7 @@ const PAGE_SIZE = 25;
 const ACTIVE_STATES = new Set(['Pending', 'Copying', 'Validating', 'LocalReady', 'Enqueueing']);
 const OPERATION_HISTORY_KEY = ['printer-file-operations'] as const;
 const OPERATION_DETAIL_KEY = ['printer-file-operation'] as const;
+const OPERATION_DENIALS_KEY = ['printer-file-operation-denials'] as const;
 const NO_OPERATIONS: ReadonlyMap<string, PrinterFileOperation> = new Map();
 const VIEW_MODE_STORAGE_KEY = 'printfarmer-printer-files-viewmode';
 const ACTION_ICON_CLASS = 'h-4 w-4';
@@ -91,6 +92,9 @@ function isOperationRunning(operation: PrinterFileOperation) {
 type OperationRead<T> = { started: number; deniedAt: number } &
   ({ value: T; denial?: never } | { value?: never; denial: ApiError });
 let operationReadSequence = 0;
+// Definitive denials outlive the evicted queries that produced them, so older cached reads stay hidden.
+type OperationDenials = { history: number; details: Readonly<Record<string, number>> };
+const NO_DENIALS: OperationDenials = { history: 0, details: {} };
 
 async function readOperation<T>(read: () => Promise<T>, deniedAt = 0): Promise<OperationRead<T>> {
   const started = ++operationReadSequence;
@@ -159,12 +163,33 @@ export function PrinterFileCatalog() {
     refetchInterval: query => query.state.data?.scans.some(scan => scan.isScanning)
       ? OPERATION_POLL_MS : CATALOG_POLL_MS,
   });
+  const denialsKey = [...OPERATION_DENIALS_KEY, operationScope] as const;
+  // Never fetched; it only holds this scope's tombstones. Identity changes purge it with the other operation keys.
+  const { data: denials = NO_DENIALS } = useQuery<OperationDenials>({
+    queryKey: denialsKey,
+    queryFn: () => queryClient.getQueryData<OperationDenials>(denialsKey) ?? NO_DENIALS,
+    enabled: false,
+    gcTime: Infinity,
+    staleTime: Infinity,
+  });
+  const recordDenials = (key: typeof denialsKey, update: (current: OperationDenials) => OperationDenials) => {
+    // A purged scope must not be recreated by a response that finishes after the identity changed.
+    if (!queryClient.getQueryCache().find({ queryKey: key, exact: true })) return;
+    queryClient.setQueryData<OperationDenials>(key, current => update(current ?? NO_DENIALS));
+  };
   const progress = useQuery({
     queryKey: detailKey,
-    queryFn: ({ signal }) => readOperation(() => apiClient.getPrinterFileOperation(operationId, signal)),
+    queryFn: async ({ signal }) => {
+      const read = await readOperation(() => apiClient.getPrinterFileOperation(operationId, signal));
+      recordDenials(denialsKey, current => {
+        if (read.denial) return { ...current, details: { ...current.details, [operationId]: read.deniedAt } };
+        if (!(operationId in current.details) || current.details[operationId] > read.started) return current;
+        const details = Object.fromEntries(Object.entries(current.details).filter(([id]) => id !== operationId));
+        return { ...current, details };
+      });
+      return read;
+    },
     enabled: canRead && !!operationId,
-    // Denials must outlive an inactive selection while older history can still render; identity changes purge them.
-    gcTime: Infinity,
     refetchInterval: query => {
       const data = query.state.data?.value;
       return data && isOperationRunning(compareOperationRevision(data, known.get(data.id)))
@@ -174,18 +199,22 @@ export function PrinterFileCatalog() {
   const detailDenied = progress.data?.denial;
   const detailRead = progress.data?.value;
   const detail = canRead && detailRead ? compareOperationRevision(detailRead, known.get(operationId)) : undefined;
-  const canShowHistoryRow = (id: string, started: number) => {
-    const read = id === operationId ? progress.data
-      : queryClient.getQueryData<OperationRead<PrinterFileOperation>>(operationKey(id));
+  const canShowHistoryRow = (id: string, started: number) =>
     // A list request already in flight when access was denied cannot reauthorize that row.
-    return !read?.denial || started > read.deniedAt;
-  };
+    started > (denials.details[id] ?? 0);
   const history = useQuery({
     queryKey: historyKey,
-    queryFn: ({ signal }) => readOperation(
-      () => apiClient.getPrinterFileOperations(signal),
-      queryClient.getQueryData<OperationRead<PrinterFileOperation[]>>(historyKey)?.deniedAt,
-    ),
+    queryFn: async ({ signal }) => {
+      const read = await readOperation(
+        () => apiClient.getPrinterFileOperations(signal),
+        queryClient.getQueryData<OperationDenials>(denialsKey)?.history,
+      );
+      recordDenials(denialsKey, current => read.denial
+        ? { ...current, history: read.deniedAt }
+        // An authorized list started after a row's denial supersedes it, which keeps tombstones bounded.
+        : { ...current, details: Object.fromEntries(Object.entries(current.details).filter(([, at]) => at > read.started)) });
+      return read;
+    },
     enabled: canRead,
     refetchInterval: query => {
       const read = query.state.data;
@@ -206,7 +235,7 @@ export function PrinterFileCatalog() {
   const selectedInHistory = recentOperations?.find(item => item.id === operationId);
   // A detail read that started after the latest history denial can authorize the panel on its own.
   const detailAuthorized = selectedInHistory
-    || (progress.data && progress.data.started > (historyRead?.deniedAt ?? 0));
+    || (progress.data && progress.data.started > Math.max(historyRead?.deniedAt ?? 0, denials.history));
   const operation = detailAuthorized && detail ? compareOperationRevision(detail, selectedInHistory) : undefined;
   const retained = new Map(recentOperations?.map(item => [item.id, item]));
   const selectedRevision = !detailDenied && detailAuthorized && (operation ?? selectedInHistory ?? known.get(operationId));
