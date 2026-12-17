@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PrintJobPriority, type QueuedPrintJobWithFileMetaDto } from '@/types/api';
@@ -37,25 +37,29 @@ describe('ActiveJobsWidget', () => {
     );
   };
 
-  it('shows external printing and paused job names from global queue metadata', () => {
+  it('chooses the first nonblank queue label and uses it for the thumbnail preview', () => {
     const data: QueuedPrintJobWithFileMetaDto[] = [
-      { status: 'Printing', displayName: '', fileName: 'benchy.gcode', printerName: 'Moonraker Printing' },
-      { status: 'Paused', displayName: ' ', fileName: 'bracket.gcode', printerName: 'Moonraker Paused' },
-    ].map(({ status, displayName, fileName, printerName }) => {
+      { status: 'Printing', displayName: '', fileName: 'benchy.gcode', jobName: 'External print', thumbnailUrl: '/fixtures/benchy.png' },
+      { status: 'Paused', displayName: ' ', fileName: 'bracket.gcode', jobName: 'bracket.gcode' },
+      { status: 'Queued', displayName: 'Enclosure panel', fileName: 'storage-key.gcode', jobName: 'Queued print' },
+      { status: 'Assigned', displayName: '', fileName: ' ', jobName: 'Assigned panel' },
+    ].map(({ status, displayName, fileName, jobName, thumbnailUrl }) => {
       const timestamp = '2026-12-07T17:00:00Z';
       return {
         job: {
           id: status,
-          name: fileName,
+          name: jobName,
           status,
           priority: PrintJobPriority.Normal,
           queuePosition: 0,
+          copies: 1,
+          completedCopies: 0,
+          remainingCopies: 1,
           createdAtUtc: timestamp,
           updatedAtUtc: timestamp,
           queuedAtUtc: timestamp,
         },
-        gcodeFile: { id: '', name: displayName, fileName, fileSizeBytes: 0, createdAtUtc: timestamp },
-        assignedPrinter: { id: printerName, name: printerName, modelName: 'Moonraker', status, isOnline: true },
+        gcodeFile: { id: '', name: displayName, fileName, fileSizeBytes: 0, createdAtUtc: timestamp, thumbnailUrl },
       };
     });
     vi.mocked(useJobQueue).mockReturnValue({ data } as ReturnType<typeof useJobQueue>);
@@ -64,6 +68,12 @@ describe('ActiveJobsWidget', () => {
 
     expect(screen.getByText('benchy.gcode')).toBeVisible();
     expect(screen.getByText('bracket.gcode')).toBeVisible();
+    expect(screen.getByText('Enclosure panel')).toBeVisible();
+    expect(screen.getByText('Assigned panel')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview thumbnail for benchy.gcode' }));
+    const preview = screen.getByRole('dialog', { name: 'benchy.gcode' });
+    expect(within(preview).getByRole('img', { name: 'benchy.gcode' })).toBeVisible();
   });
 
   it('labels a mix of Printing and Paused jobs (0 Queued) as active jobs, not queued', () => {
