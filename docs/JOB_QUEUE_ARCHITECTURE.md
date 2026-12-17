@@ -858,7 +858,10 @@ After a lost response, requeue requires an inactive printer and explicit
 cancellation for the exact history UID. Each stale control's status and
 history reads share one backend status-poll timeout. A timeout leaves
 ownership intact for another observation or manual review, never another
-send. A late reply cannot settle the receipt. A missing start time is allowed
+send. A late reply cannot settle the receipt. All stale controls, including
+legacy Cancel commands, check the printer source between reads and under
+the settlement lock. A replacement's reused history ID cannot release
+the original lease. A missing start time is allowed
 on this lookup, but an explicit timestamp before the claim second rules
 out the entry. Moonraker's online `error` state permits that lookup but is
 not evidence of cancellation or of an absent Start. For a seeded print,

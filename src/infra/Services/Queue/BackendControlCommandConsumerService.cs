@@ -651,6 +651,7 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
+        QueueDispatchAttempt? observedAbort = null;
         if (command.EventType == ObservationEventType && payload.Operation == "abort")
         {
             if (dispatchState.PhysicalControlCommandId == payload.AttemptId && dispatchState.PhysicalControlOperation == "start")
@@ -658,8 +659,8 @@ public sealed class BackendControlCommandConsumerService(
                 return;
             }
 
-            QueueDispatchAttempt? active = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
-            if (!MatchesAbortAttempt(payload, active) || active.BackendCallPhase == DispatchBackendCallPhase.Terminal)
+            observedAbort = await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct);
+            if (!MatchesAbortAttempt(payload, observedAbort) || observedAbort.BackendCallPhase == DispatchBackendCallPhase.Terminal)
             {
                 SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
                 await db.SaveChangesAsync(ct);
@@ -669,13 +670,12 @@ public sealed class BackendControlCommandConsumerService(
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
-        if (payload.Operation == "abort")
+        if (probeSource is not null || payload.Operation == "abort")
         {
             await LockPrinterAsync(db, payload.PrinterId, ct);
-            if (command.EventType == ObservationEventType &&
-                (probeSource is null || probeSource != await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct) ||
-                 await db.QueueDispatchAttempts.FindAsync([payload.AttemptId.Value], ct) is not { } owner ||
-                 !probeSource.MatchesClaim(owner)))
+            bool sourceChanged = probeSource is not null &&
+                probeSource != await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
+            if (sourceChanged || (observedAbort is not null && probeSource?.MatchesClaim(observedAbort) != true))
             {
                 RequireEndpointReview(command);
                 await db.SaveChangesAsync(ct);
@@ -849,7 +849,8 @@ public sealed class BackendControlCommandConsumerService(
         BackendControlPayload payload,
         string errorCode,
         string errorDetail,
-        CancellationToken ct)
+        CancellationToken ct,
+        ControlPrinterSnapshot? probeSource = null)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -871,14 +872,26 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
+        await using QueueOutboxTransactionScope transaction =
+            await QueueOutboxTransactionScope.BeginAsync(db, ct);
+        if (probeSource is not null)
+        {
+            await LockPrinterAsync(db, payload.PrinterId, ct);
+            if (probeSource != await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct))
+            {
+                RequireEndpointReview(command);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
+        }
+
         if (dispatchState?.PhysicalControlCommandId == commandId &&
             dispatchState.PhysicalControlAttemptId == payload.AttemptId)
         {
             ClearPhysicalBarrier(dispatchState);
         }
 
-        await using QueueOutboxTransactionScope transaction =
-            await QueueOutboxTransactionScope.BeginAsync(db, ct);
         command.LastError = errorDetail[..Math.Min(errorDetail.Length, 2047)];
         command.FailureCode = errorCode;
         command.Status = QueueOutboxEventStatus.DeadLettered;
@@ -1050,14 +1063,14 @@ public sealed class BackendControlCommandConsumerService(
         command.FailureCode = "manual_control_reconciliation_required";
         command.LastError = "Cannot confirm original printer endpoint; verify the print manually.";
         command.CompletedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        logger.LogWarning("Abort {CommandId} requires manual review: printer endpoint changed or is unknown", command.Id);
+        logger.LogWarning("Control {CommandId} requires manual review: printer endpoint changed or is unknown", command.Id);
     }
 
     private async Task ReconcileProcessingCommandAsync(Guid commandId, CancellationToken ct)
     {
         BackendControlPayload payload;
         QueueDispatchAttempt? abortAttempt = null;
-        ControlPrinterSnapshot? probeEndpoint = null;
+        ControlPrinterSnapshot probeEndpoint;
         RetiringAbort? rejectedWithCancellation = null;
         bool abandoned;
         await using (AsyncServiceScope scope = scopeFactory.CreateAsyncScope())
@@ -1112,70 +1125,69 @@ public sealed class BackendControlCommandConsumerService(
                 return;
             }
 
-            bool operatorAbort = command.EventType == ObservationEventType && payload.Operation == "abort";
+            bool observation = command.EventType == ObservationEventType;
+            bool operatorAbort = observation && payload.Operation == "abort";
             abandoned = operatorAbort && command.FailureCode == "abort_in_flight";
             if (operatorAbort && command.FailureCode == "abort_rejected_cancelled")
             {
                 rejectedWithCancellation = new RetiringAbort(command.Id, command.Revision, _timeProvider.GetUtcNow().UtcDateTime);
             }
 
-            if (command.EventType == ObservationEventType)
+            if (observation && state.PhysicalControlCommandId == payload.AttemptId && state.PhysicalControlOperation == "start")
             {
-                if (state.PhysicalControlCommandId == payload.AttemptId && state.PhysicalControlOperation == "start")
-                {
-                    // A still-live sender could start the print after an idle observation.
-                    return;
-                }
+                // A still-live sender could start the print after an idle observation.
+                return;
+            }
 
-                // A concurrent start can learn the exact backend identity after the operator clicked.
-                QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
-                    .SingleOrDefaultAsync(a => a.Id == payload.AttemptId, ct);
-                if (operatorAbort && (command.AggregateId != payload.JobId || command.PrinterId != payload.PrinterId ||
-                    command.AttemptId != payload.AttemptId || !MatchesAbortAttempt(payload, attempt) ||
-                    attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal))
+            QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts.AsNoTracking()
+                .SingleOrDefaultAsync(a => a.Id == payload.AttemptId, ct);
+            if (operatorAbort && (command.AggregateId != payload.JobId || command.PrinterId != payload.PrinterId ||
+                command.AttemptId != payload.AttemptId || !MatchesAbortAttempt(payload, attempt) ||
+                attempt.BackendCallPhase == DispatchBackendCallPhase.Terminal))
+            {
+                SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+
+            // Each read has its own scope. Pin even legacy controls to one source
+            // spanning status, detail and the locked settlement.
+            var source = await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct);
+            if (source is null || (attempt?.PrinterEndpointHashAtClaim is { } hash && hash != source.EndpointHash) ||
+                (operatorAbort && attempt is not null && !source.MatchesClaim(attempt)))
+            {
+                RequireEndpointReview(command);
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+
+            probeEndpoint = source;
+            if (observation && attempt is not null)
+            {
+                if (abandoned && !payload.CancellationObserved)
                 {
-                    SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                    // Save against the revision we inspected so a racing callback can still be recovered.
+                    RequireManualReview(command, _timeProvider.GetUtcNow().UtcDateTime, abandoned: true);
                     await db.SaveChangesAsync(ct);
                     return;
                 }
 
-                if (attempt is not null)
+                if (rejectedWithCancellation is not null || abandoned)
                 {
-                    if (operatorAbort)
+                    var retiring = rejectedWithCancellation ?? new RetiringAbort(command.Id, command.Revision, _timeProvider.GetUtcNow().UtcDateTime);
+                    if (await TryHandOffCancellationAsync(db, attempt, retiring, ct))
                     {
-                        probeEndpoint = await ControlPrinterSnapshot.ReadAsync(db, attempt.PrinterId, ct);
-                        if (probeEndpoint?.MatchesClaim(attempt) != true)
-                        {
-                            RequireEndpointReview(command);
-                            await db.SaveChangesAsync(ct);
-                            return;
-                        }
-                    }
-
-                    if (abandoned && !payload.CancellationObserved)
-                    {
-                        // Save against the revision we inspected so a racing callback can still be recovered.
-                        RequireManualReview(command, _timeProvider.GetUtcNow().UtcDateTime, abandoned: true);
-                        await db.SaveChangesAsync(ct);
                         return;
                     }
-
-                    if (rejectedWithCancellation is not null || abandoned)
-                    {
-                        var retiring = rejectedWithCancellation ?? new RetiringAbort(command.Id, command.Revision, _timeProvider.GetUtcNow().UtcDateTime);
-                        if (await TryHandOffCancellationAsync(db, attempt, retiring, ct))
-                        {
-                            return;
-                        }
-                    }
-
-                    abortAttempt = operatorAbort ? attempt : null;
-                    payload = payload with
-                    {
-                        BackendJobId = payload.BackendJobId ?? attempt.BackendJobId,
-                        BackendFileIdentity = payload.BackendFileIdentity ?? attempt.BackendFileIdentity ?? attempt.BackendFileName,
-                    };
                 }
+
+                // A concurrent start can learn the exact backend identity after the operator clicked.
+                abortAttempt = operatorAbort ? attempt : null;
+                payload = payload with
+                {
+                    BackendJobId = payload.BackendJobId ?? attempt.BackendJobId,
+                    BackendFileIdentity = payload.BackendFileIdentity ?? attempt.BackendFileIdentity ?? attempt.BackendFileName,
+                };
             }
         }
 
@@ -1195,11 +1207,6 @@ public sealed class BackendControlCommandConsumerService(
 
         async Task<bool> ProbeChangedAsync()
         {
-            if (probeEndpoint is null)
-            {
-                return false;
-            }
-
             // Provider reads resolve by ID. Even a port change that is reverted mid-read
             // advances the row revision, unlike the calibration configuration revision.
             await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
@@ -1209,7 +1216,7 @@ public sealed class BackendControlCommandConsumerService(
                 return false;
             }
 
-            await ApplyUnknownAsync(commandId, "Printer changed during Abort reconciliation.", ct);
+            await ApplyUnknownAsync(commandId, "Printer changed during control reconciliation.", ct);
             return true;
         }
 
@@ -1239,7 +1246,7 @@ public sealed class BackendControlCommandConsumerService(
             {
                 await ApplyUnknownAsync(commandId, "Abort delivery was never recorded.", ct, quiescent ? probeEndpoint : null);
             }
-            else if (!quiescent || probeEndpoint is null || !await RecordTerminalAsync(
+            else if (!quiescent || !await RecordTerminalAsync(
                 payload, completed: false, "Printer reported cancellation; Abort rejected.", probeEndpoint, ct, rejectedWithCancellation))
             {
                 await ApplyUnknownAsync(commandId, "Retained cancellation could not be confirmed.", ct);
@@ -1248,7 +1255,7 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
-        if (abortAttempt is not null && probeEndpoint is not null)
+        if (abortAttempt is not null)
         {
             await ReconcileAbortAsync(commandId, payload, abortAttempt, status, probeEndpoint, ProbeChangedAsync, probe.Token, ct);
             return;
@@ -1261,7 +1268,7 @@ public sealed class BackendControlCommandConsumerService(
             IsPausedState(status.State) &&
             identityMatches)
         {
-            await ApplyAcceptedAsync(commandId, payload, ct);
+            await ApplyAcceptedAsync(commandId, payload, ct, probeSource: probeEndpoint);
             return;
         }
 
@@ -1269,7 +1276,7 @@ public sealed class BackendControlCommandConsumerService(
             IsPrintingState(status.State) &&
             identityMatches)
         {
-            await ApplyAcceptedAsync(commandId, payload, ct);
+            await ApplyAcceptedAsync(commandId, payload, ct, probeSource: probeEndpoint);
             return;
         }
 
@@ -1296,7 +1303,7 @@ public sealed class BackendControlCommandConsumerService(
 
             if (IsCancelledHistoryState(history.Status))
             {
-                await ApplyAcceptedAsync(commandId, payload, ct);
+                await ApplyAcceptedAsync(commandId, payload, ct, probeSource: probeEndpoint);
                 return;
             }
 
@@ -1307,7 +1314,8 @@ public sealed class BackendControlCommandConsumerService(
                     payload,
                     "control_not_applied",
                     "Exact backend history shows the print completed instead of being cancelled.",
-                    ct);
+                    ct,
+                    probeEndpoint);
                 return;
             }
         }

@@ -4988,6 +4988,114 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("stable")]
+    [InlineData("completed")]
+    [InlineData("before")]
+    [InlineData("status")]
+    [InlineData("detail")]
+    [InlineData("reverted")]
+    [InlineData("accept-write")]
+    [InlineData("reject-write")]
+    [Trait("Category", "DbHeavy")]
+    public async Task Cancel_ResponseLost_CannotCombineDifferentHistorySources(string edit)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        Guid attemptId = claim.Attempt!.Id;
+        const string uid = "reused-provider-id";
+        (await claims.RecordBackendAcceptedAsync(attemptId, uid)).Should().BeTrue();
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Unknown("response lost"));
+        PrintJob job = await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+        await CreateManagementService(db, printers.Object).CancelJobAsync(
+            job.Id.ToString(), "operator-1", Convert.ToBase64String(job.RowVersion!));
+        await ProcessControlCommandsAsync(printers.Object);
+        await using (AppDbContext age = CreateContext())
+        {
+            (await age.QueueDispatchOutbox.SingleAsync(o => o.EventType == BackendControlCommandConsumerService.EventType))
+                .LastAttemptedAtUtc = DateTime.UtcNow.AddHours(-1);
+            await age.SaveChangesAsync();
+        }
+
+        async Task RepointAsync()
+        {
+            await using AppDbContext source = CreateContext();
+            Printer target = await source.Printers.SingleAsync();
+            target.BackendPort++;
+            await source.SaveChangesAsync();
+            if (edit == "reverted")
+            {
+                target.BackendPort--;
+                await source.SaveChangesAsync();
+            }
+        }
+
+        var race = new AbortRaceInterceptor();
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (edit == "status")
+                {
+                    await RepointAsync();
+                }
+
+                return new PrinterStatusDto(fixture.PrinterId, true, "idle");
+            });
+        printers.Setup(p => p.GetHistoryJobAsync(fixture.PrinterId, uid, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (edit is "detail" or "reverted")
+                {
+                    await RepointAsync();
+                }
+                else if (edit is "accept-write" or "reject-write")
+                {
+                    race.BeforeHistoryProtection = RepointAsync;
+                }
+
+                return new HistoryJob { JobId = uid, Status = edit is "completed" or "reject-write" ? "completed" : "cancelled" };
+            });
+        await using ServiceProvider services = new ServiceCollection()
+            .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString).AddInterceptors(race))
+            .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+            .AddSingleton(printers.Object)
+            .BuildServiceProvider();
+        using var worker = new BackendControlCommandConsumerService(
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance);
+        if (edit == "before")
+        {
+            await RepointAsync();
+        }
+
+        await worker.RecoverStaleLeasesAsync(default);
+        await worker.ProcessPendingAsync(default);
+        race.BeforeHistoryProtection.Should().BeNull();
+        await using AppDbContext check = CreateContext();
+        PrinterDispatchState state = await check.PrinterDispatchStates.SingleAsync();
+        QueueDispatchOutbox receipt = await check.QueueDispatchOutbox.SingleAsync(o => o.EventType == BackendControlCommandConsumerService.EventType);
+        bool cancelled = edit == "stable";
+        (await check.PrintJobs.SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(cancelled ? PrintJobStatus.Cancelled : PrintJobStatus.Printing);
+        state.ActiveDispatchAttemptId.Should().Be(cancelled ? null : attemptId);
+        state.PhysicalControlCommandId.Should().Be(edit is "stable" or "completed" ? null : receipt.Id);
+        receipt.FailureCode.Should().Be(edit switch
+        {
+            "stable" => null,
+            "completed" => "control_not_applied",
+            "status" => "backend_control_unknown",
+            _ => "manual_control_reconciliation_required",
+        });
+
+        printers.Verify(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()), edit == "before" ? Times.Never : Times.Once);
+        printers.Verify(p => p.GetHistoryJobAsync(fixture.PrinterId, uid, It.IsAny<CancellationToken>()), edit is "before" or "status" ? Times.Never : Times.Once);
+        printers.Verify(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Cancel, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task Cancel_ResponseLost_IsSingleFlightAndEventuallyRequiresManualReview()
