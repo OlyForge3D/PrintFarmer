@@ -31,7 +31,7 @@ setup() {
     cp "$REPO_ROOT/scripts/pfdev" "$REPO_ROOT/scripts/build-metadata.sh" \
         "$REPO_ROOT/scripts/common-utils.sh" "$FIXTURE_ROOT/scripts/"
     mkdir -p "$FIXTURE_ROOT/scripts/registry"
-    cp "$REPO_ROOT/scripts/registry/"{runtime_preflight,printfarmer_registry}.py "$FIXTURE_ROOT/scripts/registry/"
+    cp "$REPO_ROOT/scripts/registry/"{runtime_preflight,printfarmer_registry,upgraded_bases}.py "$FIXTURE_ROOT/scripts/registry/"
     chmod +x "$FIXTURE_ROOT/scripts/pfdev"
 
     # Certificate generator stub: frontend/nginx deploys call it when the

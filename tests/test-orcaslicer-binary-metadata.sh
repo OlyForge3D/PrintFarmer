@@ -112,6 +112,10 @@ _tag_remove() {
 }
 
 case "${1:-}" in
+    info)
+        [[ "${2:-}" == --format && "${3:-}" == '{{.OSType}}/{{.Architecture}}' ]] || exit 2
+        echo linux/x86_64
+        ;;
     run)
         [[ "${!#}" == --list-runtimes ]] || exit 2
         printf 'Microsoft.NETCore.App 10.0.16 [/shared]\nMicrosoft.AspNetCore.App %s [/shared]\n' "${MOCK_ASPNET_VERSION:-10.0.16}"
@@ -325,9 +329,19 @@ case "${1:-}" in
             if [[ -n "${MOCK_SAVE_LOG:-}" ]]; then
                 printf '%s -> %s\n' "$target_ref" "$out_path" >> "$MOCK_SAVE_LOG"
             fi
-            # Create a tiny placeholder so `stat -c%s "$out_path"` succeeds and
-            # save_images_to_tar's success accounting is realistic.
-            if [[ -n "$out_path" ]]; then
+            # The non-Orca partial-save control must include a real platform config.
+            if [[ "$target_ref" == postgres:16-alpine ]]; then
+                python3 - "$out_path" "$target_ref" <<'PY'
+import io, json, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as archive:
+    for name, data in (("manifest.json", [{"Config": "config.json", "RepoTags": [sys.argv[2]], "Layers": []}]),
+                       ("config.json", {"os": "linux", "architecture": "amd64"})):
+        content = json.dumps(data).encode()
+        member = tarfile.TarInfo(name)
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+PY
+            elif [[ -n "$out_path" ]]; then
                 printf 'mock-tar\n' > "$out_path"
             fi
             exit 0
@@ -1810,22 +1824,19 @@ test_save_images_returns_zero_when_no_orca_image_present() {
         # where `docker images --quiet` returns rc 0 for missing refs and
         # let the strict-attestation guard misclassify absence as refusal.
         #
-        # Model "tag absent" by NOT seeding it into the mock's present-tag
-        # state. In legacy mode, `MOCK_IMAGE_EXISTS=false` makes both
-        # `docker images --quiet` return empty output AND `docker image
-        # inspect` return non-zero — matching real Docker's behavior for a
-        # missing reference.
-        export MOCK_IMAGE_EXISTS=false
-        unset MOCK_LOCAL_TAGS
+        # Keep a real partial export: missing Orca is not a strict refusal,
+        # but an entirely empty image cache cannot be exported successfully.
+        export MOCK_STATE_DIR="$export_dir/state"
+        export MOCK_LOCAL_TAGS="postgres:16-alpine"
         export MOCK_SAVE_LOG="$export_dir/save.log"
         : > "$MOCK_SAVE_LOG"
 
         # shellcheck disable=SC1091
-        source "$REPO_ROOT/scripts/deploy-docker.sh" >/dev/null 2>&1
+        source "$REPO_ROOT/scripts/deploy-docker.sh" --platform linux/amd64 >/dev/null 2>&1
         set +e
 
-        DOCKER_UPGRADED_IMAGES=()
-        DOCKER_BASE_IMAGES=()
+        DOCKER_UPGRADED_IMAGES=("postgres:16-alpine-upgraded")
+        DOCKER_BASE_IMAGES=("postgres:16-alpine")
         # Critical: leave DOCKER_LOCAL_IMAGES populated so the loop iterates
         # over the orcaslicer-binaries:${ORCASLICER_VERSION} entry exactly
         # as it does in production. The presence check is what must correctly
@@ -1842,8 +1853,8 @@ test_save_images_returns_zero_when_no_orca_image_present() {
         "presence check emits the skip message for the absent tag"
     assert_not_contains "$output" "Refusing to export unattested" \
         "no attestation refusal is triggered when the image is simply not present"
-    assert_contains "$output" "Images exported successfully!" \
-        "success banner is present because absence is not a failure"
+    assert_file_has_exact_line "$export_dir/manifest.txt" "postgres:16-alpine"
+    assert_not_contains "$output" "transfer this folder" "partial saves are not complete bundles"
 
     # The presence check must have prevented any docker save invocation on
     # the absent orcaslicer-binaries tag — no tarball may have been written.
