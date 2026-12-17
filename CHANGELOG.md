@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Keep cancelled OctoPrint status checks from making a healthy printer appear
+  offline and changing an accepted ad-hoc print to an unknown outcome (#4156).
+
 - Prevent a disconnected Moonraker emulator subscriber from causing an HTTP
   500 during scenario changes and resets (#4153).
 
