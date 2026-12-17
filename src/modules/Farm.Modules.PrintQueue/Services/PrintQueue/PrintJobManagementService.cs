@@ -3535,11 +3535,9 @@ public class PrintJobManagementService(
                                 endTimeUtc,
                                 cancellationToken);
 
-                            // Recovery replays old occurrences: proximity alone cannot identify a seeded duplicate.
+                            // Never delete an imported occurrence based on a fuzzy match to another job.
                             if (matchingExisting != null && knownJob.Id != matchingExisting.Id
-                                && (!recoveringFutureWatermark
-                                    || (matchingExisting.ActualStartTime is DateTime nativeStart
-                                        && TruncateToSecond(nativeStart) == startTimeUtc)))
+                                && HasSameHistoryStart(matchingExisting, startTimeUtc))
                             {
                                 matchingExisting.ExternalJobId = historyJob.JobId;
                                 matchingExisting.SourcePrinterId = printer.Id;
@@ -3611,7 +3609,8 @@ public class PrintJobManagementService(
                             endTimeUtc,
                             cancellationToken);
 
-                        if (matchingExisting != null)
+                        if (matchingExisting != null
+                            && (!recoveringFutureWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc)))
                         {
                             matchingExisting.ExternalJobId = historyJob.JobId;
                             matchingExisting.SourcePrinterId = printer.Id;
@@ -3838,6 +3837,11 @@ public class PrintJobManagementService(
     private static DateTime TruncateToSecond(DateTime value)
     {
         return value.AddTicks(-(value.Ticks % TimeSpan.TicksPerSecond));
+    }
+
+    private static bool HasSameHistoryStart(PrintJob job, DateTime historyStartUtc)
+    {
+        return job.ActualStartTime is DateTime nativeStart && TruncateToSecond(nativeStart) == historyStartUtc;
     }
 
     private static bool TryConvertHistoryTimestamp(double unixSeconds, out DateTime utc)

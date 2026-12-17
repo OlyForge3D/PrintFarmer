@@ -125,8 +125,9 @@ record does not move an established link between local jobs. History sync logs
 and skips records with unrepresentable timestamps without dropping valid records
 from the same page. Future starts do not advance the full-sync watermark. If an
 older version saved a future watermark, full sync backfills and replaces it
-when it finds a valid start that is not in the future. During that recovery,
-only a matching start second can move a seeded record onto a local job.
+when it finds a valid start that is not in the future. Importing during recovery
+or replacing an already seeded record requires a matching start second to link
+to a local job; a nearby start alone is not enough.
 
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
