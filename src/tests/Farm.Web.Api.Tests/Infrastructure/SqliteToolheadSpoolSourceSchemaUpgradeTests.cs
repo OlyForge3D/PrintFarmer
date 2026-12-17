@@ -1,4 +1,6 @@
-using Farm.Infrastructure.Data;
+﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Data.Migrations;
+using Farm.Infrastructure.Domain;
 using Farm.Web.Api.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -33,6 +35,38 @@ public sealed class SqliteToolheadSpoolSourceSchemaUpgradeTests
         reader.GetInt64(0).Should().Be(7);
         reader.GetString(1).Should().Be("PLA");
         reader.GetInt64(2).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HeadlessPreparation_AdoptsPreUpgradeSchemaAndKeepsBindingUnknown()
+    {
+        await using SqliteConnection connection = new("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using AppDbContext db = new(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection, sqlite => sqlite.MigrationsAssembly("Farm.Migrations.Sqlite")).Options);
+        await db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF;");
+        _ = await db.Database.EnsureCreatedAsync();
+        Guid toolheadId = Guid.NewGuid();
+        db.Toolheads.Add(new Toolhead
+        {
+            Id = toolheadId,
+            PrinterId = Guid.NewGuid(),
+            Name = "Extruder 1",
+            CurrentSpoolId = 7,
+            CurrentMaterial = "PLA",
+        });
+        _ = await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Toolheads\" DROP COLUMN \"CurrentSpoolSource\";");
+
+        // Same sequence as the headless CLI path (--list-users / --create-admin).
+        await DatabaseInitializationExtensions.PrepareLegacySqliteSchemaAsync(db, NullLogger.Instance, CancellationToken.None);
+        _ = await ProviderAwareMigrationRunner.MigrateAsync(db, DatabaseMigrationTarget.Core, NullLogger.Instance);
+
+        Toolhead adopted = await db.Toolheads.AsNoTracking().SingleAsync(t => t.Id == toolheadId);
+        adopted.CurrentSpoolId.Should().Be(7);
+        adopted.CurrentMaterial.Should().Be("PLA");
+        adopted.CurrentSpoolSource.Should().BeNull();
     }
 
     [Fact]

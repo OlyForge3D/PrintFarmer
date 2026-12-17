@@ -157,8 +157,9 @@ Deferred retries are bounded and are not retained across an API restart.
 Cleanup clears only toolhead bindings stamped with the source (Spoolman base
 URL) the deletion was performed against, so a binding to the same numeric spool
 ID on another Spoolman server is preserved. Bindings made before this upgrade,
-and native Moonraker bindings, carry no source and are not cleared
-automatically; rebind or unload them to update them.
+bindings made while the configured Spoolman URL could not be normalized, and
+native Moonraker bindings carry no source and are not cleared automatically;
+rebind or unload them to update them.
 
 - `GET /api/spoolman/filaments/{id}/delete-preview` reads fresh references,
   including archived spools, and returns
