@@ -451,6 +451,20 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
   // every calibration read, including the first after an acknowledgement, so an answer to one
   // sent before a revoke can't settle anything after a regrant. Hiding a row is not a revoke.
   const readable = useRef(permitted);
+  // Signing out or switching account unmounts every surface but keeps the shared caches. Unmounting
+  // likewise retires calibration reads, and a confirmation that answers later starts none.
+  const alive = useRef(false);
+  useLayoutEffect(() => {
+    const attempts = reading.current;
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      if (printerOnly) return;
+      for (const [id, attempt] of attempts) {
+        if (attempt.reviewed?.nextJobKind === 'FilamentCalibration') attempts.delete(id);
+      }
+    };
+  }, [printerOnly]);
 
   const heldCheck = (
     printerId: string, reviewed: AutoDispatchStatus, activeCalibration?: ActiveCalibration,
@@ -464,7 +478,9 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
     activeCalibration?: ActiveCalibration, candidate?: AutoDispatchStatus,
   ) => {
     // A poll or Check again saved before the revoke does nothing: no read, and no change to the held check.
-    if (!printerOnly && !readable.current && reviewed?.nextJobKind === 'FilamentCalibration') return;
+    // Neither does any calibration check, such as a confirmation's hand-off, after unmount.
+    if (!printerOnly && (!readable.current || !alive.current) &&
+        reviewed?.nextJobKind === 'FilamentCalibration') return;
     const active = reading.current.get(printerId);
     if (active && active.reviewed === reviewed && active.candidate === candidate) return;
     const attempt = { reviewed, candidate };
@@ -647,6 +663,8 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
   };
   /** Starts checking after a POST answer. Unlike a saved callback, it still records a held check while denied. */
   const handOff = (printerId: string, reviewed: AutoDispatchStatus) => {
+    // After unmount an answer starts nothing, not even a held check.
+    if (!printerOnly && !alive.current && reviewed.nextJobKind === 'FilamentCalibration') return;
     if (!printerOnly && !readable.current && reviewed.nextJobKind === 'FilamentCalibration') {
       reading.current.delete(printerId);
       setChecks(previous => ({ ...previous, [printerId]: heldCheck(printerId, reviewed) }));

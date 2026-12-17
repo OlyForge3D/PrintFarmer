@@ -478,6 +478,165 @@ describe('mounted dashboard first calibration read across permission changes', (
   });
 });
 
+describe('dashboard calibration answers after the page unmounts', () => {
+  // Signing out or switching account unmounts the page (App.tsx) but keeps the query client above it.
+  const stale = { ...initial, printerName: 'Cedar (earlier read)' };
+  const released = { ...queued, rowVersion: 'AQAAAAAAAAAB', dispatchStateRowVersion: 'AQAAAAAAAAAE' };
+  const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
+
+  async function mount() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers: [initial] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(initial);
+    const tree = () => <QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>;
+    const { unmount, rerender } = render(tree());
+    // Logs every cache update that carries the earlier read, including one a later refetch would overwrite.
+    const written: unknown[] = [];
+    client.getQueryCache().subscribe(event => {
+      if (event.type === 'updated' && JSON.stringify(event.query.state.data ?? null).includes(stale.printerName)) {
+        written.push(event.query.queryKey);
+      }
+    });
+    const button = await screen.findByRole('button', { name: 'Mark Ready' });
+    return { button, client, written, unmount, rerender: () => rerender(tree()), remount: () => render(tree()) };
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    hasPermission.mockReturnValue(true);
+  });
+
+  function answerLater(outcome: 'accepted' | 'replayed' | 'timed out') {
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((resolve, reject) => {
+      answer = () => outcome === 'timed out' ? reject({ statusCode: 408 })
+        : resolve(outcome === 'accepted' ? { kind: 'accepted', httpStatus: 202 } : { kind: 'replayed', httpStatus: 200 });
+    }));
+    return () => answer();
+  }
+
+  it.each(['accepted', 'replayed', 'timed out'] as const)(
+    'starts no calibration read when a %s acknowledgement answers after the page unmounts', async outcome => {
+      const answer = answerLater(outcome);
+      const { button, unmount, remount } = await mount();
+      fireEvent.click(button);
+      await waitFor(() => expect(post).toHaveBeenCalledOnce());
+      const printerReads = vi.mocked(getPrinterDispatchStatus).mock.calls.length;
+      unmount();
+      await act(async () => answer());
+      await settle();
+      // Nothing is mounted, so any printer or job read here would be the old page's calibration check.
+      expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(printerReads);
+      expect(readJob).not.toHaveBeenCalled();
+
+      // The next page's ordinary status refresh is allowed; it starts no check of its own.
+      remount();
+      expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+      await settle();
+      expect(screen.queryByText('Checking Cedar…')).toBeNull();
+      expect(readJob).not.toHaveBeenCalled();
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+  it.each(['accepted', 'replayed', 'timed out'] as const)(
+    'records no held check when a %s acknowledgement sent before a revoke answers after the page unmounts', async outcome => {
+      const answer = answerLater(outcome);
+      const { button, unmount, rerender, remount } = await mount();
+      fireEvent.click(button);
+      await waitFor(() => expect(post).toHaveBeenCalledOnce());
+      hasPermission.mockReturnValue(false);
+      rerender();
+      const printerReads = vi.mocked(getPrinterDispatchStatus).mock.calls.length;
+      unmount();
+      await act(async () => answer());
+      await settle();
+      expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(printerReads);
+      expect(readJob).not.toHaveBeenCalled();
+
+      // After a regrant the next page starts clean: no held or pending check from the earlier answer.
+      hasPermission.mockReturnValue(true);
+      remount();
+      expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+      await settle();
+      expect(screen.queryByText(/^Checking/)).toBeNull();
+      expect(readJob).not.toHaveBeenCalled();
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+  it.each(['before', 'after'] as const)(
+    'writes nothing from a calibration read that answers after the page unmounts, %s it mounts again', async order => {
+      post.mockResolvedValueOnce({ kind: 'accepted', httpStatus: 202 });
+      let finish!: (job: QueueJobRevisions) => void;
+      readJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const { button, client, written, unmount, remount } = await mount();
+      vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(stale);
+      fireEvent.click(button);
+      await waitFor(() => expect(readJob).toHaveBeenCalledOnce());
+      unmount();
+      const answer = async () => {
+        await act(async () => finish(released));
+        await settle();
+        expect(written).toEqual([]);
+      };
+      if (order === 'before') await answer();
+      // The next page shares the query client, as the next account's page does after a switch.
+      remount();
+      expect(await screen.findByRole('heading', { name: 'Cedar' })).toBeVisible();
+      await settle();
+      if (order === 'after') await answer();
+      expect(screen.queryByText(stale.printerName)).toBeNull();
+      expect(written).toEqual([]);
+      expect(client.getQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'])?.printers
+        .map(row => row.printerName)).toEqual(['Cedar']);
+      expect(readJob).toHaveBeenCalledOnce();
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+  it('reads nothing when a saved poll runs after the page unmounts', async () => {
+    // StartCheckStatus repeats a check every 3 s while its job waits; keep each callback instead of scheduling it.
+    const saved: (() => void)[] = [];
+    const schedule = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) => {
+      if (delay !== 3000) return schedule(callback, delay);
+      saved.push(callback);
+      return 0;
+    }) as unknown as typeof setTimeout);
+    try {
+      post.mockResolvedValueOnce({ kind: 'accepted', httpStatus: 202 });
+      readJob.mockResolvedValue({ ...released, hasPendingBedClear: true });
+      const { button, written, unmount, remount } = await mount();
+      fireEvent.click(button);
+      expect(await screen.findByText('Waiting in queue')).toBeVisible();
+      expect(saved).not.toHaveLength(0);
+      // While the page is mounted, the saved poll reads the printer and the job again.
+      const printerReads = vi.mocked(getPrinterDispatchStatus).mock.calls.length;
+      await act(async () => saved[0]());
+      await waitFor(() => expect(readJob).toHaveBeenCalledTimes(2));
+      expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(printerReads + 1);
+      await settle();
+
+      unmount();
+      vi.mocked(getPrinterDispatchStatus).mockResolvedValue(stale);
+      for (const poll of saved) await act(async () => poll());
+      await settle();
+      expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(printerReads + 1);
+      expect(readJob).toHaveBeenCalledTimes(2);
+      expect(written).toEqual([]);
+
+      vi.mocked(getPrinterDispatchStatus).mockResolvedValue(initial);
+      remount();
+      expect(await screen.findByRole('heading', { name: 'Cedar' })).toBeVisible();
+      await settle();
+      expect(screen.queryByText('Waiting in queue')).toBeNull();
+      expect(written).toEqual([]);
+      expect(readJob).toHaveBeenCalledTimes(2);
+      expect(post).toHaveBeenCalledOnce();
+    } finally {
+      timers.mockRestore();
+    }
+  });
+});
+
 describe('mounted dashboard Skip and Cancel need queue cancel permission', () => {
   const pending: AutoDispatchDetailedStatus = { ...initial, nextJobKind: 'Standard', nextJobPrinterConfigRevision: null };
   const printing: AutoDispatchDetailedStatus = {
@@ -709,5 +868,25 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await show([printing(cedar), birch]);
     await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
     expect(consent()).toBeNull();
+  });
+
+  it.each([
+    ['a filter hides Cedar while Birch still matches', /^Attention/, [printing(cedar), birch]],
+    ['a filter leaves no printer to show', /^Attention/, [printing(cedar), printing(birch)]],
+    ['Cedar leaves the dashboard', null, [birch]],
+  ] as const)('moves keyboard focus to the printers region when its consent closes because %s', async (_, filter, away) => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    const show = await mount();
+    if (filter) fireEvent.click(screen.getByRole('radio', { name: filter }));
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await show([...away]);
+    expect(screen.queryByRole('heading', { name: 'Cedar' })).toBeNull();
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Printers' })).toHaveFocus());
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
   });
 });

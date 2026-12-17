@@ -33,14 +33,15 @@ vi.mock('sonner', () => ({
 }));
 
 vi.mock('@/common/components/ui', () => ({
-  Button: ({ children, onClick, disabled, loading, 'aria-label': ariaLabel }: {
+  Button: ({ children, onClick, disabled, loading, 'aria-label': ariaLabel, ref }: {
     children: React.ReactNode;
     onClick?: () => void;
     disabled?: boolean;
     loading?: boolean;
     'aria-label'?: string;
+    ref?: React.Ref<HTMLButtonElement>;
   }) => (
-    <button onClick={onClick} disabled={disabled || loading} aria-label={ariaLabel} data-loading={loading}>
+    <button ref={ref} onClick={onClick} disabled={disabled || loading} aria-label={ariaLabel} data-loading={loading}>
       {children}
     </button>
   ),
@@ -1030,9 +1031,12 @@ describe('BedClearBanner', () => {
       const { rerender } = render(banner(true), { wrapper: createWrapper() });
       fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
       expect(await screen.findByLabelText('Check again for MK4')).toBeEnabled();
+      act(() => screen.getByLabelText('Check again for MK4').focus());
       rerender(banner(false));
       expect(screen.queryByLabelText('Check again for MK4')).toBeNull();
       expect(screen.getByRole('status')).toHaveTextContent(held);
+      // The withdrawn action leaves keyboard focus on its check, not the page.
+      expect(screen.getByRole('status').parentElement).toHaveFocus();
       expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
       rerender(banner(true));
       expect(await screen.findByText('Waiting in queue')).toBeVisible();

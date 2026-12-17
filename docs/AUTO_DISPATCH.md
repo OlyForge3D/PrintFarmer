@@ -251,7 +251,9 @@ the first one after a confirmation, and stops polling and **Check again**; the
 status stays visible, read-only, and names the permissions it needs.
 Regaining them starts a fresh read, or waits for the requeue of a print the
 check already saw. A printer that is only hidden, for example because it is
-printing, keeps its check. This applies to calibration checks, not to the
+printing, keeps its check. Leaving the page, for example by signing out or
+switching account, ignores its checks still in flight and starts none for a
+confirmation that answers later. This applies to calibration checks, not to the
 bed-clear record made while auto-dispatch is off.
 A new confirmation requires both bed-clear and start permissions and does not
 bypass calibration eligibility checks. When a permission is missing, printer
@@ -556,7 +558,7 @@ stateDiagram-v2
   1. Performs the filament pre-flight check for the exact queue-head job.
   2. If compatible, attempts that exact job immediately and reports success only when the printer accepts the dispatch.
   3. If incompatible or unknown, returns a confirmation challenge without dispatching and keeps the printer in `PendingReady`.
-  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns, and other printers' challenges are unaffected. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
+  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns. Retiring one printer's ready action does not retire a different printer's eligible action. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
   5. The authoritative dispatch claim reruns the filament check and fences the printer's spool assignment. If any reviewed condition changed, the new warning is shown and confirmation is required again. Otherwise the exact job is dispatched and the override is written to the durable dispatch audit.
 
 - **Skip** — Operator presses Skip button:

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Button } from '@/common/components/ui';
 import { startPrinterName } from '@/services/api/manualStart';
 
@@ -38,6 +38,12 @@ export function StartCheckStatus({
   const name = startPrinterName(printerName);
   const region = useRef<HTMLDivElement>(null);
   const actionable = failed || !!onResolve;
+  // Set as the action leaves the page, while it can still hold focus.
+  const actionHadFocus = useRef(false);
+  const action = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => { actionHadFocus.current = document.activeElement === node; };
+  }, []);
   useEffect(() => {
     if (!poll) return;
     const timer = setTimeout(onCheck, 3000);
@@ -48,6 +54,12 @@ export function StartCheckStatus({
       region.current?.querySelector('button')?.focus();
     }
   }, [actionable]);
+  useLayoutEffect(() => {
+    // An action withdrawn while focused, by a revoke or a newer check, leaves focus here as clicking it does.
+    if (!actionHadFocus.current) return;
+    actionHadFocus.current = false;
+    if (focusLost()) region.current?.focus({ preventScroll: true });
+  });
   useLayoutEffect(() => {
     const node = region.current;
     if (autoFocus && focusLost()) node?.focus({ preventScroll: true });
@@ -74,7 +86,7 @@ export function StartCheckStatus({
       {actionable ? (
         <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
           {label}
-          <Button variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+          <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
             onClick={event => {
               event.stopPropagation();
               if (onResolve) return onResolve();

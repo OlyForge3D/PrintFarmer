@@ -211,9 +211,11 @@ export function AutoDispatchDashboardPage() {
   );
 
   // Consent that closes because its printer's ready action went away also removes the control
-  // that opened it; keep keyboard focus on that printer's actions rather than the page.
+  // that opened it; keep keyboard focus on that printer's actions, or on the printers region when
+  // a filter or removal took the row too, rather than the page.
   const consentPrinterId = readyFlow.challenge?.status.printerId;
   const consentShownFor = useRef<string | undefined>(undefined);
+  const printersRegion = useRef<HTMLElement>(null);
   useEffect(() => {
     const closedFor = consentShownFor.current;
     consentShownFor.current = consentPrinterId;
@@ -221,9 +223,9 @@ export function AutoDispatchDashboardPage() {
     const frame = requestAnimationFrame(() => {
       const active = document.activeElement;
       if (active && active !== document.body && !active.matches(':disabled')) return;
-      Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
-        .find(group => group.dataset.readyActions === closedFor)
-        ?.focus({ preventScroll: true });
+      const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
+        .find(group => group.dataset.readyActions === closedFor);
+      (actions ?? printersRegion.current)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [consentPrinterId]);
@@ -403,37 +405,39 @@ export function AutoDispatchDashboardPage() {
             </div>
           </Toolbar>
 
-          {filteredPrinters.length === 0 ? (
-            <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-8 text-center">
-              <p className="text-sm text-pf-text-secondary">No printers match the current filter.</p>
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {filteredPrinters.map((printer, idx) => (
-                <PrinterStatusCard
-                  key={printer.printerId}
-                  printer={printer}
-                  index={idx}
-                  onToggle={handlePrinterToggle}
-                  onMarkReady={handleMarkReady}
-                  canMarkReady={printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration}
-                  check={readyFlow.checkFor?.(printer)}
-                  canCancelDispatch={canCancelDispatch}
-                  onSkip={handleSkip}
-                  onCancel={handleCancel}
-                  onPreClear={handlePreClear}
-                  isPending={
-                    readyFlow.confirmation.isPending ||
-                    readyFlow.markBedClear.isPending ||
-                    skipMutation.isPending ||
-                    cancelMutation.isPending ||
-                    setEnabledMutation.isPending ||
-                    preClearMutation.isPending
-                  }
-                />
-              ))}
-            </div>
-          )}
+          <section ref={printersRegion} tabIndex={-1} aria-label="Printers" className="rounded-lg">
+            {filteredPrinters.length === 0 ? (
+              <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-8 text-center">
+                <p className="text-sm text-pf-text-secondary">No printers match the current filter.</p>
+              </div>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {filteredPrinters.map((printer, idx) => (
+                  <PrinterStatusCard
+                    key={printer.printerId}
+                    printer={printer}
+                    index={idx}
+                    onToggle={handlePrinterToggle}
+                    onMarkReady={handleMarkReady}
+                    canMarkReady={printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration}
+                    check={readyFlow.checkFor?.(printer)}
+                    canCancelDispatch={canCancelDispatch}
+                    onSkip={handleSkip}
+                    onCancel={handleCancel}
+                    onPreClear={handlePreClear}
+                    isPending={
+                      readyFlow.confirmation.isPending ||
+                      readyFlow.markBedClear.isPending ||
+                      skipMutation.isPending ||
+                      cancelMutation.isPending ||
+                      setEnabledMutation.isPending ||
+                      preClearMutation.isPending
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </section>
         </>
       )}
       </PageTemplate>
