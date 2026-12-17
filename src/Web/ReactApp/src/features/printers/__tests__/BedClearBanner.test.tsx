@@ -558,6 +558,41 @@ describe('BedClearBanner', () => {
     expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
   });
 
+  it('retires a filament challenge when confirm permission is lost while the banner stays visible', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+    const banner = (allowed: boolean) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} canConfirmBedClear={allowed} />;
+    const { rerender } = render(banner(true), { wrapper: createWrapper() });
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    await screen.findByTestId('filament-override-modal');
+    rerender(banner(false));
+    expect(screen.getByRole('group', { name: 'Bed clear confirmation required' })).toBeInTheDocument();
+    expect(screen.queryByTestId('filament-override-modal')).toBeNull();
+    rerender(banner(true));
+    expect(screen.queryByTestId('filament-override-modal')).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['confirmation', 0],
+    ['override', 1],
+  ])('drops a challenge from a %s answered after permission was lost', async (_request, earlier) => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    if (earlier) vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const banner = (allowed: boolean) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} canConfirmBedClear={allowed} />;
+    const { rerender } = render(banner(true), { wrapper: createWrapper() });
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    if (earlier) fireEvent.click(await screen.findByTestId('print-anyway-btn'));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1 + earlier));
+    rerender(banner(false));
+    rerender(banner(true));
+    await act(async () => answer(readyResultMaterialMismatch));
+    expect(screen.queryByTestId('filament-override-modal')).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1 + earlier);
+  });
+
   it('retries with an explicit server override and only reports dispatch after acceptance', async () => {
     vi.mocked(confirmAutoDispatchReady)
       .mockResolvedValueOnce(readyResultMaterialMismatch)
@@ -1080,6 +1115,8 @@ describe('BedClearBanner', () => {
         requireAutoDispatchEnabled: true,
       }));
       expect(confirm).toBeDisabled();
+      expect(confirm).not.toHaveAttribute('aria-disabled');
+      expect(screen.queryByText(/needs bed-clear acknowledgement/)).toBeNull();
       fireEvent.click(confirm);
       expect(markPrinterBedClear).toHaveBeenCalledTimes(1);
       expect(confirmAutoDispatchReady).not.toHaveBeenCalled();

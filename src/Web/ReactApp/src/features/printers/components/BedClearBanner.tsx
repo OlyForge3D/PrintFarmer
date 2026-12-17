@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Button } from '@/common/components/ui';
 import { CheckCircleIcon, SkipForwardIcon, CloseIcon } from '@/common/components/icons/MdiIcons';
 import { useSkipNextJob, useCancelAutoDispatch } from '@/features/printers/hooks/useAutoDispatch';
@@ -27,21 +28,26 @@ export function BedClearBanner({
 }: BedClearBannerProps) {
   const skipNextJob = useSkipNextJob();
   const cancelAutoDispatch = useCancelAutoDispatch();
+  const reasonId = useId();
 
   const visible = requiresBedClearConfirmation(autoDispatchStatus, printerState);
-  const readyFlow = useBedClearReadyFlow(printerId, visible && canConfirmBedClear ? autoDispatchStatus : undefined);
+  const confirmable = visible && canConfirmBedClear ? autoDispatchStatus : undefined;
+  // Hiding the banner or losing confirm permission retires any override it was showing.
+  const readyFlow = useBedClearReadyFlow(printerId, confirmable, confirmable !== undefined);
 
-  // Keep outstanding checks across occupancy, but never reopen a hidden override.
-  if (!visible || !autoDispatchStatus) {
-    if (readyFlow.challenge) readyFlow.cancelFilamentOverride();
-    return null;
-  }
+  // Keep outstanding checks across occupancy.
+  if (!visible || !autoDispatchStatus) return null;
 
   const check = readyFlow.checkFor?.(autoDispatchStatus);
   const isConfirmPending = readyFlow.confirmation.isPending || readyFlow.markBedClear.isPending;
   const isAnyPending = isConfirmPending || skipNextJob.isPending || cancelAutoDispatch.isPending;
   // Skip and Cancel act on auto-dispatch, so they have nothing to do while it is off.
   const showAutoDispatchActions = autoDispatchStatus.enabled !== false;
+  // Denied actions stay focusable and say why in visible text, for keyboard and touch alike.
+  const confirmDenied = !check && !canConfirmBedClear;
+  const cancelDenied = showAutoDispatchActions && !canCancelDispatch;
+  const confirmReasonId = `${reasonId}-confirm`;
+  const cancelReasonId = `${reasonId}-cancel`;
 
   const handleConfirm = async () => {
     if (!canConfirmBedClear || isAnyPending) return;
@@ -105,6 +111,8 @@ export function BedClearBanner({
             onClick={handleConfirm}
             loading={isConfirmPending}
             disabled={isAnyPending || !canConfirmBedClear}
+            explainedDisabled={!canConfirmBedClear}
+            aria-describedby={confirmDenied ? confirmReasonId : undefined}
             iconCenter={<CheckCircleIcon className="h-4 w-4" />}
             aria-label={`Confirm bed clear for ${printerName}`}
             title={canConfirmBedClear ? 'Confirm bed is clear' : 'Bed-clear acknowledgement and start permissions required'}
@@ -118,6 +126,8 @@ export function BedClearBanner({
                 onClick={handleSkip}
                 loading={skipNextJob.isPending}
                 disabled={isAnyPending || !canCancelDispatch}
+                explainedDisabled={!canCancelDispatch}
+                aria-describedby={cancelDenied ? cancelReasonId : undefined}
                 iconCenter={<SkipForwardIcon className="h-4 w-4" />}
                 aria-label="Skip next queued job"
                 title={canCancelDispatch ? 'Skip this job' : 'Queue cancel permission required'}
@@ -129,6 +139,8 @@ export function BedClearBanner({
                 onClick={handleCancel}
                 loading={cancelAutoDispatch.isPending}
                 disabled={isAnyPending || !canCancelDispatch}
+                explainedDisabled={!canCancelDispatch}
+                aria-describedby={cancelDenied ? cancelReasonId : undefined}
                 iconCenter={<CloseIcon className="h-4 w-4" />}
                 aria-label="Cancel auto-dispatch"
                 title={canCancelDispatch ? 'Cancel auto-dispatch' : 'Queue cancel permission required'}
@@ -137,6 +149,13 @@ export function BedClearBanner({
             </>
           )}
         </div>
+        {(confirmDenied || cancelDenied) && (
+          <p className="mt-2 text-xs text-pf-text-secondary">
+            {confirmDenied && <span id={confirmReasonId}>Confirming needs bed-clear acknowledgement and start permissions.</span>}
+            {confirmDenied && cancelDenied && ' '}
+            {cancelDenied && <span id={cancelReasonId}>Skip and Cancel need queue cancel permission.</span>}
+          </p>
+        )}
       </div>
 
       <FilamentOverrideModal

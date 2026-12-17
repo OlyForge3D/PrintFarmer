@@ -246,7 +246,9 @@ and printer cards check the printer and job again before restoring bed-clear
 confirmation. Both revisions must have changed, and no acknowledgement can be
 pending. If the reads fail or disagree, **Check again** only refreshes status.
 A new confirmation requires both bed-clear and start permissions and does not
-bypass calibration eligibility checks.
+bypass calibration eligibility checks. When a permission is missing, the card
+keeps the action focusable but unavailable and names the permission it needs;
+**Skip** and **Cancel** need queue cancel permission.
 
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**
@@ -544,7 +546,7 @@ stateDiagram-v2
   1. Performs the filament pre-flight check for the exact queue-head job.
   2. If compatible, attempts that exact job immediately and reports success only when the printer accepts the dispatch.
   3. If incompatible or unknown, returns a confirmation challenge without dispatching and keeps the printer in `PendingReady`.
-  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions.
+  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again.
   5. The authoritative dispatch claim reruns the filament check and fences the printer's spool assignment. If any reviewed condition changed, the new warning is shown and confirmation is required again. Otherwise the exact job is dispatched and the override is written to the durable dispatch audit.
 
 - **Skip** — Operator presses Skip button:

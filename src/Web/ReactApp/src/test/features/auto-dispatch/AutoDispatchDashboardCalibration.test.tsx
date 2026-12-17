@@ -5,12 +5,15 @@ import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutoDispatchDashboardPage } from '@/features/auto-dispatch/pages/AutoDispatchDashboardPage';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
-import { acknowledgeBedClearAndStart, getAutoDispatchStatus, getPrinterDispatchStatus } from '@/services/api/autoDispatchApi';
-import type { AutoDispatchDetailedStatus } from '@/types/api';
+import {
+  acknowledgeBedClearAndStart, confirmAutoDispatchReady, getAutoDispatchStatus, getPrinterDispatchStatus,
+} from '@/services/api/autoDispatchApi';
+import type { AutoDispatchDetailedStatus, AutoDispatchReadyResult } from '@/types/api';
 
 vi.mock('@/services/api', () => ({ apiClient: { getQueueJob: vi.fn() } }));
 vi.mock('@/services/api/autoDispatchApi', () => ({
   acknowledgeBedClearAndStart: vi.fn(),
+  confirmAutoDispatchReady: vi.fn(),
   getAutoDispatchStatus: vi.fn(),
   getPrinterDispatchStatus: vi.fn(),
 }));
@@ -245,5 +248,71 @@ describe('mounted dashboard calibration after Abort', () => {
     expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();
     expect(ready()).toBeNull();
     expect(post).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('mounted dashboard standard filament challenge across permission changes', () => {
+  const standard: AutoDispatchDetailedStatus = { ...initial, nextJobKind: 'Standard', nextJobPrinterConfigRevision: null };
+  const challenge: AutoDispatchReadyResult = {
+    status: standard,
+    nextJob: { id: 'j', name: 'PETG part', jobKind: 'Standard', jobETag: standard.nextJobETag ?? '' },
+    dispatchInitiated: false, requiresFilamentOverride: true, filamentOverrideApplied: false,
+    filamentCheckETag: 'AQAAAAAAAAAJ',
+    filamentCheck: {
+      outcome: 'Incompatible', sufficient: false, materialMismatch: true,
+      loadedMaterial: 'PLA', requiredMaterial: 'PETG', message: 'Material mismatch: loaded PLA, job requires PETG',
+    },
+  };
+  const readyPost = vi.mocked(confirmAutoDispatchReady);
+  const consent = () => screen.queryByRole('button', { name: 'Confirm and Dispatch Anyway' });
+
+  async function mountStandard() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers: [standard] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(standard);
+    const tree = () => <QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>;
+    const mounted = render(tree());
+    const setStart = (granted: boolean) => {
+      hasPermission.mockImplementation((resource, action) => granted || !(resource === 'queue' && action === 'start'));
+      mounted.rerender(tree());
+    };
+    return { button: await screen.findByRole('button', { name: 'Mark Ready' }), setStart };
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    hasPermission.mockImplementation(() => true);
+  });
+
+  it('drops a challenge answered after start permission was revoked and regranted', async () => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const { button, setStart } = await mountStandard();
+    fireEvent.click(button);
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    setStart(false);
+    setStart(true);
+    await act(async () => answer(challenge));
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+
+    readyPost.mockResolvedValueOnce(challenge);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark Ready' }));
+    expect(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' })).toBeEnabled();
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(readyPost).toHaveBeenLastCalledWith('p', standard.dispatchStateETag);
+  });
+
+  it('retires an open challenge on permission loss and does not reopen it on regrant', async () => {
+    readyPost.mockResolvedValueOnce(challenge);
+    const { button, setStart } = await mountStandard();
+    fireEvent.click(button);
+    expect(await screen.findByText('Material mismatch: loaded PLA, job requires PETG')).toBeVisible();
+    setStart(false);
+    await waitFor(() => expect(consent()).toBeNull());
+    setStart(true);
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
   });
 });

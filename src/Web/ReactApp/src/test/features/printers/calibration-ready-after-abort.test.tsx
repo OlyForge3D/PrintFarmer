@@ -59,10 +59,13 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
     vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: [row] }));
     vi.mocked(getPrinterDispatchStatus).mockImplementation(async () => row);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}><MemoryRouter>
-      {view === 'focus' ? <PrinterFocusView printer={printer} onBack={vi.fn()} history={{}} />
-        : <DetailedPrinterCard printer={printer} />}
-    </MemoryRouter></QueryClientProvider>);
+    // The cards are memoized; a new printer object stands in for the auth context re-render.
+    const tree = (shown: PrinterDisplay) => <QueryClientProvider client={client}><MemoryRouter>
+      {view === 'focus' ? <PrinterFocusView printer={shown} onBack={vi.fn()} history={{}} />
+        : <DetailedPrinterCard printer={shown} />}
+    </MemoryRouter></QueryClientProvider>;
+    const mounted = render(tree(printer));
+    const rerender = () => mounted.rerender(tree({ ...printer }));
     const button = await screen.findByRole('button', confirm);
     const show = async (next: AutoDispatchDetailedStatus) => {
       row = next;
@@ -76,13 +79,26 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Bed clear confirmation required' })).toBeNull());
       expect(readJob).toHaveBeenCalledExactlyOnceWith('j');
     };
-    return { button, show, occupy };
+    return { button, show, occupy, rerender };
   }
 
-  it.each(['start', 'acknowledge-bed-clear'])('disables confirmation without queue:%s', async missing => {
+  it.each(['start', 'acknowledge-bed-clear'])('explains and blocks confirmation without queue:%s', async missing => {
     hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== missing);
-    const { button } = await mount();
-    expect(button).toBeDisabled();
+    const { button, rerender } = await mount();
+    const reason = 'Confirming needs bed-clear acknowledgement and start permissions.';
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription(reason);
+    expect(screen.getByText(reason)).toBeVisible();
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    hasPermission.mockImplementation(() => true);
+    rerender();
+    const regranted = screen.getByRole('button', confirm);
+    expect(regranted).toBeEnabled();
+    expect(regranted).not.toHaveAttribute('aria-disabled');
+    expect(regranted).toHaveAccessibleDescription('Confirm bed is clear');
+    expect(screen.queryByText(reason)).toBeNull();
     expect(post).not.toHaveBeenCalled();
   });
 

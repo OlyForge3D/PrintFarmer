@@ -3,7 +3,7 @@ import { queryKeys } from '@/common/hooks/useApi';
 import { useAutoDispatchReadyFlow } from '@/features/printers/hooks/useAutoDispatch';
 import type { AutoDispatchStatus, Printer } from '@/types/api';
 
-export function useBedClearReadyFlow(printerId: string, visible?: AutoDispatchStatus) {
+export function useBedClearReadyFlow(printerId: string, visible?: AutoDispatchStatus, challengeAllowed = true) {
   const queryClient = useQueryClient();
   return useAutoDispatchReadyFlow(result => {
     const job = result.nextJob;
@@ -13,5 +13,5 @@ export function useBedClearReadyFlow(printerId: string, visible?: AutoDispatchSt
       : printer;
     queryClient.setQueryData<Printer[]>(queryKeys.printers, old => old?.map(update));
     queryClient.setQueryData<Printer>(queryKeys.printer(printerId), old => old && update(old));
-  }, visible ? [visible] : []);
+  }, visible ? [visible] : [], challengeAllowed);
 }

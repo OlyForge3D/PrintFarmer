@@ -705,6 +705,7 @@ interface FilamentOverrideChallenge {
 export function useAutoDispatchReadyFlow(
   onDispatchInitiated?: (result: AutoDispatchReadyResult) => void,
   visible?: readonly AutoDispatchStatus[],
+  challengeAllowed = true,
 ) {
   const confirmation = useConfirmBedClear(visible);
   const markBedClear = useMarkPrinterBedClear();
@@ -723,10 +724,19 @@ export function useAutoDispatchReadyFlow(
     });
   };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
+  // Losing the right to answer a challenge retires it. Identity says which requests may still
+  // install one, so an answer to a request sent earlier can't reopen it after a regrant.
+  const challengeScope = useRef({});
+  const retireChallenge = useEffectEvent(() => {
+    challengeScope.current = {};
+    setChallenge(null);
+  });
+  useEffect(() => { if (!challengeAllowed) retireChallenge(); }, [challengeAllowed]);
 
   const handleStandardResult = (
     result: AutoDispatchReadyResult,
-    printerName: string
+    printerName: string,
+    scope: object,
   ) => {
     if (!result.nextJob) {
       toast.success(`Bed clear confirmed for ${printerName} — no jobs queued`);
@@ -735,7 +745,7 @@ export function useAutoDispatchReadyFlow(
 
     const dispatchInitiated = result.dispatchInitiated === true;
     if (result.requiresFilamentOverride && !dispatchInitiated) {
-      setChallenge({ status: result.status, printerName, result });
+      if (scope === challengeScope.current) setChallenge({ status: result.status, printerName, result });
       return;
     }
 
@@ -783,6 +793,7 @@ export function useAutoDispatchReadyFlow(
     printerName: string
   ) => {
     const wait = manualStartDeadline();
+    const scope = challengeScope.current;
     // With auto-dispatch off, confirming only records the clear bed; the
     // operator starts the next job manually (issue #4027).
     if (!status.enabled) {
@@ -805,7 +816,7 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    handleStandardResult(response.result, printerName);
+    handleStandardResult(response.result, printerName, scope);
   };
 
   const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
@@ -824,6 +835,7 @@ export function useAutoDispatchReadyFlow(
     const id = challenge.status.printerId;
     if (checkFor(challenge.status) || locks.current.has(id)) return;
     locks.current.add(id);
+    const scope = challengeScope.current;
     let response: ConfirmBedClearResult;
     try {
       response = await confirmation.mutateAsync({
@@ -846,7 +858,8 @@ export function useAutoDispatchReadyFlow(
     if (response.kind === 'standard') {
       handleStandardResult(
         response.result,
-        challenge.printerName
+        challenge.printerName,
+        scope
       );
     }
   };

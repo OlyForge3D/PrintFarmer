@@ -276,6 +276,31 @@ describe('compact dispatch safety', () => {
     expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ id: p.id, state: 'Starting...' })]);
   });
 
+  it('retires a filament challenge when confirm permission is lost and does not reopen it on regrant', async () => {
+    const reviewed = status();
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
+      status: reviewed, nextJob: { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' }, requiresFilamentOverride: true,
+      filamentCheckETag: 'material-revision', filamentCheck: {
+        outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
+      },
+    });
+    const { rerender } = renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    mocks.hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== 'start');
+    // The card is memoized by printer fields; toggling the client-only reachability alias stands in
+    // for the auth context re-render without changing what the card shows.
+    rerender(<CompactPrinterCard printer={{ ...p, isReachable: true }} />);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filament Mismatch' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Mark bed clear' })).toHaveAttribute('aria-disabled', 'true');
+    mocks.hasPermission.mockImplementation(() => true);
+    rerender(<CompactPrinterCard printer={p} />);
+    expect(screen.getByRole('button', { name: 'Mark bed clear' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.queryByRole('dialog', { name: 'Filament Mismatch' })).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
+  });
+
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {
     const reviewed = status();
     bulk(reviewed);

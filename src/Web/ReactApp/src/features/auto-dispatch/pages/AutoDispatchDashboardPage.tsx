@@ -201,6 +201,7 @@ export function AutoDispatchDashboardPage() {
   }, [status?.printers, stateFilter, sortMode]);
   const readyFlow = useAutoDispatchReadyFlow(
     undefined, canConfirmCalibration && !isLoading && !error ? filteredPrinters : undefined,
+    canConfirmCalibration,
   );
 
   const farmStats = useMemo(() => computeFarmStats(status?.printers ?? []), [status?.printers]);
