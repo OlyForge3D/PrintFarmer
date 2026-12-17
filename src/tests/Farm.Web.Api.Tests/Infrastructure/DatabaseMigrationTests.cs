@@ -90,7 +90,8 @@ public sealed class DatabaseMigrationTests
             "20261210060127_PersistCatalogUpdateKeptValues",
             "20261216214201_AddPrintJobRequestIdIndex",
             "20261216225150_PreserveAbortedPrintIdentity",
-            "20261216234638_RetainAppliedAbortForBedClearance");
+            "20261216234638_RetainAppliedAbortForBedClearance",
+            "20261217060556_ScopeAbortedHistoryToEndpoint");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1043,7 +1044,8 @@ public sealed class DatabaseMigrationTests
             "20261210060127_PersistCatalogUpdateKeptValues",
             "20261216214201_AddPrintJobRequestIdIndex",
             "20261216225150_PreserveAbortedPrintIdentity",
-            "20261216234638_RetainAppliedAbortForBedClearance");
+            "20261216234638_RetainAppliedAbortForBedClearance",
+            "20261217060556_ScopeAbortedHistoryToEndpoint");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1619,6 +1621,7 @@ public sealed class DatabaseMigrationTests
                 "20261216214125_AddPrintJobRequestIdIndex",
                 "20261216225210_PreserveAbortedPrintIdentity",
                 "20261216234659_RetainAppliedAbortForBedClearance",
+                "20261217060615_ScopeAbortedHistoryToEndpoint",
             ]
             :
             [
@@ -1677,6 +1680,7 @@ public sealed class DatabaseMigrationTests
                 "20261216214143_AddPrintJobRequestIdIndex",
                 "20261216225230_PreserveAbortedPrintIdentity",
                 "20261216234718_RetainAppliedAbortForBedClearance",
+                "20261217060632_ScopeAbortedHistoryToEndpoint",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

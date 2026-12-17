@@ -941,13 +941,16 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         (await _db.DispatchLogs.CountAsync(l => l.PrintJobId == job.Id && l.Action == DispatchAction.Failed))
             .Should().Be(stalePlan ? 0 : 1);
-        if (failure == "connection")
+        if (!stalePlan)
         {
+            string expectedReason = failure == "unproven"
+                ? "Automatic dispatch could not confirm the job and Ready approval. Check the queue and printer status."
+                : "Printer connection failed";
             DispatchLog log = await _db.DispatchLogs.SingleAsync(l => l.PrintJobId == job.Id && l.Action == DispatchAction.Failed);
-            log.Reason.Should().Be("Auto-dispatch failed: Printer connection failed");
+            log.Reason.Should().Be($"Auto-dispatch failed: {expectedReason}");
             _clientProxyMock.Verify(c => c.SendCoreAsync(
                 "dispatchfailed", It.Is<object?[]>(args => args[0] is DispatchFailedEvent &&
-                    ((DispatchFailedEvent)args[0]!).Reason == "Printer connection failed"),
+                    ((DispatchFailedEvent)args[0]!).Reason == expectedReason),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
     }

@@ -26,6 +26,11 @@ public class JobStateHistory
 
     public string? AbortedBackendJobId { get; set; }
 
+    public string? AbortedEndpointHash { get; set; }
+
+    /// <summary>Upgrade-only fallback for old attempts with no endpoint fingerprint.</summary>
+    public long? AbortedLegacyPrinterRevision { get; set; }
+
     /// <summary>Inclusive Unix-second bounds. Equal when the provider supplied a print start.</summary>
     public long? AbortedStartMin { get; set; }
 

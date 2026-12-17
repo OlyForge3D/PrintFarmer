@@ -3190,6 +3190,13 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("nvarchar(512)");
 
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<Guid?>("AbortedPrinterId")
                         .HasColumnType("uniqueidentifier");
 
@@ -7735,6 +7742,8 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");

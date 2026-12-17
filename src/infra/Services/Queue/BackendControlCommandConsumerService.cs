@@ -7,10 +7,12 @@ using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using BackendReconciliationOutcome = Farm.Infrastructure.Services.Queue.QueueReconciliationService.BackendReconciliationOutcome;
 
 namespace Farm.Infrastructure.Services.Queue;
@@ -22,9 +24,12 @@ namespace Farm.Infrastructure.Services.Queue;
 public sealed class BackendControlCommandConsumerService(
     IServiceScopeFactory scopeFactory,
     ILogger<BackendControlCommandConsumerService> logger,
-    TimeProvider? timeProvider = null) : BackgroundService
+    TimeProvider? timeProvider = null,
+    IOptions<BackendTimeoutSettings>? backendTimeoutSettings = null) : BackgroundService
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TimeSpan _probeTimeout =
+        (backendTimeoutSettings?.Value ?? new BackendTimeoutSettings()).StatusPollTimeout;
 
     public const string EventType = "PrintFarmer.Queue.BackendControlCommand.v1";
 
@@ -64,8 +69,10 @@ public sealed class BackendControlCommandConsumerService(
 
     /// <summary>Only an owned observation or an actual Abort transition protects a print from import.</summary>
     public static async Task<AbortHistoryProtection> GetAbortHistoryProtectionAsync(
-        AppDbContext db, Guid printerId, IEnumerable<string> historyIds, CancellationToken ct)
+        AppDbContext db, Printer printer, IEnumerable<string> historyIds, CancellationToken ct)
     {
+        Guid printerId = printer.Id;
+        string endpoint = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
         string[] ids = historyIds.Distinct(StringComparer.Ordinal).ToArray();
         var protection = new AbortHistoryProtection();
         var receipts = await (
@@ -97,6 +104,8 @@ public sealed class BackendControlCommandConsumerService(
         {
             var applied = await db.JobStateHistories.AsNoTracking()
                 .Where(h => h.AbortedPrinterId == printerId && batch.Contains(h.AbortedBackendJobId!))
+                .Where(h => h.AbortedEndpointHash == endpoint ||
+                    (h.AbortedEndpointHash == null && h.AbortedLegacyPrinterRevision == printer.Revision))
                 .Select(h => new { h.AbortedBackendJobId, h.AbortedStartMin, h.AbortedStartMax })
                 .ToListAsync(ct);
             foreach (var row in applied.Where(r => r.AbortedStartMin.HasValue && r.AbortedStartMax.HasValue))
@@ -109,14 +118,22 @@ public sealed class BackendControlCommandConsumerService(
     }
 
     /// <summary>Hold the registration lock through staged history changes and the watermark grant.</summary>
-    public static async Task<(int Added, int Updated, bool PendingSkip)> ExcludeConcurrentAbortsAsync(
-        AppDbContext db, Guid printerId, IReadOnlySet<string> skippedKnownIds, CancellationToken ct)
+    public static async Task<(int Added, int Updated, bool PendingSkip, bool SourceChanged)> ExcludeConcurrentAbortsAsync(
+        AppDbContext db, Printer printer, IReadOnlySet<string> skippedKnownIds, CancellationToken ct)
     {
+        Guid printerId = printer.Id;
         await LockPrinterAsync(db, printerId, ct);
+        var current = await ControlPrinterSnapshot.ReadAsync(db, printerId, ct);
+        if (current is null || current.Revision != printer.Revision ||
+            current.EndpointHash != ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl))
+        {
+            return (0, 0, false, true);
+        }
+
         var changes = db.ChangeTracker.Entries<PrintJob>()
             .Where(e => e.State != EntityState.Unchanged && e.Entity.SourcePrinterId == printerId &&
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
-        var protection = await GetAbortHistoryProtectionAsync(db, printerId, changes.Select(e => e.Entity.ExternalJobId!), ct);
+        var protection = await GetAbortHistoryProtectionAsync(db, printer, changes.Select(e => e.Entity.ExternalJobId!), ct);
         var protectedIds = changes.Where(e => e.State != EntityState.Deleted && protection.Protects(e.Entity))
             .Select(e => e.Entity.ExternalJobId!).ToHashSet(StringComparer.Ordinal);
         int added = 0;
@@ -136,7 +153,7 @@ public sealed class BackendControlCommandConsumerService(
             change.State = EntityState.Detached;
         }
 
-        return (added, updated, protection.HasPendingKey(skippedKnownIds));
+        return (added, updated, protection.HasPendingKey(skippedKnownIds), false);
     }
 
     internal static BackendControlPayload? ReadAbort(string json, QueueDispatchAttempt attempt)
@@ -773,6 +790,7 @@ public sealed class BackendControlCommandConsumerService(
             }
 
             transition.AbortedBackendJobId = attempt.BackendJobId;
+            transition.AbortedEndpointHash = attempt.PrinterEndpointHashAtClaim;
             transition.AbortedStartMin = providerStart ?? claim;
             transition.AbortedStartMax = providerStart ?? Math.Max(claim, AbortHistoryProtection.UnixSecond(now));
         }
@@ -1172,9 +1190,8 @@ public sealed class BackendControlCommandConsumerService(
             return;
         }
 
-        await using AsyncServiceScope printerScope = scopeFactory.CreateAsyncScope();
-        IPrintersService printers =
-            printerScope.ServiceProvider.GetRequiredService<IPrintersService>();
+        using var timeout = new CancellationTokenSource(_probeTimeout, _timeProvider);
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
 
         async Task<bool> ProbeChangedAsync()
         {
@@ -1185,7 +1202,8 @@ public sealed class BackendControlCommandConsumerService(
 
             // Provider reads resolve by ID. Even a port change that is reverted mid-read
             // advances the row revision, unlike the calibration configuration revision.
-            AppDbContext db = printerScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             if (probeEndpoint == await ControlPrinterSnapshot.ReadAsync(db, payload.PrinterId, ct))
             {
                 return false;
@@ -1198,11 +1216,12 @@ public sealed class BackendControlCommandConsumerService(
         PrinterStatusDto status;
         try
         {
-            status = await printers.GetStatusDtoAsync(payload.PrinterId, ct);
+            status = await ProbeAsync((printers, token) => printers.GetStatusDtoAsync(payload.PrinterId, token), probe.Token);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception) when (!ct.IsCancellationRequested)
         {
-            await ApplyUnknownAsync(commandId, ex.Message, ct);
+            string reason = timeout.IsCancellationRequested ? "Backend control probe timed out." : "Printer status probe failed.";
+            await ApplyUnknownAsync(commandId, reason, ct);
             return;
         }
 
@@ -1231,7 +1250,7 @@ public sealed class BackendControlCommandConsumerService(
 
         if (abortAttempt is not null && probeEndpoint is not null)
         {
-            await ReconcileAbortAsync(commandId, payload, abortAttempt, printers, status, probeEndpoint, ProbeChangedAsync, ct);
+            await ReconcileAbortAsync(commandId, payload, abortAttempt, status, probeEndpoint, ProbeChangedAsync, probe.Token, ct);
             return;
         }
 
@@ -1260,36 +1279,35 @@ public sealed class BackendControlCommandConsumerService(
             !IsActiveState(status.State) &&
             !string.IsNullOrWhiteSpace(payload.BackendJobId))
         {
+            HistoryJob history;
             try
             {
-                HistoryJob history = await printers.GetHistoryJobAsync(
-                    payload.PrinterId,
-                    payload.BackendJobId,
-                    ct);
-                if (IsCancelledHistoryState(history.Status))
-                {
-                    await ApplyAcceptedAsync(commandId, payload, ct);
-                    return;
-                }
-
-                if (IsCompletedHistoryState(history.Status))
-                {
-                    await ApplyRejectedAsync(
-                        commandId,
-                        payload,
-                        "control_not_applied",
-                        "Exact backend history shows the print completed instead of being cancelled.",
-                        ct);
-                    return;
-                }
+                history = await ProbeAsync(
+                    (printers, token) => printers.GetHistoryJobAsync(payload.PrinterId, payload.BackendJobId, token),
+                    probe.Token);
             }
-            catch (KeyNotFoundException)
+            catch (Exception) when (!ct.IsCancellationRequested)
             {
                 // Exact absence is not proof that a response-lost control command ran.
+                string reason = timeout.IsCancellationRequested ? "Backend control probe timed out." : "Exact history could not be confirmed.";
+                await ApplyUnknownAsync(commandId, reason, ct);
+                return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+
+            if (IsCancelledHistoryState(history.Status))
             {
-                await ApplyUnknownAsync(commandId, ex.Message, ct);
+                await ApplyAcceptedAsync(commandId, payload, ct);
+                return;
+            }
+
+            if (IsCompletedHistoryState(history.Status))
+            {
+                await ApplyRejectedAsync(
+                    commandId,
+                    payload,
+                    "control_not_applied",
+                    "Exact backend history shows the print completed instead of being cancelled.",
+                    ct);
                 return;
             }
         }
@@ -1300,10 +1318,34 @@ public sealed class BackendControlCommandConsumerService(
             ct);
     }
 
+    private async Task<T> ProbeAsync<T>(Func<IPrintersService, CancellationToken, Task<T>> read, CancellationToken token)
+    {
+        // A provider that ignores cancellation can finish late. It owns its scope until
+        // then, but only this waiter can use its result to settle a receipt.
+        async Task<T> ReadAsync()
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                return await read(scope.ServiceProvider.GetRequiredService<IPrintersService>(), token);
+            }
+            catch (Exception ex) when (token.IsCancellationRequested && ex is not OperationCanceledException)
+            {
+                logger.LogDebug("Backend control probe ended with {ErrorType} after cancellation", ex.GetType().Name);
+                throw new OperationCanceledException(token);
+            }
+        }
+
+        T result = await ReadAsync().WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
     private async Task ReconcileAbortAsync(
         Guid commandId, BackendControlPayload payload, QueueDispatchAttempt attempt,
-        IPrintersService printers, PrinterStatusDto status, ControlPrinterSnapshot probeSource,
-        Func<Task<bool>> probeChangedAsync, CancellationToken ct)
+        PrinterStatusDto status, ControlPrinterSnapshot probeSource,
+        Func<Task<bool>> probeChangedAsync, CancellationToken probeToken, CancellationToken ct)
     {
         bool idle = status.IsOnline && QueueReconciliationService.IsExplicitlyIdleOrTerminalState(status.State);
 
@@ -1315,13 +1357,19 @@ public sealed class BackendControlCommandConsumerService(
             HistoryJob history;
             try
             {
-                history = await printers.GetHistoryJobAsync(payload.PrinterId, payload.BackendJobId, ct);
+                history = await ProbeAsync(
+                    (printers, token) => printers.GetHistoryJobAsync(payload.PrinterId, payload.BackendJobId, token),
+                    probeToken);
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception) when (!ct.IsCancellationRequested)
             {
-                if (!await probeChangedAsync())
+                if (probeToken.IsCancellationRequested)
                 {
-                    await ApplyUnknownAsync(commandId, ex.Message, ct, idle ? probeSource : null);
+                    await ApplyUnknownAsync(commandId, "Backend control probe timed out.", ct);
+                }
+                else if (!await probeChangedAsync())
+                {
+                    await ApplyUnknownAsync(commandId, "Exact history could not be confirmed.", ct, idle ? probeSource : null);
                 }
 
                 return;

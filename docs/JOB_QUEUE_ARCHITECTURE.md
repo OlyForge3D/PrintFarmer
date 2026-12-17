@@ -855,7 +855,10 @@ Without a UID, ordinary callback handling applies; the Start reconciler
 can still learn a UID from attributable history.
 
 After a lost response, requeue requires an inactive printer and explicit
-cancellation for the exact history UID. A missing start time is allowed
+cancellation for the exact history UID. Each stale control's status and
+history reads share one backend status-poll timeout. A timeout leaves
+ownership intact for another observation or manual review, never another
+send. A late reply cannot settle the receipt. A missing start time is allowed
 on this lookup, but an explicit timestamp before the claim second rules
 out the entry. Moonraker's online `error` state permits that lookup but is
 not evidence of cancellation or of an absent Start. For a seeded print,
@@ -915,13 +918,16 @@ Registration, terminal fallback and the final history-import check serialize
 on the printer row, not a farm-wide sequence lock for a history batch.
 The import transaction holds that lock through the skipped-ID recheck
 and watermark write, including pages with no new rows.
-SQLite still serializes writers. A committed Abort stores the printer,
+SQLite still serializes writers. The outbox indexes observations by attempt
+and event type. A committed Abort stores the printer, endpoint fingerprint,
 provider ID and print start in job state history, separately from expiring
-receipts and audits. Where only the claim and Abort times are known,
+receipts and audits. An exclusion does not follow the printer row to a new
+backend. A printer edit during import discards the page and its watermark,
+even if reverted before commit. Where only the claim and Abort times are known,
 they bound the start in UTC seconds. A seeded Unix epoch means unknown,
 not an exact start; both new markers and migration backfills cover
 the interval through Abort. A skewed earlier provider timestamp
-is not proof. An absent start cannot establish a separate run of the same
+is not proof. An absent or nonpositive start cannot establish a separate run of the same
 UID. While Abort is pending, both initial import and the locked write
 check defer a startless report or a start at or after the claim rather
 than overwrite an older print with that UID. A positive start before
@@ -938,6 +944,10 @@ its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
 The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
+`ScopeAbortedHistoryToEndpoint` copies the matching claim fingerprint.
+For older claims without one, a matching configuration at upgrade protects
+only that printer row revision. An intervening endpoint change before
+upgrade cannot be reconstructed from a legacy claim without a fingerprint.
 `RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
 cutoff from each printer's latest recorded Abort, independently of job
 retention. It retires unversioned pre-clear and Ready permissions on

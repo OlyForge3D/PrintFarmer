@@ -22,6 +22,7 @@ public class JobStateHistoryConfiguration : IEntityTypeConfiguration<JobStateHis
         builder.Property(h => h.DurationInState).HasConversion<long>();
         builder.Property(h => h.Notes).HasMaxLength(500);
         builder.Property(h => h.AbortedBackendJobId).HasMaxLength(512);
+        builder.Property(h => h.AbortedEndpointHash).HasMaxLength(64);
         builder.Property(h => h.CreatedAt).IsRequired();
 
         // Foreign Key - relationship configured in PrintJobConfiguration

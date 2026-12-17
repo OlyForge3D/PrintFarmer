@@ -19,7 +19,8 @@
   is waiting for a dispatch slot. Don't overwrite a previous print with
   undated or new history under a reused ID while Abort is pending.
   Keep active prints leased after a rejected Abort,
-  discard stale history after endpoint edits and retain PrusaLink stop
+  bound status and history waits, keep Abort exclusions on the original
+  endpoint after printer edits and retain PrusaLink stop
   and completion reports through nozzle or MMU updates (#4100).
 
 - Keep camera previews available across RTSP edits and failed saves. Saving

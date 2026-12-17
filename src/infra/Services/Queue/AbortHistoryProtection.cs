@@ -38,7 +38,7 @@ public sealed class AbortHistoryProtection
 
     public bool Protects(string id, long startSecond) =>
         IsPending(id, startSecond) || (_applied.TryGetValue(id, out var runs) &&
-            (startSecond == 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
+            (startSecond <= 0 || runs.Any(run => startSecond >= run.Min && startSecond <= run.Max)));
 
     internal bool Protects(PrintJob staged) =>
         _pendingOwner == staged.Id ||

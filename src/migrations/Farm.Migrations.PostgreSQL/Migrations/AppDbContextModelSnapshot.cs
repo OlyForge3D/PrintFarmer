@@ -3182,6 +3182,13 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<Guid?>("AbortedPrinterId")
                         .HasColumnType("uuid");
 
@@ -7710,6 +7717,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");

@@ -3436,7 +3436,7 @@ public class PrintJobManagementService(
 
             AbortHistoryProtection? protection = _appDbContext is null ? null :
                 await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
-                    _appDbContext, printer.Id, history.Jobs.Select(h => h.JobId), cancellationToken);
+                    _appDbContext, printer, history.Jobs.Select(h => h.JobId), cancellationToken);
             foreach (HistoryJob historyJob in history.Jobs)
             {
                 if (cancellationToken.IsCancellationRequested)
@@ -3681,7 +3681,14 @@ public class PrintJobManagementService(
                     if (_appDbContext is not null)
                     {
                         var excluded = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
-                            _appDbContext, printer.Id, skippedKnownIds, cancellationToken);
+                            _appDbContext, printer, skippedKnownIds, cancellationToken);
+                        if (excluded.SourceChanged)
+                        {
+                            _repository.ClearTrackedChanges();
+                            _logger.LogWarning("Discarding history page: printer {PrinterId} changed during import", printer.Id);
+                            return (0, 0, skipped + added + updated);
+                        }
+
                         added -= excluded.Added;
                         updated -= excluded.Updated;
                         skipped += excluded.Added + excluded.Updated;

@@ -2350,7 +2350,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 await manager.SyncActiveExternalJobsFromPrintersAsync();
                 await manager.SeedHistoryFromPrintersAsync();
                 (await sync.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
-                (await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(sync, fixture.PrinterId, ["uid-7"], default))
+                (await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(sync, await sync.Printers.SingleAsync(), ["uid-7"], default))
                     .Protects("uid-7", (long)claim.Attempt.ClaimedAtUtc.Subtract(DateTime.UnixEpoch).TotalSeconds).Should().BeTrue();
                 (await CreateCompletionService(check).SyncOrphanedPrintingJobsAsync(
                     id => FreshPrinterSnapshot(id, "idle"), "test")).Should().Be(0);
@@ -2393,6 +2393,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("applied-newest")]
     [InlineData("startless")]
     [InlineData("startless-sync")]
+    [InlineData("negative-start")]
+    [InlineData("negative-start-sync")]
+    [InlineData("repointed")]
+    [InlineData("repointed-during-import")]
+    [InlineData("repointed-restored")]
+    [InlineData("upgrade-hash")]
+    [InlineData("status-timeout")]
+    [InlineData("history-timeout")]
+    [InlineData("history-late")]
+    [InlineData("history-shutdown")]
     [InlineData("upgrade-applied")]
     [InlineData("upgrade-paused")]
     [InlineData("endpoint-before-probe")]
@@ -2410,7 +2420,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     public async Task OperatorAbort_SeededExternalPrint_OnlyExactHistorySettlesDespiteCompetingSync(string order)
     {
         await using AppDbContext db = CreateContext();
-        bool octo = order == "reused-id" || order.StartsWith("pending-", StringComparison.Ordinal);
+        bool repoint = order.StartsWith("repointed", StringComparison.Ordinal);
+        bool octo = repoint || order is "reused-id" or "upgrade-hash" || order.StartsWith("pending-", StringComparison.Ordinal);
         bool epoch = order is "epoch" or "upgrade-epoch";
         Guid printerId = (await SeedCalibrationArtifactOnlyAsync(db, octo ? PrinterBackend.OctoPrint : null)).PrinterId;
         const string file = "external.gcode";
@@ -2429,8 +2440,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Resume, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted());
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(order is "active-sync" or "full-sync" or "startless-sync" or "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused"
+            .ReturnsAsync(repoint || order is "active-sync" or "full-sync" or "startless-sync" or "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused"
                 or "grant-initial" or "grant-incremental" or "epoch" or "upgrade-epoch" or "applied-only" or "applied-newest"
+                or "negative-start" or "negative-start-sync" or "upgrade-hash"
                 ? BackendControlOutcome.Accepted() : BackendControlOutcome.Unknown("Lost response"));
         var history = new HistoryJob
         {
@@ -2502,7 +2514,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             {
                 (await upgrade.Database.GetPendingMigrationsAsync()).Should().Equal(
                     "20261216225150_PreserveAbortedPrintIdentity",
-                    "20261216234638_RetainAppliedAbortForBedClearance");
+                    "20261216234638_RetainAppliedAbortForBedClearance",
+                    "20261217060556_ScopeAbortedHistoryToEndpoint");
             }
 
             if (order is "upgrade-applied" or "upgrade-epoch")
@@ -2520,6 +2533,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 WHERE name LIKE 'IX_PrintJobs_Idempotency_%' AND "unique" = 1 AND partial = 1
                 """).ToListAsync()).Should().BeEquivalentTo(
                     "IX_PrintJobs_Idempotency_Calibration", "IX_PrintJobs_Idempotency_Request");
+            (await upgrade.Database.SqlQueryRaw<string>("""
+                SELECT name AS Value FROM pragma_index_info('IX_QueueDispatchOutbox_AttemptId_EventType') ORDER BY seqno
+                """).ToListAsync()).Should().Equal("AttemptId", "EventType");
+            if (appliedAbort.HasValue)
+            {
+                JobStateHistory marker = await upgrade.JobStateHistories.AsNoTracking().SingleAsync(h => h.AbortedPrinterId == printerId);
+                marker.AbortedEndpointHash.Should().BeNull();
+                marker.AbortedLegacyPrinterRevision.Should().Be((await upgrade.Printers.AsNoTracking().SingleAsync()).Revision);
+            }
+
             PrinterDispatchState upgraded = await upgrade.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == printerId);
             upgraded.LastBedClearInvalidationAtUtc.Should().Be(appliedAbort);
             upgraded.BedPreConfirmed.Should().Be(!appliedAbort.HasValue);
@@ -2555,12 +2578,67 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             return;
         }
 
-        if (epoch || order is "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused" or "startless")
+        if (repoint)
+        {
+            (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+            async Task RepointAsync()
+            {
+                await using AppDbContext edit = CreateContext();
+                Printer target = await edit.Printers.SingleAsync();
+                string original = target.ServerUrl;
+                target.ServerUrl = "http://replacement.invalid";
+                await edit.SaveChangesAsync();
+                if (order == "repointed-restored")
+                {
+                    target.ServerUrl = original;
+                    await edit.SaveChangesAsync();
+                }
+            }
+
+            if (!await db.PrinterServiceStates.AnyAsync())
+            {
+                db.PrinterServiceStates.Add(new PrinterServiceState { PrinterId = printerId });
+                await db.SaveChangesAsync();
+            }
+
+            if (order != "repointed")
+            {
+                race.BeforeHistoryProtection = RepointAsync;
+                await using AppDbContext stale = CreateContext(race);
+                await CreateManagementService(stale, printers.Object).SeedHistoryFromPrintersAsync();
+                race.BeforeHistoryProtection.Should().BeNull();
+                (await stale.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().BeNull();
+                (await stale.PrintJobs.AsNoTracking().SingleAsync()).Id.Should().Be(job.Id);
+            }
+            else
+            {
+                await RepointAsync();
+            }
+
+            history.Status = "Completed";
+            await using AppDbContext current = CreateContext();
+            await CreateManagementService(current, printers.Object).SeedHistoryFromPrintersAsync();
+            (await current.PrintJobs.SingleAsync(j => j.Id == job.Id)).Status.Should().Be(PrintJobStatus.Queued);
+            if (order == "repointed-restored")
+            {
+                (await current.PrintJobs.AnyAsync(j => j.ExternalJobId == uid)).Should().BeFalse();
+            }
+            else
+            {
+                (await current.PrintJobs.SingleAsync(j => j.ExternalJobId == uid)).Status.Should().Be(PrintJobStatus.Completed);
+            }
+
+            (await current.PrinterServiceStates.SingleAsync()).LastHistorySeedUtc.Should()
+                .Be(DateTimeOffset.FromUnixTimeSeconds((long)history.StartTime).UtcDateTime);
+            return;
+        }
+
+        if (epoch || order is "pruned" or "reused-id" or "upgrade-applied" or "upgrade-paused" or "startless" or "negative-start" or "upgrade-hash")
         {
             bool startless = order == "startless";
-            if (startless)
+            if (startless || order == "negative-start")
             {
-                history.StartTime = 0;
+                history.StartTime = startless ? 0 : -1;
             }
 
             (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(startless ? 503 : 200);
@@ -2572,6 +2650,20 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             else if (order is "upgrade-applied" or "upgrade-epoch")
             {
                 await UpgradeAsync();
+            }
+            else if (order == "upgrade-hash")
+            {
+                await using AppDbContext upgrade = CreateContext();
+                IMigrator migrator = upgrade.GetService<IMigrator>();
+                await migrator.MigrateAsync("20261216234638_RetainAppliedAbortForBedClearance");
+                await migrator.MigrateAsync();
+                string? claim = (await upgrade.QueueDispatchAttempts.AsNoTracking().SingleAsync()).PrinterEndpointHashAtClaim;
+                claim.Should().MatchRegex("^[0-9A-F]{64}$");
+                JobStateHistory marker = await upgrade.JobStateHistories.SingleAsync(h => h.AbortedPrinterId == printerId);
+                marker.AbortedEndpointHash.Should().Be(claim);
+                marker.AbortedLegacyPrinterRevision.Should().BeNull();
+                (await upgrade.Printers.SingleAsync()).NozzleDiameter = 0.6;
+                await upgrade.SaveChangesAsync();
             }
 
             await using AppDbContext accepted = CreateContext();
@@ -2603,7 +2695,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             if (order != "reused-id")
             {
                 imported.Should().BeEmpty();
-                if (startless || epoch)
+                if (order is "upgrade-applied" or "upgrade-hash")
+                {
+                    (await accepted.Printers.SingleAsync()).BackendPort++;
+                    await accepted.SaveChangesAsync();
+                    history.Status = "completed";
+                    await SyncAsync();
+                    (await accepted.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == uid)).Status.Should().Be(PrintJobStatus.Completed);
+                }
+                else if (startless || epoch || order == "negative-start")
                 {
                     history.StartTime = history.EndTime!.Value + 60;
                     history.Status = "completed";
@@ -2668,11 +2768,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             return;
         }
 
-        if (order is "active-sync" or "full-sync" or "startless-sync")
+        if (order is "active-sync" or "full-sync" or "startless-sync" or "negative-start-sync")
         {
-            if (order == "startless-sync")
+            if (order is "startless-sync" or "negative-start-sync")
             {
-                history.StartTime = 0;
+                history.StartTime = order == "startless-sync" ? 0 : -1;
+                race.WaitForNextHistoryItem = order == "negative-start-sync";
             }
 
             race.BeforeHistoryLoad = async () =>
@@ -2715,7 +2816,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         Guid attemptId = (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).Id;
-        async Task RecoverAsync()
+        async Task RecoverAsync(CancellationToken ct = default)
         {
             await using ServiceProvider services = new ServiceCollection()
                 .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString))
@@ -2724,8 +2825,94 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .AddSingleton(printers.Object)
                 .BuildServiceProvider();
             using var worker = new BackendControlCommandConsumerService(
-                services.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance, clock);
-            await worker.RecoverStaleLeasesAsync(default);
+                services.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance, clock,
+                order == "history-late" ? Options.Create(new BackendTimeoutSettings { StatusPollTimeoutSeconds = 3 }) : null);
+            await worker.RecoverStaleLeasesAsync(ct);
+        }
+
+        if (order is "status-timeout" or "history-timeout" or "history-shutdown" or "history-late")
+        {
+            using var caller = new CancellationTokenSource();
+            clock.Advance(TimeSpan.FromMinutes(6));
+            bool cancelled = false;
+            var budget = order == "history-late" ? TimeSpan.FromSeconds(3) : DefaultBackendTimeoutValues.StatusPollTimeout;
+            printers.Setup(p => p.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync((Guid _, CancellationToken token) =>
+                {
+                    clock.Advance(order == "status-timeout" ? budget : budget - TimeSpan.FromSeconds(1));
+                    cancelled = token.IsCancellationRequested;
+                    return new PrinterStatusDto(printerId, true, "idle");
+                });
+            var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delayed = new TaskCompletionSource<HistoryJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+            printers.Setup(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>()))
+                .Returns(async (Guid _, string _, CancellationToken token) =>
+                {
+                    if (order == "history-late")
+                    {
+                        entered.SetResult(token);
+                        return await delayed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                    }
+
+                    if (order == "history-shutdown")
+                    {
+                        caller.Cancel();
+                    }
+
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    cancelled = token.IsCancellationRequested;
+                    token.ThrowIfCancellationRequested();
+                    return history;
+                });
+            if (order == "history-late")
+            {
+                Task scan = RecoverAsync();
+                try
+                {
+                    CancellationToken token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    token.IsCancellationRequested.Should().BeFalse();
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    await scan.WaitAsync(TimeSpan.FromSeconds(5));
+                    cancelled = token.IsCancellationRequested;
+                }
+                finally
+                {
+                    delayed.SetResult(history);
+                }
+            }
+            else if (order == "history-shutdown")
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RecoverAsync(caller.Token));
+            }
+            else
+            {
+                await RecoverAsync(caller.Token);
+            }
+
+            cancelled.Should().BeTrue();
+            printers.Verify(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>()),
+                order == "status-timeout" ? Times.Never : Times.Once);
+            await using AppDbContext retained = CreateContext();
+            (await retained.PrintJobs.SingleAsync()).Status.Should().Be(PrintJobStatus.Printing);
+            (await retained.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+            var observation = await retained.QueueDispatchOutbox.SingleAsync(o => o.EventType == BackendControlCommandConsumerService.ObservationEventType &&
+                o.Status == QueueOutboxEventStatus.Processing);
+            observation.FailureCode.Should().Be("backend_control_unknown");
+            if (order != "history-shutdown")
+            {
+                observation.LastAttemptedAtUtc.Should().Be(clock.GetUtcNow().UtcDateTime);
+                observation.LastError.Should().Be("Backend control probe timed out.");
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(6));
+            printers.Setup(p => p.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PrinterStatusDto(printerId, true, "idle"));
+            printers.Setup(p => p.GetHistoryJobAsync(printerId, uid, It.IsAny<CancellationToken>())).ReturnsAsync(history);
+            await RecoverAsync();
+            await using AppDbContext final = CreateContext();
+            await AssertAbortedOnceAsync(final, job.Id, attemptId);
+            printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()), Times.Once);
+            return;
         }
 
         if (octo)
@@ -2846,7 +3033,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             }
             else if (order != "mixed-page")
             {
-                race.BeforeHistoryProtection = RecoverAsync;
+                race.BeforeHistoryProtection = async () => await RecoverAsync();
             }
 
             await using (AppDbContext pending = CreateContext(race))
@@ -13467,6 +13654,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         public bool GrantSerialized { get; private set; }
         private DbTransaction? _printerLock;
         public Func<Task>? BeforeHistoryLoad { get; set; }
+        public bool WaitForNextHistoryItem { get; set; }
         public Func<Task>? BeforeOrphanCommit { get; set; }
         private bool _readExclusions;
 
@@ -13485,7 +13673,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 return result;
             }
 
-            if (_readExclusions && BeforeHistoryLoad is { } abort && command.CommandText.Contains("FROM \"PrintJobs\"", StringComparison.Ordinal))
+            if (_readExclusions && BeforeHistoryLoad is { } abort && command.CommandText.Contains("FROM \"PrintJobs\"", StringComparison.Ordinal) &&
+                (!WaitForNextHistoryItem || command.Parameters.Cast<DbParameter>().Any(p => p.Value is "other")))
             {
                 BeforeHistoryLoad = null;
                 await abort();

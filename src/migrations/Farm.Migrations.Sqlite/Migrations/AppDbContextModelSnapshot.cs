@@ -3171,6 +3171,13 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid?>("AbortedPrinterId")
                         .HasColumnType("TEXT");
 
@@ -7689,6 +7696,8 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");
