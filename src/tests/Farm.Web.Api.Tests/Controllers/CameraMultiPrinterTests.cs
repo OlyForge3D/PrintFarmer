@@ -213,6 +213,54 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         reloaded.PrinterIds.Should().Equal(expected);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateEndpoint_AdditionsAfterConcurrentLink_FollowItForRestrictedReader(bool listedBeforeKeptLink)
+    {
+        Printer x = await CreatePrinterAsync("X");
+        Printer y = await CreatePrinterAsync("Y");
+        Printer a = await CreatePrinterAsync("A");
+        Printer b = await CreatePrinterAsync("B");
+        Printer d = await CreatePrinterAsync("D");
+        CameraDto opened = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [x.Id, y.Id],
+        });
+        string url = $"/api/cameras/{opened.Id}";
+        (await Client.PostAsync($"{url}/printers/{a.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Someone else appended A while the caller edited. B and D are listed after A, so they follow it,
+        // in the order listed, even where the caller also listed them before Y.
+        Guid[] submitted = listedBeforeKeptLink ? [a.Id, b.Id, x.Id, d.Id, y.Id] : [x.Id, a.Id, b.Id, y.Id];
+        using HttpResponseMessage update = await Client.PutAsJsonAsync(url,
+            new { originalPrinterIds = opened.PrinterIds, printerIds = submitted });
+
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+        Guid[] visibleOrder = listedBeforeKeptLink ? [a.Id, b.Id, d.Id] : [a.Id, b.Id];
+        Guid[] expected = [x.Id, y.Id, .. visibleOrder];
+        (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!.PrinterIds.Should().Equal(expected);
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(s => s.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
+                ids.Where(id => id != x.Id && id != y.Id).ToHashSet());
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        ActionResult<CameraDto> read = await controller.GetCameraAsync(opened.Id, CancellationToken.None);
+
+        // A reader who can't see X or Y gets A as the representative, not an addition listed after it.
+        CameraDto visible = read.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Subject;
+        visible.PrinterId.Should().Be(a.Id);
+        visible.PrinterName.Should().Be("A");
+        visible.PrinterIds.Should().Equal(visibleOrder);
+        visible.Printers.Select(p => p.Id).Should().Equal(visibleOrder);
+    }
+
     [Fact]
     public async Task Create_Unlinked_AllowsExplicitLocation()
     {

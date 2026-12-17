@@ -867,7 +867,7 @@ public class CameraService : ICameraService
         return true;
     }
 
-    private static List<Guid> MergePrinterOrder(
+    internal static List<Guid> MergePrinterOrder(
         List<Guid> submitted,
         List<Guid> requested,
         List<Guid> shown,
@@ -901,34 +901,28 @@ public class CameraService : ICameraService
             : 0;
         int leadingSlot = nextSlot;
 
-        // New links the caller listed after a concurrent link follow it wherever it stays. Once the caller lists a
-        // kept link, later additions already follow that link, so they don't attach.
-        Dictionary<Guid, List<Guid>> following = [];
-        Guid? followed = null;
+        // New links the caller listed right after a concurrent link follow it wherever it stays.
+        HashSet<Guid> added = [.. requested.Where(p => p != leader && !visible.Contains(p) && !preserved.Contains(p))];
+        HashSet<Guid> followers = [];
+        bool following = false;
         foreach (Guid p in submitted)
         {
-            if (kept.Contains(p))
-            {
-                break;
-            }
-
             if (concurrentlyLinked.Contains(p))
             {
-                followed = p;
-                following[p] = [];
+                following = true;
             }
             else if (shown.Contains(p) || p == leader)
             {
-                followed = null;
+                following = false;
             }
-            else if (followed is Guid link && requested.Contains(p) && !visible.Contains(p) && !preserved.Contains(p))
+            else if (following && added.Contains(p))
             {
-                following[link].Add(p);
+                followers.Add(p);
             }
         }
 
         List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
-        List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p) && !following.Values.Any(f => f.Contains(p)))];
+        List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p) && !followers.Contains(p))];
         if (!reordered)
         {
             var ordered = new Queue<Guid>(surviving.Where(p => retained.Contains(p) && p != leader));
@@ -953,12 +947,7 @@ public class CameraService : ICameraService
                 {
                     if (surviving[previous] != leader)
                     {
-                        // A neighbor's listed additions stay attached to it.
                         previousIndex = order.IndexOf(surviving[previous]);
-                        if (previousIndex >= 0 && following.TryGetValue(surviving[previous], out List<Guid>? attached))
-                        {
-                            previousIndex += attached.Count;
-                        }
                     }
                 }
 
@@ -970,9 +959,21 @@ public class CameraService : ICameraService
                 // After an explicit reorder, earlier insertions don't bound later ones: each follows its own neighbor.
                 slot = Math.Max(Math.Max(reordered ? leadingSlot : nextSlot, minimumSlot), slot);
                 order.Insert(slot, id);
-                List<Guid> additions = following.GetValueOrDefault(id, []);
-                order.InsertRange(slot + 1, additions);
-                nextSlot = slot + 1 + additions.Count;
+                nextSlot = slot + 1;
+            }
+        }
+
+        // Once every link has its place, a new printer goes after everything listed ahead of it, including links
+        // someone else reordered or linked while the caller edited, so new printers keep the order they were listed in.
+        for (int i = 0; i < submitted.Count; i++)
+        {
+            Guid addition = submitted[i];
+            List<Guid> ahead = submitted[..i];
+            int position = order.IndexOf(addition);
+            if (added.Contains(addition) && ahead.Any(p => order.IndexOf(p) > position))
+            {
+                order.Remove(addition);
+                order.Insert(ahead.Max(p => order.IndexOf(p)) + 1, addition);
             }
         }
 
