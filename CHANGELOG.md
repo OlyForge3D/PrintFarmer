@@ -34,6 +34,11 @@
   undo each other's printer links, and clearing a stream that leaves no
   usable source now explains the fix on both URL fields (#4112).
 
+- Recheck printer access when queued camera edits run. The editor now sends
+  only changed fields, adding a printer preserves concurrent links in
+  order, and choosing a primary printer moves only that printer. Deleting a
+  camera still attempts relay cleanup if the client disconnects (#4132).
+
 - Pin Fido2's System.Formats.Cbor dependency to 10.0.16 instead of the
   unsupported 9.0.24 release. The API uses ASP.NET Core's copy, so keep
   the [runtime](docs/DEPLOYMENT.md#docker-deployment) at 10.0.16 or a

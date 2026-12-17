@@ -35,6 +35,23 @@ internal static class CameraRelayWrites
     // Separate from discovery's per-printer gate. Hold the camera ID across read, relay, save and undo.
     internal static PrinterCameraSyncGate Gate { get; } = new();
 
+    internal static async Task RemoveAfterDeleteAsync(this IGo2RtcService relay, Guid cameraId, ILogger logger)
+    {
+        // The deletion is durable. A client disconnect must not cancel the last chance to remove this stream.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            if (!await relay.RemoveStreamAsync(cameraId, timeout.Token))
+            {
+                logger.LogWarning("go2rtc did not confirm removal of the stream for deleted camera {CameraId}; its source may remain registered until go2rtc restarts", cameraId);
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            logger.LogWarning(ex, "go2rtc removal failed for deleted camera {CameraId}", cameraId);
+        }
+    }
+
     internal static async Task SaveWithRelayUndoAsync(
         this IUnitOfWork unitOfWork, RelayUndo? undo, ILogger logger, CancellationToken ct)
     {
