@@ -5016,8 +5016,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await CreateManagementService(db, printers.Object).CancelJobAsync(
             job.Id.ToString(), "operator-1", Convert.ToBase64String(job.RowVersion!));
         await ProcessControlCommandsAsync(printers.Object);
-        await using (AppDbContext age = CreateContext())
+
+        async Task AgeReceiptAsync()
         {
+            await using AppDbContext age = CreateContext();
             (await age.QueueDispatchOutbox.SingleAsync(o => o.EventType == BackendControlCommandConsumerService.EventType))
                 .LastAttemptedAtUtc = DateTime.UtcNow.AddHours(-1);
             await age.SaveChangesAsync();
@@ -5068,12 +5070,23 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .BuildServiceProvider();
         using var worker = new BackendControlCommandConsumerService(
             services.GetRequiredService<IServiceScopeFactory>(), NullLogger<BackendControlCommandConsumerService>.Instance);
+        await AgeReceiptAsync();
         if (edit == "before")
         {
             await RepointAsync();
         }
 
         await worker.RecoverStaleLeasesAsync(default);
+        if (edit == "status")
+        {
+            QueueDispatchOutbox pending = await db.QueueDispatchOutbox.AsNoTracking()
+                .SingleAsync(o => o.EventType == BackendControlCommandConsumerService.EventType);
+            pending.Status.Should().Be(QueueOutboxEventStatus.Processing);
+            pending.FailureCode.Should().Be("backend_control_unknown");
+            await AgeReceiptAsync();
+            await worker.RecoverStaleLeasesAsync(default);
+        }
+
         await worker.ProcessPendingAsync(default);
         race.BeforeHistoryProtection.Should().BeNull();
         await using AppDbContext check = CreateContext();
@@ -5087,7 +5100,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         {
             "stable" => null,
             "completed" => "control_not_applied",
-            "status" => "backend_control_unknown",
             _ => "manual_control_reconciliation_required",
         });
 

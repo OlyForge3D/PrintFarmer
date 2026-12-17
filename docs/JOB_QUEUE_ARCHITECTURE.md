@@ -860,9 +860,11 @@ history reads share one backend status-poll timeout. A timeout leaves
 ownership intact for another observation or manual review, never another
 send. A late reply cannot settle the receipt. All stale controls, including
 legacy Cancel commands, check the printer source between reads and under
-the settlement lock. A replacement's reused history ID cannot release
-the original lease. A missing start time is allowed
-on this lookup, but an explicit timestamp before the claim second rules
+the settlement lock. This prevents mixing status and history from different
+printers in one pass. A stored claim fingerprint also detects a replacement
+before the next pass. Legacy claims without a fingerprint cannot establish
+the original endpoint across passes. For Abort, a missing start time is
+allowed on this lookup, but a timestamp before the claim second rules
 out the entry. Moonraker's online `error` state permits that lookup but is
 not evidence of cancellation or of an absent Start. For a seeded print,
 a supplied start must match its original UTC second. A filename-based
