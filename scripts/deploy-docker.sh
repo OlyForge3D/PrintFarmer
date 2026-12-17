@@ -468,7 +468,7 @@ resolve_image_tag() {
     echo "$base_tag"
 }
 
-# A foreign upgrade may not even start for the runtime probe. Only skip it
+# A foreign image may not even start for the runtime probe. Only skip it
 # on positive platform evidence; unknown metadata must not bypass the probe.
 aspnet_platform_conflicts() {
     local actual target
@@ -1863,6 +1863,15 @@ pull_base_images() {
 
     print_success "All base images processed successfully!"
     return 0
+}
+
+# Warm only the common upstream images, using the same platforms as the build.
+prepull_images() {
+    [[ "$PREPULL" == true ]] || return 0
+    pull_base_images "$NGINX_RUNTIME_IMAGE" "$POSTGRES_RUNTIME_IMAGE" \
+        "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG%-upgraded}" \
+        "node:$(upgraded_source_tag "${NODE_TAG:-24-alpine}")" ||
+        print_warning "Some optional image pulls failed; continuing with deployment."
 }
 
 # Save images to TAR files
@@ -6305,8 +6314,15 @@ EOF
         # Auto-loading cached tar files can have installed the upgraded base
         # after generation of the Compose file and its environment.
         ASPNET_TAG=$(resolve_image_tag "mcr.microsoft.com/dotnet/aspnet" "$ASPNET_TAG")
-        if [[ "$ASPNET_TAG" == *-upgraded ]] || test_image_exists "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG"; then
-            check_aspnet_base "mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG" || return 1
+        local aspnet_base="mcr.microsoft.com/dotnet/aspnet:$ASPNET_TAG"
+        if [[ "$ASPNET_TAG" == *-upgraded || "$LOAD_IMAGES" == true || "$DEPLOY_OFFLINE" == true ]]; then
+            check_aspnet_base "$aspnet_base" || return 1
+        elif test_image_exists "$aspnet_base"; then
+            if aspnet_platform_conflicts "$aspnet_base"; then
+                print_info "Ignoring the cached $aspnet_base for another platform. BuildKit will resolve $DOCKER_BUILD_PLATFORM."
+            else
+                check_aspnet_base "$aspnet_base" || return 1
+            fi
         fi
         if ! GIT_SHA="$(resolve_local_build_git_sha "$REPO_ROOT" "${GIT_SHA:-}")"; then
             return 1
@@ -8687,35 +8703,6 @@ main() {
     fi
     print_success "Deployment configuration generated successfully"
 
-    # Optional prepull for Apple Silicon or slow networks: pull common base images
-    prepull_images() {
-        if [ "${PREPULL:-false}" != "true" ]; then
-            return 0
-        fi
-
-        print_info "Pre-pulling common images to speed builds on Apple Silicon (amd64)"
-        # Respect DOCKER_DEFAULT_PLATFORM if set; otherwise default to linux/amd64 for arm64 hosts
-        local platform_arg=""
-        if [ -n "${DOCKER_DEFAULT_PLATFORM:-}" ]; then
-            platform_arg="--platform ${DOCKER_DEFAULT_PLATFORM}"
-        else
-            platform_arg="--platform linux/amd64"
-        fi
-
-        # Minimal set of images used in compose; expand as needed
-        # Uses ASPNET_TAG from container-versions.conf for consistency
-        local images=("nginx:alpine" "postgres:15" "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}" "node:24-alpine")
-        for img in "${images[@]}"; do
-            print_info "Pulling $img ($platform_arg)"
-            if docker pull $platform_arg "$img"; then
-                print_success "Pulled $img"
-            else
-                print_warning "Failed pulling $img; continuing"
-            fi
-        done
-    }
-
-    # Run prepull step if requested
     prepull_images
 
     # Auto-load cached images if available (after all configuration prompts)

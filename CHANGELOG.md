@@ -102,7 +102,10 @@
   Bundles include the standard database and proxy names even with upgraded
   build bases. ARM64 bundles exclude amd64-only local slicing. The SDK and
   Node follow the native builder even for cross-target bundles, and Compose
-  builds override stale upgraded SDK tags. The preliminary OrcaSlicer build
+  builds override stale upgraded SDK tags. Optional `--prepull` uses the
+  same runtime and builder platforms. Online builds can resolve a target
+  ASP.NET base when the cached standard tag is for another platform.
+  The preliminary OrcaSlicer build
   honors the configured Ubuntu base. Equivalent ARM64 platform names now
   select the same checked images and archives. Offline preparation rejects
   incomplete bundles; a partial save reports

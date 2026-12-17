@@ -2037,7 +2037,9 @@ case "${1:-}" in
     image)
         if [[ "${!#}" == "${MISSING_ASPNET:-}" ]]; then exit 1; fi
         if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}'*'.Variant'* ]]; then
-            if [[ "${!#}" == "${NODE_ID:-}" ]]; then
+            if [[ "${!#}" == "${FOREIGN_ASPNET:-}" ]]; then
+                echo linux/arm64
+            elif [[ "${!#}" == "${NODE_ID:-}" ]]; then
                 echo "${NODE_PLATFORM-linux/amd64}"
             else
                 [[ "${!#}" == "$(printf 'sha256:%064d' 3)" && "${CACHE_PLATFORM:-}" != unreadable ]] || exit 1
@@ -2193,6 +2195,7 @@ case "${1:-}" in
     run)
         [[ "$*" == "run --rm --network none --pull never "*"--entrypoint dotnet "*' --list-runtimes' ]] || exit 2
         if [[ "${@: -2:1}" == "${MISSING_ASPNET:-}" ]]; then exit 125; fi
+        if [[ "${@: -2:1}" == "${FOREIGN_ASPNET:-}" && "$*" == *" --platform linux/amd64 "* ]]; then exit 125; fi
         if [[ "${@: -2:1}" == "$(image_id alexxit/go2rtc)" ]]; then
             echo 'exec: "dotnet": executable file not found in $PATH' >&2
             exit 127
@@ -2223,20 +2226,26 @@ test_deployment_runtime_preflight() {
     local -x PATH="$work/bin:$PATH"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
-    for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none' 'standard-only'; do
+    for stale in "$base" 'custom-api:current' 'worker:current' 'example/printfarmer-api:latest' 'none' 'standard-only' \
+        foreign-online foreign-load foreign-offline; do
         : > "$log"
+        rm -f "$log.retag"
         rc=0
         output=$(
             cd "$work" || exit 1
             export RUNTIME_LOG="$log" STALE_IMAGE="$stale"
             set --
             # shellcheck source=scripts/deploy-docker.sh
-            source "$DEPLOY_SCRIPT"
+            source "$DEPLOY_SCRIPT" --platform linux/amd64
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
             export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
             export ASPNET_TAG=10.0-noble
             if [[ "$stale" == standard-only ]]; then
                 export MISSING_ASPNET="$base" ASPNET_TAG=10.0-noble-upgraded STALE_IMAGE=none
+            elif [[ "$stale" == foreign-* ]]; then
+                export MISSING_ASPNET="$base" FOREIGN_ASPNET="${base%-upgraded}" STALE_IMAGE=none
+                if [[ "$stale" == foreign-load ]]; then export LOAD_IMAGES=true; fi
+                if [[ "$stale" == foreign-offline ]]; then export DEPLOY_OFFLINE=true; fi
             fi
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
             export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
@@ -2259,7 +2268,17 @@ test_deployment_runtime_preflight() {
         ) || rc=$?
         local calls
         calls=$(cat "$log")
-        if [[ "$stale" == standard-only ]]; then
+        if [[ "$stale" == foreign-online ]]; then
+            assert_equals "0" "$rc" "$output" || return 0
+            assert_not_contains "$calls" "--entrypoint dotnet ${base%-upgraded} " || return 0
+            assert_contains "$calls" "--build-arg ASPNET_TAG=10.0-noble " || return 0
+            assert_contains "$calls" "$(printf 'sha256:%064d' 1) --list-runtimes" || return 0
+        elif [[ "$stale" == foreign-* ]]; then
+            assert_not_equals "0" "$rc" "Accepted a foreign offline base: $output" || return 0
+            assert_contains "$output" "cannot list .NET runtimes in ${base%-upgraded} (exit 125)" || return 0
+            assert_not_contains "$calls" " build " || return 0
+            assert_not_contains "$calls" "prepare mounts" || return 0
+        elif [[ "$stale" == standard-only ]]; then
             assert_equals "0" "$rc" "$output" || return 0
             assert_contains "$calls" "--entrypoint dotnet ${base%-upgraded} --list-runtimes" || return 0
             assert_not_contains "$calls" "--entrypoint dotnet $base " || return 0
@@ -3923,6 +3942,22 @@ EOF
     pass_test
 }
 
+test_prepull_runtime_platforms() {
+    start_test "optional prepull uses target runtime images and native Node despite a different Docker default"
+    local bin="$TEST_TEMP_DIR/prepull-bin" log="$TEST_TEMP_DIR/prepull" image
+    create_base_build_stubs "$bin"
+    capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' BUILDER_PLATFORM=linux/amd64 DOCKER_DEFAULT_PLATFORM=linux/amd64 bash -c '
+        source \"\$1\" --prepull --platform linux/arm64 --env ASPNET_TAG=10.0-bookworm-slim-upgraded --env NODE_TAG=22-alpine-upgraded
+        prepull_images
+    ' _ '$DEPLOY_SCRIPT'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    for image in mcr.microsoft.com/dotnet/aspnet:10.0-bookworm-slim postgres:16-alpine nginx:alpine; do
+        assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 $image" || return 0
+    done
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/amd64 node:22-alpine" || return 0
+    pass_test
+}
+
 test_offline_runtime_images() {
     start_test "offline bundles restore target database and proxy names independently of upgraded build bases"
     local bin="$TEST_TEMP_DIR/runtime-bin" log="$TEST_TEMP_DIR/runtime-export" dir="$TEST_TEMP_DIR/runtime-images"
@@ -4713,6 +4748,7 @@ run_all_tests() {
     test_upgraded_base_consumers_require_matching_base
     test_offline_bundle_uses_only_checked_bases
     test_offline_export_completeness
+    test_prepull_runtime_platforms
     test_offline_runtime_images
     test_base_dockerfiles_match_package_managers
     test_redeploy_cleanup_prunes_only_unused_images_and_build_cache

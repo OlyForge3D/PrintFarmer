@@ -200,7 +200,13 @@ preflight passes.
 
 For an outdated plain ASP.NET base, run `./scripts/deploy-docker.sh --pull-images`
 on a connected host and rebuild affected services, including locally built
-workers in registry deployments.
+workers in registry deployments. Use `--platform` for a different target.
+`--prepull` requests the standard ASP.NET tag, proxy and database for the
+deployment target and Node for the builder. These pulls are optional.
+If the cached standard ASP.NET image is for another platform,
+an online build lets BuildKit resolve the target and still checks the built
+applications before startup. `--load-images` and `--deploy-offline` require
+the selected ASP.NET image to pass the local probe before building.
 If a cached `aspnet:10.0-noble-upgraded` fails, run
 `./scripts/deploy-docker.sh --prepare-offline --images-dir ./docker-images`
 on a connected host. Transfer the refreshed bundle, then run
