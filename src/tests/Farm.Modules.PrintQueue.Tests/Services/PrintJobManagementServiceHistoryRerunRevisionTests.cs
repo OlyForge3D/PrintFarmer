@@ -215,12 +215,15 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     }
 
     [Theory]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(false, true, false)]
-    [InlineData(true, false, true)]
-    public async Task SeedHistoryFromPrinters_RecoveryReplay_OnlyMergesAnExactStartDuplicateAsync(
-        bool sameStart, bool futureCompletion, bool previouslySeeded)
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, false, true, true)]
+    [InlineData(false, false, false, true)]
+    public async Task SeedHistoryFromPrinters_RecoveryReplay_DoesNotLinkAnUnverifiedOccurrenceAsync(
+        bool sameStart, bool futureCompletion, bool previouslySeeded, bool alreadyDispatchedRerun)
     {
         const string historyId = "seeded-completion";
         await using SqliteConnection connection = await OpenAsync();
@@ -230,10 +233,13 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         DateTimeOffset end = start.AddMinutes(2);
         DateTime nativeStart = sameStart
             ? start.UtcDateTime.AddMilliseconds(600)
-            : (futureCompletion ? now.AddMinutes(-1) : end.AddMinutes(2)).UtcDateTime;
+            : (futureCompletion ? now.AddMinutes(-1) : start.AddSeconds(-7)).UtcDateTime;
+        DateTime initialWatermark = alreadyDispatchedRerun && !sameStart
+            ? now.AddMinutes(-15).UtcDateTime
+            : DateTime.MaxValue;
         PrintJob native = await SeedJobAsync(db, job =>
         {
-            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = DateTime.MaxValue };
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = initialWatermark };
             job.Status = PrintJobStatus.Printing;
             job.ActualStartTime = nativeStart;
             job.ActualEndTime = null;
@@ -260,7 +266,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         }
 
         Guid? competingRunId = null;
-        if (sameStart)
+        if (alreadyDispatchedRerun)
         {
             competingRunId = Guid.NewGuid();
             DateTime laterStart = end.UtcDateTime.AddMinutes(2);
@@ -310,19 +316,16 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             .Where(job => job.ExternalJobId != neighborId)
             .ToDictionaryAsync(job => job.Id);
         PrintJob storedNative = jobs[native.Id];
-        if (sameStart)
+        if (sameStart && !alreadyDispatchedRerun)
         {
-            Assert.Equal(2, jobs.Count);
+            Assert.Single(jobs);
             Assert.DoesNotContain(seeded.Id, jobs.Keys);
             Assert.Equal(historyId, storedNative.ExternalJobId);
             Assert.Equal(PrintJobStatus.Completed, storedNative.Status);
-            PrintJob laterRun = jobs[competingRunId!.Value];
-            Assert.Null(laterRun.ExternalJobId);
-            Assert.Equal(PrintJobStatus.Printing, laterRun.Status);
         }
         else
         {
-            Assert.Equal(2, jobs.Count);
+            Assert.Equal(alreadyDispatchedRerun ? 3 : 2, jobs.Count);
             PrintJob storedCompletion = Assert.Single(jobs.Values, job => job.ExternalJobId == historyId);
             if (previouslySeeded)
             {
@@ -337,8 +340,149 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             Assert.Equal(PrintJobStatus.Printing, storedNative.Status);
         }
 
+        if (competingRunId is Guid copyId)
+        {
+            PrintJob laterRun = jobs[copyId];
+            Assert.Null(laterRun.ExternalJobId);
+            Assert.Equal(PrintJobStatus.Printing, laterRun.Status);
+            Assert.Null(laterRun.ActualEndTime);
+        }
+
         Assert.Equal(expectedWatermark, (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SeedHistoryFromPrinters_RecoveryWithoutUsableStart_RetriesAfterWatermarkExpiresAsync(bool malformedRow)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset initialNow = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        DateTimeOffset now = initialNow;
+        Mock<TimeProvider> clock = new();
+        clock.Setup(value => value.GetUtcNow()).Returns(() => now);
+        PrintJob original = await SeedJobAsync(db, job =>
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = initialNow.AddSeconds(5).UtcDateTime });
+        HistoryJob intervening = HistoryCompletion("gap", initialNow.AddSeconds(3));
+        int calls = 0;
+        Mock<IPrintersService> provider = HistoryProvider();
+        provider.Setup(p => p.GetHistoryListAsync(It.IsAny<Guid>(), It.IsAny<int?>(), 0, It.IsAny<DateTime?>(),
+                null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, int? _, int? _, DateTime? cutoff, DateTime? _, string? _, CancellationToken _) =>
+            {
+                now = initialNow.AddSeconds(10);
+                if (calls++ == 0)
+                {
+                    return new HistoryListResponse
+                    {
+                        Jobs = malformedRow ? [HistoryCompletion("bad", initialNow, double.MaxValue)] : [],
+                    };
+                }
+
+                return new HistoryListResponse
+                {
+                    Jobs = cutoff >= initialNow.AddSeconds(3).UtcDateTime ? [] : [intervening],
+                };
+            });
+        PrintJobManagementService importer = CreateService(db, printers: provider.Object, timeProvider: clock.Object);
+
+        await importer.SeedHistoryFromPrintersAsync();
+        PrinterServiceState afterRecovery = await db.PrinterServiceStates.AsNoTracking().SingleAsync();
+        Assert.True(afterRecovery.LastHistorySeedUtc < initialNow.AddSeconds(3).UtcDateTime);
+        db.ChangeTracker.Clear();
+        await importer.SeedHistoryFromPrintersAsync();
+
+        PrintJob imported = Assert.Single(await db.PrintJobs.AsNoTracking().Where(job => job.Id != original.Id).ToListAsync());
+        Assert.Equal("gap", imported.ExternalJobId);
+        Assert.Equal(initialNow.AddSeconds(3).UtcDateTime,
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+    }
+
+    [Fact]
+    public async Task SeedHistoryFromPrinters_CorrectedEndTime_ImportsOlderRowAfterNewerNeighborAsync()
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-3).ToUnixTimeSeconds());
+        await SeedJobAsync(db, job =>
+            job.AssignedPrinter!.ServiceState = new PrinterServiceState { LastHistorySeedUtc = start.AddMinutes(-1).UtcDateTime });
+        HistoryJob older = HistoryCompletion("older", start, double.MaxValue);
+        HistoryJob newer = HistoryCompletion("newer", start.AddSeconds(30));
+        Mock<IPrintersService> provider = HistoryProvider(older, newer);
+        PrintJobManagementService importer = CreateService(db, printers: provider.Object);
+
+        await importer.SeedHistoryFromPrintersAsync();
+        Assert.True(await db.PrintJobs.AnyAsync(job => job.ExternalJobId == "newer"));
+        Assert.False(await db.PrintJobs.AnyAsync(job => job.ExternalJobId == "older"));
+        Assert.True((await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc < start.UtcDateTime);
+
+        older.EndTime = start.AddSeconds(15).ToUnixTimeSeconds();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            db.ChangeTracker.Clear();
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        Assert.Equal(1, await db.PrintJobs.CountAsync(job => job.ExternalJobId == "newer"));
+        PrintJob imported = await db.PrintJobs.SingleAsync(job => job.ExternalJobId == "older");
+        Assert.Equal(start.AddSeconds(15).UtcDateTime, imported.ActualEndTime);
+        Assert.Equal(start.AddSeconds(30).UtcDateTime,
+            (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ImportHistory_KnownIdForAnotherOccurrence_PreservesLocalJobAsync(bool activeOnly, bool seeded)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds());
+        DateTime? currentStart = seeded ? start.AddMinutes(3).UtcDateTime : null;
+        PrintJob known = await SeedJobAsync(db, job =>
+        {
+            Printer printer = job.AssignedPrinter!;
+            printer.Id = Guid.NewGuid();
+            printer.Backend = (int)PrinterBackend.OctoPrint;
+            printer.ServiceState = new PrinterServiceState { LastHistorySeedUtc = DateTime.MaxValue };
+            job.SourcePrinterId = printer.Id;
+            job.ExternalJobId = "reused.gcode";
+            job.WasSeededFromHistory = seeded;
+            job.Status = seeded ? PrintJobStatus.Printing : PrintJobStatus.Queued;
+            job.ActualStartTime = currentStart;
+            job.ActualEndTime = null;
+        });
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
+            HistoryCompletion("reused.gcode", start)).Object);
+
+        if (activeOnly)
+        {
+            await importer.SyncActiveExternalJobsFromPrintersAsync();
+        }
+        else
+        {
+            await importer.SeedHistoryFromPrintersAsync();
+        }
+
+        PrintJob stored = await db.PrintJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(known.Id, stored.Id);
+        Assert.Equal(seeded ? PrintJobStatus.Printing : PrintJobStatus.Queued, stored.Status);
+        Assert.Equal(currentStart, stored.ActualStartTime);
+        Assert.Null(stored.ActualEndTime);
+    }
+
+    private static HistoryJob HistoryCompletion(string id, DateTimeOffset start, double? end = null) =>
+        new()
+        {
+            JobId = id,
+            Filename = $"{id}.gcode",
+            StartTime = start.ToUnixTimeSeconds(),
+            EndTime = end ?? start.AddSeconds(10).ToUnixTimeSeconds(),
+            Status = "completed",
+        };
 
     private static Mock<IPrintersService> HistoryProvider(params HistoryJob[] jobs)
     {
@@ -940,7 +1084,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
     private PrintJobManagementService CreateService(
         AppDbContext db, string? denied = null, IStoredGcodeIntegrityVerifier? verifier = null,
         IPrinterStatusCacheReader? statusCache = null, IDbOutboxSequenceAllocator? outbox = null,
-        IPrintersService? printers = null, IDispatchClaimService? claims = null)
+        IPrintersService? printers = null, IDispatchClaimService? claims = null, TimeProvider? timeProvider = null)
     {
         Mock<IQueueResourceAuthorizationService> access = new();
         access.Setup(a => a.CanActorAccessJobAsync("operator", It.IsAny<Guid>(), PrinterGroupAccessLevel.Submit,
@@ -974,6 +1118,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             jobCostCalculationService: Mock.Of<IJobCostCalculationService>(),
             cameraSnapshotService: Mock.Of<ICameraSnapshotService>(),
             serviceScopeFactory: Mock.Of<IServiceScopeFactory>(),
+            timeProvider: timeProvider,
             dispatchClaimService: claims,
             appDbContext: db,
             outboxSequenceAllocator: outbox ?? new DbOutboxSequenceAllocator(),

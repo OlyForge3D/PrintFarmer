@@ -680,16 +680,26 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
 
     public async Task UpdatePrinterLastHistorySeedAsync(Guid printerId, DateTime lastSeedUtc, CancellationToken ct = default)
     {
-        // A recovery run may replace a future watermark, but may not rewind one another run already repaired.
-        DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
         await _context.PrinterServiceStates
             .Where(s => s.PrinterId == printerId
-                && (!s.LastHistorySeedUtc.HasValue || s.LastHistorySeedUtc < lastSeedUtc || s.LastHistorySeedUtc > utcNow))
+                && (!s.LastHistorySeedUtc.HasValue || s.LastHistorySeedUtc < lastSeedUtc))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(state => state.LastHistorySeedUtc, lastSeedUtc)
                     .SetProperty(state => state.Revision, state => state.Revision + 1),
                 ct);
+    }
+
+    public async Task<bool> TryReplacePrinterLastHistorySeedAsync(
+        Guid printerId, DateTime observedSeedUtc, DateTime replacementSeedUtc, CancellationToken ct = default)
+    {
+        return await _context.PrinterServiceStates
+            .Where(state => state.PrinterId == printerId && state.LastHistorySeedUtc == observedSeedUtc)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(state => state.LastHistorySeedUtc, replacementSeedUtc)
+                    .SetProperty(state => state.Revision, state => state.Revision + 1),
+                ct) == 1;
     }
 
     public async Task<HashSet<string>> GetExternalJobIdsForPrinterAsync(Guid printerId, CancellationToken ct = default)
@@ -844,12 +854,9 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             query = query.Where(pj => (pj.ActualEndTime ?? pj.UpdatedAt) >= endMinUtc && (pj.ActualEndTime ?? pj.UpdatedAt) <= endMaxUtc);
         }
 
-        // Prefer an exact provider-second match over a newer job within the clock-drift window.
-        DateTime exactStartMaxUtc = ShiftHistoryTimeWithinBounds(startTimeUtc, TimeSpan.TicksPerSecond - 1);
-        return await query
-            .OrderByDescending(pj => pj.ActualStartTime >= startTimeUtc && pj.ActualStartTime <= exactStartMaxUtc)
-            .ThenByDescending(pj => pj.ActualStartTime)
-            .FirstOrDefaultAsync(ct);
+        // Even an exact second can identify the wrong run when the provider clock is skewed.
+        List<PrintJob> candidates = await query.Take(2).ToListAsync(ct);
+        return candidates is [PrintJob { ExternalJobId: null, SourcePrinterId: null } candidate] ? candidate : null;
     }
 
     private static DateTime ShiftHistoryTimeWithinBounds(DateTime timestamp, long ticks)

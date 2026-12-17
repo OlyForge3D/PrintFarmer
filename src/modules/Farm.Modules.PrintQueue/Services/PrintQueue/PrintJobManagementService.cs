@@ -3361,12 +3361,26 @@ public class PrintJobManagementService(
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
             DateTime? seedSinceUtc = hasWatermark ? printer.ServiceState?.LastHistorySeedUtc : null;
-            bool recoveringFutureWatermark = seedSinceUtc > utcNow;
-            if (recoveringFutureWatermark)
+
+            // An epoch checkpoint requests a full fetch while retaining recovery's replay safeguards.
+            bool recoveringWatermark = seedSinceUtc == DateTime.UnixEpoch || seedSinceUtc > utcNow;
+            if (seedSinceUtc is DateTime futureWatermark && futureWatermark > utcNow)
             {
                 _logger.LogWarning(
                     "[{LogPrefix}] Ignoring future history watermark {Timestamp} for printer {PrinterId}; backfilling history",
                     options.LogPrefix, seedSinceUtc, printer.Id);
+                if (options.PersistHistoryWatermark && !await _repository.TryReplacePrinterLastHistorySeedAsync(
+                        printer.Id, futureWatermark, DateTime.UnixEpoch, cancellationToken))
+                {
+                    _logger.LogDebug(
+                        "[{LogPrefix}] History watermark for printer {PrinterId} changed before recovery",
+                        options.LogPrefix, printer.Id);
+                    return (0, 0, 0);
+                }
+            }
+
+            if (recoveringWatermark)
+            {
                 seedSinceUtc = null;
             }
 
@@ -3399,6 +3413,8 @@ public class PrintJobManagementService(
                 "[{LogPrefix}] Retrieved {JobCount} history jobs from printer {PrinterName} (initial={IsInitial}, usesWatermark={UsesWatermark})",
                 options.LogPrefix, history.Jobs.Length, printer.Name, isInitialSeed, hasWatermark);
 
+            PrinterBackend backend = (PrinterBackend)printer.Backend;
+            DateTime? retryBeforeUtc = null;
             List<(HistoryJob Job, DateTime StartUtc, DateTime? EndUtc)> validHistory = new(history.Jobs.Length);
             foreach (HistoryJob job in history.Jobs)
             {
@@ -3409,9 +3425,16 @@ public class PrintJobManagementService(
                 }
 
                 DateTime endUtc = default;
-                if (!TryConvertHistoryTimestamp(job.StartTime, out DateTime startUtc)
-                    || (job.EndTime is double endSeconds && !TryConvertHistoryTimestamp(endSeconds, out endUtc)))
+                bool startInRange = TryConvertHistoryTimestamp(job.StartTime, out DateTime startUtc);
+                if (!startInRange || (job.EndTime is double endSeconds && !TryConvertHistoryTimestamp(endSeconds, out endUtc)))
                 {
+                    if (hasWatermark && startInRange && startUtc > DateTime.UnixEpoch && startUtc <= utcNow
+                        && (!seedSinceUtc.HasValue || startUtc > seedSinceUtc.Value)
+                        && (!retryBeforeUtc.HasValue || startUtc < retryBeforeUtc.Value))
+                    {
+                        retryBeforeUtc = startUtc;
+                    }
+
                     _logger.LogWarning(
                         "[{LogPrefix}] Skipping history job {JobId} from printer {PrinterId}: start or end timestamp is outside the supported Unix-second range",
                         options.LogPrefix, job.JobId, printer.Id);
@@ -3481,7 +3504,7 @@ public class PrintJobManagementService(
                         printer.Id,
                         historyJob.JobId,
                         cancellationToken);
-                    if (knownExternalJob is null)
+                    if (knownExternalJob is null || !CanRefreshHistoryOccurrence(knownExternalJob, backend, startTimeUtc))
                     {
                         skipped++;
                         continue;
@@ -3526,7 +3549,13 @@ public class PrintJobManagementService(
 
                         // Only a history-seeded duplicate can give up its identity to a native job.
                         // Replaying history must not transfer a native job's established link.
-                        if (knownJob is { WasSeededFromHistory: true })
+                        if (knownJob is null || !CanRefreshHistoryOccurrence(knownJob, backend, startTimeUtc))
+                        {
+                            skipped++;
+                            continue;
+                        }
+
+                        if (knownJob.WasSeededFromHistory && HasSameHistoryStart(knownJob, startTimeUtc))
                         {
                             PrintJob? matchingExisting = await _repository.FindExistingJobForHistoryMatchAsync(
                                 printer.Id,
@@ -3554,7 +3583,7 @@ public class PrintJobManagementService(
                             }
                         }
 
-                        if (knownJob != null && (isInitialSeed || options.UpdateKnownJobsOnIncremental))
+                        if (isInitialSeed || options.UpdateKnownJobsOnIncremental)
                         {
                             UpdatePrintJobFromHistory(knownJob, historyJob, startTimeUtc, endTimeUtc);
                             knownJob.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
@@ -3581,7 +3610,8 @@ public class PrintJobManagementService(
                         if (existingByExternalId != null)
                         {
                             existingExternalJobIds.Add(historyJob.JobId);
-                            if (isInitialSeed || options.UpdateKnownJobsOnIncremental)
+                            if ((isInitialSeed || options.UpdateKnownJobsOnIncremental)
+                                && CanRefreshHistoryOccurrence(existingByExternalId, backend, startTimeUtc))
                             {
                                 UpdatePrintJobFromHistory(existingByExternalId, historyJob, startTimeUtc, endTimeUtc);
                                 existingByExternalId.UpdatedAt = _timeProvider.GetUtcNow().UtcDateTime;
@@ -3610,7 +3640,7 @@ public class PrintJobManagementService(
                             cancellationToken);
 
                         if (matchingExisting != null
-                            && (!recoveringFutureWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc)))
+                            && (!recoveringWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc)))
                         {
                             matchingExisting.ExternalJobId = historyJob.JobId;
                             matchingExisting.SourcePrinterId = printer.Id;
@@ -3678,6 +3708,16 @@ public class PrintJobManagementService(
                     // cannot poison later SaveChanges calls in the same sync run.
                     _repository.ClearTrackedChanges();
                 }
+            }
+
+            // Keep a malformed row with a usable start in the incremental fetch range, even
+            // when newer neighbors have been saved. Providers filter at whole-second precision.
+            if (retryBeforeUtc is DateTime retryStart && latestJobTimestamp >= retryStart)
+            {
+                DateTime precedingSecond = retryStart.AddSeconds(-1);
+                latestJobTimestamp = seedSinceUtc is DateTime cutoff && cutoff > precedingSecond
+                    ? cutoff
+                    : precedingSecond;
             }
 
             // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
@@ -3841,7 +3881,20 @@ public class PrintJobManagementService(
 
     private static bool HasSameHistoryStart(PrintJob job, DateTime historyStartUtc)
     {
-        return job.ActualStartTime is DateTime nativeStart && TruncateToSecond(nativeStart) == historyStartUtc;
+        return historyStartUtc > DateTime.UnixEpoch
+            && job.ActualStartTime is DateTime nativeStart && TruncateToSecond(nativeStart) == historyStartUtc;
+    }
+
+    private static bool CanRefreshHistoryOccurrence(PrintJob job, PrinterBackend backend, DateTime historyStartUtc)
+    {
+        // A requeued native row can retain its previous ID. OctoPrint can also return file-based IDs.
+        if (job.WasSeededFromHistory && backend != PrinterBackend.OctoPrint)
+        {
+            return true;
+        }
+
+        return HasSameHistoryStart(job, historyStartUtc)
+            && (job.WasSeededFromHistory || job.Status != PrintJobStatus.Queued);
     }
 
     private static bool TryConvertHistoryTimestamp(double unixSeconds, out DateTime utc)

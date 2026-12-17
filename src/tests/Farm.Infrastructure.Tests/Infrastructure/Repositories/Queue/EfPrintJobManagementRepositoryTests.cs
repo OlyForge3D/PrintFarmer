@@ -419,7 +419,7 @@ public class EfPrintJobManagementRepositoryTests
     }
 
     [Fact]
-    public async Task UpdatePrinterLastHistorySeedAsync_IncrementsServiceStateRevision()
+    public async Task HistoryWatermarkWrites_AdvanceOrReplaceOnlyWhenEligibleAsync()
     {
         await using SqliteConnection connection = new("Data Source=:memory:");
         await connection.OpenAsync();
@@ -427,7 +427,7 @@ public class EfPrintJobManagementRepositoryTests
             .UseSqlite(connection)
             .Options;
         Guid printerId = Guid.NewGuid();
-        DateTime watermarkUtc = DateTime.UtcNow.AddMinutes(-5);
+        DateTime watermarkUtc = new(2026, 12, 17, 15, 0, 0, DateTimeKind.Utc);
 
         await using (AppDbContext seedContext = new(options))
         {
@@ -463,16 +463,30 @@ public class EfPrintJobManagementRepositoryTests
             await seedContext.SaveChangesAsync();
         }
 
-        await using (AppDbContext updateContext = new(options))
+        await using AppDbContext updateContext = new(options);
+        EfPrintJobManagementRepository repository = new(updateContext);
+        async Task AssertWatermarkAsync(DateTime expected, long revision)
         {
-            EfPrintJobManagementRepository repository = new(updateContext);
-            await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+            PrinterServiceState state = await updateContext.PrinterServiceStates.AsNoTracking().SingleAsync();
+            Assert.Equal(expected, state.LastHistorySeedUtc);
+            Assert.Equal(revision, state.Revision);
         }
 
-        await using AppDbContext verifyContext = new(options);
-        PrinterServiceState state = await verifyContext.PrinterServiceStates.SingleAsync();
-        Assert.Equal(watermarkUtc, state.LastHistorySeedUtc);
-        Assert.Equal(2, state.Revision);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        await AssertWatermarkAsync(watermarkUtc, 2);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc.AddSeconds(-1));
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        await AssertWatermarkAsync(watermarkUtc, 2);
+
+        DateTime observedFuture = watermarkUtc.AddSeconds(1);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, observedFuture);
+        await AssertWatermarkAsync(observedFuture, 3);
+        // The observed value is now past; recovery still succeeds if it has not changed.
+        Assert.True(await repository.TryReplacePrinterLastHistorySeedAsync(printerId, observedFuture, DateTime.UnixEpoch));
+        await AssertWatermarkAsync(DateTime.UnixEpoch, 4);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        Assert.False(await repository.TryReplacePrinterLastHistorySeedAsync(printerId, observedFuture, DateTime.UnixEpoch));
+        await AssertWatermarkAsync(watermarkUtc, 5);
     }
 
     private static DbContextOptions<AppDbContext> CreateInMemoryOptions(string testName) =>
