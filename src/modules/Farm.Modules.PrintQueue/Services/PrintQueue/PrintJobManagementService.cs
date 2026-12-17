@@ -551,6 +551,7 @@ public class PrintJobManagementService(
     /// <param name="dateEnd">Optional end date filter (inclusive).</param>
     /// <param name="deadlineStart">Optional inclusive lower bound for job deadlines.</param>
     /// <param name="deadlineEnd">Optional inclusive upper bound for job deadlines.</param>
+    /// <param name="viewerSubject">Actor subject to scope history to, or null for a trusted unrestricted caller.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
     public async Task<QueueHistoryPageDto> GetQueueHistoryAsync(
         int limit = 50,
@@ -561,15 +562,25 @@ public class PrintJobManagementService(
         DateTime? dateEnd = null,
         DateTime? deadlineStart = null,
         DateTime? deadlineEnd = null,
+        string? viewerSubject = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            (List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds) =
-                await _repository.GetHistoryAsync(limit, offset, sortBy, statuses, dateStart, dateEnd, deadlineStart, deadlineEnd, cancellationToken);
+            Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null;
+            if (viewerSubject is not null)
+            {
+                IQueueResourceAuthorizationService authorization = _resourceAuthorization
+                    ?? throw new InvalidOperationException("Queue resource authorization is required for scoped history.");
+                filterVisibleJobIds = (ids, ct) => authorization.FilterActorAccessibleJobIdsAsync(
+                    viewerSubject, ids, PrinterGroupAccessLevel.View, ct);
+            }
 
-            // History isn't resource-scoped. Don't expose job ETags, file hashes or
-            // resource IDs here; the rerun command also checks access at submission.
+            (List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds) =
+                await _repository.GetHistoryAsync(
+                    limit, offset, sortBy, statuses, dateStart, dateEnd, deadlineStart, deadlineEnd, filterVisibleJobIds, cancellationToken);
+
+            // The rerun command independently checks access at submission.
             var entries = jobs
                 .Select(pj => new QueueHistoryEntryDto
                 {

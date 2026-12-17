@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
+- Require authentication by default for OctoPrint-compatible slicer uploads
+  and queue submissions (#4004). Saved operator overrides are preserved; see
+  [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled
