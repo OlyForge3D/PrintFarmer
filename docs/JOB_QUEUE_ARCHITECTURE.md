@@ -120,14 +120,21 @@ Rerun never picks a replacement printer automatically. Calibration jobs require
 a new calibration attempt, even if the printer is also unavailable.
 
 Printer history can link a record to an existing local job only when the job has
-a recorded start; queue time is not evidence that a rerun printed. Replaying a
-record does not move an established link between local jobs. History sync logs
-and skips records with unrepresentable timestamps without dropping valid records
-from the same page. Future starts do not advance the full-sync watermark. If an
-older version saved a future watermark, full sync backfills and replaces it
-when it finds a valid start that is not in the future. Importing during recovery
-or replacing an already seeded record requires a matching start second to link
-to a local job; a nearby start alone is not enough.
+a recorded start and is the sole plausible match. Queue time is not evidence
+that a rerun printed, and a matching clock second cannot break a tie between
+competing runs. Replaying a record does not move an established link between
+local jobs or apply an old completion to a requeued job. OctoPrint reuses
+filename-based IDs, so a different start is not treated as an update to the
+stored occurrence.
+
+History sync logs and skips records with unrepresentable timestamps without
+dropping valid neighbors. When the start is valid but the end is not, full sync
+keeps its watermark before that start so a corrected record can be picked up.
+Future starts do not advance the watermark. Full sync conditionally replaces a
+future watermark with a recovery checkpoint before fetching, so an empty page
+does not end recovery. Linking during recovery or replacing a seeded record
+requires a matching start second as well as a unique candidate. An unverified
+delayed completion can remain separate from the local dispatch row.
 
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
