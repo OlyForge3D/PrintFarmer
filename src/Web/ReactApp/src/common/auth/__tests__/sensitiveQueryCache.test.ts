@@ -24,6 +24,8 @@ describe('clearSensitiveUserQueries', () => {
     queryClient.setQueryData(['printables', 'liked-models'], [{ id: 'model-1' }]);
     queryClient.setQueryData(['printables', 'download-history'], [{ id: 'dl-1' }]);
     queryClient.setQueryData(['slice-jobs'], [{ id: 'job-1' }]);
+    queryClient.setQueryData(['printer-file-operations', 'user-a'], [{ id: 'copy-1' }]);
+    queryClient.setQueryData(['printer-file-operation', 'user-a', 'copy-1'], { id: 'copy-1' });
 
     await clearSensitiveUserQueries(queryClient);
 
@@ -38,6 +40,8 @@ describe('clearSensitiveUserQueries', () => {
     expect(queryClient.getQueryData(['printables', 'liked-models'])).toBeUndefined();
     expect(queryClient.getQueryData(['printables', 'download-history'])).toBeUndefined();
     expect(queryClient.getQueryData(['slice-jobs'])).toBeUndefined();
+    expect(queryClient.getQueryData(['printer-file-operations', 'user-a'])).toBeUndefined();
+    expect(queryClient.getQueryData(['printer-file-operation', 'user-a', 'copy-1'])).toBeUndefined();
   });
 
   it('does not clear unrelated public/shared caches', async () => {

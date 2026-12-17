@@ -589,6 +589,35 @@ public sealed class PrinterFileCopyServiceTests
     }
 
     [Fact]
+    public async Task Dedup_RevalidatesAChangedCanonicalPathBeforePublishingAsync()
+    {
+        await using Fixture test = await Fixture.CreateAsync();
+        await test.CreateCommandAsync("first");
+        await test.ProcessAsync();
+        PrinterFileCopyOperation second = await test.CreateCommandAsync("second");
+        test.Access.BeforeLocalCheck = async () =>
+        {
+            test.Access.BeforeLocalCheck = null;
+            await using AsyncServiceScope update = test.Services.CreateAsyncScope();
+            AppDbContext db = update.ServiceProvider.GetRequiredService<AppDbContext>();
+            GcodeFile file = await db.GcodeFiles.SingleAsync();
+            file.FileName = "relocated.gcode";
+            await File.WriteAllBytesAsync(test.FullPath(file), new byte[test.Content.Length]);
+            await db.SaveChangesAsync();
+        };
+
+        await test.ProcessAsync();
+
+        await using AsyncServiceScope verify = test.Services.CreateAsyncScope();
+        AppDbContext verification = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        PrinterFileOperation operation = await verification.PrinterFileOperations.SingleAsync(x => x.Id == second.Id);
+        Assert.Equal(PrinterFileOperationState.Blocked, operation.State);
+        Assert.Equal("dedup_asset_integrity_failed", operation.ReasonCode);
+        Assert.Null(operation.GcodeFileId);
+        Assert.False(await verification.PrinterFileOrigins.AnyAsync(x => x.OperationId == second.Id));
+    }
+
+    [Fact]
     public async Task Cleanup_ReconcilesPostCommitLeftoversWithoutDeletingOwnedBytesAsync()
     {
         await using Fixture test = await Fixture.CreateAsync();

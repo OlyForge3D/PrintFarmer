@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearSensitiveUserQueries } from '@/common/auth/sensitiveQueryCache';
 import type { PrinterFileCatalogEntry, PrinterFileCatalogPage, PrinterFileDeleteOperation, PrinterFileOperation, PrinterPrintMetadata } from '@/types/api';
 import { PrinterFileCatalog } from '@/features/files/components/PrinterFileCatalog';
 import { PrinterFileDiscoverySection } from '@/features/printers/components/PrinterFileDiscoverySection';
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   hasPermission: vi.fn(), toastError: vi.fn(), toastSuccess: vi.fn(),
 }));
 const media = vi.hoisted(() => ({ lg: false }));
+const identity = vi.hoisted(() => ({ id: 'user-a' }));
 const printerList = vi.hoisted(() => ({ value: [] as Array<{ id: string; name: string; isEnabled: boolean; isOnline: boolean }> }));
 vi.mock('@/services/api', () => ({
   apiClient: {
@@ -37,7 +39,7 @@ vi.mock('@/services/api', () => ({
   },
 }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({
-  useAuth: () => ({ hasPermission: mocks.hasPermission }),
+  useAuth: () => ({ hasPermission: mocks.hasPermission, user: identity }),
 }));
 vi.mock('@/common/hooks/useApi', () => ({
   usePrinters: () => ({ data: printerList.value }),
@@ -104,14 +106,15 @@ function omitted<T extends object>(value: T, ...keys: Array<keyof T>): T {
 
 function renderCatalog(url = '/files?source=printers') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  const result = render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[url]}>
         <PrinterFileCatalog /><LocationProbe />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...result, queryClient };
+  const result = render(tree());
+  return { ...result, queryClient, rerenderCatalog: () => result.rerender(tree()) };
 }
 
 /** The table cell for `row` under the column whose header text is `header`. */
@@ -165,6 +168,7 @@ describe('Printer file catalog', () => {
     vi.resetAllMocks();
     window.localStorage.clear();
     media.lg = false;
+    identity.id = 'user-a';
     observers.length = 0;
     printerList.value = [
       { id: 'source', name: 'Source printer', isEnabled: true, isOnline: true },
@@ -1421,6 +1425,107 @@ describe('Printer file catalog', () => {
     expect(within(selector).getAllByRole('option').map(option => option.textContent))
       .toEqual(['Select an operation', `Copy · ${state} · operation`, 'Copy · Cancelled · other-operation']);
     expect(within(panel).getByRole('status')).toHaveTextContent(state);
+  });
+
+  it('retains the newer selected revision after its history row expires and older detail arrives', async () => {
+    const ready = { ...captured, action: 'Copy', revision: 1, state: 'LocalReady' } satisfies PrinterFileOperation;
+    const cancelled = { ...ready, revision: 2, state: 'Cancelled' };
+    const other = { ...ready, id: 'other-operation' };
+    mocks.operations.mockResolvedValue([ready, other]);
+    mocks.operation.mockResolvedValue(ready);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const panel = await screen.findByRole('region', { name: 'Copy operation' });
+    expect(within(panel).getByRole('status')).toHaveTextContent('LocalReady');
+    expect(within(panel).getByRole('button', { name: 'Cancel before admission' })).toBeVisible();
+
+    mocks.operations.mockResolvedValue([cancelled, other]);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] }); });
+    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('Cancelled'));
+
+    mocks.operations.mockResolvedValue([other]);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] });
+      await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+    });
+    const selector = screen.getByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    await waitFor(() => expect(within(selector).getAllByRole('option').map(option => option.textContent))
+      .toEqual(['Select an operation', 'Copy · LocalReady · other-operation']));
+    expect(screen.getByTestId('url')).toHaveTextContent('operation=operation');
+    expect(within(panel).getByRole('status')).toHaveTextContent('Cancelled');
+    expect(within(panel).queryByRole('button', { name: 'Cancel before admission' })).not.toBeInTheDocument();
+  });
+
+  it('does not show the previous account operation data after switching during a refetch', async () => {
+    mocks.operations.mockResolvedValue([captured]);
+    const view = renderCatalog('/files?source=printers&operation=operation');
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    expect(await screen.findByRole('option', { name: 'Queue · AwaitingSourceConfirmation · operation' })).toBeVisible();
+
+    let finishOldDetail!: (value: PrinterFileOperation) => void;
+    mocks.operation.mockImplementationOnce(() => new Promise(resolve => { finishOldDetail = resolve; }));
+    const refresh = view.queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+    await waitFor(() => expect(mocks.operation).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await clearSensitiveUserQueries(view.queryClient);
+      identity.id = 'user-b';
+      mocks.operations.mockResolvedValue([{ ...captured, id: 'new-operation', gcodeFileId: 'new-asset' }]);
+      mocks.operation.mockRejectedValue({ statusCode: 404, message: 'Operation not found' });
+      view.rerenderCatalog();
+    });
+    expect(await screen.findByRole('option', { name: 'Queue · AwaitingSourceConfirmation · new-operation' })).toBeVisible();
+    expect(await screen.findByText('Failed to load operation: Operation not found')).toBeVisible();
+    await act(async () => {
+      finishOldDetail({ ...captured, revision: 4, gcodeFileId: 'old-asset' });
+      await refresh;
+    });
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Queue · AwaitingSourceConfirmation · operation' })).not.toBeInTheDocument();
+  });
+
+  it('hides cached details when a selected operation can no longer be read', async () => {
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+
+    mocks.operation.mockRejectedValue({ statusCode: 403, message: 'Forbidden' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    expect(await screen.findByText('Failed to load operation: Forbidden')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the active deep-link history cadence and error independent of detail responses', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
+    const other = { ...pending, id: 'other-operation', state: 'Cancelled' };
+    mocks.operations.mockResolvedValue([other]);
+    mocks.operation.mockResolvedValue(pending);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const panel = await screen.findByRole('region', { name: 'Copy operation' });
+    expect(within(panel).getByRole('status')).toHaveTextContent('Pending');
+    expect(mocks.operations).toHaveBeenCalledTimes(1);
+
+    mocks.operations.mockRejectedValueOnce(new Error('History unavailable'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(await screen.findByText('Failed to load recent operations: History unavailable')).toBeVisible();
+    expect(mocks.operations).toHaveBeenCalledTimes(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    mocks.operation.mockResolvedValue({ ...pending, revision: 2, state: 'Copying' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('Copying'));
+    expect(screen.getByText('Failed to load recent operations: History unavailable')).toBeVisible();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(screen.queryByText('Failed to load recent operations: History unavailable')).not.toBeInTheDocument());
+    expect(screen.queryByRole('option', { name: 'Copy · Copying · operation' })).not.toBeInTheDocument();
+
+    mocks.operation.mockResolvedValue({ ...pending, revision: 3, state: 'LocalReady' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    await waitFor(() => expect(within(panel).getByRole('status')).toHaveTextContent('LocalReady'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(26_000); });
+    expect(mocks.operations).toHaveBeenCalledTimes(4);
   });
 
   it('polls another active operation quickly and stops fast history polling after completion', async () => {

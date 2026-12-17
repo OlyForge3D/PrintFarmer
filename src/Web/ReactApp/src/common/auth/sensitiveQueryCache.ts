@@ -30,6 +30,8 @@ import { bumpAuthEpoch } from './authEpoch';
  * - slice-jobs: the signed-in user's own slice job list
  *   (`sliceJobService.getMyJobs`, see SliceJobsPanel.tsx /
  *   useSliceJobsRealtime.ts).
+ * - printer-file-operations and printer-file-operation: actor-owned Copy and
+ *   Queue history and details in PrinterFileCatalog.tsx.
  */
 const SENSITIVE_QUERY_KEY_PREFIXES: QueryKey[] = [
   // Admin-only host and release evidence must not survive an identity transition.
@@ -40,6 +42,8 @@ const SENSITIVE_QUERY_KEY_PREFIXES: QueryKey[] = [
   ['apiKeys'],
   ['printables'],
   ['slice-jobs'],
+  ['printer-file-operations'],
+  ['printer-file-operation'],
 ];
 
 function matchesSensitivePrefix(queryKey: QueryKey): boolean {
