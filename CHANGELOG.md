@@ -1,11 +1,15 @@
-## [Unreleased]
+﻿## [Unreleased]
 
 ### Fixed
 
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled
-  still count as printer failures (#4158).
+  still count as printer failures (#4158). The shared printer circuit breaker
+  now counts its own timeout for every backend, including OctoPrint and
+  PrusaLink, even when the caller cancels before the error is handled, and an
+  SDCP status read that exceeds its own deadline while waiting for a reply now
+  always counts as a failure.
 
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).

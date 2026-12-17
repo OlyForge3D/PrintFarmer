@@ -53,7 +53,8 @@ public class CircuitBreaker(int failureThreshold = 5, TimeSpan? timeout = null, 
         catch (Exception ex) when (IsTransientFailure(ex) || (ex is OperationCanceledException && deadline.TimedOut))
         {
             // A breaker deadline that fired before the caller cancelled is a failure even if the operation reports
-            // the later caller cancellation.
+            // the later caller cancellation. A cancellation the operation raised for its own reason is also counted if
+            // the deadline happens to fire before this filter runs.
             OnFailure(ex);
             throw;
         }

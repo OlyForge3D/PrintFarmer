@@ -19,6 +19,10 @@ namespace Farm.Infrastructure;
 /// deadline samples the incoming side wins; one requested after that sample loses. The decision never depends on
 /// the order in which cancellation callbacks run.
 /// </para>
+/// <para>
+/// Every instance must be disposed. A live instance is held by a process-wide registry, together with its linked
+/// token source and caller registration, until <see cref="Dispose"/> runs.
+/// </para>
 /// </remarks>
 public sealed class OrderedDeadline : IDisposable
 {
@@ -72,6 +76,9 @@ public sealed class OrderedDeadline : IDisposable
     private bool CancellationRequested => Volatile.Read(ref _state) == DeadlineFirst || IncomingRequested;
 
     private bool IncomingRequested => _incoming.IsCancellationRequested || (_enclosing?.CancellationRequested ?? false);
+
+    internal static int CountLive(CancellationToken incoming) =>
+        Live.Values.Count(deadline => deadline._incoming.Equals(incoming));
 
     public TaskCanceledException CreateTimeoutException(string message, Exception cancellation) =>
         new(message, new TimeoutException(message, cancellation), Token);

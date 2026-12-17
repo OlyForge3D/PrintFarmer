@@ -195,15 +195,19 @@ public sealed class OrderedDeadlineTests
         Action invalid = () => _ = new OrderedDeadline(TimeSpan.FromMilliseconds(-2), caller.Token, TimeProvider.System);
 
         invalid.Should().Throw<ArgumentOutOfRangeException>();
-        LiveDeadlinesFor(caller.Token).Should().BeEmpty("a failed constructor must not leave a static root");
+        OrderedDeadline.CountLive(caller.Token).Should().Be(0, "a failed constructor must not leave a static root");
         caller.Cancel();
 
+        using var owner = new CancellationTokenSource();
         OrderedDeadline deadline;
         CancellationToken token;
-        using (deadline = new OrderedDeadline(Timeout, CancellationToken.None, clock))
+        using (deadline = new OrderedDeadline(Timeout, owner.Token, clock))
         {
             token = deadline.Token;
+            OrderedDeadline.CountLive(owner.Token).Should().Be(1);
         }
+
+        OrderedDeadline.CountLive(owner.Token).Should().Be(0, "disposal must release the static root");
 
         // Disposing again must be harmless and must not touch the disposed token source.
 #pragma warning disable IDISP016 // Deliberately disposing twice.
@@ -211,25 +215,5 @@ public sealed class OrderedDeadlineTests
 #pragma warning restore IDISP016
         again.Should().NotThrow();
         deadline.Token.Should().Be(token);
-    }
-
-    private static List<object> LiveDeadlinesFor(CancellationToken incoming)
-    {
-        var live = (System.Collections.IEnumerable)typeof(OrderedDeadline)
-            .GetField("Live", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .GetValue(null)!;
-        System.Reflection.FieldInfo incomingField = typeof(OrderedDeadline)
-            .GetField("_incoming", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        var matches = new List<object>();
-        foreach (object entry in live)
-        {
-            object deadline = entry.GetType().GetProperty("Value")!.GetValue(entry)!;
-            if (((CancellationToken)incomingField.GetValue(deadline)!).Equals(incoming))
-            {
-                matches.Add(deadline);
-            }
-        }
-
-        return matches;
     }
 }
