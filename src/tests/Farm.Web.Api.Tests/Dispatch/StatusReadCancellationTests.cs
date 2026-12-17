@@ -341,6 +341,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         var propagationHeld = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int transportCalls = 0;
         bool? callerCancelledWhenBreakerTokenFired = null;
+        bool? callerCancelledWithinHold = null;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // Gates fix the order: the second source is only cancelled after the first has fired on the linked token.
@@ -375,7 +376,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
                         bool callerAlreadyCancelled = caller.IsCancellationRequested;
                         callerCancelledWhenBreakerTokenFired = callerAlreadyCancelled;
                         propagationHeld.TrySetResult(callerAlreadyCancelled);
-                        releasePropagation.Wait(TestWait);
+                        // The hold only counts if it was released on purpose after the caller cancelled, not timed out.
+                        callerCancelledWithinHold = releasePropagation.Wait(TestWait) && caller.IsCancellationRequested;
                         held.TrySetResult();
                     }))
                     {
@@ -466,6 +468,11 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         if (first is CancellationSource.Breaker or CancellationSource.BreakerHeldPropagation or CancellationSource.Caller)
         {
             callerCancelledWhenBreakerTokenFired.Should().Be(first == CancellationSource.Caller);
+        }
+
+        if (first == CancellationSource.BreakerHeldPropagation)
+        {
+            callerCancelledWithinHold.Should().BeTrue("the caller must cancel while the breaker's propagation is still held");
         }
 
         caller.IsCancellationRequested.Should().BeTrue();
@@ -760,12 +767,24 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         });
         using var http = new HttpClient(handler);
         var client = new MoonrakerClient(http, NullLogger<MoonrakerClient>.Instance, ShortClientDeadlines);
+        // Captures the breaker-linked token the adapter hands the real client: it sits upstream of the client's own
+        // deadline, so it is cancelled only once the caller's propagation reaches the read.
+        var readToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var forwarding = new Mock<IMoonrakerClient>(MockBehavior.Strict);
+        forwarding.Setup(c => c.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async (string url, PrinterCredential? credential, CancellationToken token) =>
+            {
+                readToken.TrySetResult(token);
+                // Awaited rather than returned: the real client lives in this test's using scope (IDISP013).
+                return await client.GetCompositeStatusAsync(url, credential, token);
+            });
         var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
         CircuitBreaker breaker = breakers.GetCircuitBreaker($"moonraker-{printer.Id}");
-        var status = new MoonrakerStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
+        var status = new MoonrakerStatusClient(forwarding.Object, breakers, CreateSpoolHelper(), NullLogger<MoonrakerStatusClient>.Instance);
 
         Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
-        CancellationToken request = await reached.Task.WaitAsync(TestWait);
+        _ = await reached.Task.WaitAsync(TestWait);
+        CancellationToken request = await readToken.Task.WaitAsync(TestWait);
         await CancelCallerHoldingPropagationAsync(caller, deadlineFired.Task, request);
 
         await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
@@ -810,6 +829,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             .Returns(async (string url, CancellationToken token) =>
             {
                 readToken.TrySetResult(token);
+                // Awaited rather than returned: the real client lives in this test's using scope (IDISP013).
                 return await client.GetCompositeStatusAsync(url, token);
             });
         var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
@@ -866,13 +886,18 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     {
         using var release = new ManualResetEventSlim();
         var holding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool heldThroughDeadline = false;
 
         // Registered after the read linked its tokens to the caller, so it runs before that propagation.
         using CancellationTokenRegistration hold = caller.Token.Register(() =>
         {
             // Neither the caller's propagation into the read nor the client's own deadline may have happened yet.
             holding.TrySetResult(request.IsCancellationRequested || clientDeadlineFired.IsCompleted);
-            release.Wait(TestWait);
+            // On exit the hold must have been released on purpose (not timed out), with the client deadline already
+            // fired and the caller's propagation into the read still pending.
+            heldThroughDeadline = release.Wait(TestWait)
+                && clientDeadlineFired.IsCompleted
+                && !request.IsCancellationRequested;
         });
         Task cancelling = Task.Run(caller.Cancel);
         try
@@ -886,6 +911,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             release.Set();
             await cancelling.WaitAsync(TestWait);
         }
+
+        heldThroughDeadline.Should().BeTrue("the client deadline must fire while caller propagation is still held");
     }
 
     private static async Task AssertCallerFirstNeutralAsync(
