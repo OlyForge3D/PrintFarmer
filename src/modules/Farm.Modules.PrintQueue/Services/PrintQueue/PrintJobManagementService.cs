@@ -3441,11 +3441,13 @@ public class PrintJobManagementService(
             // Providers can move a malformed row out of Jobs into excluded evidence.
             foreach (HistoryExcludedEntryEvidence excluded in history.ExcludedEntries)
             {
-                if (excluded.StartTime is double excludedStart
-                    && TryConvertHistoryTimestamp(excludedStart, out DateTime excludedStartUtc))
+                if (excluded.StartTime is not double excludedStart
+                    || !TryConvertHistoryTimestamp(excludedStart, out DateTime excludedStartUtc))
                 {
-                    DeferRetry(excludedStartUtc);
+                    continue;
                 }
+
+                DeferRetry(excludedStartUtc);
             }
 
             List<(HistoryJob Job, DateTime StartUtc, DateTime? EndUtc)> validHistory = new(history.Jobs.Length);
@@ -3636,7 +3638,7 @@ public class PrintJobManagementService(
 
                             updated++;
                         }
-                        else if (!isInitialSeed)
+                        else
                         {
                             skipped++;
                         }
