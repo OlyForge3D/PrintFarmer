@@ -1,0 +1,26 @@
+diff --git a/mobile/PrintFarmer/Views/Jobs/JobListView.swift b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+index 01471a198d1230b603ef6e6e88eba61b16a10d9e..95845a282dedb78ec721473326f23c78d6c5be5b 100644
+--- a/mobile/PrintFarmer/Views/Jobs/JobListView.swift
++++ b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+@@ -166,7 +166,12 @@ struct JobListView: View {
+                 .toolbar {
+                     if !dynamicTypeSize.isAccessibilitySize {
+                         ToolbarItem(placement: .confirmationAction) {
+-                            jobHistoryDoneButton
++                            // iOS 27.2 rebuilds a lone toolbar Button as a bar item
++                            // that keeps only its title's bounds (#4166); the
++                            // container keeps the whole 44 pt button hosted.
++                            HStack {
++                                jobHistoryDoneButton
++                            }
+                         }
+                     }
+                 }
+@@ -203,6 +208,7 @@ struct JobListView: View {
+                 .font(.body)
+                 .foregroundStyle(Color.pfTextPrimary)
+                 .frame(minWidth: 44, minHeight: 44)
++                .contentShape(Rectangle())
+         }
+         .buttonStyle(ActionButtonStyle())
+         .accessibilityIdentifier("jobList.history.done")

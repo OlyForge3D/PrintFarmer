@@ -1,0 +1,260 @@
+diff --git a/mobile/PrintFarmerUITests/PrinterListUITests.swift b/mobile/PrintFarmerUITests/PrinterListUITests.swift
+index fb2d4ad57c83590ab76a5432a97d6b3b3641c9fd..083353c89143ff6b153901cd700c2d394c9ef0cb 100644
+--- a/mobile/PrintFarmerUITests/PrinterListUITests.swift
++++ b/mobile/PrintFarmerUITests/PrinterListUITests.swift
+@@ -122,6 +122,255 @@ final class PrinterListUITests: PrintFarmerUITestCase {
+         searchField.typeText("Prusa")
+         XCTAssertTrue(app.buttons["farm-card-\(printerID)"].exists)
+     }
++
++    /// #4165: an overflow material keeps one stable identifier on both sides of
++    /// selection, filters the real inventory, and stays in order ahead of No NFC.
++    func testInventoryMoreMaterialKeepsIdentifierAcrossSelection() {
++        let more = openInventoryFilters()
++        let plaBlack = app.descendants(matching: .any)["inventory.spool.1"]
++        let absWhite = app.descendants(matching: .any)["inventory.spool.6"]
++        XCTAssertTrue(plaBlack.waitForExistence(timeout: 8), "The unfiltered inventory starts with PLA Black")
++        XCTAssertEqual(more.value as? String ?? "", "")
++        let filters = app.descendants(matching: .any)["inventory.filters"]
++        XCTAssertTrue(filters.exists, "The filter row must render")
++
++        // PLA and PETG keep direct chips at this size on every width.
++        XCTAssertTrue(app.buttons["inventory.filter.material.PLA"].exists, "PLA keeps its chip at the default size")
++        XCTAssertTrue(app.buttons["inventory.filter.material.PETG"].exists, "PETG keeps its chip at the default size")
++        attachInventoryScreen("4165-chips-default")
++        let overflow = ["ABS", "ASA", "TPU"]
++        let rows = overflow.map { app.buttons["inventory.filter.material.\($0)"] }
++        let noNFC = app.buttons["inventory.filter.no-nfc"]
++        revealInFilters(more, in: filters)
++        more.tap()
++        XCTAssertTrue(rows[0].waitForExistence(timeout: 5), "ABS must open in More with its identifier")
++        for (material, row) in zip(overflow, rows) {
++            XCTAssertTrue(row.exists, "\(material) must keep its identifier in More")
++            XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.\(material)").count, 1)
++            XCTAssertEqual(row.label, material)
++        }
++        XCTAssertTrue(noNFC.exists, "No NFC must stay in More")
++        let order = (rows + [noNFC]).map(\.frame.minY)
++        XCTAssertEqual(order, order.sorted(), "Materials must stay in order ahead of No NFC: \(order)")
++        attachInventoryScreen("4165-more-default-open")
++
++        let abs = rows[0]
++        waitUntilHittable(abs)
++        abs.tap()
++        XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Choosing ABS must close More")
++        XCTAssertEqual(more.value as? String, "A material filter is active")
++        XCTAssertTrue(absWhite.waitForExistence(timeout: 5), "ABS White must remain after filtering")
++        XCTAssertTrue(plaBlack.waitForNonExistence(timeout: 5), "PLA Black must be filtered out")
++
++        revealInFilters(more, in: filters)
++        more.tap()
++        XCTAssertTrue(abs.waitForExistence(timeout: 5), "The selected ABS row must keep its identifier")
++        XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.ABS").count, 1)
++        XCTAssertEqual(abs.label, "ABS")
++        attachInventoryScreen("4165-more-default-selected")
++        waitUntilHittable(abs)
++        abs.tap()
++        XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Deselecting ABS must close More")
++        XCTAssertEqual(more.value as? String ?? "", "")
++        XCTAssertTrue(plaBlack.waitForExistence(timeout: 5), "Deselecting ABS must restore PLA Black")
++        XCTAssertTrue(absWhite.waitForExistence(timeout: 5), "ABS White must be back before choosing PLA")
++
++        // A direct chip also keeps one identifier on both sides of selection.
++        let pla = app.buttons["inventory.filter.material.PLA"]
++        revealInFilters(pla, in: filters)
++        pla.tap()
++        XCTAssertTrue(absWhite.waitForNonExistence(timeout: 5), "Choosing PLA must filter out ABS White")
++        XCTAssertTrue(plaBlack.exists, "PLA Black must remain after choosing PLA")
++        XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.PLA").count, 1)
++        XCTAssertEqual(pla.label, "PLA")
++        XCTAssertEqual(more.value as? String ?? "", "", "A direct chip must not mark More active")
++        attachInventoryScreen("4165-chip-default-selected")
++        revealInFilters(pla, in: filters)
++        pla.tap()
++        XCTAssertTrue(absWhite.waitForExistence(timeout: 5), "Deselecting PLA must restore ABS White")
++        XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.PLA").count, 1)
++        XCTAssertEqual(pla.label, "PLA")
++        attachInventoryScreen("4165-chip-default-deselected")
++    }
++
++    /// #4165: at XXXL, the first size that moves PETG behind More on compact
++    /// width, every More choice keeps its identifier across selection.
++    func testInventoryMoreChoicesKeepIdentifiersAtExtraLargeText() {
++        verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large")
++    }
++
++    /// #4165: at the largest text size every More choice stays reachable by its
++    /// identifier by scrolling the menu.
++    func testInventoryMoreChoicesReachableAtLargestText() {
++        verifyMoreChoices(contentSize: "UICTContentSizeCategoryAccessibilityXXXL", capture: "largest")
++    }
++
++    /// Reaches every More choice by its identifier without choosing No NFC, then
++    /// filters the real inventory by one overflow material and clears it again.
++    private func verifyMoreChoices(contentSize: String, capture: String) {
++        relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", contentSize])
++        let more = openInventoryFilters()
++        let filters = app.descendants(matching: .any)["inventory.filters"]
++        XCTAssertTrue(filters.exists, "The filter row must render")
++        // Compact width moves PETG behind More from XXXL up; regular width keeps its chip.
++        let sizeClass = app.windows.firstMatch.horizontalSizeClass
++        XCTAssertNotEqual(sizeClass, .unspecified, "The window must report its width class")
++        let petgIsChip = sizeClass == .regular
++        XCTAssertEqual(
++            app.buttons["inventory.filter.material.PETG"].exists, petgIsChip,
++            "PETG must \(petgIsChip ? "keep its chip" : "move behind More") at \(contentSize) on \(sizeClass) width"
++        )
++        XCTAssertTrue(app.buttons["inventory.filter.material.PLA"].exists, "PLA keeps its chip at \(contentSize)")
++        attachInventoryScreen("4165-chips-\(capture)")
++        let overflow = petgIsChip ? ["ABS", "ASA", "TPU"] : ["ABS", "ASA", "PETG", "TPU"]
++        let target = petgIsChip ? (material: "TPU", spool: 7) : (material: "PETG", spool: 3)
++        let plaBlack = app.descendants(matching: .any)["inventory.spool.1"]
++        let targetSpool = app.descendants(matching: .any)["inventory.spool.\(target.spool)"]
++        XCTAssertTrue(plaBlack.waitForExistence(timeout: 8), "The unfiltered inventory starts with PLA Black")
++        revealInFilters(more, in: filters)
++
++        let rows = overflow.map { app.buttons["inventory.filter.material.\($0)"] }
++        let noNFC = app.buttons["inventory.filter.no-nfc"]
++        let choices = rows + [noNFC]
++        more.tap()
++        XCTAssertTrue(rows[0].waitForExistence(timeout: 5), "ABS must open in More with its identifier")
++        attachInventoryScreen("4165-more-\(capture)-open")
++        var previous: XCUIElement?
++        for (index, row) in choices.enumerated() {
++            let identifier = index < overflow.count
++                ? "inventory.filter.material.\(overflow[index])" : "inventory.filter.no-nfc"
++            XCTAssertTrue(revealInMoreMenu(row, using: choices), "\(identifier) must be reachable by scrolling More")
++            XCTAssertEqual(app.buttons.matching(identifier: identifier).count, 1, identifier)
++            XCTAssertEqual(row.label, index < overflow.count ? overflow[index] : "No NFC")
++            if let previous {
++                XCTAssertTrue(previous.exists, "The choice before \(identifier) must stay in More")
++                XCTAssertLessThan(previous.frame.minY, row.frame.minY, "\(identifier) must keep its order")
++            }
++            previous = row
++        }
++        attachInventoryScreen("4165-more-\(capture)-last-choice")
++        XCTAssertEqual(more.value as? String ?? "", "", "Reaching No NFC must not choose it")
++        if noNFC.exists {
++            // Dismiss outside the menu so No NFC is never used to close it.
++            dismissMoreOutside(avoiding: choices + [more, filters], record: "4165-more-\(capture)-dismissal")
++        }
++        XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "More must close without a choice")
++        XCTAssertEqual(more.value as? String ?? "", "")
++        XCTAssertEqual(more.label, "More spool filters")
++
++        let targetRow = app.buttons["inventory.filter.material.\(target.material)"]
++        revealInFilters(more, in: filters)
++        more.tap()
++        XCTAssertTrue(waitForMenu(choices), "More must reopen with its choices")
++        XCTAssertTrue(revealInMoreMenu(targetRow, using: choices), "\(target.material) must be reachable in More")
++        targetRow.tap()
++        XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Choosing \(target.material) must close More")
++        XCTAssertEqual(more.value as? String, "A material filter is active")
++        XCTAssertTrue(targetSpool.waitForExistence(timeout: 5), "Spool \(target.spool) must remain after filtering")
++        XCTAssertTrue(plaBlack.waitForNonExistence(timeout: 5), "PLA Black must be filtered out")
++        attachInventoryScreen("4165-more-\(capture)-filtered")
++
++        revealInFilters(more, in: filters)
++        more.tap()
++        XCTAssertTrue(waitForMenu(choices), "More must reopen with its choices")
++        XCTAssertTrue(revealInMoreMenu(targetRow, using: choices), "The selected row must be reachable")
++        XCTAssertTrue(targetRow.exists, "The selected \(target.material) row must keep its identifier")
++        XCTAssertEqual(
++            app.buttons.matching(identifier: "inventory.filter.material.\(target.material)").count, 1
++        )
++        XCTAssertEqual(targetRow.label, target.material)
++        attachInventoryScreen("4165-more-\(capture)-selected")
++        targetRow.tap()
++        XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Deselecting must close More")
++        XCTAssertEqual(more.value as? String ?? "", "")
++        XCTAssertTrue(plaBlack.waitForExistence(timeout: 5), "Deselecting must restore PLA Black")
++    }
++
++    private func openInventoryFilters() -> XCUIElement {
++        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
++        XCTAssertTrue(filament.exists, "Filament must be reachable")
++        filament.tap()
++        let more = app.buttons["inventory.filter.more"]
++        XCTAssertTrue(more.waitForExistence(timeout: 8), "The More filter must render")
++        return more
++    }
++
++    /// The menu's open animation can briefly report its rows as not hittable.
++    private func waitUntilHittable(_ element: XCUIElement) {
++        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: element)
++        wait(for: [hittable], timeout: 5)
++    }
++
++    /// Drags the open More menu by one row from a visible row until `target`
++    /// is on screen and hittable.
++    private func revealInMoreMenu(_ target: XCUIElement, using rows: [XCUIElement]) -> Bool {
++        let window = app.windows.firstMatch.frame
++        func revealed() -> Bool {
++            target.exists && target.isHittable && window.contains(target.frame)
++        }
++        for _ in 0..<8 {
++            if revealed() { return true }
++            guard let handle = rows.first(where: { $0.exists && $0.isHittable }) else { return false }
++            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
++            let towardTop = target.exists && target.frame.maxY < window.midY
++            let offset = towardTop ? handle.frame.height : -handle.frame.height
++            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: offset)))
++        }
++        return revealed()
++    }
++
++    /// Scrolls the filter row toward `element` until it is wholly on screen and hittable.
++    private func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
++        let window = app.windows.firstMatch.frame
++        for _ in 0..<4 where !(element.isHittable && window.contains(element.frame)) {
++            if element.frame.minX < window.minX { filters.swipeRight() } else { filters.swipeLeft() }
++        }
++        XCTAssertTrue(
++            element.isHittable && window.contains(element.frame),
++            "\(element.identifier) must be reachable in the filter row: \(element.frame)"
++        )
++    }
++
++    private func waitForMenu(_ choices: [XCUIElement]) -> Bool {
++        let deadline = Date().addingTimeInterval(5)
++        repeat {
++            if choices.contains(where: \.exists) { return true }
++            Thread.sleep(forTimeInterval: 0.1)
++        } while Date() < deadline
++        return false
++    }
++
++    /// Taps the first candidate point that lies outside every menu row, the
++    /// More button and the filter row, so dismissal never picks a choice, and
++    /// records that point with the frames it avoided.
++    private func dismissMoreOutside(avoiding elements: [XCUIElement], record name: String) {
++        let frames = elements.filter(\.exists).map(\.frame)
++        let candidates = [
++            CGVector(dx: 0.02, dy: 0.5), CGVector(dx: 0.98, dy: 0.5),
++            CGVector(dx: 0.02, dy: 0.3), CGVector(dx: 0.98, dy: 0.3),
++        ]
++        let outside = candidates.map { app.coordinate(withNormalizedOffset: $0) }.first { point in
++            !frames.contains { $0.insetBy(dx: -8, dy: -8).contains(point.screenPoint) }
++        }
++        let attachment = XCTAttachment(
++            string: "point \(outside.map { "\($0.screenPoint)" } ?? "none")\navoided \(frames)"
++        )
++        attachment.name = name
++        attachment.lifetime = .keepAlways
++        add(attachment)
++        guard let outside else {
++            XCTFail("No dismissal point lies outside the open menu: \(frames)")
++            return
++        }
++        outside.tap()
++    }
++
++    private func attachInventoryScreen(_ name: String) {
++        let attachment = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
++        attachment.name = name
++        attachment.lifetime = .keepAlways
++        add(attachment)
++    }
+ }
+ 
+ /// Regression coverage for #3550: the Farm root title must share the leading

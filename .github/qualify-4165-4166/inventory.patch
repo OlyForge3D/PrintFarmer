@@ -1,0 +1,22 @@
+diff --git a/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift b/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
+index 3e5a6fa1129a99ba723552ab63e90b54b9753e71..a8f7c0a4463d1163a8a8a9baa53a57a60c795b01 100644
+--- a/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
++++ b/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
+@@ -213,12 +213,11 @@ struct SpoolInventoryView: View {
+         }
+ 
+         Menu {
+-            if !additionalInventoryMaterials.isEmpty {
+-                Section("Material") {
+-                    ForEach(additionalInventoryMaterials, id: \.self) { material in
+-                        materialMenuFilter(material)
+-                    }
+-                }
++            // Unsectioned: iOS 27.2 drops the identifiers of buttons inside a
++            // titled menu Section (#4165), so each material stays a directly
++            // addressable choice, in order, ahead of No NFC.
++            ForEach(additionalInventoryMaterials, id: \.self) { material in
++                materialMenuFilter(material)
+             }
+ 
+             Button {

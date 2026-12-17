@@ -1,0 +1,100 @@
+name: iOS 4165 and 4166 direct History and filter checks
+on:
+  push:
+    branches: [jpapiez-squad-4165-4166-direct]
+permissions:
+  contents: read
+concurrency:
+  group: ios-4165-4166-direct
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.repository == 'OlyForge3D/PrintFarmer' && github.event.created && github.run_attempt == 1
+    name: Native observations (${{ matrix.family }})
+    runs-on: xcode-27
+    # 5 setup + 20 boot + 20 build + 2 x 30 test/export + 3 cleanup.
+    # Checkout, admission and upload share the remaining 7 minutes.
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - family: iPhone
+            model: iPhone 15
+            device: com.apple.CoreSimulator.SimDeviceType.iPhone-15
+          - family: iPad
+            model: iPad Pro 13-inch (M5)
+            device: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
+      MODEL: ${{ matrix.model }}
+      DEVICE_TYPE: ${{ matrix.device }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      PROBE: .github/qualify-4165-4166/proof.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Admit first creation push only
+        id: admission
+        run: |
+          set -euo pipefail
+          python3 -B "$PROBE" admit
+          mkdir evidence
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4165-4166/* .github/workflows/ios-4165-4166-direct.yml > evidence/sources.txt
+
+      - name: Verify standard runtime and create only the diagnostic device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          (cd mobile && sw_vers > ../evidence/host.txt &&
+            xcodebuild -version > ../evidence/xcode.txt &&
+            ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain)
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          xcrun --sdk iphonesimulator --show-sdk-path > evidence/sdk-path.txt
+          xcrun --sdk iphonesimulator --show-sdk-version > evidence/sdk-version.txt
+          xcrun --sdk iphonesimulator --show-sdk-build-version > evidence/sdk-build.txt
+          [[ "$(cat evidence/sdk-version.txt)" == 27.2 && "$(cat evidence/sdk-build.txt)" == 24B8118 ]]
+          python3 -B "$PROBE" create
+
+      # This is one hard cap across boot, bootstatus and status bar setup,
+      # not a separate 1200 s allowance for each individual command.
+      - name: Boot the isolated device with catalog system chrome
+        id: boot
+        timeout-minutes: 20
+        run: python3 -B "$PROBE" boot
+
+      # The outer cap includes setup and can interrupt the shared 1200 s build.
+      - name: Build the candidate and both test plans
+        id: build
+        timeout-minutes: 20
+        run: python3 -B "$PROBE" build
+      # Per plan: 20 s inventory + 1440 s invocation (includes 120 s
+      # finalization and 10 s flush) + 60/60/180 s exports, 40 s overhead.
+      - name: Native catalog journeys and strict History audits
+        timeout-minutes: 30
+        run: python3 -B "$PROBE" catalog
+      - name: Regular plan overflow and regression coverage
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: python3 -B "$PROBE" regular
+
+      - name: Delete only the created device
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 -B "$PROBE" cleanup
+
+      - name: Retain raw observations including incomplete and negative results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-4165-4166-direct-${{ matrix.family }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
