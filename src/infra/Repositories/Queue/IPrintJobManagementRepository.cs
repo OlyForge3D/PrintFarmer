@@ -153,6 +153,7 @@ public interface IPrintJobManagementRepository
     /// <param name="dateEnd">Optional end date filter (inclusive).</param>
     /// <param name="deadlineStartUtc">Optional inclusive minimum deadline timestamp (UTC).</param>
     /// <param name="deadlineEndUtc">Optional inclusive maximum deadline timestamp (UTC).</param>
+    /// <param name="filterVisibleJobIds">Optional filter over matching job IDs, applied before statistics and paging.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Tuple of paginated jobs, total count, and statistics for the full filtered set.</returns>
     Task<(List<PrintJob> jobs, int totalCount, int completedCount, int failedCount, int cancelledCount, long totalPrintTimeSeconds)> GetHistoryAsync(
@@ -164,6 +165,7 @@ public interface IPrintJobManagementRepository
         DateTime? dateEnd = null,
         DateTime? deadlineStartUtc = null,
         DateTime? deadlineEndUtc = null,
+        Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null,
         CancellationToken ct = default);
 
     // ============= TIMELINE & HISTORY =============
@@ -281,11 +283,22 @@ public interface IPrintJobManagementRepository
     Task<PrintJob?> GetByExternalIdAsync(Guid printerId, string externalJobId, CancellationToken ct = default);
 
     /// <summary>
-    /// Finds an existing PrintFarmer-managed job that likely corresponds to a printer history entry.
+    /// Finds an unlinked PrintFarmer-managed job only when it is the sole plausible match.
     /// Used to prevent duplicate history rows when a print is started via PrintFarmer and later
     /// appears in the printer-provided history sync.
     /// </summary>
     Task<PrintJob?> FindExistingJobForHistoryMatchAsync(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns whether more than one unlinked local job plausibly matches a history record,
+    /// so the caller can keep the record without linking or discarding it.
+    /// </summary>
+    Task<bool> HasCompetingHistoryMatchesAsync(
         Guid printerId,
         string filename,
         DateTime startTimeUtc,
@@ -298,9 +311,17 @@ public interface IPrintJobManagementRepository
     Task<GcodeFile?> FindGcodeFileByFilenameAsync(string filename, CancellationToken ct = default);
 
     /// <summary>
-    /// Update a printer's LastHistorySeedUtc timestamp (for incremental history seeding).
+    /// Advances a printer's incremental history watermark only if it is unset or older.
+    /// Equal or stale writes leave the watermark and service-state revision unchanged.
     /// </summary>
     Task UpdatePrinterLastHistorySeedAsync(Guid printerId, DateTime lastSeedUtc, CancellationToken ct = default);
+
+    /// <summary>
+    /// Replaces the observed history watermark and increments the service-state revision only
+    /// if the watermark is still unchanged. The caller determines whether recovery is needed.
+    /// </summary>
+    Task<bool> TryReplacePrinterLastHistorySeedAsync(
+        Guid printerId, DateTime observedSeedUtc, DateTime replacementSeedUtc, CancellationToken ct = default);
 
     /// <summary>
     /// Get the maximum queue position across all queued/printing jobs.
