@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -181,12 +181,10 @@ export function PrinterFileCatalog() {
     queryKey: detailKey,
     queryFn: async ({ signal }) => {
       const read = await readOperation(() => apiClient.getPrinterFileOperation(operationId, signal));
-      recordDenials(denialsKey, current => {
-        if (read.denial) return { ...current, details: { ...current.details, [operationId]: read.deniedAt } };
-        if (!(operationId in current.details) || current.details[operationId] > read.started) return current;
-        const details = Object.fromEntries(Object.entries(current.details).filter(([id]) => id !== operationId));
-        return { ...current, details };
-      });
+      // Record a denial before commit; only committed reads clear it, so a cancelled response cannot.
+      if (read.denial) {
+        recordDenials(denialsKey, current => ({ ...current, details: { ...current.details, [operationId]: read.deniedAt } }));
+      }
       return read;
     },
     enabled: canRead && !!operationId,
@@ -199,9 +197,14 @@ export function PrinterFileCatalog() {
   const detailDenied = progress.data?.denial;
   const detailRead = progress.data?.value;
   const detail = canRead && detailRead ? compareOperationRevision(detailRead, known.get(operationId)) : undefined;
-  const canShowHistoryRow = (id: string, started: number) =>
+  const canShowHistoryRow = (id: string, started: number) => {
+    const deniedAt = denials.details[id];
     // A list request already in flight when access was denied cannot reauthorize that row.
-    started > (denials.details[id] ?? 0);
+    if (deniedAt === undefined || started > deniedAt) return true;
+    const read = id === operationId ? progress.data
+      : queryClient.getQueryData<OperationRead<PrinterFileOperation>>(operationKey(id));
+    return !!read?.value && read.started > deniedAt;
+  };
   const history = useQuery({
     queryKey: historyKey,
     queryFn: async ({ signal }) => {
@@ -209,10 +212,7 @@ export function PrinterFileCatalog() {
         () => apiClient.getPrinterFileOperations(signal),
         queryClient.getQueryData<OperationDenials>(denialsKey)?.history,
       );
-      recordDenials(denialsKey, current => read.denial
-        ? { ...current, history: read.deniedAt }
-        // An authorized list started after a row's denial supersedes it, which keeps tombstones bounded.
-        : { ...current, details: Object.fromEntries(Object.entries(current.details).filter(([, at]) => at > read.started)) });
+      if (read.denial) recordDenials(denialsKey, current => ({ ...current, history: read.deniedAt }));
       return read;
     },
     enabled: canRead,
@@ -226,6 +226,18 @@ export function PrinterFileCatalog() {
     },
   });
   const historyRead = history.data;
+  const authorizedListStarted = historyRead?.value ? historyRead.started : 0;
+  useEffect(() => {
+    // Prune only after an authorized list is committed: it supersedes older denials, keeping tombstones bounded.
+    const key = [...OPERATION_DENIALS_KEY, operationScope];
+    if (!authorizedListStarted || !queryClient.getQueryCache().find({ queryKey: key, exact: true })) return;
+    queryClient.setQueryData<OperationDenials>(key, current => {
+      if (!current) return current;
+      const details = Object.entries(current.details).filter(([, at]) => at > authorizedListStarted);
+      return details.length === Object.keys(current.details).length
+        ? current : { ...current, details: Object.fromEntries(details) };
+    });
+  }, [queryClient, operationScope, authorizedListStarted]);
   const historyDenied = historyRead?.denial;
   const historyError = history.error ?? historyDenied;
   const detailError = progress.error ?? detailDenied;

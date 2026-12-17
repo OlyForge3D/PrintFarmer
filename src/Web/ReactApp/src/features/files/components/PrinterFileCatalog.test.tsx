@@ -1607,6 +1607,29 @@ describe('Printer file catalog', () => {
     expect(queryClient.getQueryCache().findAll({ queryKey: ['printer-file-operation-denials'] })).toHaveLength(0);
   });
 
+  it('keeps a denied row hidden when the list that would supersede it is cancelled before commit', async () => {
+    const other = { ...captured, id: 'other-operation' };
+    mocks.operations.mockResolvedValue([captured, other]);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const selector = await screen.findByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    const deniedOption = { name: 'Queue · AwaitingSourceConfirmation · operation' };
+    expect(await within(selector).findByRole('option', deniedOption)).toBeVisible();
+    mocks.operation.mockRejectedValue({ statusCode: 404, message: 'Operation not found' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    await waitFor(() => expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument());
+
+    let finishSuperseded!: (value: PrinterFileOperation[]) => void;
+    mocks.operations.mockImplementationOnce(() => new Promise(resolve => { finishSuperseded = resolve; }));
+    void queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] });
+    await waitFor(() => expect(mocks.operations).toHaveBeenCalledTimes(2));
+    mocks.operations.mockRejectedValue(new Error('History unavailable'));
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] }); });
+    await act(async () => { finishSuperseded([other]); });
+    expect(await screen.findByText('Failed to load recent operations: History unavailable')).toBeVisible();
+    expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument();
+    expect(within(selector).getByRole('option', { name: 'Queue · AwaitingSourceConfirmation · other-operation' })).toBeVisible();
+  });
+
   it('keeps a history denial after its query is evicted, until a detail read started after it', async () => {
     mocks.operations.mockResolvedValue([captured]);
     const view = renderCatalog('/files?source=printers&operation=operation');
