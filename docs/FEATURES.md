@@ -41,6 +41,10 @@ Printer Control Mode.
   interrupted (navigating away, closing it early) does not open again.
 - **Expert mode**: tours never open automatically.
 
+Opening **Discover Printers** ends the Printers tour and opens the discovery
+dialog without starting a scan. The tour stays closed when you leave the
+dialog; use the **?** button to replay it.
+
 A first-visit tour waits for a later visit, without counting as shown, if you
 click, tap or press a key on the page before PrintFarmer starts recording it as
 shown, or if none of the page elements it highlights appear. If you do so while
