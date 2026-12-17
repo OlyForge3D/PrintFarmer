@@ -433,7 +433,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             printerId,
             DispatchClaimService.EventTypeJobFailed,
             failureCode: "backend_failure",
-            extraDetails: new { failureReason },
+            extraDetails: observation.IsCancellation ? new { failureReason, cancellationObserved = true } : new { failureReason },
             ct);
 
         await _db.SaveChangesAsync(ct);

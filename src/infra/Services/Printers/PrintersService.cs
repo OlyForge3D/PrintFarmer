@@ -4161,6 +4161,10 @@ public class PrintersService(
                 : BackendControlOutcome.Unknown(
                     "The provider did not prove whether the lifecycle command was accepted.");
         }
+        catch (PrinterBackendBusyException) when (isCurrent is not null)
+        {
+            throw;
+        }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;

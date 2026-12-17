@@ -36,6 +36,8 @@ public sealed class BackendControlCommandConsumerService(
     // Receipts can only be observed. They cannot be picked up by the hardware sender.
     public const string ObservationEventType = "PrintFarmer.Queue.OperatorControlObservation.v1";
 
+    public const string HistoryObservationEventType = "PrintFarmer.Queue.EarlyHistoryObservation.v1";
+
     internal const string SupersededObservation = "observation_superseded";
     internal const string DirectControlInFlight = "direct_control_in_flight";
 
@@ -94,6 +96,7 @@ public sealed class BackendControlCommandConsumerService(
             {
                 Attempt = attempt,
                 job.Id,
+                job.Name,
                 Redispatched = !job.IsExternalPrint && !job.WasSeededFromHistory &&
                     db.JobStateHistories.Any(h => h.JobId == job.Id && h.RetiredPrinterId != null),
                 LinkedId = job.SourcePrinterId == printerId ? job.ExternalJobId : null,
@@ -115,7 +118,7 @@ public sealed class BackendControlCommandConsumerService(
 
             if (owner.Redispatched)
             {
-                protection.ProtectRedispatch(owner.Attempt, owner.LinkedId);
+                protection.ProtectRedispatch(owner.Attempt, owner.LinkedId, owner.Name);
             }
 
             bool uncertainStart = owner.Attempt.Outcome is DispatchAttemptOutcome.Unknown or DispatchAttemptOutcome.InProgress;
@@ -148,8 +151,9 @@ public sealed class BackendControlCommandConsumerService(
     }
 
     /// <summary>Hold the registration lock through staged history changes and the watermark grant.</summary>
-    public static async Task<(int Added, int Updated, bool PendingSkip, bool SourceChanged)> ExcludeConcurrentAbortsAsync(
-        AppDbContext db, Printer printer, IReadOnlySet<string> skippedKnownIds, CancellationToken ct)
+    public static async Task<(int Added, int Updated, bool PendingSkip, bool SourceChanged, bool Observed)> ExcludeConcurrentAbortsAsync(
+        AppDbContext db, Printer printer, IReadOnlySet<string> skippedKnownIds, AbortHistoryProtection page,
+        IDbOutboxSequenceAllocator? allocator, DateTime now, CancellationToken ct)
     {
         Guid printerId = printer.Id;
         await LockPrinterAsync(db, printerId, ct);
@@ -157,7 +161,7 @@ public sealed class BackendControlCommandConsumerService(
         if (current is null || current.Revision != printer.Revision ||
             current.EndpointHash != ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl))
         {
-            return (0, 0, false, true);
+            return (0, 0, false, true, false);
         }
 
         var changes = db.ChangeTracker.Entries<PrintJob>()
@@ -183,8 +187,48 @@ public sealed class BackendControlCommandConsumerService(
             change.State = EntityState.Detached;
         }
 
-        return (added, updated, protection.HasPendingKey(skippedKnownIds), false);
+        // Don't touch the Starting job or the dispatch attempt: acceptance may
+        // already be in flight. Save the import key, not a provider lookup UID.
+        bool observed = false;
+        if (page.ConfirmImportOwner(protection) is { PrintJobId: Guid jobId } owner && allocator is not null)
+        {
+            var prior = await db.QueueDispatchOutbox.AsNoTracking()
+                .Where(e => e.AttemptId == owner.Id && e.EventType == HistoryObservationEventType)
+                .Select(e => e.PayloadJson).Take(2).ToListAsync(ct);
+
+            // Two distinct observations are ambiguous. No further entries are needed.
+            foreach (var report in page.EarlyReports)
+            {
+                string json = JsonSerializer.Serialize(new EarlyHistoryReport(report.Id, report.Start, current.EndpointHash), PayloadOptions);
+                if (prior.Count >= 2 || prior.Contains(json))
+                {
+                    continue;
+                }
+
+                prior.Add(json);
+                db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
+                {
+                    Id = Guid.NewGuid(),
+                    Sequence = await allocator.AllocateAsync(db, ct),
+                    AggregateType = nameof(PrintJob),
+                    AggregateId = jobId,
+                    AttemptId = owner.Id,
+                    PrinterId = printerId,
+                    EventType = HistoryObservationEventType,
+                    Status = QueueOutboxEventStatus.Published,
+                    SchemaVersion = QueueEventSchemaVersions.Current,
+                    PayloadJson = json,
+                    CreatedAtUtc = now,
+                    CompletedAtUtc = now,
+                });
+                observed = true;
+            }
+        }
+
+        return (added, updated, protection.HasPendingKey(skippedKnownIds), false, observed);
     }
+
+    private sealed record EarlyHistoryReport(string Id, long Start, string EndpointHash);
 
     internal static BackendControlPayload? ReadAbort(string json, QueueDispatchAttempt attempt)
     {
@@ -852,6 +896,26 @@ public sealed class BackendControlCommandConsumerService(
         {
             AbortHistoryProtection.RetireOccurrence(
                 transition, job, attempt, originalStart, historyStart, attempt.PrinterEndpointHashAtClaim);
+            if (transition.RetiredBackendJobId is null && attempt.Outcome == DispatchAttemptOutcome.Accepted &&
+                !job.IsExternalPrint && !job.WasSeededFromHistory && attempt.PrinterEndpointHashAtClaim is not null)
+            {
+                var reports = await db.QueueDispatchOutbox.AsNoTracking().Where(e => e.AttemptId == attempt.Id &&
+                    e.EventType == HistoryObservationEventType && e.PrinterId == attempt.PrinterId && e.AggregateId == job.Id)
+                    .Select(e => e.PayloadJson).Take(2).ToListAsync(ct);
+                if (reports.Count == 1 && JsonSerializer.Deserialize<EarlyHistoryReport>(reports[0], PayloadOptions) is { } report &&
+                    report.EndpointHash == attempt.PrinterEndpointHashAtClaim &&
+                    report.Start >= AbortHistoryProtection.UnixSecond(attempt.ClaimedAtUtc) &&
+                    report.Start <= AbortHistoryProtection.UnixSecond(now) &&
+                    !await db.PrintJobs.AsNoTracking().AnyAsync(
+                        j => j.SourcePrinterId == attempt.PrinterId &&
+                        j.ExternalJobId == report.Id && j.Id != job.Id, ct))
+                {
+                    transition.RetiredBackendJobId = report.Id;
+                    transition.RetiredEndpointHash = report.EndpointHash;
+                    transition.RetiredStartMin = report.Start;
+                    transition.RetiredStartMax = report.Start;
+                }
+            }
         }
 
         db.JobStateHistories.Add(transition);

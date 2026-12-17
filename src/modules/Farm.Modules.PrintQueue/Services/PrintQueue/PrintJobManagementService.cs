@@ -3484,7 +3484,7 @@ public class PrintJobManagementService(
                 }
 
                 bool isTerminalHistoryStatus = IsTerminalStatus(mappedStatus.Value);
-                if (isTerminalHistoryStatus && protection?.DeferTerminal(historyJob.JobId, startSecond) == true)
+                if (protection?.DeferHistory(historyJob.JobId, historyJob.Filename, startSecond, isTerminalHistoryStatus) == true)
                 {
                     revisitPage = true;
                     skipped++;
@@ -3681,16 +3681,17 @@ public class PrintJobManagementService(
 
             bool advance = !revisitPage && options.PersistHistoryWatermark &&
                 latestJobTimestamp > (printer.ServiceState?.LastHistorySeedUtc ?? DateTime.MinValue);
-            if (added > 0 || updated > 0 || advance)
+            if (added > 0 || updated > 0 || advance || protection?.HasEarlyReports == true)
             {
                 try
                 {
+                    bool observed = false;
                     await using QueueOutboxTransactionScope? transaction = _appDbContext is null ? null :
                         await QueueOutboxTransactionScope.BeginAsync(_appDbContext, cancellationToken);
-                    if (_appDbContext is not null)
+                    if (_appDbContext is not null && protection is not null)
                     {
                         var excluded = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
-                            _appDbContext, printer, skippedKnownIds, cancellationToken);
+                            _appDbContext, printer, skippedKnownIds, protection, _outboxSequenceAllocator, utcNow, cancellationToken);
                         if (excluded.SourceChanged)
                         {
                             _repository.ClearTrackedChanges();
@@ -3702,9 +3703,10 @@ public class PrintJobManagementService(
                         updated -= excluded.Updated;
                         skipped += excluded.Added + excluded.Updated;
                         advance &= !excluded.PendingSkip && excluded.Added + excluded.Updated == 0;
+                        observed = excluded.Observed;
                     }
 
-                    if (added > 0 || updated > 0)
+                    if (added > 0 || updated > 0 || observed)
                     {
                         await _repository.SaveChangesAsync(cancellationToken);
                     }

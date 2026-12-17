@@ -1326,7 +1326,7 @@ public sealed class QueueReconciliationService(
     /// BEFORE the network call. Any of the backend job id, backend command id or the exact
     /// backend file name is sufficient.
     /// </summary>
-    private static bool MatchesPersistedIdentity(QueueDispatchAttempt attempt, string? currentFile)
+    internal static bool MatchesPersistedIdentity(QueueDispatchAttempt attempt, string? currentFile)
     {
         if (string.IsNullOrWhiteSpace(currentFile))
         {

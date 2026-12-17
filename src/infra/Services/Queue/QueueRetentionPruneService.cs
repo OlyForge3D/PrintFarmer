@@ -108,7 +108,8 @@ public sealed class QueueRetentionPruneService(
                      let protectsStart = e.FailureCode == BackendControlCommandConsumerService.SupersededObservation &&
                          e.JobStatus == nameof(PrintJobStatus.Starting)
                      let protectsOwner = e.AttemptId != null &&
-                         ((e.EventType == BackendControlCommandConsumerService.ObservationEventType && protectsStart) ||
+                         (e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType ||
+                          (e.EventType == BackendControlCommandConsumerService.ObservationEventType && protectsStart) ||
                           ((e.EventType == BackendControlCommandConsumerService.ObservationEventType ||
                             e.EventType == BackendControlCommandConsumerService.EventType) &&
                            e.FailureCode == "manual_control_reconciliation_required"))

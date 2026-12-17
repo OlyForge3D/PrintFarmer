@@ -342,9 +342,10 @@ public class JobQueueControllerTests
         Guid jobId = Guid.NewGuid();
         for (int sequence = 1; sequence <= 4; sequence++)
         {
-            QueueDispatchOutbox receipt = CreateOutboxEvent(Guid.NewGuid(), sequence);
-            receipt.EventType = BackendControlCommandConsumerService.ObservationEventType;
-            receipt.Status = QueueOutboxEventStatus.Processing;
+            QueueDispatchOutbox receipt = CreateOutboxEvent(jobId, sequence);
+            receipt.EventType = sequence == 4 ? BackendControlCommandConsumerService.HistoryObservationEventType :
+                BackendControlCommandConsumerService.ObservationEventType;
+            receipt.Status = sequence == 4 ? QueueOutboxEventStatus.Published : QueueOutboxEventStatus.Processing;
             db.QueueDispatchOutbox.Add(receipt);
         }
 

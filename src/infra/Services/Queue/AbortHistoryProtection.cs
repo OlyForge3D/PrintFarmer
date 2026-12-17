@@ -10,6 +10,10 @@ public sealed class AbortHistoryProtection
     private Guid? _pendingOwner;
     private QueueDispatchAttempt? _redispatch;
     private string? _linkedId;
+    private string? _jobName;
+    private readonly HashSet<(string Id, long Start)> _earlyReports = [];
+
+    public bool HasEarlyReports => _earlyReports.Count > 0;
 
     internal static void RetireOccurrence(
         JobStateHistory transition, PrintJob job, QueueDispatchAttempt attempt, DateTime? originalStart,
@@ -75,16 +79,61 @@ public sealed class AbortHistoryProtection
         }
     }
 
-    internal void ProtectRedispatch(QueueDispatchAttempt attempt, string? linkedId)
+    internal void ProtectRedispatch(QueueDispatchAttempt attempt, string? linkedId, string jobName)
     {
         _redispatch = attempt;
         _linkedId = linkedId;
+        _jobName = jobName;
     }
 
-    // Only the completion path can credit a copy and release its lease together.
-    public bool DeferTerminal(string id, long startSecond) =>
-        _redispatch is { } owner && (_linkedId == id ||
-            (owner.BackendJobId == id && (startSecond <= 0 || startSecond >= UnixSecond(owner.ClaimedAtUtc))));
+    public bool DeferHistory(string id, string filename, long startSecond, bool terminal)
+    {
+        if (_redispatch is not { } owner)
+        {
+            return false;
+        }
+
+        if (terminal && _linkedId == id)
+        {
+            return true;
+        }
+
+        if (startSecond > 0 && startSecond < UnixSecond(owner.ClaimedAtUtc))
+        {
+            return false;
+        }
+
+        if (!terminal && owner.Outcome == DispatchAttemptOutcome.Accepted)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(owner.BackendJobId))
+        {
+            return owner.BackendJobId == id;
+        }
+
+        // Start can be observed before acceptance, or a short print can finish
+        // before the first active link. Revisit rather than create a second job.
+        bool defer = string.IsNullOrWhiteSpace(_linkedId) &&
+            (_jobName == Path.GetFileName(filename) || _jobName == Path.GetFileNameWithoutExtension(filename) ||
+                QueueReconciliationService.MatchesPersistedIdentity(owner, filename));
+        if (defer && !terminal && startSecond > 0 && id.Length <= 512 && _earlyReports.Count < 2)
+        {
+            _earlyReports.Add((id, startSecond));
+        }
+
+        return defer;
+    }
+
+    internal IReadOnlyCollection<(string Id, long Start)> EarlyReports => _earlyReports;
+
+    internal QueueDispatchAttempt? ConfirmImportOwner(AbortHistoryProtection current)
+    {
+        return HasEarlyReports && current._redispatch is { } owner && owner.Id == _redispatch?.Id &&
+            string.IsNullOrWhiteSpace(current._linkedId) && string.IsNullOrWhiteSpace(owner.BackendJobId)
+            ? owner : null;
+    }
 
     // Once retirement frees both keys, the filename/time heuristic must not link a
     // different occurrence to this active copy, even during seeded-duplicate repair.
@@ -125,8 +174,9 @@ public sealed class AbortHistoryProtection
 
     internal bool Protects(PrintJob staged, bool deleted) =>
         _pendingOwner == staged.Id ||
-        (!staged.Status.OccupiesPrinter() &&
-            DeferTerminal(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch))) ||
+        DeferHistory(
+            staged.ExternalJobId!, staged.Name, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch),
+            !staged.Status.OccupiesPrinter()) ||
         (_redispatch?.PrintJobId == staged.Id && (deleted ||
             !CanLink(staged.Id, staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch), staged.Status))) ||
         (!deleted && Protects(staged.ExternalJobId!, UnixSecond(staged.ActualStartTime ?? DateTime.UnixEpoch)));

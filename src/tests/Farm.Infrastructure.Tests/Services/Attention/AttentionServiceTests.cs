@@ -1,4 +1,5 @@
-﻿using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Dtos.PartsInventory;
 using Farm.Infrastructure.Repositories.Attention;
@@ -8,6 +9,7 @@ using Farm.Infrastructure.Services.OperatorFeatures;
 using Farm.Infrastructure.Services.PartsInventory;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -145,6 +147,43 @@ public class AttentionServiceTests
     {
         _queueData.Setup(q => q.GetPrintJobByIdAsync(jobId, It.IsAny<CancellationToken>()))
                   .ReturnsAsync(job);
+    }
+
+    private async Task<AttentionService> CreateIncidentServiceAsync(
+        AttentionItemDto item,
+        BackendControlOperation operation,
+        Func<Task<BackendControlOutcome>> send,
+        IAttentionBroadcaster? broadcaster = null,
+        Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService? history = null)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new AppDbContext(options);
+        Printer printer = NewPrinter(item.PrinterId, "printer");
+        var job = NewActiveJob(item.JobId!.Value, printer.Id,
+            operation == BackendControlOperation.Resume ? PrintJobStatus.Paused : PrintJobStatus.Printing);
+        job.ActualStartTime = Now.AddMinutes(-1);
+        db.AddRange(printer, job);
+        await db.SaveChangesAsync();
+        SetupJobLookup(job.Id, job);
+        var contexts = new Mock<IDbContextFactory<AppDbContext>>();
+        contexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => new AppDbContext(options));
+        var controls = new OperatorPrintControlService(contexts.Object, _printers.Object, Mock.Of<IQueueResourceAuthorizationService>(),
+            new DbOutboxSequenceAllocator(), NullLogger<OperatorPrintControlService>.Instance, _clock);
+        _printers.Setup(p => p.ExecuteIncidentControlAsync(printer.Id, operation, It.IsAny<Func<Printer, Task<bool>>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid _, BackendControlOperation _, Func<Printer, Task<bool>> check, CancellationToken _) =>
+            {
+                (await check(printer)).Should().BeTrue();
+                return await send();
+            });
+        return new AttentionService([new StubSource("s", [item])], _snoozeRepo.Object, _printers.Object, _maintenance.Object,
+            _queueData.Object, NullLogger<AttentionService>.Instance, _clock, broadcaster, history, controls: controls);
+    }
+
+    private void VerifyIncidentControl(Guid printer, BackendControlOperation operation)
+    {
+        _printers.Verify(p => p.ExecuteIncidentControlAsync(printer, operation, It.IsAny<Func<Printer, Task<bool>>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        _printers.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -370,6 +409,25 @@ public class AttentionServiceTests
     }
 
     [Fact]
+    public async Task ExecuteActionAsync_MissingIncidentCoordinator_DoesNotSendResolveOrBroadcast()
+    {
+        Guid printer = Guid.NewGuid();
+        Guid job = Guid.NewGuid();
+        var item = BuildItem($"failure:{Guid.NewGuid()}", AttentionKind.Failure, AttentionSeverity.Critical, printer, Now,
+            actions: [new AttentionActionDto(AttentionActionKind.Cancel, "Cancel", true)], jobId: job);
+        SetupJobLookup(job, NewActiveJob(job, printer));
+        _printers.Setup(p => p.CancelPrintAsync(printer, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var broadcaster = new Mock<IAttentionBroadcaster>();
+        var history = new Mock<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService>();
+        var service = CreateService([new StubSource("s", [item])], broadcaster.Object, history.Object);
+        var result = await service.ExecuteActionAsync(Guid.NewGuid(), "user", true, item.Id, AttentionActionKind.Cancel);
+        result.Outcome.Should().Be(AttentionActionOutcome.Conflict);
+        _printers.VerifyNoOtherCalls();
+        history.VerifyNoOtherCalls();
+        broadcaster.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ExecuteActionAsync_FailurePause_DelegatesToPrintersService()
     {
         Guid userId = Guid.NewGuid();
@@ -378,15 +436,13 @@ public class AttentionServiceTests
         AttentionActionDto pause = new(AttentionActionKind.Pause, "Pause", true);
         AttentionItemDto item = BuildItem("failure:1", AttentionKind.Failure, AttentionSeverity.Critical, printer, Now, actions: new[] { pause }, jobId: jobId);
 
-        SetupJobLookup(jobId, NewActiveJob(jobId, printer, PrintJobStatus.Printing));
-        _printers.Setup(p => p.PauseAsync(printer, It.IsAny<CancellationToken>())).ReturnsAsync(true);
-
-        AttentionService svc = CreateService(new[] { new StubSource("s", new[] { item }) });
+        AttentionService svc = await CreateIncidentServiceAsync(item, BackendControlOperation.Pause,
+            () => Task.FromResult(BackendControlOutcome.Accepted()));
 
         AttentionActionResult result = await svc.ExecuteActionAsync(userId, "user", isFarmAdmin: true, "failure:1", AttentionActionKind.Pause, CancellationToken.None);
 
         result.Outcome.Should().Be(AttentionActionOutcome.Ok);
-        _printers.Verify(p => p.PauseAsync(printer, It.IsAny<CancellationToken>()), Times.Once);
+        VerifyIncidentControl(printer, BackendControlOperation.Pause);
     }
 
     [Fact]
@@ -398,15 +454,13 @@ public class AttentionServiceTests
         AttentionActionDto pause = new(AttentionActionKind.Pause, "Pause", true);
         AttentionItemDto item = BuildItem("failure:1", AttentionKind.Failure, AttentionSeverity.Critical, printer, Now, actions: new[] { pause }, jobId: jobId);
 
-        SetupJobLookup(jobId, NewActiveJob(jobId, printer, PrintJobStatus.Printing));
-        _printers.Setup(p => p.PauseAsync(printer, It.IsAny<CancellationToken>()))
-                 .ThrowsAsync(new PrinterBackendBusyException("backend busy"));
-
-        AttentionService svc = CreateService(new[] { new StubSource("s", new[] { item }) });
+        AttentionService svc = await CreateIncidentServiceAsync(item, BackendControlOperation.Pause,
+            () => throw new PrinterBackendBusyException("backend busy"));
 
         AttentionActionResult result = await svc.ExecuteActionAsync(userId, "user", isFarmAdmin: true, "failure:1", AttentionActionKind.Pause, CancellationToken.None);
 
         result.Outcome.Should().Be(AttentionActionOutcome.Conflict);
+        VerifyIncidentControl(printer, BackendControlOperation.Pause);
     }
 
     [Fact]
@@ -420,9 +474,6 @@ public class AttentionServiceTests
         AttentionActionDto resume = new(AttentionActionKind.Resume, "Resume", true);
         AttentionItemDto item = BuildItem(itemId, AttentionKind.Failure, AttentionSeverity.Critical, printer, Now, actions: new[] { resume }, jobId: jobId);
 
-        SetupJobLookup(jobId, NewActiveJob(jobId, printer, PrintJobStatus.Paused));
-        _printers.Setup(p => p.ResumeAsync(printer, It.IsAny<CancellationToken>())).ReturnsAsync(true);
-
         Mock<IAttentionBroadcaster> broadcaster = new(MockBehavior.Strict);
         broadcaster.Setup(b => b.NotifyChangedAsync(It.IsAny<AttentionChangedPayload>(), It.IsAny<CancellationToken>()))
                    .Returns(Task.CompletedTask);
@@ -430,11 +481,13 @@ public class AttentionServiceTests
         history.Setup(h => h.MarkResolvedAsync(incidentId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
                .ReturnsAsync(true);
 
-        AttentionService svc = CreateService(new[] { new StubSource("s", new[] { item }) }, broadcaster.Object, history.Object);
+        AttentionService svc = await CreateIncidentServiceAsync(item, BackendControlOperation.Resume,
+            () => Task.FromResult(BackendControlOutcome.Accepted()), broadcaster.Object, history.Object);
 
         AttentionActionResult result = await svc.ExecuteActionAsync(userId, "user", isFarmAdmin: true, itemId, AttentionActionKind.Resume, CancellationToken.None);
 
         result.Outcome.Should().Be(AttentionActionOutcome.Ok);
+        VerifyIncidentControl(printer, BackendControlOperation.Resume);
         history.Verify(h => h.MarkResolvedAsync(incidentId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
         broadcaster.Verify(
             b => b.NotifyChangedAsync(
@@ -454,17 +507,16 @@ public class AttentionServiceTests
         AttentionActionDto resume = new(AttentionActionKind.Resume, "Resume", true);
         AttentionItemDto item = BuildItem(itemId, AttentionKind.Failure, AttentionSeverity.Critical, printer, Now, actions: new[] { resume }, jobId: jobId);
 
-        SetupJobLookup(jobId, NewActiveJob(jobId, printer, PrintJobStatus.Paused));
-        _printers.Setup(p => p.ResumeAsync(printer, It.IsAny<CancellationToken>())).ReturnsAsync(false);
-
         Mock<IAttentionBroadcaster> broadcaster = new(MockBehavior.Strict);
         Mock<Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService> history = new(MockBehavior.Strict);
 
-        AttentionService svc = CreateService(new[] { new StubSource("s", new[] { item }) }, broadcaster.Object, history.Object);
+        AttentionService svc = await CreateIncidentServiceAsync(item, BackendControlOperation.Resume,
+            () => Task.FromResult(BackendControlOutcome.Unknown("refused")), broadcaster.Object, history.Object);
 
         AttentionActionResult result = await svc.ExecuteActionAsync(userId, "user", isFarmAdmin: true, itemId, AttentionActionKind.Resume, CancellationToken.None);
 
         result.Outcome.Should().Be(AttentionActionOutcome.Failed);
+        VerifyIncidentControl(printer, BackendControlOperation.Resume);
         history.Verify(h => h.MarkResolvedAsync(It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
         broadcaster.Verify(b => b.NotifyChangedAsync(It.IsAny<AttentionChangedPayload>(), It.IsAny<CancellationToken>()), Times.Never);
     }

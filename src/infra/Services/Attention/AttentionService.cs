@@ -403,27 +403,31 @@ public sealed class AttentionService(
                 $"Print job is no longer active (status: {job.Status}); refusing to mutate printer.");
         }
 
+        if (controls is null)
+        {
+            return new AttentionActionResult(AttentionActionOutcome.Conflict, "Incident controls are unavailable; no command was sent.");
+        }
+
         try
         {
-            (BackendControlOperation Operation, Func<Task<bool>>? Send) action = actionKind switch
+            BackendControlOperation? operation = actionKind switch
             {
-                AttentionActionKind.Pause => (BackendControlOperation.Pause, () => _printers.PauseAsync(item.PrinterId, ct)),
-                AttentionActionKind.Resume => (BackendControlOperation.Resume, () => _printers.ResumeAsync(item.PrinterId, ct)),
-                AttentionActionKind.Cancel => (BackendControlOperation.Cancel, () => _printers.CancelPrintAsync(item.PrinterId, ct)),
-                _ => default,
+                AttentionActionKind.Pause => BackendControlOperation.Pause,
+                AttentionActionKind.Resume => BackendControlOperation.Resume,
+                AttentionActionKind.Cancel => BackendControlOperation.Cancel,
+                _ => null,
             };
-
-            if (action.Send is null)
+            if (!operation.HasValue)
             {
                 return new AttentionActionResult(AttentionActionOutcome.Failed, "Unsupported incident action.");
             }
 
-            bool? ok = controls is null
-                ? await PrinterDirectControl.TrackSenderAsync(item.PrinterId, action.Send)
-                : await controls.ExecuteIncidentAsync(item.PrinterId, job, action.Operation, userId.ToString(), ct);
+            bool? ok = await controls.ExecuteIncidentAsync(item.PrinterId, job, item.OccurredAt, operation.Value, userId.ToString(), ct);
             if (ok is null)
             {
-                return new AttentionActionResult(AttentionActionOutcome.Conflict, "The incident's active print changed; refresh the feed.");
+                return new AttentionActionResult(
+                    AttentionActionOutcome.Conflict,
+                    "The incident's active print changed. The command may have been delivered; check the printer before retrying.");
             }
 
             if (!ok.Value)

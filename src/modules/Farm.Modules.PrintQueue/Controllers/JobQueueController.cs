@@ -429,6 +429,7 @@ public class JobQueueController(
         List<QueueDispatchOutbox> candidates = rawCandidates.Where(evt =>
             evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
             evt.EventType != BackendControlCommandConsumerService.EventType &&
+            evt.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
             evt.EventType != BackendControlCommandConsumerService.ObservationEventType).ToList();
 
         Guid[] candidatePrinterIds = candidates
@@ -545,6 +546,7 @@ public class JobQueueController(
                 evt.Sequence > nextSequence &&
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
                 evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
                 evt.EventType != BackendControlCommandConsumerService.ObservationEventType,
                 ct);
         return Ok(new

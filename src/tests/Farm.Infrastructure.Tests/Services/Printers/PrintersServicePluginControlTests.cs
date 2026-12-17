@@ -43,6 +43,22 @@ public sealed class PrintersServicePluginControlTests
     }
 
     [Fact]
+    public async Task BusyPause_PreservesIncidentConflictWithoutChangingDirectControl()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        var control = client.As<ISupportsControlOperations>();
+        control.Setup(c => c.PauseAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default))
+            .ThrowsAsync(new PrinterBackendBusyException("busy"));
+        PrintersService service = CreateService(db, printer, client.Object);
+        await Assert.ThrowsAsync<PrinterBackendBusyException>(() =>
+            service.ExecuteIncidentControlAsync(printer.Id, BackendControlOperation.Pause, p => Task.FromResult(p.Id == printer.Id), default));
+        (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default)).Status.Should().Be(BackendControlStatus.Unknown);
+        control.Verify(c => c.PauseAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task Abort_CancelledWait_DoesNotHideUnfinishedProviderCall()
     {
         await using var db = CreateDbContext();
