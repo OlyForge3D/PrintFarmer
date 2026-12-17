@@ -46,15 +46,25 @@ public class OctoPrintStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         {
             CircuitBreaker breaker = _circuitBreaker.GetCircuitBreaker($"octoprint-{printer.Id}");
 
-            // Retrieve both printer state and job status - now returns typed objects
-            OctoPrintPrinterState? printerState = await breaker.ExecuteAsync(
-                token => _client.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, token),
-                ct);
+            Task<T> ReadAsync<T>(Func<string, PrinterCredential?, CancellationToken, Task<T>> read) =>
+                breaker.ExecuteAsync(
+                    async token =>
+                    {
+                        try
+                        {
+                            return await read(printer.BackendUrl, printer.Credential, token);
+                        }
+                        catch (TaskCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not TimeoutException)
+                        {
+                            // The breaker counts HTTP TaskCanceledException as a fault, but a caller abort isn't one.
+                            throw new OperationCanceledException("OctoPrint status read cancelled by caller.", ex, ct);
+                        }
+                    },
+                    ct);
 
+            OctoPrintPrinterState? printerState = await ReadAsync(_client.GetPrinterStateAsync);
             DateTime temperatureObservedAtUtc = DateTime.UtcNow;
-            OctoPrintJobStatus? jobStatus = await breaker.ExecuteAsync(
-                token => _client.GetJobStatusAsync(printer.BackendUrl, printer.Credential, token),
-                ct);
+            OctoPrintJobStatus? jobStatus = await ReadAsync(_client.GetJobStatusAsync);
 
             // Create status DTO from typed objects
             if (printerState != null && jobStatus != null)
