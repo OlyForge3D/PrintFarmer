@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useId, useRef } from 'react';
 import { PageTemplate } from '@/common/components/PageTemplate';
+import { getErrorMessage } from '@/common/utils/apiErrors';
 import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/components/ui';
 import { PlayIcon, CheckIcon, SkipForwardIcon, StopIcon, CheckCircleIcon } from '@/common/components/icons/MdiIcons';
 import { Zap, Activity, AlertTriangle, Power, Pause, Layers } from 'lucide-react';
@@ -211,11 +212,13 @@ export function AutoDispatchDashboardPage() {
   );
 
   // Consent that closes because its printer's ready action went away also removes the control
-  // that opened it; keep keyboard focus on that printer's actions, or on the printers region when
-  // a filter or removal took the row too, rather than the page.
+  // that opened it; keep keyboard focus on that printer's actions, on the printers region when a
+  // filter or removal took the row (or every printer) too, or on the error when a failed refresh
+  // replaced the dashboard, rather than the page.
   const consentPrinterId = readyFlow.challenge?.status.printerId;
   const consentShownFor = useRef<string | undefined>(undefined);
   const printersRegion = useRef<HTMLElement>(null);
+  const statusError = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const closedFor = consentShownFor.current;
     consentShownFor.current = consentPrinterId;
@@ -225,7 +228,7 @@ export function AutoDispatchDashboardPage() {
       if (active && active !== document.body && !active.matches(':disabled')) return;
       const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
         .find(group => group.dataset.readyActions === closedFor);
-      (actions ?? printersRegion.current)?.focus({ preventScroll: true });
+      (actions ?? printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [consentPrinterId]);
@@ -292,7 +295,7 @@ export function AutoDispatchDashboardPage() {
   if (error) {
     return (
       <PageTemplate title="Auto-Dispatch" icon={PlayIcon} parent={adminHubParent}>
-        <div className="p-4 text-pf-error">Failed to load auto-dispatch status: {error instanceof Error ? error.message : String(error)}</div>
+        <div ref={statusError} tabIndex={-1} className="rounded-lg p-4 text-pf-error">Failed to load auto-dispatch status: {getErrorMessage(error, 'An unexpected error occurred')}</div>
       </PageTemplate>
     );
   }
@@ -327,11 +330,13 @@ export function AutoDispatchDashboardPage() {
       <style>{COMMAND_CENTER_STYLES}</style>
 
       {!status?.printers || status.printers.length === 0 ? (
-        <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-12 text-center">
-          <PlayIcon className="w-14 h-14 mx-auto mb-4 text-pf-text-muted opacity-30" />
-          <p className="text-lg font-semibold text-pf-text-primary mb-1">No Printers Configured</p>
-          <p className="text-sm text-pf-text-secondary">Configure printers to enable auto-dispatch queue management.</p>
-        </div>
+        <section ref={printersRegion} tabIndex={-1} aria-label="Printers" className="rounded-lg">
+          <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-12 text-center">
+            <PlayIcon className="w-14 h-14 mx-auto mb-4 text-pf-text-muted opacity-30" />
+            <p className="text-lg font-semibold text-pf-text-primary mb-1">No Printers Configured</p>
+            <p className="text-sm text-pf-text-secondary">Configure printers to enable auto-dispatch queue management.</p>
+          </div>
+        </section>
       ) : (
         <>
           {/* Farm status summary */}

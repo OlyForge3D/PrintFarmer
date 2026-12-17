@@ -452,7 +452,10 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
   // sent before a revoke can't settle anything after a regrant. Hiding a row is not a revoke.
   const readable = useRef(permitted);
   // Signing out or switching account unmounts every surface but keeps the shared caches. Unmounting
-  // likewise retires calibration reads, and a confirmation that answers later starts none.
+  // likewise retires calibration reads, and a confirmation that answers later starts none. This
+  // assumes hosts are not hidden while mounted (Suspense re-suspend, <Activity hidden>): a hide, or
+  // a development Fast Refresh, also retires a read in flight and leaves its check pending, with no
+  // write, until the host mounts again.
   const alive = useRef(false);
   useLayoutEffect(() => {
     const attempts = reading.current;

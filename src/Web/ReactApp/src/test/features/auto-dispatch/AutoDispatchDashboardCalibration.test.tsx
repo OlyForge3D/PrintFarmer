@@ -12,7 +12,7 @@ import {
   acknowledgeBedClearAndStart, cancelAutoDispatch, confirmAutoDispatchReady, getAutoDispatchStatus,
   getPrinterDispatchStatus, skipAutoDispatchJob,
 } from '@/services/api/autoDispatchApi';
-import type { AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult } from '@/types/api';
+import type { ApiError, AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult } from '@/types/api';
 import { toast } from 'sonner';
 
 vi.mock('@/services/api', () => ({ apiClient: { getQueueJob: vi.fn() } }));
@@ -754,14 +754,20 @@ describe('mounted dashboard filament consent follows its printer row', () => {
   const markReady = (name: string) =>
     within(screen.getByRole('group', { name: `${name} actions` })).getByRole('button', { name: 'Mark Ready' });
 
-  async function mount() {
+  // A failure makes the next status refresh reject while the last rows stay cached.
+  type Refresh = readonly AutoDispatchDetailedStatus[] | { reject: unknown };
+  async function mount(initial: readonly AutoDispatchDetailedStatus[] = [cedar, birch]) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let rows = [cedar, birch];
-    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: rows }));
-    vi.mocked(getPrinterDispatchStatus).mockImplementation(async id => rows.find(row => row.printerId === id) ?? cedar);
+    let rows: Refresh = initial;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => {
+      if ('reject' in rows) throw rows.reject;
+      return { globalEnabled: true, printers: [...rows] };
+    });
+    vi.mocked(getPrinterDispatchStatus).mockImplementation(async id =>
+      ('reject' in rows ? undefined : rows.find(row => row.printerId === id)) ?? cedar);
     render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
-    await screen.findByRole('heading', { name: 'Birch' });
-    return async (next: AutoDispatchDetailedStatus[]) => {
+    await screen.findByRole('heading', { name: initial[initial.length - 1].printerName });
+    return async (next: Refresh) => {
       rows = next;
       await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
       // Query observers hear about new data on a later task; render each step before the next one.
@@ -774,11 +780,18 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     hasPermission.mockImplementation(() => true);
   });
 
-  const leave: [string, AutoDispatchDetailedStatus[]][] = [
+  // The shared HTTP client rejects with a plain ApiError, not an Error (httpClient.ts).
+  const apiFailure: ApiError = {
+    message: 'Auto-dispatch status is temporarily unavailable', statusCode: 503, isAxiosError: true,
+    data: { message: 'Auto-dispatch status is temporarily unavailable' },
+  };
+  const unavailable = { reject: apiFailure };
+  const leave: [string, Refresh][] = [
     ['starts printing', [printing(cedar), birch]],
     ['is switched off', [{ ...cedar, enabled: false }, birch]],
     ['becomes ready elsewhere', [{ ...cedar, isReady: true }, birch]],
     ['leaves the dashboard', [birch]],
+    ['cannot be refreshed', unavailable],
   ];
 
   it.each(leave)('closes open consent when Cedar %s and does not reopen it on return', async (_, away) => {
@@ -871,13 +884,14 @@ describe('mounted dashboard filament consent follows its printer row', () => {
   });
 
   it.each([
-    ['a filter hides Cedar while Birch still matches', /^Attention/, [printing(cedar), birch]],
-    ['a filter leaves no printer to show', /^Attention/, [printing(cedar), printing(birch)]],
-    ['Cedar leaves the dashboard', null, [birch]],
-  ] as const)('moves keyboard focus to the printers region when its consent closes because %s', async (_, filter, away) => {
+    ['a filter hides Cedar while Birch still matches', /^Attention/, [printing(cedar), birch], [cedar, birch]],
+    ['a filter leaves no printer to show', /^Attention/, [printing(cedar), printing(birch)], [cedar, birch]],
+    ['Cedar leaves the dashboard', null, [birch], [cedar, birch]],
+    ['the last printer leaves the dashboard', null, [], [cedar]],
+  ] as const)('moves keyboard focus to the printers region when its consent closes because %s', async (_, filter, away, initial) => {
     const user = userEvent.setup();
     readyPost.mockResolvedValueOnce(challengeFor(cedar));
-    const show = await mount();
+    const show = await mount(initial);
     if (filter) fireEvent.click(screen.getByRole('radio', { name: filter }));
     act(() => markReady('Cedar').focus());
     await user.keyboard('{Enter}');
@@ -888,5 +902,31 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Printers' })).toHaveFocus());
     expect(consent()).toBeNull();
     expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it('moves keyboard focus to the status error when a failed refresh closes Cedar consent', async () => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    const show = await mount();
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await show(unavailable);
+    const failure = screen.getByText('Failed to load auto-dispatch status: Auto-dispatch status is temporarily unavailable');
+    await waitFor(() => expect(failure).toHaveFocus());
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it('leaves focus alone when a failed refresh replaces the dashboard without open consent', async () => {
+    const show = await mount();
+    act(() => markReady('Cedar').focus());
+    await show({ reject: new Error('Network Error') });
+    const failure = screen.getByText('Failed to load auto-dispatch status: Network Error');
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(failure).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+    expect(readyPost).not.toHaveBeenCalled();
   });
 });
