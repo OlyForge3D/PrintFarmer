@@ -220,15 +220,15 @@
     "Path": "api/print-jobs/job.minimal-missing-optional.json",
     "Endpoint": "GET /api/job-queue/{id}",
     "ProducingTest": "PrintQueueContractTests.GetJob_MinimalPrintJob_OmitsOptionalKeysAndMatchesCorpusAsync",
-    "SchemaVersion": "1.0",
-    "RefreshCommit": "3e25a6550beecb010514b0765ece3fff4792ff7e"
+    "SchemaVersion": "1.1",
+    "RefreshCommit": "b5d02bea6e73e482c5ad0dcba8bfcf9a32a43871"
   },
   {
     "Path": "api/print-jobs/job.populated.json",
     "Endpoint": "GET /api/job-queue/{id}",
     "ProducingTest": "PrintQueueContractTests.GetJob_PopulatedPrintJob_UsesExactEnumTokensAndMatchesCorpusAsync",
-    "SchemaVersion": "1.0",
-    "RefreshCommit": "3e25a6550beecb010514b0765ece3fff4792ff7e"
+    "SchemaVersion": "1.1",
+    "RefreshCommit": "b5d02bea6e73e482c5ad0dcba8bfcf9a32a43871"
   },
   {
     "Path": "api/print-queue/queue.empty-collection.json",

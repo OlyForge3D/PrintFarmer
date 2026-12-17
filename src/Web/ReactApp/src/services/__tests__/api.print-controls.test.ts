@@ -90,6 +90,7 @@ describe('direct print control transport', () => {
     await expect(apiClient.cancelPrintQueueJob('job', '')).rejects.toThrow('ETag');
     await apiClient.cancelPrintQueueJob('job', 'rev');
     expect(post).toHaveBeenCalledExactlyOnceWith('/job-queue/job/cancel', undefined, {
+      allowAuthReplay: false,
       headers: { 'If-Match': '"rev"', 'X-Queue-Only': 'true' },
     });
   });
