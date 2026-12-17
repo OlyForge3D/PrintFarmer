@@ -5146,11 +5146,13 @@ public class PrintersService(
 
             // Spool binding is operational state; topology changes (staged gates) still bump
             // ConfigurationRevision via AppDbContext, but a bind must not fence bed-clear acks.
-            // Replaying an override to refresh same-spool metadata is not a new decision, but a
-            // same-ID bind that changes the material (e.g. after a server switch) still needs its audit.
-            bool sameIdMetadataRefresh = alreadyBoundToRequestedSpool
-                && string.Equals(previousToolheadMaterial, spool?.Material, StringComparison.Ordinal);
-            stagedOverride = sameIdMetadataRefresh
+            // Replaying the same override to refresh same-spool metadata is not a new decision;
+            // any other override on a same-ID bind (e.g. after a server switch) still needs its audit.
+            bool overrideReplay = alreadyBoundToRequestedSpool
+                && overrideAudit is not null
+                && await IsOverrideReplayAsync(overrideAudit, id, toolheadIndex, spoolId, spool?.Material, ct)
+                    .ConfigureAwait(false);
+            stagedOverride = overrideReplay
                 ? null
                 : StageOverrideAudit(
                     overrideAudit,
@@ -5247,6 +5249,28 @@ public class PrintersService(
     /// commits atomically with the pending spool binding. No-op when no override context is
     /// supplied (issue #710, B6).
     /// </summary>
+    private async Task<bool> IsOverrideReplayAsync(
+        FilamentSwapOverrideContext ctx,
+        Guid printerId,
+        int toolheadIndex,
+        int spoolId,
+        string? commitTimeScannedMaterial,
+        CancellationToken ct)
+    {
+        FilamentSwapOverride? latest = await _db.FilamentSwapOverrides.AsNoTracking()
+            .Where(o => o.PrinterId == printerId && o.ToolheadIndex == toolheadIndex)
+            .OrderByDescending(o => o.CreatedAtUtc)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        return latest is not null
+            && latest.SpoolId == spoolId
+            && latest.UserId == ctx.UserId
+            && latest.Reason == ctx.Reason
+            && latest.ExpectedMaterial == ctx.ExpectedMaterial
+            && latest.ScannedMaterial == commitTimeScannedMaterial
+            && latest.AffectedJobIdsJson == JsonSerializer.Serialize(ctx.AffectedJobIds ?? Array.Empty<Guid>());
+    }
+
     private FilamentSwapOverride? StageOverrideAudit(
         FilamentSwapOverrideContext? ctx,
         Guid printerId,

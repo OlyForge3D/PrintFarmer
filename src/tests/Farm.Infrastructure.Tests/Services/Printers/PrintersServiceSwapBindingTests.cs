@@ -396,6 +396,26 @@ public sealed class PrintersServiceSwapBindingTests : IDisposable
         Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
     }
 
+    [Fact]
+    public async Task Rebind_SameCentralNumericIdSameMaterialDistinctOverride_WritesOverrideAudit()
+    {
+        Guid printerId = SeedPrinterWithExistingToolhead(7, "PLA", PrinterBackend.PrusaLink);
+        using var config = new ConfigurationManager { ["Spoolman:BaseUrl"] = "http://replacement.local" };
+        Mock<ISpoolmanService> spoolman = Spoolman(7, "PLA");
+        spoolman.Setup(s => s.GetConfig()).Returns(new SpoolmanConfigDto("http://replacement.local"));
+        await using AppDbContext db = NewDb();
+        PrintersService service = CreateService(db, spoolman, bindingGate: new SpoolBindingMutationGate(), configuration: config);
+        var audit = new FilamentSwapOverrideContext("operator-id", "Operator", "Run PETG job on PLA", "PETG", "PLA", []);
+
+        Assert.True((await service.SetToolheadSpoolAsync(printerId, 0, 7, audit, SpoolBindPolicy.Guided, CancellationToken.None)).Success);
+
+        await using AppDbContext verify = NewDb();
+        Toolhead persisted = await verify.Toolheads.SingleAsync(t => t.PrinterId == printerId);
+        Assert.Equal((7, "PLA", "#ABCDEF"), (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
+        FilamentSwapOverride written = Assert.Single(await verify.Set<FilamentSwapOverride>().ToListAsync());
+        Assert.Equal("PETG", written.ExpectedMaterial);
+    }
+
     private sealed class BeforeBindingTransaction(Func<CancellationToken, Task> beforeWrite) : DbTransactionInterceptor
     {
         public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
