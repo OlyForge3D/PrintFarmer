@@ -802,8 +802,9 @@ require_installer_base() {
         base=compose.yaml
     elif [[ -f compose.yml ]]; then
         base=compose.yml
+    elif [[ ! -f docker-compose.yml && -f docker-compose.yaml ]]; then
+        base=docker-compose.yaml
     else
-        # Compose prefers docker-compose.yml to docker-compose.yaml.
         return 0
     fi
     is_installer_base "$base" && return 0

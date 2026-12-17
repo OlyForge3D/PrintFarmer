@@ -125,7 +125,10 @@ may follow it. The upgrade and a fresh install stop before changing any file,
 pulling or starting containers when Compose would use another base file: a
 `COMPOSE_FILE` that starts with another file, including another name or a hard
 link for `docker-compose.yml`, or a `compose.yaml` or `compose.yml` in the
-installation directory, which Compose prefers. `install.sh` records the
+installation directory, which Compose prefers. Without an explicit selection,
+installation also stops if creating `docker-compose.yml` would hide an existing
+`docker-compose.yaml`. If both already exist, `docker-compose.yml` wins.
+`install.sh` records the
 `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` it checked, from the environment or
 an existing `.env`, in the `.env` it generates, so later `printfarmer.sh`
 commands use the same files without these variables in their environment. A
@@ -322,8 +325,9 @@ Consumers use the checked image, not a tag that could move afterwards:
   replace these runtime names. If a pull fails after a successful build,
   both runtime images and the native Dockerfile frontend must be available
   in the cache. Export warnings identify validation failures such as an
-  OCI platform or blob digest mismatch. Parser and filesystem errors
-  report only the error type.
+  OCI platform or blob digest mismatch. An index missing the requested
+  platform is distinguished from one with no runnable images. Parser,
+  decompression and filesystem errors report only the error type.
   The separate AppImage download is optional. If preparation fails,
   partial TARs and a manifest can remain; neither proves completion. Refresh
   missing images and retry before transferring anything. For a rejected
@@ -336,7 +340,9 @@ Consumers use the checked image, not a tag that could move afterwards:
   loader scans TARs, not the manifest, and older archives can still be loaded.
 - `--load-images` and automatic loading skip any archive that fails inspection,
   regardless of filename. This includes bundles containing a rejected base and
-  compression formats the host Python cannot read. Use uncompressed `docker save`
+  compression formats the host Python cannot read. For a rejected base,
+  rebuild the bundle with `--prepare-offline` on a connected host. For an
+  unreadable archive, check Python 3.8+ and the file. Use uncompressed `docker save`
   archives for portability. Other verified archives still load. If none load,
   `--load-images` fails; automatic loading can continue without the cache.
 

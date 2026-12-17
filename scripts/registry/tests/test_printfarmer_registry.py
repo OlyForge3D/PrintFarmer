@@ -1783,6 +1783,56 @@ class UpgradedBaseTests(unittest.TestCase):
                     self.assertEqual(self.bases.main(["pinned", path]), 1)
                 self.assertEqual((out.getvalue(), err.getvalue().strip()), ("", generic))
 
+    def test_oci_index_distinguishes_missing_platform_from_no_image(self):
+        path = os.path.join(self.tmp, "sdk.tar")
+        image = "mcr.microsoft.com/dotnet/sdk:10.0.405"
+        missing = "OCI index lacks the requested platform linux/arm64"
+        for children, metadata, arch, reason in (
+            ((0, 1), None, "amd64", missing),
+            ((0,), "omitted", "amd64", missing),
+            ((), None, "amd64", "OCI index has no image"),
+            ((), "included", "amd64", "OCI index has no image"),
+            ((0,), "omitted", "arm64", ""),
+        ):
+            with self.subTest(children=children, metadata=metadata, arch=arch):
+                write_image_archive(path, [([image], None), ([], "other")], [(image, children)], attestation=metadata,
+                                    architectures=[arch, arch], descriptor={"os": "linux", "architecture": arch})
+                with unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                    rc = self.bases.main(["check", path, "--export", image, "linux/arm64", ""])
+                self.assertEqual((rc, out.getvalue().strip()), (1 if reason else 0, reason))
+
+    def test_damaged_compressed_archives_report_only_the_error_type(self):
+        import gzip
+        import hashlib
+        import tarfile
+        from contextlib import suppress
+
+        # Keep the damaged blocks beyond tarfile's initial format detection.
+        path = self.archive((["node:22-alpine-upgraded", self.PINNED], hashlib.shake_256(b"pad").hexdigest(32768)))
+        with open(path, "rb") as archive:
+            data = archive.read()
+        gz = gzip.compress(data)
+        cases = {"truncated gzip": gz[:len(gz) // 2], "deflate": gz[:10] + b"\xff" * 16}
+        with suppress(ImportError):
+            import lzma
+            xz = bytearray(lzma.compress(data))
+            xz[len(xz) // 2] ^= 1
+            cases["xz"] = xz
+        if hasattr(tarfile.TarFile, "zstopen"):
+            with suppress(ImportError):
+                from compression import zstd
+                cases["zstd"] = zstd.compress(data[:len(data) // 2]) + b"not-a-frame"
+        for codec, damaged in cases.items():
+            with open(path, "wb") as archive:
+                archive.write(damaged)
+            for mode in ("check", "pinned"):
+                with self.subTest(mode=mode, codec=codec), unittest.mock.patch("sys.stdout", io.StringIO()) as out, \
+                        unittest.mock.patch("sys.stderr", io.StringIO()) as err:
+                    self.assertEqual(self.bases.main([mode, path]), 1)
+                    diagnostic, empty = (out, err) if mode == "check" else (err, out)
+                    self.assertEqual(empty.getvalue(), "")
+                    self.assertRegex(diagnostic.getvalue(), r"^it cannot be read as a Docker image archive \(\w+\)\n\Z")
+
     def test_export_matches_arm64_variant_in_descriptor_and_image(self):
         path = os.path.join(self.tmp, "images.tar")
         for target, descriptor, config, accepted in (("linux/aarch64", "v8", "", True),

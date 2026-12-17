@@ -104,6 +104,8 @@
   with long tags are pinned, and `build-base-images.sh` saves the image names
   deployment uses. Reinstalls preserve colon-delimited Compose settings and
   refuse empty file selections or directories in place of generated files.
+  Installation no longer hides a selected `docker-compose.yaml` by creating
+  `docker-compose.yml`.
   Snap Docker can read staged home installs. Registry preflight rejects
   incompatible missing frontends before building other images. Offline
   preparation honors `--env` tags and checks archived .NET SDK, Node, Ubuntu,
@@ -111,7 +113,8 @@
   Bundles include the standard database and proxy names even with upgraded
   build bases. ARM64 bundles exclude amd64-only local slicing. The SDK, Node
   and Dockerfile frontend follow the native builder even for cross-target
-  bundles. Export warnings explain archive validation failures. Compose
+  bundles. Archive warnings distinguish missing platforms, rejected bases
+  and unreadable compressed data, with recovery advice on load. Compose
   builds override stale upgraded SDK tags. Optional `--prepull` uses the
   same runtime and builder platforms. Online builds can resolve a target
   ASP.NET base when the cached standard tag is for another platform.

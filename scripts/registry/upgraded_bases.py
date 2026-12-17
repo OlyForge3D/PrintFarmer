@@ -13,7 +13,8 @@ Usage:
       IMAGE was saved as the checked image tagged PINNED. An OCI index.json
       must also give both names the same top-level target.
   upgraded_bases.py check ARCHIVE --export IMAGE PLATFORM PINNED
-      also requires IMAGE to include PLATFORM in the saved archive.
+      also requires IMAGE to include PLATFORM in the saved archive. An OCI
+      index with no selectable child is a validation error (1).
       Pass an empty PINNED for a standard fallback without a temporary tag.
   upgraded_bases.py pinned ARCHIVE
       prints the temporary pinned tags held by the archive: <repo>:upgraded-pinned-<id>,
@@ -26,6 +27,20 @@ import os
 import re
 import sys
 import tarfile
+from contextlib import suppress
+
+# tarfile supports uncompressed images even on Python builds without these codecs.
+_ARCHIVE_READ_ERRORS = (OSError, EOFError, tarfile.TarError, ValueError, KeyError, TypeError, AttributeError)
+with suppress(ImportError):
+    import lzma
+    _ARCHIVE_READ_ERRORS += (lzma.LZMAError,)
+with suppress(ImportError):
+    import zlib
+    _ARCHIVE_READ_ERRORS += (zlib.error,)
+if hasattr(tarfile.TarFile, "zstopen"):
+    with suppress(ImportError):
+        from compression import zstd
+        _ARCHIVE_READ_ERRORS += (zstd.ZstdError,)
 
 LABEL = "printfarmer-base-image"
 IMAGE_NAME_ANNOTATION = "io.containerd.image.name"
@@ -160,15 +175,19 @@ def _oci_configs(archive, targets, selected, require_all):
             # A standard pull can retain the upstream index without downloading
             # other architectures. Upgraded labels still require every child.
             images = set()
+            has_image = False
             for child in children:
                 if _buildkit_attestation(child):
                     continue
+                has_image = True
                 matches = eligible and (not selected or not child.get("platform")
                                         or _platform(child["platform"]) == selected)
                 if require_all or matches:
                     images.add((child["digest"], matches))
-            if not images:
+            if not has_image:
                 raise _ArchiveValidationError("OCI index has no image")
+            if not images:
+                raise _ArchiveValidationError("OCI index lacks the requested platform %s" % selected)
             pending.update(images - seen)
 
 
@@ -389,7 +408,7 @@ def main(argv):
     except _ArchiveValidationError as error:
         print(error, file=sys.stdout if command == "check" else sys.stderr)
         return 1
-    except (OSError, tarfile.TarError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except _ARCHIVE_READ_ERRORS as error:
         # Only a check reports why; pinned prints nothing but tags.
         print("it cannot be read as a Docker image archive (%s)" % error.__class__.__name__,
               file=sys.stdout if command == "check" else sys.stderr)

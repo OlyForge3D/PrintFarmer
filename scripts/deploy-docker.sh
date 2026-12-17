@@ -712,9 +712,14 @@ _load_tar_images() {
         basename=$(basename "$tar_file")
         # Never restore an upgraded base the deployment would reject, whatever
         # export left it here; deployment then uses the standard base.
-        local archive_problem
-        if ! archive_problem=$(check_upgraded_base_archive "$tar_file"); then
-            print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Verify Python 3.8+ is available and use a readable archive from --prepare-offline."
+        local archive_problem archive_rc=0
+        archive_problem=$(check_upgraded_base_archive "$tar_file") || archive_rc=$?
+        if [ "$archive_rc" -ne 0 ]; then
+            if [ "$archive_rc" -eq 3 ]; then
+                print_warning "Skipping $basename: $archive_problem. Rebuild the bundle with --prepare-offline on a connected host."
+            else
+                print_warning "Skipping $basename: ${archive_problem:-it cannot be checked}. Verify Python 3.8+ is available and use a readable archive from --prepare-offline."
+            fi
             ((++skipped_count)) || true
             continue
         fi

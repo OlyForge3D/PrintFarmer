@@ -3031,8 +3031,12 @@ test_installer_compose_file_selection() {
             fi
         done
     done
-    # Without COMPOSE_FILE, Compose prefers compose.override.yml to docker-compose.override.yml.
+    # With both legacy names present, Compose keeps the managed .yml and the first override.
     cp "$work/.env.generated" "$work/.env"
+    cp "$work/bridge.yml" "$work/docker-compose.yaml"
+    capture_output "PATH='$bin:$PATH' '$INSTALL_SCRIPT' --non-interactive --profile lite --port 18921 --dir '$work' --dry-run"
+    assert_equals "0" "$(get_output_exit_code)" "Refused the preferred docker-compose.yml: $(get_output)" || return 0
+    cmp -s "$work/bridge.yml" "$work/docker-compose.yaml" || { fail_test "Changed the unselected .yaml"; return 0; }
     cp "$work/bridge.yml" "$work/docker-compose.override.yml"
     cp "$work/extra.yml" "$work/compose.override.yml"
     : > "$log"
@@ -3082,11 +3086,13 @@ test_installer_compose_file_selection() {
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_contains "$(cat "$log")" "compose -f docker-compose.yml -f extra.yml -f - up -d" || return 0
     assert_contains "$(cat "$work/docker-compose.yml")" '"127.0.0.1:${HTTP_PORT:-8080}:' "upgrade did not migrate the binding" || return 0
+    rm -f "$work/docker-compose.yaml"
     cp "$work/.env.generated" "$work/.env"
     # A fresh install refuses before replacing or generating any file, with the selection
     # from the environment, an existing .env or a preferred default file, or one the
     # regenerated .env could not keep literally.
     for scenario in "COMPOSE_FILE=custom.yml|||" "|COMPOSE_FILE=custom.yml|.env|" "||compose.yaml|" "||compose.yml|" \
+                    "||docker-compose.yaml|Compose would use docker-compose.yaml" \
                     "||bom|" "||late-bom|UTF-8 BOM" \
                     "|COMPOSE_FILE: custom.yml|.env|" "|COMPOSE_FILE=|.env|COMPOSE_FILE is empty" \
                     "COMPOSE_FILE=|||COMPOSE_FILE is empty" "|COMPOSE_FILE: ''|.env|COMPOSE_FILE is empty" \
@@ -3100,6 +3106,9 @@ test_installer_compose_file_selection() {
         case "$file" in
             bom) printf '\357\273\277COMPOSE_FILE: custom.yml\r\n' > "$work-fresh/.env" ;;
             late-bom) printf 'KEEP=original\n\357\273\277COMPOSE_FILE: docker-compose.yml\n' > "$work-fresh/.env" ;;
+            docker-compose.yaml)
+                cp "$work/custom.yml" "$work-fresh/$file"
+                printf 'KEEP=original\n' > "$work-fresh/.env" ;;
             .env) printf 'JWT_SECRET=keep\n%s\n' "$dotenv" > "$work-fresh/.env" ;;
             ?*) cp "$work/custom.yml" "$work-fresh/$file" ;;
         esac
@@ -3225,6 +3234,7 @@ test_installer_compose_file_selection() {
     # files: not a compose.yaml Compose would otherwise prefer, not a stale .env value the
     # environment overrode, and not without the override.
     for scenario in "|COMPOSE_FILE=docker-compose.yml:extra.yml|compose.yaml" "|COMPOSE_FILE=docker-compose.yml:extra.yml|" \
+                    "COMPOSE_FILE=docker-compose.yml:extra.yml||docker-compose.yaml" \
                     "|COMPOSE_FILE=custom.yml\nCOMPOSE_PATH_SEPARATOR: ;\nexport COMPOSE_FILE : docker-compose.yml;extra.yml|compose.yaml" \
                     "|COMPOSE_PATH_SEPARATOR=;\nexport COMPOSE_FILE=\"docker-compose.yml;extra.yml\"|" \
                     "COMPOSE_FILE='docker-compose.yml;extra.yml'|COMPOSE_PATH_SEPARATOR=;|compose.yaml" \
@@ -4131,8 +4141,12 @@ EOF
     assert_not_contains "$(get_output)" "rc=" "$(get_output)" || return 0
     assert_equals "printfarmer-api-linux-amd64.tar ubuntu-22.04-upgraded-linux-amd64.tar" \
         "$(sort "$log.loaded" | paste -sd ' ' -)" "$(get_output)" || return 0
-    assert_contains "$(get_output)" "Skipping custom-linux-amd64.tar: it cannot be read" || return 0
-    assert_contains "$(get_output)" "Skipping node-22-alpine-upgraded-linux-amd64.tar: node:22-alpine-upgraded is not verifiably built from node:22-alpine" || return 0
+    assert_contains "$(get_output | grep 'Skipping custom-linux-amd64.tar: it cannot be read')" "Verify Python 3.8+" || return 0
+    local rejected
+    rejected=$(get_output | grep 'Skipping node-22-alpine-upgraded-linux-amd64.tar:' || true)
+    assert_contains "$rejected" "node:22-alpine-upgraded is not verifiably built from node:22-alpine" || return 0
+    assert_contains "$rejected" "Rebuild the bundle with --prepare-offline on a connected host" || return 0
+    assert_not_contains "$rejected" "Verify Python" || return 0
     assert_contains "$(get_output)" "Skipping nginx-1.27-alpine-upgraded-linux-amd64.tar: it cannot be read" || return 0
     assert_equals "ubuntu:upgraded-pinned-$(printf '%064d' 1)" "$(cat "$log.rm")" || return 0
     # Legacy archives without a platform suffix are checked the same way, and the pinned
