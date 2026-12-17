@@ -163,6 +163,8 @@ export function PrinterFileCatalog() {
     queryKey: detailKey,
     queryFn: ({ signal }) => readOperation(() => apiClient.getPrinterFileOperation(operationId, signal)),
     enabled: canRead && !!operationId,
+    // Denials must outlive an inactive selection while older history can still render; identity changes purge them.
+    gcTime: Infinity,
     refetchInterval: query => {
       const data = query.state.data?.value;
       return data && isOperationRunning(compareOperationRevision(data, known.get(data.id)))
@@ -202,11 +204,12 @@ export function PrinterFileCatalog() {
     ?.filter(item => canShowHistoryRow(item.id, historyRead.started))
     .map(item => compareOperationRevision(item, known.get(item.id))) : undefined;
   const selectedInHistory = recentOperations?.find(item => item.id === operationId);
-  const detailAuthorized = !historyDenied && (selectedInHistory
-    || (progress.data && progress.data.started > (historyRead?.deniedAt ?? 0)));
+  // A detail read that started after the latest history denial can authorize the panel on its own.
+  const detailAuthorized = selectedInHistory
+    || (progress.data && progress.data.started > (historyRead?.deniedAt ?? 0));
   const operation = detailAuthorized && detail ? compareOperationRevision(detail, selectedInHistory) : undefined;
   const retained = new Map(recentOperations?.map(item => [item.id, item]));
-  const selectedRevision = !historyDenied && !detailDenied && (operation ?? selectedInHistory ?? known.get(operationId));
+  const selectedRevision = !detailDenied && detailAuthorized && (operation ?? selectedInHistory ?? known.get(operationId));
   if (selectedRevision) retained.set(operationId, selectedRevision);
   // Keep the newest visible revisions, including an evicted selection, without touching query errors or timers.
   if (observed.scope !== operationScope || retained.size !== known.size

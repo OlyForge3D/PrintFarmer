@@ -1548,6 +1548,59 @@ describe('Printer file catalog', () => {
     expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
   });
 
+  it('restores the panel from a detail read started after a history denial, but not from an earlier one', async () => {
+    mocks.operations.mockResolvedValue([captured]);
+    const { queryClient } = renderCatalog('/files?source=printers&operation=operation');
+    const label = { name: 'Resume a recent Copy or Queue operation' };
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+
+    let finishEarlyDetail!: (value: PrinterFileOperation) => void;
+    mocks.operation.mockImplementationOnce(() => new Promise(resolve => { finishEarlyDetail = resolve; }));
+    const earlyDetail = queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] });
+    await waitFor(() => expect(mocks.operation).toHaveBeenCalledTimes(2));
+    mocks.operations.mockRejectedValue({ statusCode: 403, message: 'Forbidden' });
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operations'] }); });
+    expect(await screen.findByText('Failed to load recent operations: Forbidden')).toBeVisible();
+    await act(async () => {
+      finishEarlyDetail(captured);
+      await earlyDetail;
+    });
+    expect(screen.queryByRole('region', { name: 'Queue operation' })).not.toBeInTheDocument();
+
+    mocks.operation.mockResolvedValue(captured);
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    expect(screen.queryByRole('combobox', label)).not.toBeInTheDocument();
+    expect(screen.getByText('Failed to load recent operations: Forbidden')).toBeVisible();
+  });
+
+  it('keeps a denied row hidden after its inactive detail query outlives the default cache time', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const other = { ...captured, id: 'other-operation' };
+    mocks.operations.mockResolvedValue([captured, other]);
+    mocks.operation.mockImplementation((id: string) => Promise.resolve(id === 'operation' ? captured : other));
+    const view = renderCatalog('/files?source=printers&operation=operation');
+    const { queryClient } = view;
+    const selector = await screen.findByRole('combobox', { name: 'Resume a recent Copy or Queue operation' });
+    const deniedOption = { name: 'Queue · AwaitingSourceConfirmation · operation' };
+    expect(await within(selector).findByRole('option', deniedOption)).toBeVisible();
+
+    mocks.operation.mockImplementation((id: string) => id === 'operation'
+      ? Promise.reject({ statusCode: 404, message: 'Operation not found' })
+      : Promise.resolve(other));
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['printer-file-operation'] }); });
+    await waitFor(() => expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument());
+
+    mocks.operations.mockRejectedValue(new Error('History unavailable'));
+    fireEvent.change(selector, { target: { value: 'other-operation' } });
+    expect(await screen.findByRole('region', { name: 'Queue operation' })).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000); });
+    act(() => view.rerenderCatalog());
+    expect(screen.getByText('Failed to load recent operations: History unavailable')).toBeVisible();
+    expect(within(selector).queryByRole('option', deniedOption)).not.toBeInTheDocument();
+    expect(within(selector).getByRole('option', { name: 'Queue · AwaitingSourceConfirmation · other-operation' })).toBeVisible();
+  });
+
   it('keeps the active deep-link history cadence and error independent of detail responses', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const pending = { ...captured, action: 'Copy', revision: 1, state: 'Pending' } satisfies PrinterFileOperation;
