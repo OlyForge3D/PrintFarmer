@@ -109,7 +109,9 @@ public class JobQueueController(
     /// Add a new job to the queue
     /// </summary>
     /// <param name="request">The print job request containing G-code file ID and optional settings.</param>
-    /// <param name="idempotencyKey">Stable calibration command key from the HTTP header.</param>
+    /// <param name="idempotencyKey">Stable command key from the HTTP header: the calibration command key, or a
+    /// caller-scoped request ID that makes a standard create retry-safe and readable via
+    /// <c>GET /api/job-queue/requests?requestId=</c>.</param>
     [HttpPost]
     [RequirePermission(PrintFarmerPermissions.Queue.Write)]
     [ProducesResponseType(typeof(JobQueuePrintJobDto), 201)]
@@ -127,8 +129,8 @@ public class JobQueueController(
 
         try
         {
-            // Calibration idempotency is an HTTP command concern. Always overwrite the
-            // body field so a promoted calibration artifact cannot launder a body-only key.
+            // Idempotency is an HTTP command concern. Always overwrite the body field so a
+            // promoted calibration artifact cannot launder a body-only key.
             request.IdempotencyKey = idempotencyKey;
 
             // Parse userId from claims for ACL enforcement — fail closed for authenticated requests
@@ -148,6 +150,19 @@ public class JobQueueController(
             if (added == null)
             {
                 return NotFound($"G-code file with ID {request.GcodeFileId} not found or no available printer");
+            }
+
+            // A replay reveals the job's current state, so it needs the same View access as the
+            // read-back endpoint; access may have been revoked since the original create.
+            if (added.IsIdempotentReplay &&
+                resourceAuthorization is not null &&
+                !await resourceAuthorization.CanAccessJobAsync(
+                    User,
+                    added.Id,
+                    PrinterGroupAccessLevel.View,
+                    CancellationToken.None))
+            {
+                return NotFound();
             }
 
             if (!string.IsNullOrWhiteSpace(added.RowVersion))
@@ -235,25 +250,95 @@ public class JobQueueController(
                 return NotFound($"Print job with ID {id} not found");
             }
 
-            // Authoritative GET carries BOTH revision tokens: the job ETag (standard
-            // ETag header) and the dispatch-state ETag (custom header) so clients can
-            // supply If-Match for job mutations and for bed-clear acknowledgements.
-            if (!string.IsNullOrWhiteSpace(dto.RowVersion))
-            {
-                Response.Headers.ETag = $"\"{dto.RowVersion}\"";
-            }
-
-            if (!string.IsNullOrWhiteSpace(dto.DispatchStateRowVersion))
-            {
-                Response.Headers["X-Dispatch-State-ETag"] = $"\"{dto.DispatchStateRowVersion}\"";
-            }
-
+            SetJobRevisionHeaders(dto);
             return Ok(dto);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsJobReadFailure(ex))
         {
             logger.LogError(ex, "Error retrieving print job {Id}", id);
             return Problem("An error occurred while retrieving the job", statusCode: 500);
+        }
+    }
+
+    /// <summary>
+    /// Read-only lookup of the standard job the calling user created with this
+    /// <c>Idempotency-Key</c>, for recovering after a lost or late create reply. Never creates,
+    /// replays, or starts a job; other callers' request IDs are not visible.
+    /// </summary>
+    /// <param name="requestId">The <c>Idempotency-Key</c> sent with <c>POST /api/job-queue</c>. A query
+    /// parameter rather than a path segment, so every accepted key (including <c>/</c> and dot
+    /// segments) round-trips exactly.</param>
+    [HttpGet("requests")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Read)]
+    [ProducesResponseType(typeof(JobQueuePrintJobDto), 200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(403)]
+    [ProducesResponseType(404)]
+    [ProducesResponseType(500)]
+    public async Task<ActionResult<JobQueuePrintJobDto>> GetJobByRequestIdAsync([FromQuery] string? requestId)
+    {
+        if (requestId is null || !IdempotencyKeyUtilities.IsValidKey(requestId))
+        {
+            return BadRequest(new { error = "invalid_request_id" });
+        }
+
+        if (!Guid.TryParse(QueueActorIdentity.Resolve(User), out Guid userId))
+        {
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "Unable to verify group access — user identity could not be resolved." });
+        }
+
+        try
+        {
+            JobQueuePrintJobDto? dto = await queueService.GetJobByRequestIdAsync(userId, requestId, CancellationToken.None);
+            if (dto is null ||
+                (resourceAuthorization is not null &&
+                 !await resourceAuthorization.CanAccessJobAsync(
+                     User,
+                     dto.Id,
+                     PrinterGroupAccessLevel.View,
+                     CancellationToken.None)))
+            {
+                return NotFound();
+            }
+
+            SetJobRevisionHeaders(dto);
+            return Ok(dto);
+        }
+        catch (Exception ex) when (IsJobReadFailure(ex))
+        {
+            logger.LogError(ex, "Error retrieving print job by request ID");
+            return Problem("An error occurred while retrieving the job", statusCode: 500);
+        }
+    }
+
+    /// <summary>
+    /// Storage and timeout failures a job read can raise, including EF retry exhaustion over
+    /// one of them. These get a sanitized 500; any other exception is a defect and is left to
+    /// the global exception handler.
+    /// </summary>
+    private static bool IsJobReadFailure(Exception ex) => ex switch
+    {
+        System.Data.Common.DbException or InvalidOperationException or TimeoutException => true,
+        Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException { InnerException: { } inner } =>
+            IsJobReadFailure(inner),
+        _ => false,
+    };
+
+    private void SetJobRevisionHeaders(JobQueuePrintJobDto dto)
+    {
+        // Authoritative GET carries BOTH revision tokens: the job ETag (standard
+        // ETag header) and the dispatch-state ETag (custom header) so clients can
+        // supply If-Match for job mutations and for bed-clear acknowledgements.
+        if (!string.IsNullOrWhiteSpace(dto.RowVersion))
+        {
+            Response.Headers.ETag = $"\"{dto.RowVersion}\"";
+        }
+
+        if (!string.IsNullOrWhiteSpace(dto.DispatchStateRowVersion))
+        {
+            Response.Headers["X-Dispatch-State-ETag"] = $"\"{dto.DispatchStateRowVersion}\"";
         }
     }
 

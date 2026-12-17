@@ -3,6 +3,8 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 import type { IsJobControlPending } from '@/features/queue/components/QueueJobActionButton';
+import type { RenderStartCheck } from '@/features/queue/components/ManualStartCheck';
+import type { QueuedPrintJobWithFileMetaDto } from '@/types/api';
 import { toast } from 'sonner';
 
 const {
@@ -35,7 +37,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
-    data: queryKey[0] === 'queue-jobs' ? queuedJobs : queryKey[0] === 'queue-stats'
+    data: queryKey[0] === 'queue-jobs' ? [...queuedJobs] : queryKey[0] === 'queue-stats'
       ? { totalQueued: 3, totalPrinting: 2, totalPaused: 1, averageWaitTimeMinutes: 24 } : undefined,
     isLoading: false,
     isFetching: false,
@@ -92,6 +94,7 @@ vi.mock('@/features/queue/components/QueueFiltersBar', () => ({ TableFiltersBar:
 vi.mock('@/features/queue/components/QueueJobsTable', () => ({
   QueueJobsTable: ({
     jobs,
+    renderStartCheck,
     onDispatch,
     onAbortPrint,
     onCancel,
@@ -99,7 +102,8 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
     onResume,
     isJobControlPending,
   }: {
-    jobs: Array<{ job: { id: string } }>;
+    jobs: QueuedPrintJobWithFileMetaDto[];
+    renderStartCheck: RenderStartCheck;
     onDispatch?: (jobId: string) => void;
     onAbortPrint?: (jobId: string) => void;
     onCancel: (jobId: string) => void;
@@ -109,7 +113,8 @@ vi.mock('@/features/queue/components/QueueJobsTable', () => ({
   }) => (
     <div>
       {jobs.map((entry) => (
-        <div key={entry.job.id}>
+        <div key={entry.job.id} data-job-status={entry.job.status} data-start-check-focus tabIndex={-1}>
+          {renderStartCheck(entry)}
           <button type="button" onClick={() => onDispatch?.(entry.job.id)}>
             Start {entry.job.id}
           </button>
@@ -202,7 +207,10 @@ function renderDashboard(preference?: string) {
   return render(dashboard());
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('PrintQueueDashboardPage tab-local layout', () => {
   it('only shows the live metrics inside Print Queue', () => {
@@ -280,9 +288,207 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     acknowledgeBedClearAndStart.mockReset().mockResolvedValue({ kind: 'accepted', httpStatus: 202 });
     queuedJobs.length = 0;
     queuedJobs.push({
-      job: { id: 'job-1', name: 'Benchy', rowVersion: 'rv-1', assignedPrinterId: printerId },
+      job: { id: 'job-1', name: 'Benchy', status: 'Queued', rowVersion: 'rv-1', assignedPrinterId: printerId },
       assignedPrinter: { id: printerId, name: 'Voron 2.4' },
     });
+  });
+
+  it('bounds Start, fences late replies and checks only the saved job after an unreadable status', async () => {
+    vi.useFakeTimers();
+    let answer!: (value: unknown) => void;
+    dispatchPrintQueueJob.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+    getQueueJob.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: printerId, status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Unknown', requiresReconciliation: true },
+    });
+    renderDashboard();
+    const start = screen.getByRole('button', { name: 'Start job-1' });
+    fireEvent.click(start);
+    fireEvent.click(start);
+    await act(() => vi.advanceTimersByTimeAsync(9999));
+    expect(getQueueJob).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByText('Checking Voron 2.4…')).toBeInTheDocument();
+    await act(async () => answer(busyConflict('Complete')));
+    expect(getPrinterStatus).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByRole('alert')).toHaveTextContent('Can’t confirm Voron 2.4.');
+    fireEvent.click(start);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Check again/ })));
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve Voron 2.4' }));
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-job-id', 'job-1');
+    expect(getQueueJob.mock.calls).toEqual([['job-1'], ['job-1']]);
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
+  });
+
+  it('checks an untyped 503 and keeps keyboard focus on retry, failure and Resolve', async () => {
+    dispatchPrintQueueJob.mockResolvedValue({ kind: 'unavailable', httpStatus: 503, errorCode: 'dispatch_request_failed' });
+    let fail!: () => void;
+    getQueueJob.mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({
+        id: 'job-1', assignedPrinterId: printerId, status: 'Starting', rowVersion: 'rv-2',
+        dispatchResult: { attemptId: 'first', outcome: 'Unknown', requiresReconciliation: true },
+      });
+    renderDashboard();
+    fireEvent.click(screen.getByText('Start job-1'));
+    const retry = await screen.findByLabelText('Check again for Voron 2.4');
+    retry.focus();
+    fireEvent.click(retry);
+    expect(screen.getByText('Checking Voron 2.4…').closest('[tabindex="-1"]')).toHaveFocus();
+    await act(async () => fail());
+    const second = screen.getByLabelText('Check again for Voron 2.4');
+    expect(second).toHaveFocus();
+    fireEvent.click(second);
+    expect(await screen.findByLabelText('Resolve Voron 2.4')).toHaveFocus();
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses active controls from the exact read while the queue collection is stale', async () => {
+    vi.useFakeTimers();
+    dispatchPrintQueueJob.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    const starting = {
+      id: 'job-1', assignedPrinterId: printerId, status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'InProgress' },
+    };
+    const later = (value: unknown) => new Promise(resolve => { setTimeout(() => resolve(value), 1000); });
+    getQueueJob.mockResolvedValueOnce(starting)
+      .mockImplementationOnce(() => later(starting))
+      .mockImplementationOnce(() => later({
+        id: 'job-1', assignedPrinterId: printerId, status: 'Cancelled', rowVersion: 'rv-3',
+        dispatchResult: { attemptId: 'first', outcome: 'OperatorRecovered' },
+      }));
+    abortPrint.mockReset().mockResolvedValue({ success: true });
+    renderDashboard();
+    await act(async () => fireEvent.click(screen.getByText('Start job-1')));
+    expect(screen.getByText('Starting')).toBeInTheDocument();
+    expect(screen.queryByText(/Checking/)).toBeNull();
+    await act(async () => fireEvent.click(screen.getByText('Abort job-1')));
+    expect(abortPrint).toHaveBeenCalledTimes(1);
+    // Background polls keep the confirmed text steady instead of flickering to Checking.
+    for (let poll = 2; poll <= 3; poll++) {
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(getQueueJob).toHaveBeenCalledTimes(poll);
+      expect(screen.getByText('Starting')).toBeInTheDocument();
+      expect(screen.queryByText(/Checking/)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+    }
+    expect(screen.queryByText('Starting')).toBeNull();
+    expect(screen.getByText('Abort job-1').parentElement).toHaveAttribute('data-job-status', 'Cancelled');
+    await act(async () => fireEvent.click(screen.getByText('Abort job-1')));
+    expect(abortPrint).toHaveBeenCalledTimes(1);
+    expect(getQueueJob).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns focus to the row when a check holding focus settles', async () => {
+    dispatchPrintQueueJob.mockResolvedValue({ kind: 'unavailable', httpStatus: 503, errorCode: 'dispatch_request_failed' });
+    let finish!: (value: unknown) => void;
+    getQueueJob.mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    renderDashboard();
+    fireEvent.click(screen.getByText('Start job-1'));
+    const retry = await screen.findByLabelText('Check again for Voron 2.4');
+    retry.focus();
+    fireEvent.click(retry);
+    await act(async () => finish({
+      id: 'job-1', assignedPrinterId: printerId, status: 'Printing', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
+    }));
+    expect(screen.queryByText(/Checking|Can’t confirm/)).toBeNull();
+    await waitFor(() => expect(screen.getByText('Start job-1').parentElement).toHaveFocus());
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the listed row when it has no printer for the exact read to match', async () => {
+    queuedJobs[0] = {
+      job: { id: 'job-1', name: 'Benchy', status: 'Queued', rowVersion: 'rv-1' },
+    };
+    dispatchPrintQueueJob.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    getQueueJob.mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: printerId, status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'InProgress' },
+    }).mockReturnValue(new Promise(() => {}));
+    renderDashboard();
+    await act(async () => fireEvent.click(screen.getByText('Start job-1')));
+    expect(getQueueJob).toHaveBeenCalledWith('job-1');
+    expect(screen.getByText('Abort job-1').parentElement).toHaveAttribute('data-job-status', 'Queued');
+  });
+
+  it('retains an exact negative for the same stale acknowledgement hint until its revision changes', async () => {
+    const entry = { job: { id: 'job-1', assignedPrinterId: printerId, status: 'Queued', rowVersion: 'rv-1' },
+      hasPendingBedClear: true, dispatchStateRowVersion: 'ds-1' };
+    queuedJobs[0] = entry;
+    getQueueJob.mockResolvedValue({ ...entry.job, hasPendingBedClear: false, dispatchStateRowVersion: 'ds-1' });
+    const { rerender } = renderDashboard();
+    await waitFor(() => expect(screen.queryByText(/Checking/)).toBeNull());
+    queuedJobs[0] = { ...entry };
+    rerender(dashboard());
+    await act(async () => {});
+    expect(getQueueJob).toHaveBeenCalledTimes(1);
+    queuedJobs[0] = { ...entry, dispatchStateRowVersion: 'ds-2' };
+    getQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    rerender(dashboard());
+    await waitFor(() => expect(getQueueJob).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not release a stale acknowledgement or keep checking indefinitely across dispatch revisions', async () => {
+    const job = { id: 'job-1', assignedPrinterId: printerId, status: 'Queued', rowVersion: 'rv-1' };
+    queuedJobs[0] = { job, assignedPrinter: { id: printerId, name: 'Voron 2.4' },
+      hasPendingBedClear: true, dispatchStateRowVersion: 'ds-1' };
+    getQueueJob.mockResolvedValue({ ...job, hasPendingBedClear: false, dispatchStateRowVersion: 'ds-2' });
+    renderDashboard();
+    const retry = await screen.findByLabelText('Check again for Voron 2.4');
+    fireEvent.click(screen.getByText('Start job-1'));
+    expect(getQueueJob).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(retry));
+    expect(getQueueJob).toHaveBeenCalledTimes(2);
+    expect(dispatchPrintQueueJob).not.toHaveBeenCalled();
+    expect(acknowledgeBedClearAndStart).not.toHaveBeenCalled();
+  });
+
+  it('returns to the saved untouched row without replaying a request lost before admission', async () => {
+    vi.useFakeTimers();
+    dispatchPrintQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    getQueueJob.mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: printerId, status: 'Queued', rowVersion: 'rv-1', hasPendingBedClear: false,
+    });
+    renderDashboard();
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(getQueueJob).toHaveBeenCalledExactlyOnceWith('job-1');
+    expect(screen.queryByText(/Checking|Can’t confirm/)).toBeNull();
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start job-1' })));
+    expect(dispatchPrintQueueJob).toHaveBeenNthCalledWith(2, 'job-1', 'rv-1');
+  });
+
+  it('restores Resolve only for a saved unknown claim and ignores the replaced attempt’s read', async () => {
+    let finish!: (value: unknown) => void;
+    getQueueJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const row = (attemptId: string, outcome: string) => ({
+      job: { id: 'job-1', assignedPrinterId: printerId, status: 'Starting', rowVersion: attemptId,
+        dispatchResult: { attemptId, outcome, requiresReconciliation: outcome === 'Unknown' } },
+      assignedPrinter: { id: printerId, name: 'Voron 2.4' },
+    });
+    queuedJobs[0] = row('first', 'InProgress');
+    const { rerender, unmount } = renderDashboard();
+    expect(screen.getByText('Checking Voron 2.4…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Abort job-1' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel job-1' })).toBeEnabled();
+    await act(async () => {});
+    queuedJobs[0] = row('second', 'InProgress');
+    getQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    rerender(dashboard());
+    await act(async () => finish(row('first', 'Unknown').job));
+    expect(screen.queryByRole('button', { name: /Resolve/ })).toBeNull();
+    unmount();
+    queuedJobs[0] = row('second', 'Unknown');
+    renderDashboard();
+    expect(screen.getByRole('alert')).toHaveTextContent("can't confirm whether Voron 2.4 started");
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve Voron 2.4' }));
+    expect(screen.getByRole('dialog')).toHaveAttribute('data-job-id', 'job-1');
+    expect(dispatchPrintQueueJob).not.toHaveBeenCalled();
   });
 
   it('asks to confirm a clear bed when the printer reports Complete', async () => {
@@ -422,6 +628,27 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
   });
 
+  it('gives bed-clear a separate deadline without repeating Start or acknowledgement', async () => {
+    vi.useFakeTimers();
+    dispatchPrintQueueJob.mockImplementation(() => new Promise(resolve => setTimeout(() =>
+      resolve({ ...busyConflict('Complete'), observedPrinterState: 'Complete' }), 8000)));
+    getQueueJob.mockResolvedValue({ id: 'job-1', rowVersion: 'rv-1', assignedPrinterId: printerId,
+      dispatchStateRowVersion: 's1', status: 'Queued', hasPendingBedClear: false });
+    acknowledgeBedClearAndStart.mockReturnValue(new Promise(() => {}));
+    renderDashboard();
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    getQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Bed is clear – Start' }));
+    await act(() => vi.advanceTimersByTimeAsync(9999));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('Checking Voron 2.4…')).toBeInTheDocument();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+    expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry when the acknowledgement outcome is unknown', async () => {
     dispatchPrintQueueJob.mockResolvedValue(busyConflict('Complete'));
     getPrinterStatus.mockResolvedValue({ id: printerId, isOnline: true, state: 'Complete' });
@@ -435,9 +662,7 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Bed is clear – Start' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not confirm whether the print started.'
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Can’t confirm Voron 2.4.');
     expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
     expect(dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();

@@ -1,0 +1,88 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Button } from '@/common/components/ui';
+import { startPrinterName } from '@/services/api/manualStart';
+
+export interface StartCheckState {
+  failed: boolean;
+  onCheck: () => void;
+  pendingText?: string;
+  poll?: boolean;
+}
+
+/** Marks a stable ancestor that takes focus when a check holding focus ends. */
+const START_CHECK_FOCUS_ATTR = 'data-start-check-focus';
+
+function focusLost() {
+  const active = document.activeElement;
+  return !active || active === document.body || active.matches(':disabled');
+}
+
+export function StartCheckStatus({
+  printerName, failed, onCheck, compact, pendingText, poll, onResolve,
+  checkingText, failedText, checkLabel, centered, autoFocus, stacked,
+}: StartCheckState & {
+  printerName: string;
+  compact?: boolean;
+  onResolve?: () => void;
+  checkingText?: string;
+  failedText?: string;
+  checkLabel?: string;
+  centered?: boolean;
+  /** Puts the action on its own row, centered under the message. */
+  stacked?: boolean;
+  /** Takes focus on mount when the control that started the check was disabled or removed. */
+  autoFocus?: boolean;
+}) {
+  const name = startPrinterName(printerName);
+  const region = useRef<HTMLDivElement>(null);
+  const actionable = failed || !!onResolve;
+  useEffect(() => {
+    if (!poll) return;
+    const timer = setTimeout(onCheck, 3000);
+    return () => clearTimeout(timer);
+  }, [poll, onCheck]);
+  useLayoutEffect(() => {
+    if (actionable && document.activeElement === region.current) {
+      region.current?.querySelector('button')?.focus();
+    }
+  }, [actionable]);
+  useLayoutEffect(() => {
+    const node = region.current;
+    if (autoFocus && focusLost()) node?.focus({ preventScroll: true });
+    return () => {
+      if (!node?.contains(document.activeElement)) return;
+      const scope = node.parentElement?.closest<HTMLElement>(`[${START_CHECK_FOCUS_ATTR}]`);
+      // After the commit, unless something else already took focus.
+      queueMicrotask(() => {
+        if (scope?.isConnected && focusLost()) scope.focus({ preventScroll: true });
+      });
+    };
+  }, [autoFocus]);
+
+  const text = onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
+    : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
+  const layout = stacked ? 'flex flex-col gap-2 text-sm' : `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
+    centered ? 'justify-center text-center' : ''}`;
+  const label = <span className={compact ? 'truncate' : '[overflow-wrap:anywhere]'} title={text}>{text}</span>;
+
+  // The focus holder never changes role; each announcement mounts as its own live region.
+  return (
+    <div ref={region} tabIndex={-1} className={compact ? 'min-w-0' : undefined}>
+      {actionable ? (
+        <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
+          {label}
+          <Button variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+            onClick={event => {
+              event.stopPropagation();
+              if (onResolve) return onResolve();
+              region.current?.focus({ preventScroll: true });
+              onCheck();
+            }}
+            aria-label={onResolve ? `Resolve ${name}` : checkLabel ?? `Check again for ${name}`}>{onResolve ? 'Resolve' : 'Check again'}</Button>
+        </div>
+      ) : (
+        <div key="status" role="status" className={`${layout} text-pf-text-secondary`}>{label}</div>
+      )}
+    </div>
+  );
+}

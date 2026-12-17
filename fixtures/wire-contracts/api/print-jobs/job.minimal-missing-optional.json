@@ -2,6 +2,7 @@
   "id": "8fef6e78-93d6-41ff-904a-c06a00a80b5f",
   "rowVersion": "AQAAAAAAAAAB",
   "revision": 1,
+  "hasPendingBedClear": false,
   "isIdempotentReplay": false,
   "gcodeFileName": "",
   "assignedPrinterName": "Unknown",
