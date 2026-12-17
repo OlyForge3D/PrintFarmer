@@ -4,20 +4,22 @@ using Farm.Moonraker.Emulator.Json;
 namespace Farm.Moonraker.Emulator.Endpoints;
 
 /// <summary>The serialized JSON-RPC response payload, plus whether the caller should close the socket afterward (WsDisconnect fault).</summary>
-public sealed record RpcResult(string Payload, bool ShouldDisconnect = false);
+internal sealed record RpcResult(string Payload, bool ShouldDisconnect = false);
+
+internal sealed record RpcRequest(object? Id, string Method, JsonElement Parameters, FaultRule? Fault);
 
 /// <summary>
 /// Dispatches one JSON-RPC 2.0 request against a printer's live state. Shared between
 /// the real <c>/websocket</c> WebSocket loop and the HTTP-POST-to-<c>/websocket</c>
 /// fallback the backend plugin uses for <c>server.files.get_directory</c>.
 /// </summary>
-public static class RpcDispatcher
+internal static class RpcDispatcher
 {
-    public static async Task<RpcResult> DispatchAsync(
+    public static async Task<RpcRequest> PrepareAsync(
         PrinterAggregate printer,
         PrinterRegistry registry,
         JsonElement request,
-        WsSubscription? subscription)
+        CancellationToken ct)
     {
         object? id = request.TryGetProperty("id", out JsonElement idEl)
             ? idEl.ValueKind switch
@@ -32,15 +34,22 @@ public static class RpcDispatcher
             ? methodEl.GetString() ?? string.Empty
             : string.Empty;
 
-        bool disconnectAfter = false;
         FaultRule? rule = registry.Rules.MatchWebSocket(printer.Id, method);
+        if (rule?.LatencyMs is > 0)
+        {
+            await Task.Delay(rule.LatencyMs.Value, ct);
+        }
+
+        JsonElement parameters = request.TryGetProperty("params", out JsonElement p) ? p : default;
+        return new RpcRequest(id, method, parameters, rule);
+    }
+
+    public static RpcResult Dispatch(PrinterAggregate printer, RpcRequest request, WsSubscription? subscription)
+    {
+        (object? id, string method, JsonElement paramsEl, FaultRule? rule) = request;
+        bool disconnectAfter = false;
         if (rule is not null)
         {
-            if (rule.LatencyMs is > 0)
-            {
-                await Task.Delay(rule.LatencyMs.Value);
-            }
-
             switch (rule.Effect)
             {
                 case FaultEffect.RpcError:
@@ -61,8 +70,6 @@ public static class RpcDispatcher
                     break;
             }
         }
-
-        JsonElement paramsEl = request.TryGetProperty("params", out JsonElement p) ? p : default;
 
         string payload = method switch
         {

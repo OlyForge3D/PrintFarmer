@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using Farm.Moonraker.Emulator.Domain;
+using Farm.Moonraker.Emulator.Endpoints;
 using FluentAssertions;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -355,6 +356,45 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
             printer.Connections.TryRemove(id, out _);
             await ResetPrinterAsync();
         }
+    }
+
+    [Fact]
+    public async Task QueuedStatusPublishers_ReadCurrentSensorSnapshotBeforeSending()
+    {
+        await ResetPrinterAsync();
+        using WebSocket socket = await ConnectAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await SendAsync(socket, """{"jsonrpc":"2.0","method":"printer.objects.subscribe","params":{"objects":{"temperature_sensor endstop":["humidity"]}},"id":1}""");
+        using JsonDocument baseline = await ReceiveAsync(socket, timeout.Token);
+
+        PrinterAggregate printer = _factory.Services.GetRequiredService<PrinterRegistry>().Printer;
+        WsSubscription subscription = printer.Connections.Values.Single(sub => sub.Objects.ContainsKey("temperature_sensor endstop"));
+        Task earlier;
+        Task later;
+        await subscription.SendGate.WaitAsync(timeout.Token);
+        try
+        {
+            using JsonDocument earlierFields = JsonDocument.Parse("45.6");
+            printer.UpdateSensor("temperature_sensor endstop", new Dictionary<string, JsonElement> { ["humidity"] = earlierFields.RootElement });
+            earlier = BroadcastService.NotifyStatusUpdateAsync(printer);
+            using JsonDocument laterFields = JsonDocument.Parse("54.2");
+            printer.UpdateSensor("temperature_sensor endstop", new Dictionary<string, JsonElement> { ["humidity"] = laterFields.RootElement });
+            later = BroadcastService.NotifyStatusUpdateAsync(printer);
+        }
+        finally
+        {
+            subscription.SendGate.Release();
+        }
+
+        await Task.WhenAll(earlier, later).WaitAsync(timeout.Token);
+        using JsonDocument notification = await ReceiveAsync(socket, timeout.Token);
+        JsonElement parameters = notification.RootElement.GetProperty("params");
+        parameters[0].GetProperty("temperature_sensor endstop").GetProperty("humidity").GetDouble().Should().Be(54.2);
+        parameters[1].GetDouble().Should().BeGreaterThan(baseline.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble());
+
+        await SendAsync(socket, """{"jsonrpc":"2.0","method":"server.info","id":2}""");
+        using JsonDocument after = await ReceiveAsync(socket, timeout.Token);
+        after.RootElement.GetProperty("id").GetInt32().Should().Be(2, "neither queued publisher should send the superseded reading");
     }
 
     [Fact]

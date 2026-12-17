@@ -97,6 +97,7 @@ public sealed class WsSubscription
     /// <summary>Set by a "stale notification" fault rule to suppress broadcasts until this time.</summary>
     public DateTimeOffset? SuppressNotificationsUntil { get; set; }
 
+    /// <summary>Orders socket sends and the subscription state and snapshots that produce them.</summary>
     public SemaphoreSlim SendGate { get; } = new(1, 1);
 
     public Dictionary<string, Dictionary<string, string>> LastFieldValues { get; } = new(StringComparer.Ordinal);

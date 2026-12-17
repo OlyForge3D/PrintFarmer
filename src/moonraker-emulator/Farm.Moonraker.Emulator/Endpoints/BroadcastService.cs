@@ -13,89 +13,80 @@ public static class BroadcastService
 {
     public static async Task NotifyStatusUpdateAsync(PrinterAggregate printer)
     {
-        Dictionary<string, object> snapshot = printer.BuildObjectsSnapshot();
-        double? eventTime = null;
-
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
-            if (sub.Objects.Count == 0)
-            {
-                continue;
-            }
-
-            if (sub.SuppressNotificationsUntil is { } until && printer.Clock.UtcNow < until)
-            {
-                continue;
-            }
-
-            var delta = new Dictionary<string, object?>(StringComparer.Ordinal);
-            foreach ((string name, string[]? fields) in sub.Objects)
-            {
-                if (!snapshot.TryGetValue(name, out object? value))
-                {
-                    continue;
-                }
-
-                if (value is not Dictionary<string, object?> allFields)
-                {
-                    if (RecordChangedValue(sub, name, "$value", value))
-                    {
-                        delta[name] = value;
-                    }
-
-                    continue;
-                }
-
-                IEnumerable<string> requestedFields = fields is null ? allFields.Keys : fields.Where(allFields.ContainsKey);
-                var changedFields = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach (string field in requestedFields)
-                {
-                    object? fieldValue = allFields[field];
-                    if (RecordChangedValue(sub, name, field, fieldValue))
-                    {
-                        changedFields[field] = fieldValue;
-                    }
-                }
-
-                if (changedFields.Count > 0)
-                {
-                    delta[name] = changedFields;
-                }
-            }
-
-            if (delta.Count == 0)
-            {
-                continue;
-            }
-
-            eventTime ??= printer.Clock.NextEventTime();
-            string payload = MoonrakerJson.BuildNotification("notify_status_update", new object?[] { delta, eventTime.Value });
-            await SendAsync(sub, payload);
+            await SendAsync(sub, () => BuildStatusNotification(printer, sub));
         }
     }
 
-    public static void CaptureBaseline(WsSubscription subscription, IReadOnlyDictionary<string, object?> status)
+    private static string? BuildStatusNotification(PrinterAggregate printer, WsSubscription sub)
     {
-        lock (subscription.LastFieldValues)
+        if (sub.Objects.Count == 0 ||
+            (sub.SuppressNotificationsUntil is { } until && printer.Clock.UtcNow < until))
         {
-            subscription.LastFieldValues.Clear();
-            foreach ((string objectName, object? value) in status)
+            return null;
+        }
+
+        Dictionary<string, object> snapshot = printer.BuildObjectsSnapshot();
+        var delta = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach ((string name, string[]? fields) in sub.Objects)
+        {
+            if (!snapshot.TryGetValue(name, out object? value))
             {
-                var values = new Dictionary<string, string>(StringComparer.Ordinal);
-                if (value is Dictionary<string, object?> fields)
+                continue;
+            }
+
+            if (value is not Dictionary<string, object?> allFields)
+            {
+                if (RecordChangedValue(sub, name, "$value", value))
                 {
-                    foreach ((string field, object? fieldValue) in fields)
-                    {
-                        values[field] = SerializeValue(fieldValue);
-                    }
-                }
-                else
-                {
-                    values["$value"] = SerializeValue(value);
+                    delta[name] = value;
                 }
 
-                subscription.LastFieldValues[objectName] = values;
+                continue;
             }
+
+            IEnumerable<string> requestedFields = fields is null ? allFields.Keys : fields.Where(allFields.ContainsKey);
+            var changedFields = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (string field in requestedFields)
+            {
+                object? fieldValue = allFields[field];
+                if (RecordChangedValue(sub, name, field, fieldValue))
+                {
+                    changedFields[field] = fieldValue;
+                }
+            }
+
+            if (changedFields.Count > 0)
+            {
+                delta[name] = changedFields;
+            }
+        }
+
+        return delta.Count == 0
+            ? null
+            : MoonrakerJson.BuildNotification("notify_status_update", new object?[] { delta, printer.Clock.NextEventTime() });
+    }
+
+    internal static void CaptureBaseline(WsSubscription subscription, IReadOnlyDictionary<string, object?> status)
+    {
+        subscription.LastFieldValues.Clear();
+        foreach ((string objectName, object? value) in status)
+        {
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (value is Dictionary<string, object?> fields)
+            {
+                foreach ((string field, object? fieldValue) in fields)
+                {
+                    values[field] = SerializeValue(fieldValue);
+                }
+            }
+            else
+            {
+                values["$value"] = SerializeValue(value);
+            }
+
+            subscription.LastFieldValues[objectName] = values;
         }
     }
 
@@ -104,7 +95,7 @@ public static class BroadcastService
         string payload = MoonrakerJson.BuildNotification(method, Array.Empty<object>());
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
-            await SendAsync(sub, payload);
+            await SendAsync(sub, () => payload);
         }
     }
 
@@ -133,7 +124,7 @@ public static class BroadcastService
         await NotifyStatusUpdateAsync(printer);
     }
 
-    private static async Task SendAsync(WsSubscription sub, string payload)
+    private static async Task SendAsync(WsSubscription sub, Func<string?> buildPayload)
     {
         if (sub.Socket.State != WebSocketState.Open)
         {
@@ -144,6 +135,12 @@ public static class BroadcastService
         try
         {
             if (sub.Socket.State != WebSocketState.Open)
+            {
+                return;
+            }
+
+            string? payload = buildPayload();
+            if (payload is null)
             {
                 return;
             }
@@ -168,23 +165,20 @@ public static class BroadcastService
     private static bool RecordChangedValue(WsSubscription subscription, string objectName, string field, object? value)
     {
         string serialized = SerializeValue(value);
-        lock (subscription.LastFieldValues)
+        if (!subscription.LastFieldValues.TryGetValue(objectName, out Dictionary<string, string>? values))
         {
-            if (!subscription.LastFieldValues.TryGetValue(objectName, out Dictionary<string, string>? values))
-            {
-                values = new Dictionary<string, string>(StringComparer.Ordinal);
-                subscription.LastFieldValues[objectName] = values;
-            }
-
-            if (values.TryGetValue(field, out string? previous) &&
-                string.Equals(previous, serialized, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            values[field] = serialized;
-            return true;
+            values = new Dictionary<string, string>(StringComparer.Ordinal);
+            subscription.LastFieldValues[objectName] = values;
         }
+
+        if (values.TryGetValue(field, out string? previous) &&
+            string.Equals(previous, serialized, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        values[field] = serialized;
+        return true;
     }
 
     private static string SerializeValue(object? value) =>
