@@ -18,6 +18,11 @@ public static class BroadcastService
     {
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
+            if (!resetSubscriptions && sub.Objects.Count == 0)
+            {
+                continue;
+            }
+
             await SendAsync(sub, () =>
             {
                 if (resetSubscriptions)

@@ -1,4 +1,5 @@
-﻿using System.Net.WebSockets;
+﻿using System.Collections.Frozen;
+using System.Net.WebSockets;
 using System.Text.RegularExpressions;
 
 namespace Farm.Moonraker.Emulator.Domain;
@@ -87,10 +88,15 @@ public sealed class GcodeParameterException : Exception
 /// <summary>An active WebSocket connection and its object subscription set.</summary>
 public sealed class WsSubscription
 {
+    private volatile FrozenDictionary<string, string[]?> _objects = FrozenDictionary<string, string[]?>.Empty;
+
     public required WebSocket Socket { get; init; }
 
     /// <summary>Subscribed object name -&gt; requested field filter (null = all fields).</summary>
-    public Dictionary<string, string[]?> Objects { get; } = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, string[]?> Objects => _objects;
+
+    public void ReplaceObjects(Dictionary<string, string[]?> objects) =>
+        _objects = objects.ToFrozenDictionary(StringComparer.Ordinal);
 
     public bool CameraMonitoring { get; set; }
 

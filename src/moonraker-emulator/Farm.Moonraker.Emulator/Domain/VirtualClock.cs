@@ -12,13 +12,19 @@ public sealed class VirtualClock
     private static readonly DateTimeOffset Epoch = new(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private readonly object _gate = new();
+    private readonly TimeProvider _eventTimeProvider;
+    private readonly long _startTimestamp;
     private double _manualOffsetSeconds;
     private double _autoOffsetSeconds;
-    private long _eventEpochMilliseconds = Epoch.ToUnixTimeMilliseconds();
-    private long _lastEventMilliseconds;
+    private long _lastElapsedMilliseconds;
+    private long _lastSimulationMilliseconds;
+    private long _eventMilliseconds = Epoch.ToUnixTimeMilliseconds();
 
-    private long EventClockMilliseconds =>
-        _eventEpochMilliseconds + (long)Math.Floor((_manualOffsetSeconds + _autoOffsetSeconds) * 1000);
+    public VirtualClock(TimeProvider? eventTimeProvider = null)
+    {
+        _eventTimeProvider = eventTimeProvider ?? TimeProvider.System;
+        _startTimestamp = _eventTimeProvider.GetTimestamp();
+    }
 
     /// <summary>The latest Moonraker event time in seconds, distinct from resettable simulation time.</summary>
     public double EventTime
@@ -27,8 +33,7 @@ public sealed class VirtualClock
         {
             lock (_gate)
             {
-                _lastEventMilliseconds = Math.Max(EventClockMilliseconds, _lastEventMilliseconds);
-                return _lastEventMilliseconds / 1000.0;
+                return ReadEventTime(requireNewTimestamp: false);
             }
         }
     }
@@ -38,11 +43,21 @@ public sealed class VirtualClock
     {
         lock (_gate)
         {
-            long eventMilliseconds = EventClockMilliseconds;
-            _lastEventMilliseconds = Math.Max(eventMilliseconds, _lastEventMilliseconds + 1);
-            _eventEpochMilliseconds += _lastEventMilliseconds - eventMilliseconds;
-            return _lastEventMilliseconds / 1000.0;
+            return ReadEventTime(requireNewTimestamp: true);
         }
+    }
+
+    private double ReadEventTime(bool requireNewTimestamp)
+    {
+        long elapsedMilliseconds = _eventTimeProvider.GetElapsedTime(_startTimestamp).Ticks / TimeSpan.TicksPerMillisecond;
+        long simulationMilliseconds = (long)Math.Floor((_manualOffsetSeconds + _autoOffsetSeconds) * 1000);
+
+        // A virtual jump can add elapsed time, but must not hide real time between later frames.
+        long elapsed = Math.Max(elapsedMilliseconds - _lastElapsedMilliseconds, simulationMilliseconds - _lastSimulationMilliseconds);
+        _eventMilliseconds += Math.Max(elapsed, requireNewTimestamp ? 1 : 0);
+        _lastElapsedMilliseconds = elapsedMilliseconds;
+        _lastSimulationMilliseconds = simulationMilliseconds;
+        return _eventMilliseconds / 1000.0;
     }
 
     /// <summary>The current deterministic virtual time.</summary>
@@ -80,9 +95,10 @@ public sealed class VirtualClock
     {
         lock (_gate)
         {
-            _eventEpochMilliseconds = Math.Max(EventClockMilliseconds, _lastEventMilliseconds);
+            ReadEventTime(requireNewTimestamp: false);
             _manualOffsetSeconds = 0;
             _autoOffsetSeconds = 0;
+            _lastSimulationMilliseconds = 0;
         }
     }
 }

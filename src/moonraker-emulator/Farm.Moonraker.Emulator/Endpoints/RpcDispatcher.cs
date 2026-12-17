@@ -91,14 +91,9 @@ internal static class RpcDispatcher
     private static string HandleSubscribe(PrinterAggregate printer, WsSubscription? subscription, object? id, JsonElement paramsEl)
     {
         Dictionary<string, string[]?> requested = ParseObjectsParam(paramsEl);
-        if (subscription is not null)
-        {
-            subscription.Objects.Clear();
-            foreach ((string name, string[]? fields) in requested)
-            {
-                subscription.Objects[name] = fields;
-            }
-        }
+
+        // Advertise the active subscription before its gated snapshot so any later mutation queues a delta.
+        subscription?.ReplaceObjects(requested);
 
         Dictionary<string, object> snapshot = printer.BuildObjectsSnapshot();
         var status = new Dictionary<string, object?>(StringComparer.Ordinal);
