@@ -104,16 +104,17 @@ def xcode_arguments(proof_name, simulator_id):
 
 
 def prepare_test(proof_name, simulator_id, run_dir, env):
-    # Keep the disposable SQLite writers idle until compilation and cold boot finish.
+    # As in PR CI, boot before compiling: bootstatus can finish while first-boot
+    # work still contends with service startup. Keep SQLite idle through both.
     arguments = xcode_arguments(proof_name, simulator_id)
     deadline = time.monotonic() + XCODE_BUDGET_SECONDS
     run_logged(
-        ["xcodebuild", "build-for-testing", *arguments],
-        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=XCODE_BUDGET_SECONDS,
+        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
+        MOBILE, env, run_dir / "ios-boot.log", timeout=XCODE_BUDGET_SECONDS,
     )
     run_logged(
-        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
-        MOBILE, env, run_dir / "ios-boot.log", timeout=deadline - time.monotonic(),
+        ["xcodebuild", "build-for-testing", *arguments],
+        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=deadline - time.monotonic(),
     )
     remaining = deadline - time.monotonic()
     if remaining <= 10:

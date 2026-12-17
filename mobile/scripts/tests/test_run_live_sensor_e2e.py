@@ -104,13 +104,72 @@ class SimulatorPreflightTests(unittest.TestCase):
             patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
             patch.object(harness, "delete_isolated_simulator") as delete,
             patch.object(harness.LocalBackend, "start") as start,
-            patch.object(harness, "run_logged", side_effect=fail_boot),
+            patch.object(harness, "run_logged", side_effect=fail_boot) as run,
             patch.object(harness, "wait_http", side_effect=AssertionError("fixture started before boot")),
         ):
             with self.assertRaises(subprocess.TimeoutExpired) as failure:
                 harness.main([])
             self.assertEqual(failure.exception.cmd[3], "ISOLATED")
+            self.assertNotIn("xcodebuild", [call.args[0][0] for call in run.call_args_list])
             start.assert_not_called()
+            delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
+
+    def test_build_failure_after_boot_deletes_the_device_without_starting_services(self):
+        def fail_build(command, *args, **kwargs):
+            if command[:2] == ["xcodebuild", "build-for-testing"]:
+                raise subprocess.CalledProcessError(65, command)
+
+        with (
+            self.stubbed_main(self.approved_responses()) as (mobile, _),
+            patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
+            patch.object(harness, "delete_isolated_simulator") as delete,
+            patch.object(harness.LocalBackend, "start") as start,
+            patch.object(harness, "run_logged", side_effect=fail_build) as run,
+        ):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                harness.main(["--proof", "retained-state"])
+            self.assertEqual(failure.exception.returncode, 65)
+            self.assertEqual(run.call_args_list[-2].args[0], ["xcrun", "simctl", "bootstatus", "ISOLATED", "-b"])
+            start.assert_not_called()
+            delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
+
+    def test_api_timeout_after_boot_and_build_stops_both_services_without_starting_proof(self):
+        events = []
+
+        def run_step(command, *args, **kwargs):
+            if command[0] != "dotnet":
+                events.append(command[:3] if command[0] == "xcrun" else command[:2])
+
+        def start(backend):
+            events.append(backend.log_path.name)
+
+        def wait(url, process, log_path):
+            events.append(url)
+            if url.endswith("/healthz"):
+                raise RuntimeError("API deadline expired")
+
+        with (
+            self.stubbed_main(self.approved_responses()) as (mobile, _),
+            patch.object(harness, "create_isolated_simulator", return_value="ISOLATED"),
+            patch.object(harness, "delete_isolated_simulator") as delete,
+            patch.object(harness, "run_logged", side_effect=run_step),
+            patch.object(harness.LocalBackend, "start", autospec=True, side_effect=start),
+            patch.object(harness.LocalBackend, "stop", autospec=True) as stop,
+            patch.object(harness, "wait_http", side_effect=wait),
+            patch.object(harness, "seed_unknown_printer_model") as seed,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "API deadline expired"):
+                harness.main([])
+            self.assertEqual(events, [
+                ["xcrun", "simctl", "bootstatus"], ["xcodebuild", "build-for-testing"],
+                "moonraker.log", "http://127.0.0.1:7125/__emulator/printer",
+                "api.log", "http://localhost:5245/healthz",
+            ])
+            self.assertCountEqual(
+                [call.args[0].log_path.name for call in stop.call_args_list],
+                ["moonraker.log", "api.log"],
+            )
+            seed.assert_not_called()
             delete.assert_called_once_with("ISOLATED", next((mobile / "build").iterdir()))
 
     def test_successful_resolver_precedes_inventory_and_preserves_evidence(self):
@@ -290,18 +349,18 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
             references["container:PrintFarmerLiveSensorStateE2E.xctestplan"],
         )
 
-    def test_build_boot_and_named_test_share_destination_and_budget(self):
+    def test_boot_build_and_named_test_share_destination_and_budget(self):
         for proof_name, proof in harness.PROOFS.items():
             with (
                 patch.object(harness, "run_logged") as run,
                 patch.object(harness.time, "monotonic", side_effect=[0, 310, 430]),
             ):
                 remaining = harness.prepare_test(proof_name, "SIMULATOR-UDID", Path("/tmp"), {})
-            build, boot = run.call_args_list
-            self.assertEqual(build.args[0][:2], ["xcodebuild", "build-for-testing"])
-            self.assertEqual(build.kwargs["timeout"], 1440)
+            boot, build = run.call_args_list
             self.assertEqual(boot.args[0], ["xcrun", "simctl", "bootstatus", "SIMULATOR-UDID", "-b"])
-            self.assertEqual(boot.kwargs["timeout"], 1130)
+            self.assertEqual(boot.kwargs["timeout"], 1440)
+            self.assertEqual(build.args[0][:2], ["xcodebuild", "build-for-testing"])
+            self.assertEqual(build.kwargs["timeout"], 1130)
             command = harness.build_test_command(
                 proof_name,
                 "SIMULATOR-UDID",
@@ -330,7 +389,7 @@ class VerifyNamedTestSucceededTests(unittest.TestCase):
         original = env.copy()
         with patch.object(harness, "run_logged") as run:
             harness.prepare_test("backend-ui", "ISOLATED", Path("/tmp"), env)
-        build, boot = run.call_args_list
+        boot, build = run.call_args_list
         self.assertEqual(build.args[2], {
             **original, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "safe.bareRepository",
             "GIT_CONFIG_VALUE_1": "all",

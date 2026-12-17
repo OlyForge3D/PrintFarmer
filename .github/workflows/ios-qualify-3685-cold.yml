@@ -1,0 +1,138 @@
+name: iOS 3685 cold readiness only (temporary)
+
+on:
+  push:
+    branches: [jpapiez-squad-3685-cold-readiness]
+
+permissions:
+  contents: read
+
+env:
+  IOS_SIMULATOR_DEVICE_PREFERENCE: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
+
+jobs:
+  cold:
+    name: Boot-first emulator and API readiness (no XCTest)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - name: Reject updates and reruns before checkout
+        id: initial
+        env:
+          REF_CREATED: ${{ github.event.created }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_CREATED" != true || "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::Only the first attempt of the branch creation event is permitted."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the reviewed parent, scope and bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = e3c650d69e33ae844c81302c034d8482ac98ebf2
+          test -z "$(git status --porcelain)"
+          diff -u <(cat <<'FILES'
+          A	.github/qualify-3685/cold.py
+          A	.github/workflows/ios-qualify-3685-cold.yml
+          M	mobile/scripts/run-live-sensor-e2e.py
+          M	mobile/scripts/tests/test_run_live_sensor_e2e.py
+          FILES
+          ) <(git diff --name-status HEAD^ HEAD)
+          shasum -a 256 -c - <<'DIGESTS'
+          2ad7b36d91dc3c9bcb56cfff8789056f1814d431a0b28481afc825ea4334e858  .github/qualify-3685/cold.py
+          d1d36243b45eefb3ff341bed9722fab8e0ab7efa5e4f94c31f0b6133929c5996  mobile/scripts/run-live-sensor-e2e.py
+          32e6061ea66871cd51b4a8c9abe9e7041446e5c9fe5e362d9ec9ffe6dd3f6184  mobile/scripts/tests/test_run_live_sensor_e2e.py
+          DIGESTS
+          shasum -a 256 .github/workflows/ios-qualify-3685-cold.yml
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Verify selected SDK
+        run: python3 scripts/dotnet-sdk.py verify
+
+      - name: Select and verify Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          echo "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
+        env:
+          IOS_SIMULATOR_DEVICE_FAMILY: iPhone
+        run: |
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+          DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
+          fi
+          if ! xcrun simctl list devices available -j | jq -e \
+            --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
+            '.devices[$runtime][]? | select(.isAvailable == true and (.name | startswith($prefix)))' >/dev/null; then
+            if ! DEVICE_TYPE="$(xcrun simctl list devicetypes -j | jq -e \
+              --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" \
+              --arg preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" \
+              '[($preferences | split(","))[] as $name
+                | .devicetypes[]
+                | select(.name == $name and .productFamily == $family)] | first')"; then
+              echo "::error::No installed $IOS_SIMULATOR_DEVICE_FAMILY simulator type matches its preference list."
+              exit 1
+            fi
+            DEVICE_NAME="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.name')"
+            DEVICE_TYPE_ID="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.identifier')"
+            xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE_ID" "$RUNTIME_ID"
+          fi
+
+      - name: Record installed simulator runtimes
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Harness contract tests
+        working-directory: mobile
+        run: python3 -m unittest discover -s scripts/tests -p 'test_run_live_sensor_e2e.py' -v
+
+      - name: Restore API and Moonraker emulator
+        timeout-minutes: 15
+        working-directory: src
+        run: |
+          dotnet restore ./api/Farm.Web.Api.csproj
+          dotnet restore ./moonraker-emulator/Farm.Moonraker.Emulator/Farm.Moonraker.Emulator.csproj
+
+      - name: Cold backend-ui setup through health only
+        timeout-minutes: 50
+        working-directory: mobile
+        env:
+          SENSOR_E2E_PROOF: backend-ui
+        run: python3 ../.github/qualify-3685/cold.py
+
+      - name: Diagnose simulator runtime loss
+        if: failure() && steps.initial.outcome == 'success'
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Upload structured timings only
+        if: always() && steps.initial.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-3685-cold-readiness
+          path: mobile/cold-readiness.json
+          if-no-files-found: error
+          retention-days: 7
