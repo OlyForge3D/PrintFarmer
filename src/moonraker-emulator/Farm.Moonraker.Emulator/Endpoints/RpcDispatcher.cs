@@ -6,7 +6,7 @@ namespace Farm.Moonraker.Emulator.Endpoints;
 /// <summary>The serialized JSON-RPC response payload, plus whether the caller should close the socket afterward (WsDisconnect fault).</summary>
 internal sealed record RpcResult(string Payload, bool ShouldDisconnect = false);
 
-internal sealed record RpcRequest(object? Id, string Method, JsonElement Parameters, FaultRule? Fault);
+internal sealed record RpcRequest(object? Id, string Method, JsonElement Parameters, FaultRule? Fault, long NotificationGeneration);
 
 /// <summary>
 /// Dispatches one JSON-RPC 2.0 request against a printer's live state. Shared between
@@ -34,6 +34,7 @@ internal static class RpcDispatcher
             ? methodEl.GetString() ?? string.Empty
             : string.Empty;
 
+        long notificationGeneration = printer.NotificationGeneration;
         FaultRule? rule = registry.Rules.MatchWebSocket(printer.Id, method);
         if (rule?.LatencyMs is > 0)
         {
@@ -41,12 +42,12 @@ internal static class RpcDispatcher
         }
 
         JsonElement parameters = request.TryGetProperty("params", out JsonElement p) ? p : default;
-        return new RpcRequest(id, method, parameters, rule);
+        return new RpcRequest(id, method, parameters, rule, notificationGeneration);
     }
 
     public static RpcResult Dispatch(PrinterAggregate printer, RpcRequest request, WsSubscription? subscription)
     {
-        (object? id, string method, JsonElement paramsEl, FaultRule? rule) = request;
+        (object? id, string method, JsonElement paramsEl, FaultRule? rule, long notificationGeneration) = request;
         bool disconnectAfter = false;
         if (rule is not null)
         {
@@ -59,7 +60,7 @@ internal static class RpcDispatcher
                 case FaultEffect.KlippyUnavailable:
                     return new RpcResult(MoonrakerJson.BuildRpcError(id, -32000, "Klippy is not connected"));
                 case FaultEffect.StaleNotifications when subscription is not null:
-                    subscription.SuppressNotificationsUntil = printer.Clock.UtcNow.AddSeconds(rule.StaleSeconds ?? 60);
+                    subscription.NotificationSuppression = (notificationGeneration, printer.Clock.UtcNow.AddSeconds(rule.StaleSeconds ?? 60));
                     break;
                 case FaultEffect.WsDisconnect:
                     disconnectAfter = true;

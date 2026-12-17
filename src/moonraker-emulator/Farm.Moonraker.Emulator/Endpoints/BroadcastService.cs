@@ -18,7 +18,7 @@ public static class BroadcastService
     {
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
-            if (!resetSubscriptions && sub.Objects.Count == 0)
+            if (sub.Objects.Count == 0)
             {
                 continue;
             }
@@ -27,7 +27,7 @@ public static class BroadcastService
             {
                 if (resetSubscriptions)
                 {
-                    sub.SuppressNotificationsUntil = null;
+                    sub.NotificationSuppression = null;
                     sub.LastFieldValues.Clear();
                 }
 
@@ -38,10 +38,21 @@ public static class BroadcastService
 
     private static string? BuildStatusNotification(PrinterAggregate printer, WsSubscription sub)
     {
-        if (sub.Objects.Count == 0 ||
-            (sub.SuppressNotificationsUntil is { } until && printer.Clock.UtcNow < until))
+        if (sub.Objects.Count == 0)
         {
             return null;
+        }
+
+        if (sub.NotificationSuppression is { } suppression)
+        {
+            if (suppression.Generation != printer.NotificationGeneration)
+            {
+                sub.NotificationSuppression = null;
+            }
+            else if (printer.Clock.UtcNow < suppression.Until)
+            {
+                return null;
+            }
         }
 
         Dictionary<string, object> snapshot = printer.BuildObjectsSnapshot();
@@ -107,12 +118,15 @@ public static class BroadcastService
         }
     }
 
-    public static async Task NotifyKlippyAsync(PrinterAggregate printer, string method)
+    private static async Task NotifyKlippyAsync(PrinterAggregate printer, string method, bool subscribersOnly)
     {
         string payload = MoonrakerJson.BuildNotification(method, Array.Empty<object>());
         foreach (WsSubscription sub in printer.Connections.Values.ToArray())
         {
-            await SendAsync(sub, () => payload);
+            if (!subscribersOnly || sub.Objects.Count > 0)
+            {
+                await SendAsync(sub, () => !subscribersOnly || sub.Objects.Count > 0 ? payload : null);
+            }
         }
     }
 
@@ -138,7 +152,7 @@ public static class BroadcastService
                 "shutdown" => "notify_klippy_shutdown",
                 _ => "notify_klippy_disconnected",
             };
-            await NotifyKlippyAsync(printer, method);
+            await NotifyKlippyAsync(printer, method, subscribersOnly: resetSubscriptions);
         }
 
         await NotifyStatusUpdateAsync(printer, resetSubscriptions);
