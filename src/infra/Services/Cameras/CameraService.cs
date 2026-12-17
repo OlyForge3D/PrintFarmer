@@ -893,15 +893,36 @@ public class CameraService : ICameraService
 
         // Links someone else added while the caller edited keep their current place even if the caller also
         // submitted them, so the caller's other additions can't take their lead without an explicit choice.
-        // Only additions the caller listed before every link it kept or resubmitted may lead.
+        // Re-placed links can't land before additions the caller listed ahead of every link it kept or
+        // resubmitted, so only those additions may lead.
         HashSet<Guid> concurrentlyLinked = [.. requested.Where(p => p != leader && visible.Contains(p) && !shown.Contains(p))];
         int nextSlot = movedFirst ? 1
             : anchored ? submitted.TakeWhile(p => !retained.Contains(p) && !concurrentlyLinked.Contains(p)).Count()
             : 0;
         int leadingSlot = nextSlot;
 
+        // New links the caller listed after a concurrent link follow it wherever it stays.
+        Dictionary<Guid, List<Guid>> following = [];
+        Guid? followed = null;
+        foreach (Guid p in submitted)
+        {
+            if (concurrentlyLinked.Contains(p))
+            {
+                followed = p;
+                following[p] = [];
+            }
+            else if (shown.Contains(p) || p == leader)
+            {
+                followed = null;
+            }
+            else if (followed is Guid link && requested.Contains(p) && !visible.Contains(p) && !preserved.Contains(p))
+            {
+                following[link].Add(p);
+            }
+        }
+
         List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
-        List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p))];
+        List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p) && !following.Values.Any(f => f.Contains(p)))];
         if (!reordered)
         {
             var ordered = new Queue<Guid>(surviving.Where(p => retained.Contains(p) && p != leader));
@@ -926,7 +947,12 @@ public class CameraService : ICameraService
                 {
                     if (surviving[previous] != leader)
                     {
+                        // A neighbor's listed additions stay attached to it.
                         previousIndex = order.IndexOf(surviving[previous]);
+                        if (previousIndex >= 0 && following.TryGetValue(surviving[previous], out List<Guid>? attached))
+                        {
+                            previousIndex += attached.Count;
+                        }
                     }
                 }
 
@@ -938,7 +964,9 @@ public class CameraService : ICameraService
                 // After an explicit reorder, earlier insertions don't bound later ones: each follows its own neighbor.
                 slot = Math.Max(Math.Max(reordered ? leadingSlot : nextSlot, minimumSlot), slot);
                 order.Insert(slot, id);
-                nextSlot = slot + 1;
+                List<Guid> additions = following.GetValueOrDefault(id, []);
+                order.InsertRange(slot + 1, additions);
+                nextSlot = slot + 1 + additions.Count;
             }
         }
 
