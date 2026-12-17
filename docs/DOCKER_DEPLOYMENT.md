@@ -71,8 +71,14 @@ Before starting or replacing services, the deployment scripts run
 `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` must offer a stable
 10.0 patch of **10.0.16 or later**. A tag, SDK version, preview, or .NET 11
 installation is not proof. A missing framework or failed probe stops startup.
-Use Docker Compose v2 and Python 3.8+ for checkout-based deployments. The
-standalone installer and its generated `printfarmer.sh` helper use `awk` instead.
+
+The standalone installer and its generated `printfarmer.sh` helper use `awk`
+for the .NET runtime preflight. Helpers generated before that preflight was
+introduced do not check the runtimes. For those installations, run the current
+`install.sh --upgrade`. It checks the .NET application images for that
+upgrade only and does not regenerate `printfarmer.sh`.
+
+Use Docker Compose v2 and Python 3.8+ for checkout-based deployments.
 Registry deployments (`--use-registry`) and the manual
 `docker-compose.registry.yml` override need Docker Compose 2.19.0 or newer.
 Earlier releases do not apply the `build: !reset null` that removes the
@@ -81,8 +87,6 @@ A kept definition can build a service locally, or fail with an unclear build
 error, instead of using the registry image. `--use-registry` checks the merged
 configuration and stops before pulling registry services when Compose kept a
 build definition. An optional `--prepull` of common bases runs earlier.
-Older generated helpers do not gain this check automatically. Use the current
-`install.sh --upgrade` for those installations.
 
 The standalone checks skip only known non-.NET services: nginx, the frontend,
 the database, Prometheus, Grafana and the `go2rtc` camera relay from
@@ -171,9 +175,11 @@ when it restarts them. Running other Compose or Docker commands for the
 installation during a restart is not supported: a container replaced in between
 can be restarted without the check. Restart therefore lists the service
 containers again afterwards and fails if they differ from the checked ones.
-`install.sh --upgrade` does not rewrite `printfarmer.sh`, so a helper generated
-before this check restarts without it; use `install.sh --upgrade` instead of
-that helper's `restart`.
+
+If your helper predates the restart preflight, its `restart` command does
+not check the runtimes in existing containers. Use the current
+`install.sh --upgrade` instead. It pulls and checks images before running
+`docker compose up`; it does not add restart checks to the installed helper.
 
 If the standalone installer rejects a first start, it leaves nginx and
 Prometheus defaults staged outside the live bind files. After selecting
