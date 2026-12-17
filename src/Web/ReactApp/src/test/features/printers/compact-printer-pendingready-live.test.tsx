@@ -7,8 +7,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
 import { dispatchReconciliationQueryKey } from '@/features/queue/hooks/useDispatchReconciliation';
 import { apiClient } from '@/services/api';
-import { confirmAutoDispatchReady, getAutoDispatchStatus, markPrinterBedClear, setAutoDispatchEnabled } from '@/services/api/autoDispatchApi';
-import type { AutoDispatchDetailedStatus, AutoDispatchStatus, DispatchReconciliationSnapshot, Printer } from '@/types/api';
+import {
+  acknowledgeBedClearAndStart, confirmAutoDispatchReady, getAutoDispatchStatus, getPrinterDispatchStatus, markPrinterBedClear,
+  setAutoDispatchEnabled,
+} from '@/services/api/autoDispatchApi';
+import type {
+  AutoDispatchDetailedStatus, AutoDispatchReadyResult, AutoDispatchStatus, DispatchReconciliationSnapshot, Printer,
+} from '@/types/api';
+import { toast } from 'sonner';
 
 const mocks = vi.hoisted(() => ({
   hasPermission: vi.fn<(resource: string, action: string) => boolean>(),
@@ -33,14 +39,16 @@ vi.mock('@/common/hooks/useApi', () => ({
   queryKeys: { printers: ['printers'], printer: (id: string) => ['printers', id] },
   useFailureDetectionHistory: () => ({ data: [] }),
 }));
-vi.mock('@/services/api', () => ({ apiClient: { getDispatchReconciliation: vi.fn(), recoverDispatchClaim: vi.fn() } }));
+vi.mock('@/services/api', () => ({ apiClient: { getDispatchReconciliation: vi.fn(), recoverDispatchClaim: vi.fn(), getQueueJob: vi.fn() } }));
 vi.mock('@/services/api/autoDispatchApi', () => ({
   getAutoDispatchStatus: vi.fn(), confirmAutoDispatchReady: vi.fn(),
   setAutoDispatchEnabled: vi.fn().mockResolvedValue(undefined), markPrinterBedClear: vi.fn().mockResolvedValue({}),
+  acknowledgeBedClearAndStart: vi.fn(), getPrinterDispatchStatus: vi.fn(),
 }));
 vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({ PrinterHistoryModal: () => null }));
 vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFilesModal: () => null }));
 vi.mock('@/components/TaggingModal', () => ({ TaggingModal: () => null }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
 const p = { id: 'printer-1', name: 'Test Printer', isOnline: true, isEnabled: true, state: 'Idle' } as Printer;
 function status(overrides: Partial<AutoDispatchDetailedStatus> = {}): AutoDispatchDetailedStatus {
@@ -340,5 +348,128 @@ describe('compact dispatch safety', () => {
     expect(apiClient.recoverDispatchClaim).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Keep waiting' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('compact filament consent follows the visible bed action', () => {
+  const reviewed = status();
+  const challenge: AutoDispatchReadyResult = {
+    status: reviewed, nextJob: { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard', jobETag: 'job-revision' },
+    requiresFilamentOverride: true, filamentCheckETag: 'material-revision', filamentCheck: {
+      outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
+    },
+  };
+  const dialog = () => screen.queryByRole('dialog', { name: 'Filament Mismatch' });
+  type View = ReturnType<typeof renderCard>;
+  // Each step waits until the card shows it, so no two updates can merge into one render.
+  const leave: [string, (view: View) => void | Promise<void>][] = [
+    ['starts printing', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, state: 'Printing' }} />)],
+    ['goes offline', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, isOnline: false }} />)],
+    ['is taken out of service', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, isEnabled: false }} />)],
+    ['no longer needs a clear bed', async () => {
+      emit(status({ state: 'None', readyGateChecks: redGate('No confirmation needed yet'), queueDepth: 0 }));
+      await waitFor(() => expect(header('Idle')).toBeInTheDocument());
+    }],
+  ];
+  const back = async ({ rerender }: View) => {
+    rerender(<CompactPrinterCard printer={p} />);
+    emit(reviewed);
+    await waitFor(() => expect(header('Pending ready')).toBeInTheDocument());
+  };
+
+  beforeEach(() => bulk(reviewed));
+
+  it.each(leave)('closes open consent when the printer %s and does not reopen it on return', async (_, away) => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
+    const view = renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    await away(view);
+    await waitFor(() => expect(dialog()).toBeNull());
+    await back(view);
+    expect(await screen.findByRole('button', { name: 'Mark bed clear' })).not.toHaveAttribute('aria-disabled');
+    expect(dialog()).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
+    await userEvent.click(bedAction());
+    expect(await screen.findByRole('dialog', { name: 'Filament Mismatch' })).toBeVisible();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes open consent when the printer needs dispatch recovery', async () => {
+    const claim: DispatchReconciliationSnapshot = {
+      etag: 'claim-etag', reconciliation: { printerId: p.id, printerName: p.name, hasIndeterminateClaim: true,
+        recoveryPermission: true, dispatchAttemptId: 'attempt', claimRevision: 1, senderSettled: true },
+    };
+    vi.mocked(apiClient.getDispatchReconciliation).mockResolvedValue(claim);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
+    const { client } = renderCard();
+    // No hover or focus dwell, which would keep the card showing its earlier action.
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    // The claim arrives with the Starting state, so the bed action gives way straight to recovery.
+    act(() => client.setQueryData(dispatchReconciliationQueryKey(p.id), claim));
+    emit(status({ state: 'Starting' }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(await screen.findByRole('button', { name: /Resolve Test Printer/ })).toBeInTheDocument();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+  });
+
+  it.each(leave.flatMap(([name, away]) => [[name, false, away], [name, true, away]] as const))(
+    'drops a late challenge when the printer %s (returned before the answer: %s)', async (_, returned, away) => {
+      let answer!: (result: AutoDispatchReadyResult) => void;
+      vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+      const view = renderCard();
+      await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+      await away(view);
+      if (returned) await back(view);
+      await act(async () => answer(challenge));
+      expect(dialog()).toBeNull();
+      expect(toast.warning).not.toHaveBeenCalled();
+      await back(view);
+      await waitFor(() => expect(bedAction()).not.toHaveAttribute('aria-disabled'));
+      expect(dialog()).toBeNull();
+      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+    });
+
+  it('moves keyboard focus to the next-action group when consent closes because printing started', async () => {
+    const user = userEvent.setup();
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
+    const { rerender } = renderCard();
+    const bed = await screen.findByRole('button', { name: 'Mark bed clear' });
+    act(() => bed.focus());
+    await user.keyboard('{Enter}');
+    const open = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    await waitFor(() => expect(open).toContainElement(document.activeElement as HTMLElement));
+    rerender(<CompactPrinterCard printer={{ ...p, state: 'Printing' }} />);
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Test Printer next action' })).toHaveFocus());
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe('compact calibration check while start permissions are lost', () => {
+  it('wraps the read-only explanation in the card instead of truncating it behind hover', async () => {
+    const reviewed = status({
+      queueDepth: 1, nextJobKind: 'FilamentCalibration', nextJobId: 'j', nextJobETag: 'j1', nextJobPrinterConfigRevision: 7,
+    });
+    bulk(reviewed);
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(reviewed);
+    vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({ kind: 'accepted', httpStatus: 202 });
+    vi.mocked(apiClient.getQueueJob).mockReturnValueOnce(new Promise(() => {}));
+    const { rerender } = renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(apiClient.getQueueJob).toHaveBeenCalledExactlyOnceWith('j'));
+    const slot = screen.getByRole('group', { name: `${p.name} next action` });
+    expect(within(slot).getByText(`Checking ${p.name}…`)).toHaveClass('truncate');
+
+    mocks.hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== 'start');
+    rerender(<CompactPrinterCard printer={{ ...p, isReachable: true }} />);
+    const explanation = within(slot).getByText('Checking needs bed-clear acknowledgement and start permissions.');
+    expect(explanation.closest('[role="status"]')).not.toBeNull();
+    expect(explanation).not.toHaveClass('truncate');
+    expect(explanation).toHaveClass('[overflow-wrap:anywhere]');
+    expect(within(slot).queryByRole('button')).toBeNull();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
   });
 });

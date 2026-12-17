@@ -6,7 +6,7 @@ import type { AutoDispatchStatus, Printer } from '@/types/api';
 export function useBedClearReadyFlow(
   printerId: string,
   visible: AutoDispatchStatus | undefined,
-  challengeAllowed: boolean,
+  permitted: boolean,
 ) {
   const queryClient = useQueryClient();
   return useAutoDispatchReadyFlow(result => {
@@ -17,5 +17,5 @@ export function useBedClearReadyFlow(
       : printer;
     queryClient.setQueryData<Printer[]>(queryKeys.printers, old => old?.map(update));
     queryClient.setQueryData<Printer>(queryKeys.printer(printerId), old => old && update(old));
-  }, visible ? [visible] : [], challengeAllowed);
+  }, visible ? [visible] : [], permitted);
 }

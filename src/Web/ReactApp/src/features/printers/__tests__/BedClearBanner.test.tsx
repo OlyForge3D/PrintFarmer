@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
 import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AutoDispatchReadyResult, AutoDispatchStatus } from '@/types/api';
 
@@ -970,6 +970,75 @@ describe('BedClearBanner', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('calibration reads while confirm permission is denied', () => {
+    const held = 'Checking needs bed-clear acknowledgement and start permissions.';
+    const status = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
+    const waiting = { id: 'job-1', assignedPrinterId: 'printer-1', rowVersion: 'rv-2', hasPendingBedClear: true, status: 'Queued' };
+    const banner = (allowed: boolean) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={status} canConfirmBedClear={allowed} />;
+
+    beforeEach(() => vi.mocked(getPrinterDispatchStatus).mockResolvedValue(status));
+    // Queued answers must not leak into later tests if a read never happens.
+    afterEach(() => {
+      vi.mocked(apiClient.getQueueJob).mockReset();
+      vi.mocked(getPrinterDispatchStatus).mockReset();
+    });
+
+    it('keeps a saved poll inert while denied, without replacing the newer check', async () => {
+      vi.useFakeTimers();
+      // Keep the actual callback StartCheckStatus scheduled; a revoke clears its timer, so call it directly.
+      const schedule = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({ kind: 'replayed', httpStatus: 200 });
+        const started = { ...waiting, hasPendingBedClear: false, status: 'Starting' };
+        const paused = { ...started, status: 'Paused', rowVersion: 'rv-3', dispatchStateRowVersion: 'ds-3' };
+        vi.mocked(apiClient.getQueueJob).mockResolvedValueOnce(started).mockResolvedValueOnce(paused);
+        const { rerender } = render(banner(true), { wrapper: createWrapper() });
+        await act(async () => fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4')));
+        expect(screen.getByText('Starting')).toBeVisible();
+        const saved = schedule.mock.calls.find(([, delay]) => delay === 3000)?.[0];
+        expect(saved).toBeTypeOf('function');
+        await act(() => vi.advanceTimersByTimeAsync(3000));
+        expect(screen.getByText('Paused')).toBeVisible();
+
+        rerender(banner(false));
+        expect(screen.getByRole('status')).toHaveTextContent(held);
+        await act(async () => (saved as () => void)());
+        expect(screen.getByRole('status')).toHaveTextContent(held);
+        expect(screen.queryByRole('button', { name: /Check again|Confirm bed clear/ })).toBeNull();
+        expect(apiClient.getQueueJob).toHaveBeenCalledTimes(2);
+        expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(2);
+
+        // The Paused check survived: a regrant waits for its requeue instead of reading again.
+        rerender(banner(true));
+        await act(() => vi.advanceTimersByTimeAsync(9000));
+        expect(screen.getByText('Paused')).toBeVisible();
+        expect(screen.queryByLabelText('Confirm bed clear for MK4')).toBeNull();
+        expect(apiClient.getQueueJob).toHaveBeenCalledTimes(2);
+        expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+      } finally {
+        schedule.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('withdraws Check again while denied and reads once after a regrant', async () => {
+      vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+      vi.mocked(apiClient.getQueueJob).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(waiting);
+      const { rerender } = render(banner(true), { wrapper: createWrapper() });
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+      expect(await screen.findByLabelText('Check again for MK4')).toBeEnabled();
+      rerender(banner(false));
+      expect(screen.queryByLabelText('Check again for MK4')).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent(held);
+      expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
+      rerender(banner(true));
+      expect(await screen.findByText('Waiting in queue')).toBeVisible();
+      expect(vi.mocked(apiClient.getQueueJob).mock.calls).toEqual([['job-1'], ['job-1']]);
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+    });
   });
 
   it('ignores a late read when the same printer has a replacement calibration to check', async () => {

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DetailedPrinterCard } from '@/features/printers/components/DetailedPrinterCard';
@@ -135,5 +135,61 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
     expect(await screen.findByRole('button', { name: 'Check again for Cedar' })).toBeEnabled();
     expect(screen.queryByRole('button', confirm)).toBeNull();
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  describe('first verification read across permission changes', () => {
+    const held = 'Checking needs bed-clear acknowledgement and start permissions.';
+    // Matches the reviewed occurrence, so it would release confirmation if trusted.
+    const released = { ...queued, rowVersion: 'j1', dispatchStateRowVersion: 'd1' };
+    const banner = () => screen.getByRole('group', { name: 'Bed clear confirmation required' });
+
+    it.each([
+      ['accepted', 'while denied'],
+      ['accepted', 'last'],
+      ['replayed', 'while denied'],
+      ['replayed', 'last'],
+      ['timed out', 'while denied'],
+      ['timed out', 'last'],
+    ])('holds read-only and reads afresh after a regrant (%s acknowledgement, earlier read answering %s)', async (outcome, order) => {
+      if (outcome === 'accepted') post.mockResolvedValueOnce({ kind: 'accepted', httpStatus: 202 });
+      if (outcome === 'replayed') post.mockResolvedValueOnce({ kind: 'replayed', httpStatus: 200 });
+      let finish!: (job: QueueJobRevisions) => void;
+      readJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce({ ...queued, status: 'Paused', rowVersion: 'j2', dispatchStateRowVersion: 'd1' });
+      const { button, rerender } = await mount();
+      fireEvent.click(button);
+      await waitFor(() => expect(readJob).toHaveBeenCalledOnce());
+      hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== 'start');
+      rerender();
+      expect(within(banner()).getByRole('status')).toHaveTextContent(held);
+      expect(within(banner()).queryByRole('button', { name: /Check again|Confirm bed clear/ })).toBeNull();
+      if (order === 'while denied') await act(async () => finish(released));
+      expect(within(banner()).getByRole('status')).toHaveTextContent(held);
+      expect(readJob).toHaveBeenCalledOnce();
+      hasPermission.mockReturnValue(true);
+      rerender();
+      await waitFor(() => expect(within(banner()).getByRole('status')).toHaveTextContent('Paused'));
+      if (order === 'last') await act(async () => finish(released));
+      expect(within(banner()).getByRole('status')).toHaveTextContent('Paused');
+      expect(screen.queryByRole('button', confirm)).toBeNull();
+      expect(readJob.mock.calls).toEqual([['j'], ['j']]);
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the first read when occupancy alone hides the banner, then verifies the requeue', async () => {
+      let finish!: (job: QueueJobRevisions) => void;
+      readJob.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const { button, show } = await mount();
+      fireEvent.click(button);
+      await waitFor(() => expect(readJob).toHaveBeenCalledOnce());
+      await show({ ...initial, state: 'Printing', currentJobName: 'calibration.gcode', queueDepth: 0,
+        nextJobId: null, nextJobKind: null, nextJobETag: null });
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Bed clear confirmation required' })).toBeNull());
+      await act(async () => finish({ ...queued, status: 'Printing', rowVersion: 'j2', dispatchStateRowVersion: 'd2' }));
+      await show(requeued);
+      expect(await screen.findByRole('button', confirm)).toBeEnabled();
+      expect(readJob.mock.calls).toEqual([['j'], ['j']]);
+      expect(post).toHaveBeenCalledOnce();
+    });
   });
 });

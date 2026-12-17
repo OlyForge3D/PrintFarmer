@@ -32,8 +32,9 @@ export function BedClearBanner({
 
   const visible = requiresBedClearConfirmation(autoDispatchStatus, printerState);
   const confirmable = visible && canConfirmBedClear ? autoDispatchStatus : undefined;
-  // Hiding the banner or losing confirm permission retires any override it was showing.
-  const readyFlow = useBedClearReadyFlow(printerId, confirmable, confirmable !== undefined);
+  // Hiding the banner or losing confirm permission retires any override it was showing;
+  // only losing the permission pauses calibration reads.
+  const readyFlow = useBedClearReadyFlow(printerId, confirmable, canConfirmBedClear);
 
   // Keep outstanding checks across occupancy.
   if (!visible || !autoDispatchStatus) return null;

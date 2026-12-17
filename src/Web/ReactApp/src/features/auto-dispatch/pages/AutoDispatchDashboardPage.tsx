@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useId, useRef } from 'react';
 import { PageTemplate } from '@/common/components/PageTemplate';
 import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/components/ui';
 import { PlayIcon, CheckIcon, SkipForwardIcon, StopIcon, CheckCircleIcon } from '@/common/components/icons/MdiIcons';
@@ -151,6 +151,7 @@ export function AutoDispatchDashboardPage() {
   const { data: status, isLoading, error } = useAutoDispatchGlobalStatus();
   const { hasPermission } = useAuth();
   const canConfirmCalibration = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
+  const canCancelDispatch = hasPermission('queue', 'cancel');
   const skipMutation = useSkipNextJob();
   const cancelMutation = useCancelAutoDispatch();
   const setEnabledMutation = useSetAutoDispatchEnabled();
@@ -199,10 +200,33 @@ export function AutoDispatchDashboardPage() {
     });
     return sorted;
   }, [status?.printers, stateFilter, sortMode]);
+  // Rows whose Mark Ready is offered; filament consent can only belong to one of them.
+  const readyRows = useMemo(() => filteredPrinters.filter(printer =>
+    (printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration) &&
+    printer.state === 'PendingReady' && !printer.currentJobName && printer.enabled && !printer.isReady,
+  ), [filteredPrinters, canConfirmCalibration]);
   const readyFlow = useAutoDispatchReadyFlow(
-    undefined, canConfirmCalibration && !isLoading && !error ? filteredPrinters : undefined,
+    undefined, !isLoading && !error ? readyRows : undefined,
     canConfirmCalibration,
   );
+
+  // Consent that closes because its printer's ready action went away also removes the control
+  // that opened it; keep keyboard focus on that printer's actions rather than the page.
+  const consentPrinterId = readyFlow.challenge?.status.printerId;
+  const consentShownFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const closedFor = consentShownFor.current;
+    consentShownFor.current = consentPrinterId;
+    if (!closedFor || consentPrinterId) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && !active.matches(':disabled')) return;
+      Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
+        .find(group => group.dataset.readyActions === closedFor)
+        ?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [consentPrinterId]);
 
   const farmStats = useMemo(() => computeFarmStats(status?.printers ?? []), [status?.printers]);
   const queuedPrinterCount = useMemo(
@@ -239,11 +263,13 @@ export function AutoDispatchDashboardPage() {
   };
 
   const handleSkip = (printerId: string) => {
+    if (!canCancelDispatch) return;
     const printer = status?.printers.find(p => p.printerId === printerId);
     if (printer) skipMutation.mutate(printer);
   };
 
   const handleCancel = (printerId: string) => {
+    if (!canCancelDispatch) return;
     const printer = status?.printers.find(p => p.printerId === printerId);
     if (printer) cancelMutation.mutate(printer);
   };
@@ -392,6 +418,7 @@ export function AutoDispatchDashboardPage() {
                   onMarkReady={handleMarkReady}
                   canMarkReady={printer.nextJobKind !== 'FilamentCalibration' || canConfirmCalibration}
                   check={readyFlow.checkFor?.(printer)}
+                  canCancelDispatch={canCancelDispatch}
                   onSkip={handleSkip}
                   onCancel={handleCancel}
                   onPreClear={handlePreClear}
@@ -496,6 +523,7 @@ interface PrinterStatusCardProps {
   onMarkReady: (printerId: string) => void;
   canMarkReady: boolean;
   check?: StartCheckState;
+  canCancelDispatch: boolean;
   onSkip: (printerId: string) => void;
   onCancel: (printerId: string) => void;
   onPreClear: (printerId: string) => void;
@@ -509,14 +537,22 @@ function PrinterStatusCard({
   onMarkReady,
   canMarkReady,
   check,
+  canCancelDispatch,
   onSkip,
   onCancel,
   onPreClear,
   isPending,
 }: PrinterStatusCardProps) {
+  const reasonId = useId();
   const isPrinting = !!printer.currentJobName;
   const isPendingReady = printer.state === 'PendingReady';
   const isIdle = !isPrinting && !isPendingReady;
+  const showSkip = isPendingReady && printer.queueDepth > 0;
+  // Denied actions stay focusable and say why in visible text, for keyboard and touch alike.
+  const cancelReason = canCancelDispatch ? null
+    : showSkip && isPrinting ? 'Skip and Cancel need queue cancel permission.'
+      : showSkip ? 'Skip needs queue cancel permission.'
+        : isPrinting ? 'Cancel needs queue cancel permission.' : null;
   const accent = getAccentKey(printer, isPrinting, isPendingReady);
   const config = accentConfig[accent];
 
@@ -584,7 +620,7 @@ function PrinterStatusCard({
             onClick={() => onToggle(printer.printerId)}
             disabled={isPending}
             className={clsx(
-              'h-9 w-9 p-0 rounded-lg transition-all inline-flex items-center justify-center shrink-0 border',
+              'h-9 w-9 max-md:size-11 p-0 rounded-lg transition-all inline-flex items-center justify-center shrink-0 border',
               printer.enabled
                 ? 'text-pf-accent bg-pf-accent/10 border-pf-accent/30 hover:bg-pf-accent/20 hover:shadow-[0_0_12px_rgba(88,166,255,0.15)]'
                 : 'text-pf-text-muted bg-pf-bg-2/50 border-pf-border/50 hover:text-pf-text-secondary hover:bg-pf-bg-2',
@@ -676,7 +712,8 @@ function PrinterStatusCard({
       <div className="flex-1" />
 
       {/* Actions bar — dark recessed footer */}
-      <div role="group" tabIndex={-1} data-start-check-focus aria-label={`${printer.printerName} actions`} className={clsx(
+      <div role="group" tabIndex={-1} data-start-check-focus data-ready-actions={printer.printerId}
+        aria-label={`${printer.printerName} actions`} className={clsx(
         'relative px-4 pb-4 pt-3 flex gap-2 flex-wrap items-center min-h-[48px]',
         'border-t border-white/[0.04] bg-gradient-to-b from-transparent to-pf-bg-0/30',
       )}>
@@ -684,6 +721,7 @@ function PrinterStatusCard({
           <Button
             variant="secondary"
             size="sm"
+            className="max-md:min-h-11"
             onClick={() => onPreClear(printer.printerId)}
             disabled={isPending}
             iconLeft={<CheckCircleIcon />}
@@ -691,7 +729,8 @@ function PrinterStatusCard({
             Pre-Clear Bed
           </Button>
         )}
-        {canMarkReady && check && isPendingReady && !isPrinting && <StartCheckStatus printerName={printer.printerName} {...check} />}
+        {/* A held calibration check explains itself even while Mark Ready is unavailable. */}
+        {check && isPendingReady && !isPrinting && <StartCheckStatus printerName={printer.printerName} {...check} />}
         {canMarkReady && !check && isPendingReady && !isPrinting && (
           <Button
             variant="success"
@@ -704,13 +743,16 @@ function PrinterStatusCard({
             Mark Ready
           </Button>
         )}
-        {isPendingReady && printer.queueDepth > 0 && (
+        {showSkip && (
           <Button
             variant="secondary"
             size="sm"
             className="max-md:min-h-11"
             onClick={() => onSkip(printer.printerId)}
-            disabled={!printer.enabled || isPending}
+            disabled={!printer.enabled || isPending || !canCancelDispatch}
+            explainedDisabled={!canCancelDispatch}
+            aria-describedby={cancelReason ? reasonId : undefined}
+            title={canCancelDispatch ? undefined : 'Queue cancel permission required'}
             iconLeft={<SkipForwardIcon />}
           >
             Skip
@@ -720,8 +762,12 @@ function PrinterStatusCard({
           <Button
             variant="danger"
             size="sm"
+            className="max-md:min-h-11"
             onClick={() => onCancel(printer.printerId)}
-            disabled={!printer.enabled || isPending}
+            disabled={!printer.enabled || isPending || !canCancelDispatch}
+            explainedDisabled={!canCancelDispatch}
+            aria-describedby={cancelReason ? reasonId : undefined}
+            title={canCancelDispatch ? undefined : 'Queue cancel permission required'}
             iconLeft={<StopIcon />}
           >
             Cancel
@@ -729,6 +775,9 @@ function PrinterStatusCard({
         )}
         {isIdle && (!printer.enabled || printer.bedPreConfirmed) && !isPendingReady && !isPrinting && (
           <span className="text-[11px] text-pf-text-muted italic">No actions available</span>
+        )}
+        {cancelReason && (
+          <p id={reasonId} className="basis-full text-xs text-pf-text-secondary">{cancelReason}</p>
         )}
       </div>
     </div>

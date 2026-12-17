@@ -408,6 +408,8 @@ interface BedClearCheck extends StartCheckState {
   verified?: boolean;
 }
 
+const HELD_CHECK_TEXT = 'Checking needs bed-clear acknowledgement and start permissions.';
+
 function pendingCalibration(status: AutoDispatchStatus) {
   return status.enabled === true && status.state === 'PendingReady' && !status.isReady &&
     !status.currentJobName && status.queueDepth > 0 && status.nextJobKind === 'FilamentCalibration';
@@ -439,17 +441,30 @@ function confirmedQueuedCalibration(job: QueueJobRevisions, status: AutoDispatch
     (result.dispatchStateRevision == null || result.dispatchStateRevision === job.dispatchStateRowVersion));
 }
 
-function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatchStatus[]) {
+function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatchStatus[], permitted = true) {
   const qc = useQueryClient();
   const [checks, setChecks] = useState<Record<string, BedClearCheck>>({});
   // One entry per read in flight; identity, not value, says which read is current, so a read
   // that was retired can't become current again when a later check reuses its reviewed value.
   const reading = useRef(new Map<string, { reviewed?: AutoDispatchStatus; candidate?: AutoDispatchStatus }>());
+  // Calibration reads need bed-clear acknowledgement and start permissions. Losing them retires
+  // every calibration read, including the first after an acknowledgement, so an answer to one
+  // sent before a revoke can't settle anything after a regrant. Hiding a row is not a revoke.
+  const readable = useRef(permitted);
+
+  const heldCheck = (
+    printerId: string, reviewed: AutoDispatchStatus, activeCalibration?: ActiveCalibration,
+  ): BedClearCheck => ({
+    reviewed, activeCalibration, held: true, failed: false, poll: false, pendingText: HELD_CHECK_TEXT,
+    onCheck: () => { void check(printerId, reviewed, activeCalibration); },
+  });
 
   const check = async (
     printerId: string, reviewed?: AutoDispatchStatus,
     activeCalibration?: ActiveCalibration, candidate?: AutoDispatchStatus,
   ) => {
+    // A poll or Check again saved before the revoke does nothing: no read, and no change to the held check.
+    if (!printerOnly && !readable.current && reviewed?.nextJobKind === 'FilamentCalibration') return;
     const active = reading.current.get(printerId);
     if (active && active.reviewed === reviewed && active.candidate === candidate) return;
     const attempt = { reviewed, candidate };
@@ -463,7 +478,7 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
     // A background poll keeps the last confirmed text; only a first or operator check says Checking.
     setChecks(previous => {
       const prior: BedClearCheck | undefined = previous[printerId];
-      const kept = prior && prior.reviewed === reviewed && prior.candidate === candidate && !prior.failed
+      const kept = prior && !prior.held && prior.reviewed === reviewed && prior.candidate === candidate && !prior.failed
         ? prior.pendingText : undefined;
       return { ...previous, [printerId]: { ...attempt, activeCalibration, failed: false, onCheck, pendingText: kept } };
     });
@@ -564,10 +579,11 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
   // in-flight one) when it leaves the visible, authorized set, even if the
   // same ID and revisions later reappear.
   const observeRequeues = useEffectEvent(() => {
+    const shown = permitted ? visible : undefined;
     for (const [id, entry] of Object.entries(checks)) {
       const { activeCalibration, reviewed, candidate } = entry;
-      if (!activeCalibration || !reviewed) continue;
-      const row = visible?.find(status => status.printerId === id);
+      if (!activeCalibration || !reviewed || entry.held) continue;
+      const row = shown?.find(status => status.printerId === id);
       if (row && requeueCandidate(row, reviewed, activeCalibration)) {
         if (!candidate || !sameOccurrence(candidate, row)) void check(id, reviewed, activeCalibration, row);
       } else if (candidate) {
@@ -579,7 +595,45 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
       }
     }
   });
-  useEffect(() => { observeRequeues(); }, [checks, visible]);
+  useEffect(() => { observeRequeues(); }, [checks, visible, permitted]);
+
+  // At commit, so no later render or handler can use an earlier period's read.
+  const syncPeriod = useEffectEvent((allowed: boolean) => {
+    if (printerOnly || allowed === readable.current) return;
+    readable.current = allowed;
+    if (!allowed) {
+      for (const [id, attempt] of reading.current) {
+        if (attempt.reviewed?.nextJobKind === 'FilamentCalibration') reading.current.delete(id);
+      }
+      setChecks(previous => {
+        const next = { ...previous };
+        for (const [id, entry] of Object.entries(previous)) {
+          if (!entry.held && entry.reviewed?.nextJobKind === 'FilamentCalibration') {
+            next[id] = heldCheck(id, entry.reviewed, entry.activeCalibration);
+          }
+        }
+        return next;
+      });
+      return;
+    }
+    // Only fresh reads resume verification; an observed print waits for its own requeue.
+    for (const [id, entry] of Object.entries(checks)) {
+      const { held, reviewed, activeCalibration } = entry;
+      if (!held || !reviewed) continue;
+      if (!activeCalibration) {
+        void check(id, reviewed);
+        continue;
+      }
+      setChecks(previous => previous[id] !== entry ? previous : {
+        ...previous,
+        [id]: {
+          reviewed, activeCalibration, failed: false, pendingText: activeCalibration.state,
+          onCheck: () => { void check(id, reviewed, activeCalibration); },
+        },
+      });
+    }
+  });
+  useLayoutEffect(() => { syncPeriod(permitted); }, [permitted]);
 
   const recordClear = (printerId: string, reviewed: AutoDispatchStatus) => {
     reading.current.delete(printerId);
@@ -591,6 +645,15 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
       },
     }));
   };
+  /** Starts checking after a POST answer. Unlike a saved callback, it still records a held check while denied. */
+  const handOff = (printerId: string, reviewed: AutoDispatchStatus) => {
+    if (!printerOnly && !readable.current && reviewed.nextJobKind === 'FilamentCalibration') {
+      reading.current.delete(printerId);
+      setChecks(previous => ({ ...previous, [printerId]: heldCheck(printerId, reviewed) }));
+      return;
+    }
+    void check(printerId, reviewed);
+  };
   /** Drops a check that a newer read already answered; its own read, if pending, is ignored. */
   const settleCheck = (printerId: string) => {
     reading.current.delete(printerId);
@@ -601,12 +664,12 @@ function useBedClearChecks(printerOnly: boolean, visible?: readonly AutoDispatch
       return next;
     });
   };
-  return { checks, check, recordClear, settleCheck };
+  return { checks, check, handOff, recordClear, settleCheck };
 }
 
-export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[]) {
+export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], permitted = true) {
   const qc = useQueryClient();
-  const { checks, check } = useBedClearChecks(false, visible);
+  const { checks, handOff } = useBedClearChecks(false, visible, permitted);
   const mutation = useMutation({
     networkMode: 'always',
     retry: false,
@@ -677,7 +740,7 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[]) {
       const reviewed = getReviewedStatus(variables);
       const printerId = reviewed.printerId;
       if (unconfirmedBedClear(error)) {
-        void check(printerId, reviewed);
+        handOff(printerId, reviewed);
         return;
       }
       // Any rejection leaves the reviewed state unknown; refresh it so the
@@ -693,7 +756,7 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[]) {
       );
     },
   });
-  return { ...mutation, checks, check };
+  return { ...mutation, checks, handOff };
 }
 
 interface FilamentOverrideChallenge {
@@ -702,12 +765,16 @@ interface FilamentOverrideChallenge {
   result: AutoDispatchReadyResult;
 }
 
+/**
+ * @param visible Rows whose ready action is offered right now.
+ * @param permitted Whether the operator holds bed-clear acknowledgement and start permissions.
+ */
 export function useAutoDispatchReadyFlow(
   onDispatchInitiated: ((result: AutoDispatchReadyResult) => void) | undefined,
   visible: readonly AutoDispatchStatus[] | undefined,
-  challengeAllowed: boolean,
+  permitted: boolean,
 ) {
-  const confirmation = useConfirmBedClear(visible);
+  const confirmation = useConfirmBedClear(visible, permitted);
   const markBedClear = useMarkPrinterBedClear();
   const locks = useRef(new Set<string>());
   const checkFor = (status: AutoDispatchStatus): StartCheckState | undefined => {
@@ -724,21 +791,31 @@ export function useAutoDispatchReadyFlow(
     });
   };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
-  // Only a request sent while the operator may answer a challenge can install one. Each allowed
-  // period has its own identity and denial has none, so neither an answer to a request sent while
-  // denied nor one sent before a revoke can open consent, even after a regrant. Retiring at commit
-  // keeps an earlier period's consent out of every later render and handler.
-  const challengeScope = useRef<object | null>(challengeAllowed ? {} : null);
-  const currentScope = () => (challengeAllowed ? (challengeScope.current ??= {}) : null);
-  const syncChallengeScope = useEffectEvent((allowed: boolean) => {
-    if (allowed) {
-      challengeScope.current ??= {};
-      return;
+  // Consent belongs to the ready action that asked for it. Only a request sent while that printer's
+  // action is offered to an operator who may answer can install a challenge. Each offer has its own
+  // identity and denial has none, so neither an answer to a request sent while denied nor one sent
+  // before the action went away (revoke, occupancy, filter, removal) can open consent, even when the
+  // same row returns. Retiring at commit keeps it out of every later render and handler.
+  const offered = permitted && visible ? visible.map(status => status.printerId) : [];
+  const offeredKey = offered.join('\n');
+  const scopes = useRef(new Map<string, object>());
+  const scopeFor = (printerId: string) => {
+    if (!permitted) return null;
+    let scope = scopes.current.get(printerId);
+    if (!scope) {
+      scope = {};
+      if (offered.includes(printerId)) scopes.current.set(printerId, scope);
     }
-    challengeScope.current = null;
-    setChallenge(null);
+    return scope;
+  };
+  const retireScopes = useEffectEvent(() => {
+    for (const printerId of [...scopes.current.keys()]) {
+      if (!offered.includes(printerId)) scopes.current.delete(printerId);
+    }
+    setChallenge(previous => previous && !offered.includes(previous.status.printerId) ? null : previous);
   });
-  useLayoutEffect(() => { syncChallengeScope(challengeAllowed); }, [challengeAllowed]);
+  useLayoutEffect(() => { retireScopes(); }, [offeredKey]);
+  const live = challenge && offered.includes(challenge.status.printerId) ? challenge : null;
   // Signing out or switching account unmounts this page; a late answer must not warn the next session.
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -749,6 +826,7 @@ export function useAutoDispatchReadyFlow(
   const handleStandardResult = (
     result: AutoDispatchReadyResult,
     printerName: string,
+    printerId: string,
     scope: object | null,
   ) => {
     if (!result.nextJob) {
@@ -758,7 +836,7 @@ export function useAutoDispatchReadyFlow(
 
     const dispatchInitiated = result.dispatchInitiated === true;
     if (result.requiresFilamentOverride && !dispatchInitiated) {
-      if (scope && scope === challengeScope.current) {
+      if (scope && scope === scopes.current.get(printerId)) {
         setChallenge({ status: result.status, printerName, result });
       } else if (!scope && mounted.current) {
         // Accurate before or after a regrant: this request was sent while denied and can't be confirmed.
@@ -814,7 +892,7 @@ export function useAutoDispatchReadyFlow(
     printerName: string
   ) => {
     const wait = manualStartDeadline();
-    const scope = currentScope();
+    const scope = scopeFor(status.printerId);
     // With auto-dispatch off, confirming only records the clear bed; the
     // operator starts the next job manually (issue #4027).
     if (!status.enabled) {
@@ -833,11 +911,11 @@ export function useAutoDispatchReadyFlow(
     }
     if (response.kind === 'calibration') {
       // Accepted and replayed acknowledge an outbox command, not a print.
-      void confirmation.check(status.printerId, status);
+      confirmation.handOff(status.printerId, status);
       return;
     }
 
-    handleStandardResult(response.result, printerName, scope);
+    handleStandardResult(response.result, printerName, status.printerId, scope);
   };
 
   const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
@@ -852,21 +930,22 @@ export function useAutoDispatchReadyFlow(
   };
 
   const confirmFilamentOverride = async () => {
-    if (!challengeAllowed || !challenge) return;
-    const id = challenge.status.printerId;
-    if (checkFor(challenge.status) || locks.current.has(id)) return;
+    const reviewed = live;
+    if (!reviewed) return;
+    const id = reviewed.status.printerId;
+    if (checkFor(reviewed.status) || locks.current.has(id)) return;
     locks.current.add(id);
-    const scope = currentScope();
+    const scope = scopeFor(id);
     let response: ConfirmBedClearResult;
     try {
       response = await confirmation.mutateAsync({
-        status: challenge.status,
+        status: reviewed.status,
         confirmFilamentOverride: true,
         overrideJobETag:
-          challenge.result.nextJob?.jobETag ??
-          challenge.status.nextJobETag ??
+          reviewed.result.nextJob?.jobETag ??
+          reviewed.status.nextJobETag ??
           '',
-        filamentCheckETag: challenge.result.filamentCheckETag ?? '',
+        filamentCheckETag: reviewed.result.filamentCheckETag ?? '',
       });
     } catch (error) {
       // A rejected dispatch invalidates this consent; the operator must review
@@ -879,7 +958,8 @@ export function useAutoDispatchReadyFlow(
     if (response.kind === 'standard') {
       handleStandardResult(
         response.result,
-        challenge.printerName,
+        reviewed.printerName,
+        id,
         scope
       );
     }
@@ -887,7 +967,7 @@ export function useAutoDispatchReadyFlow(
 
   return {
     checkFor,
-    challenge: challengeAllowed ? challenge : null,
+    challenge: live,
     confirmation,
     markBedClear,
     confirmReady,

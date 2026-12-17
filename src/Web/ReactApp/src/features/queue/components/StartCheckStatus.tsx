@@ -7,6 +7,8 @@ export interface StartCheckState {
   onCheck: () => void;
   pendingText?: string;
   poll?: boolean;
+  /** Read-only until the operator regains permission; its explanation is never truncated. */
+  held?: boolean;
 }
 
 /** Marks a stable ancestor that takes focus when a check holding focus ends. */
@@ -18,7 +20,7 @@ function focusLost() {
 }
 
 export function StartCheckStatus({
-  printerName, failed, onCheck, compact, pendingText, poll, onResolve,
+  printerName, failed, onCheck, compact, pendingText, poll, held, onResolve,
   checkingText, failedText, checkLabel, centered, autoFocus, stacked,
 }: StartCheckState & {
   printerName: string;
@@ -63,7 +65,8 @@ export function StartCheckStatus({
     : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
   const layout = stacked ? 'flex flex-col gap-2 text-sm' : `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
     centered ? 'justify-center text-center' : ''}`;
-  const label = <span className={compact ? 'truncate' : '[overflow-wrap:anywhere]'} title={text}>{text}</span>;
+  // Compact rows truncate, except an explanation the operator can't act on: it wraps instead of needing hover.
+  const label = <span className={compact && !held ? 'truncate' : '[overflow-wrap:anywhere]'} title={text}>{text}</span>;
 
   // The focus holder never changes role; each announcement mounts as its own live region.
   return (
