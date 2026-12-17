@@ -1230,14 +1230,18 @@ Fired when a printer's `AutoDispatchState` changes (e.g., `None` → `PendingRea
 1. **Confirm** (green, success variant)
    - Label: "Confirm"
    - Icon: CheckCircle
-   - Action: POST `/api/auto-dispatch/{printerId}/ready`
+   - Action: POST `/api/auto-dispatch/{printerId}/ready` for standard jobs with
+     auto-dispatch enabled. When disabled, POST `/api/auto-dispatch/{printerId}/bed-clear`
+     records clearance only; a start still requires a separate action.
    - Behavior:
      - Compatible filament dispatches the exact reviewed job.
      - Incompatible or unknown filament opens a confirmation modal showing the server-provided warning; the job is not dispatched.
      - Confirming retries with the reviewed job, dispatch-state, and filament-check revisions.
      - If conditions changed, the modal shows the new warning and requires confirmation again.
      - Success messaging appears only when the server reports `dispatchInitiated: true`.
-   - Loading state while API call is in progress
+   - After ten seconds without a reply the control checks the printer's saved
+     status or bed-clear record. **Check again** is read-only, not another
+     confirmation. See [Checking a manual start](./JOB_QUEUE_ARCHITECTURE.md#checking-a-manual-start).
 
 2. **Skip** (secondary variant)
    - Label: "Skip"
