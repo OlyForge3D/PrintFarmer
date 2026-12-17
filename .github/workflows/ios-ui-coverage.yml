@@ -1,207 +1,848 @@
-name: iOS visual and accessibility candidates
+# Disposable #4160 proof only. Never merge. Attempt 1 only; reruns are rejected.
+# It builds the frozen regression and product patches on 3e141bd8 and runs both
+# legs once on fresh iOS 27.2 simulators. The before leg is expected red.
+name: Toolbar dismiss label contrast proof (4160)
+run-name: "#4160 toolbar Done/Cancel on iOS 27.2 iPhone and iPad (expected red before leg, not PR CI)"
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
+    inputs:
+      test_patch:
+        description: Frozen #4160 hosted regression against 3e141bd8 (UTF-8 LF)
+        required: true
+        type: string
+      product_patch:
+        description: Frozen #4160 two-tint product change on the regression leg (UTF-8 LF)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: proof-4160-toolbar-contrast-3e141bd8
+  cancel-in-progress: false
 
 jobs:
-  contract:
-    name: iOS catalog reporting contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - name: Validate honest coverage reporting
-        working-directory: mobile
-        run: python3 -m unittest discover -s scripts/tests -p 'test_ui_coverage.py' -v
-
-  candidates:
-    name: iOS capture and accessibility (${{ matrix.family }})
-    needs: contract
-    runs-on: macos-26
-    timeout-minutes: 141
+  proof:
+    name: "#4160 on a fresh ${{ matrix.device }}"
+    if: >-
+      github.repository == 'OlyForge3D/PrintFarmer' &&
+      github.ref == 'refs/heads/jpapiez-proof-4160-toolbar-contrast' &&
+      github.run_attempt == '1'
+    runs-on: xcode-27
+    # Steps total at most 145 minutes; the rest covers job setup and teardown.
+    timeout-minutes: 155
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
           - family: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+            device: iPhone 15
           - family: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+            device: iPad Pro 13-inch (M5)
     env:
-      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-      IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+      DEVICE_FAMILY: ${{ matrix.family }}
+      DEVICE_TYPE_NAME: ${{ matrix.device }}
     defaults:
       run:
-        working-directory: mobile
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        timeout-minutes: 3
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: 3e141bd859b88caae5bbdc74a5c98c880b83d684
+          path: before
           persist-credentials: false
-      - name: Initialize all-row blocked report
+
+      - name: Authenticate both inputs and verify each leg's source tree
+        timeout-minutes: 3
+        shell: python3 {0}
+        env:
+          HOST_KIND: ${{ runner.environment }}
         run: |
-          mkdir -p build/ui-coverage
-          git rev-parse HEAD > build/ui-coverage/source-sha.txt
-          python3 scripts/report-ui-coverage.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-            --blocked-reason "No native receipts produced yet; inspect retained runner logs." \
-            --output build/ui-coverage/report.json
-      - name: Verify pinned host and Xcode
-        id: xcode
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ
+          if (env["HOST_KIND"] != "github-hosted" or env["GITHUB_EVENT_NAME"] != "workflow_dispatch"
+                  or env["GITHUB_REPOSITORY"] != "OlyForge3D/PrintFarmer"
+                  or env["GITHUB_REF"] != "refs/heads/jpapiez-proof-4160-toolbar-contrast"
+                  or env["GITHUB_RUN_ATTEMPT"] != "1" or env["GITHUB_WORKFLOW_SHA"] != env["GITHUB_SHA"]):
+              raise SystemExit("Not the hosted proof ref's first attempt")
+          if (env["DEVICE_FAMILY"], env["DEVICE_TYPE_NAME"]) not in (("iPhone", "iPhone 15"),
+                                                                    ("iPad", "iPad Pro 13-inch (M5)")):
+              raise SystemExit("Unexpected device")
+
+          base = "3e141bd859b88caae5bbdc74a5c98c880b83d684"
+          pins = {"test_patch": [18255, "5ce47e39f35f4ce219480c3236a3b84f30469e28f374b9c50db03aaefd438e4d"], "product_patch": [1210, "73f179f2892c9707de99e3565dda47462e9e340cdd8d252f2a24c19fbdf19945"]}
+          inputs = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
+          if inputs.keys() != pins.keys():
+              raise SystemExit("Unexpected input set")
+          patches = {key: value.encode("utf-8") for key, value in inputs.items()}
+          for key, data in patches.items():
+              if (len(data), hashlib.sha256(data).hexdigest()) != tuple(pins[key]):
+                  raise SystemExit("Unrecognized patch bytes")
+          paths = {"test_patch": ["mobile/PrintFarmerTests/ThemeColorsTests.swift"], "product_patch": ["mobile/PrintFarmer/Views/Scan/ScanFlowView.swift", "mobile/PrintFarmer/Views/Settings/ServerManagementViews.swift"]}
+          plans = {"before": [["test_patch", "e175010a09625c07b95af6775168f24d64ce2a31"]], "after": [["test_patch", "e175010a09625c07b95af6775168f24d64ce2a31"], ["product_patch", "02de48eb3c5a29230426cb896d1c93c26bf4af8c"]]}
+          manifests = {"before": "6be0e4adc4d18a5d2ee3c98dd2bc3dc9faf34324662e4c74db6187c19710f00d", "after": "6ee807802df80362474340ef0b5fb8488e74e2f41ec3ada330926353b86102dd"}
+
+          def git(root, *args, data=None):
+              # Keep git apply diagnostics (including source lines) out of the logs.
+              return subprocess.check_output(["git", "-C", root, *args], input=data, stderr=subprocess.PIPE)
+
+          out = Path("evidence")
+          out.mkdir()
+          git("before", "worktree", "add", "--detach", "../after", base)
+          for leg in ("before", "after"):
+              root = Path(leg)
+              if git(root, "rev-parse", "HEAD").decode().strip() != base or git(root, "status", "--porcelain"):
+                  raise SystemExit("Wrong or dirty source")
+              steps = []
+              for key, tree in plans[leg]:
+                  data = patches[key]
+                  stats = git(root, "apply", "--numstat", "-z", data=data)
+                  if sorted(row.split(b"\t", 2)[2].decode() for row in stats.split(b"\0") if row) != sorted(paths[key]):
+                      raise SystemExit("Unexpected input paths")
+                  git(root, "apply", "--check", "--index", data=data)
+                  git(root, "apply", "--index", data=data)
+                  if git(root, "write-tree").decode().strip() != tree:
+                      raise SystemExit("Unexpected source tree")
+                  steps.append({"applied": key, "tree": tree})
+              changed = sorted(git(root, "diff", "--cached", "--name-only", "HEAD").decode().splitlines())
+              hashes = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in changed}
+              manifest = "".join(f"{hashes[p]}  {p}\n" for p in changed).encode()
+              if hashlib.sha256(manifest).hexdigest() != manifests[leg]:
+                  raise SystemExit("Unrecognized leg manifest")
+              folder = out / leg
+              folder.mkdir()
+              (folder / "source.sha256").write_bytes(manifest)
+              (folder / "source.json").write_text(json.dumps({
+                  "checkout": base, "family": env["DEVICE_FAMILY"], "device": env["DEVICE_TYPE_NAME"], "leg": leg,
+                  "steps": steps, "pinsBytesSha256": pins, "filesSha256": hashes,
+                  "repository": env["GITHUB_REPOSITORY"], "ref": env["GITHUB_REF"],
+                  "workflowSha": env["GITHUB_WORKFLOW_SHA"], "runId": env["GITHUB_RUN_ID"],
+                  "attempt": env["GITHUB_RUN_ATTEMPT"],
+              }, indent=2) + "\n")
+
+          packages = [
+              ("evgenyneu/keychain-swift.git", "24.0.0", "5e1b02b6a9dac2a759a1d5dbc175c86bd192a608"),
+              ("pointfreeco/swift-custom-dump", "1.7.3", "4fb9e7cbb4b8f5a7354005db39447f570d6b3e19"),
+              ("pointfreeco/swift-issue-reporting", "2.1.2", "b23bb4493c439d3e05152bc167014235ba3d47fc"),
+              ("pointfreeco/swift-snapshot-testing.git", "1.19.7", "1488390b0735e726564b948bf08b384398bdab5c"),
+              ("swiftlang/swift-syntax", "604.0.0", "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf"),
+          ]
+          packages = [{"identity": Path(repo).stem, "kind": "remoteSourceControl",
+                       "location": "https://github.com/" + repo, "state": {"revision": revision, "version": version}}
+                      for repo, version, revision in packages]
+          lock = json.dumps({"version": 2, "pins": packages}, indent=2)
+          (out / "Package.resolved").write_text(lock)
+          for leg in ("before", "after"):
+              path = Path(leg) / "mobile/PrintFarmer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+              path.parent.mkdir(parents=True, exist_ok=True)
+              with path.open("x") as f:
+                  f.write(lock)
+
+      - name: Select Xcode 27.2 and create one fresh iOS 27.2 simulator per leg
+        timeout-minutes: 6
         run: |
           set -euo pipefail
-          sw_vers | tee build/ui-coverage/host.txt
-          if [ ! -d /Applications/Xcode_26.6.app ]; then
-            echo "::error::Pinned Xcode 26.6 is unavailable on this hosted macos-26 image."
-            python3 scripts/report-ui-coverage.py \
-              --family "$IOS_SIMULATOR_DEVICE_FAMILY" --head "$(git rev-parse HEAD)" \
-              --blocked-reason "Hosted macos-26 image lacks /Applications/Xcode_26.6.app; native execution blocked." \
-              --output build/ui-coverage/report.json
-            exit 1
-          fi
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version | tee build/ui-coverage/xcode.txt
-          test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 26.6"
-          test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "17F113"
-      - name: Prepare approved simulator
-        id: simulator
-        timeout-minutes: 30
+          trap 'echo "$?" > evidence/setup.exit' EXIT
+          exec > evidence/setup.log 2>&1
+          sw_vers | tee evidence/host.txt
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 27
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version | tee evidence/xcode.txt
+          test "$(head -n 1 evidence/xcode.txt)" = "Xcode 27.2"
+          test "$(sed -n '2p' evidence/xcode.txt)" = "Build version 27B52"
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-2
+          xcrun simctl list runtimes -j > evidence/runtimes.json
+          jq -e --arg id "$runtime" \
+            '[.runtimes[] | select(.identifier == $id)] | length == 1 and (.[0] | .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            evidence/runtimes.json
+          xcrun simctl list devicetypes -j > evidence/devicetypes.json
+          type="$(jq -er --arg name "$DEVICE_TYPE_NAME" --arg family "$DEVICE_FAMILY" \
+            '[.devicetypes[] | select(.name == $name)] | if length == 1 and .[0].productFamily == $family then .[0].identifier else error("device type") end' \
+            evidence/devicetypes.json)"
+          jq -e --arg id "$runtime" --arg type "$type" \
+            '.runtimes[] | select(.identifier == $id) | any(.supportedDeviceTypes[]; .identifier == $type)' \
+            evidence/runtimes.json
+          # Approved geometry for each family: the hosted receipts and native screenshots must match it.
+          # Simulator device profiles carry no screen dimensions, only the model identifier checked here.
+          case "$DEVICE_FAMILY" in
+            iPhone) approved='{"family":"iPhone","device":"iPhone 15","model":"iPhone15,4","idiom":"phone","scale":3.0,"points":[393.0,852.0],"statusBarPoints":54.0}' ;;
+            iPad) approved='{"family":"iPad","device":"iPad Pro 13-inch (M5)","model":"iPad17,4","idiom":"pad","scale":2.0,"points":[1032.0,1376.0],"statusBarPoints":24.0}' ;;
+          esac
+          model="$(jq -er --arg type "$type" '.devicetypes[] | select(.identifier == $type) | .modelIdentifier' evidence/devicetypes.json)"
+          printf '%s\n' "$approved" | jq -e --arg model "$model" --arg device "$DEVICE_TYPE_NAME" \
+            'if .model == $model and .device == $device then . else error("unapproved device model") end' \
+            > evidence/profile.json
+          for leg in before after; do
+            created="$(xcrun simctl create "4160 $leg $DEVICE_TYPE_NAME" "$type" "$runtime")"
+            printf '%s\n' "$created" > "evidence/$leg/udid.txt"
+          done
+          xcrun simctl list devices available -j > evidence/devices.json
+          for leg in before after; do
+            jq -e --arg id "$runtime" --arg udid "$(cat "evidence/$leg/udid.txt")" --arg type "$type" \
+              '[.devices[$id][] | select(.udid == $udid)] | length == 1 and (.[0] | .deviceTypeIdentifier == $type and .isAvailable and .state == "Shutdown")' \
+              evidence/devices.json
+          done
+          test "$(cat evidence/before/udid.txt)" != "$(cat evidence/after/udid.txt)"
+
+      - name: Build both test plans for each leg and check its package graph
+        timeout-minutes: 35
+        shell: python3 {0}
         run: |
-          set -euo pipefail
-          exec > >(tee build/ui-coverage/simulator-preparation.log) 2>&1
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-26-5
-          if ! xcrun simctl list runtimes -j | jq -e --arg id "$runtime" \
-            '.runtimes[] | select(.identifier == $id and .buildversion == "23F77" and .isAvailable)' >/dev/null; then
-            sudo xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64
-          fi
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devicetypes -j > build/ui-coverage/device-types.json
-          selected="$(python3 scripts/select-ui-coverage-device.py \
-            --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" < build/ui-coverage/device-types.json)"
-          device="$(printf '%s\n' "$selected" | jq -er '.identifier')"
-          name="$(printf '%s\n' "$selected" | jq -er '.name')"
-          created_udid="$(xcrun simctl create "$name" "$device" "$runtime")"
-          export IOS_SIMULATOR_DEVICE_PREFERENCE="$name"
-          # The resolver still enforces the approved runtime, but the UUID returned
-          # by create is authoritative: a preinstalled device can share the name.
-          ../scripts/ci/resolve-ios-simulator.sh --udid > /dev/null
-          printf '%s\n' "$created_udid" > build/ui-coverage/simulator-udid.txt
-          echo "SIMULATOR_UDID=$created_udid" >> "$GITHUB_ENV"
-          xcrun simctl list runtimes -j > build/ui-coverage/runtimes.json
-          xcrun simctl list devices available -j > build/ui-coverage/devices.json
-          jq -e --arg id "$runtime" --arg udid "$created_udid" \
-            '.devices[$id] // [] | any(.udid == $udid and .isAvailable)' \
-            build/ui-coverage/devices.json > /dev/null
-      - name: Boot isolated hosted simulator and stabilize system chrome
-        run: |
-          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
-          xcrun simctl status_bar "$SIMULATOR_UDID" override \
-            --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
-            --batteryState charged --batteryLevel 100
-      - name: Build test targets
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          xcodebuild -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
-            build-for-testing 2>&1 | tee build/ui-coverage/build.log
-      - name: Capture isolated native candidates and audit accessibility
+          import json
+          from pathlib import Path
+          import subprocess
+
+          out = Path("evidence").resolve()
+          expected = {pin["identity"]: pin["state"]["revision"]
+                      for pin in json.loads((out / "Package.resolved").read_bytes())["pins"]}
+          for leg in ("before", "after"):
+              folder = out / leg
+              mobile = Path(leg) / "mobile"
+              udid = (folder / "udid.txt").read_text().strip()
+              for plan in ("PrintFarmer", "CatalogVisualAccessibility"):
+                  with (folder / f"build-{plan}.log").open("wb") as log:
+                      result = subprocess.run([
+                          "xcodebuild", "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
+                          "-testPlan", plan, "-configuration", "Debug", "-destination",
+                          "platform=iOS Simulator,id=" + udid, "-destination-timeout", "90",
+                          "-onlyUsePackageVersionsFromResolvedFile", "-derivedDataPath", "build",
+                          "-clonedSourcePackagesDirPath", "build/SourcePackages",
+                          "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO", "-resultBundlePath",
+                          folder / f"Build-{plan}.xcresult", "build-for-testing",
+                      ], cwd=mobile, stdout=log, stderr=subprocess.STDOUT)
+                  (folder / f"build-{plan}.exit").write_text(str(result.returncode) + "\n")
+                  result.check_returncode()
+              actual = {
+                  path.name: subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+                  for path in (mobile / "build/SourcePackages/checkouts").iterdir() if path.is_dir()
+              }
+              (folder / "package-revisions.json").write_text(json.dumps(actual, indent=2) + "\n")
+              if actual != expected:
+                  raise SystemExit("Unexpected Swift package graph")
+
+      # Per leg: a first boot (5-7 min observed on 27.2), the catalog within 1080 s plus 120 s
+      # finalization (its three tests took 326-377 s), then the hosted tests within 360 s plus 120 s.
+      # Underlying per-test allowances stay at the catalog's 600 s and W01's 120 s.
+      - name: Run each leg once on its own fresh simulator, catalog then hosted
         id: capture
-        timeout-minutes: 46
+        timeout-minutes: 80
         run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests \
-            -only-testing:PrintFarmerTests/UITestBootstrapTests \
-            -resultBundlePath build/ui-coverage/Candidates.xcresult \
-            2>&1 | tee build/ui-coverage/test.log
-      - name: Capture isolated root states and audit accessibility
-        id: capture_root
-        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
-            -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
-            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
-            -parallel-testing-enabled NO -disable-concurrent-destination-testing \
-            -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
-            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO test-without-building \
-            -only-testing:PrintFarmerUITests/CatalogRootVisualAccessibilityUITests \
-            -resultBundlePath build/ui-coverage/RootCandidates.xcresult \
-            2>&1 | tee build/ui-coverage/root-test.log
-      - name: Export native receipts and images
+          set -euo pipefail
+          status=0
+          for leg in before after; do
+            out="$GITHUB_WORKSPACE/evidence/$leg"
+            udid="$(cat "$out/udid.txt")"
+            cd "$GITHUB_WORKSPACE/$leg/mobile"
+            ../scripts/ci/boot-ios-simulator.sh "$udid" > "$out/boot.log" 2>&1
+            xcrun simctl status_bar "$udid" override \
+              --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+              --batteryState charged --batteryLevel 100
+            # The three unchanged dark catalog selectors, with ios-ui-coverage's flags.
+            code=0
+            python3 scripts/run-tests.py --invocation-timeout 1080 -- test-without-building \
+              -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan CatalogVisualAccessibility \
+              -testLanguage en -testRegion US -configuration Debug -onlyUsePackageVersionsFromResolvedFile \
+              -destination "platform=iOS Simulator,id=$udid" -destination-timeout 90 \
+              -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+              -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+              -test-timeouts-enabled YES -maximum-test-execution-time-allowance 600 \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureCatalogWithAccessibilityAudits \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureServersAndEditor \
+              -only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests/testCaptureBarcodeIntake \
+              -resultBundlePath "$out/Catalog.xcresult" > "$out/catalog.log" 2>&1 || code=$?
+            echo "$code" > "$out/Catalog.exit"
+            echo "$leg catalog exit: $code (judged against its receipts)"
+            code=0
+            python3 scripts/run-tests.py --invocation-timeout 360 -- test-without-building \
+              -project PrintFarmer.xcodeproj -scheme PrintFarmer -testPlan PrintFarmer \
+              -testLanguage en -testRegion US -configuration Debug -onlyUsePackageVersionsFromResolvedFile \
+              -destination "platform=iOS Simulator,id=$udid" -destination-timeout 90 \
+              -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
+              -parallel-testing-enabled NO -disable-concurrent-destination-testing \
+              -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 \
+              CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO -only-testing:PrintFarmerTests/ThemeColorsTests \
+              -resultBundlePath "$out/Unit.xcresult" > "$out/unit.log" 2>&1 || code=$?
+            echo "$code" > "$out/Unit.exit"
+            expected=0
+            if [[ "$leg" == before ]]; then expected=65; fi
+            echo "$leg hosted exit: $code (expected $expected)"
+            if [[ "$code" != "$expected" ]]; then status=1; fi
+            cd "$GITHUB_WORKSPACE"
+            xcrun simctl shutdown "$udid" >> "$out/boot.log" 2>&1
+          done
+          exit "$status"
+
+      - name: Export available attachments independently of assertion failures
         id: export
         if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
+        timeout-minutes: 6
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/Candidates.xcresult \
-            --output-path build/ui-coverage/attachments
-      - name: Export root-state native receipts and images
-        id: export_root
-        if: ${{ !cancelled() && (steps.capture_root.outcome == 'success' || steps.capture_root.outcome == 'failure') }}
+          set -euo pipefail
+          failed=0
+          for leg in before after; do
+            for kind in Unit Catalog; do
+              out="evidence/$leg"
+              lower="$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')"
+              code=0
+              xcrun xcresulttool export attachments --path "$out/$kind.xcresult" \
+                --output-path "$out/$lower-attachments" > "$out/$lower-export.log" 2>&1 || code=$?
+              echo "$code" > "$out/$lower-export.exit"
+              if [[ "$code" != 0 ]]; then failed=1; fi
+            done
+          done
+          exit "$failed"
+
+      - name: Require exact receipts, recomputed pixels and unchanged unrelated findings
+        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export.outcome == 'failure') }}
+        timeout-minutes: 6
+        shell: python3 {0}
         run: |
-          xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
-            --output-path build/ui-coverage/root-attachments
-      - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
-        env:
-          OPERATOR_EXPORT: ${{ steps.export.outcome }}
-          ROOT_EXPORT: ${{ steps.export_root.outcome }}
-        run: |
-          attachments=()
-          if [ "$OPERATOR_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/attachments)
-          fi
-          if [ "$ROOT_EXPORT" = success ]; then
-            attachments+=(--attachments build/ui-coverage/root-attachments)
-          fi
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
-            --metadata-directory build/ui-coverage \
-            --output build/ui-coverage/report.json
-          echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
-      - name: Preserve specific native setup blockers
-        if: ${{ failure() && steps.capture.outcome == 'skipped' }}
-        env:
-          BLOCKER: ${{ steps.xcode.outcome == 'failure' && 'Pinned host/Xcode verification failed; inspect host.txt and Xcode step logs.' || steps.simulator.outcome == 'failure' && 'Approved simulator preparation failed; inspect simulator-preparation.log.' || 'Native boot or test-target build failed before capture; inspect build and boot logs.' }}
-        run: |
-          python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
-            --output build/ui-coverage/report.json
-      - name: Retain evidence and blockers
+          from collections import Counter
+          import hashlib
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import re
+          import runpy
+          import struct
+          import zlib
+
+          ACCENT = (16, 185, 129)
+          TEXT = {"light": (30, 41, 59), "dark": (229, 231, 235)}
+          TOLERANCE, FLOOR, AREA, SPAN, INSET = 6, 4.5, 24, 16.0, 6
+          UNIT = "ThemeColorsTests/test_dismissToolbarLabelsMeetContrastFloorUnderProductTint()"
+          CATALOG = "CatalogVisualAccessibilityUITests/"
+          SCENARIOS = {CATALOG + "testCaptureCatalogWithAccessibilityAudits()": "05-scan",
+                       CATALOG + "testCaptureServersAndEditor()": "12-server-editor",
+                       CATALOG + "testCaptureBarcodeIntake()": "16-barcode-intake"}
+          TARGETS = {"05-scan": "Done", "12-server-editor": "Cancel"}
+          CONTROL = ("16-barcode-intake", "Done")
+          TEARDOWN = ("AppStoreScreenshotUITests.swift", 870, '            XCTFail(failures.joined(separator: "\\n"))')
+          INTERRUPT = re.compile(r"XCTUnwrap failed|caught error|threw error|exceeded execution time allowance|crashed", re.I)
+          NAME = re.compile(r"(?P<name>[A-Za-z0-9-]+)_\d+_[0-9A-Fa-f-]{36}\.(?P<ext>png|json|txt)")
+          SYSTEM = re.compile(r"Complete Issue Description\.txt|(UI Snapshot|Synthesized Event|Screen Recording|App UI hierarchy for"
+                              r"|Debug description for) .*")
+          UNSETTLED = re.compile(r"catalog-unsettled-(?P<sid>.+)-(?P<part>audited|previous|last|accessibility-tree)")
+          UNIT_MESSAGE = re.compile(r"XCTAssertTrue failed - (?P<label>Done|Cancel) is not drawn in pfTextPrimary in "
+                                    r"(?P<mode>light|dark) mode: (?P<count>\d+) solid (?P<expected>#[0-9a-f]{6}) pixels over "
+                                    r"[\d.]+ pt on (?P<fill>#[0-9a-f]{6}); the most common other colour is .+", re.S)
+
+
+          def ratio(foreground, background):
+              def luminance(pixel):
+                  def channel(value):
+                      value /= 255
+                      return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+                  red, green, blue = (channel(v) for v in pixel)
+                  return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+              lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+              return (lighter + 0.05) / (darker + 0.05)
+
+
+          def near(pixel, color):
+              return max(abs(a - b) for a, b in zip(pixel, color)) <= TOLERANCE
+
+
+          def hexed(color):
+              return "#%02x%02x%02x" % tuple(color)
+
+
+          def png_rows(path, last_row=None):
+              """Decodes an 8-bit, non-interlaced, sRGB-tagged RGB(A) PNG (optionally its first rows) without third-party code."""
+              data = path.read_bytes()
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  raise ValueError("not a PNG")
+              pos, idat, header, colour_chunks = 8, [], None, []
+              while pos < len(data):
+                  size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+                  body = data[pos + 8:pos + 8 + size]
+                  if zlib.crc32(kind + body) != struct.unpack(">I", data[pos + 8 + size:pos + 12 + size])[0]:
+                      raise ValueError("corrupt PNG chunk")
+                  pos += 12 + size
+                  if kind == b"IHDR":
+                      header = struct.unpack(">IIBBBBB", body)
+                  elif kind == b"IDAT":
+                      idat.append(body)
+                  elif kind in (b"sRGB", b"iCCP", b"cICP", b"cHRM", b"gAMA"):
+                      colour_chunks.append(kind)
+                  elif kind == b"IEND":
+                      break
+              width, height, depth, colour, _, _, interlace = header
+              last_row = height - 1 if last_row is None else last_row
+              if depth != 8 or colour not in (2, 6) or interlace or not 0 <= last_row < height:
+                  raise ValueError(f"unsupported PNG encoding {header}")
+              if colour_chunks != [b"sRGB"]:
+                  raise ValueError(f"PNG is not tagged only as sRGB: {colour_chunks}")
+              step = 3 if colour == 2 else 4
+              stride = width * step
+              raw = zlib.decompress(b"".join(idat))
+              if len(raw) != height * (stride + 1):
+                  raise ValueError("truncated PNG data")
+              rows, prior = [], bytes(stride)
+              for y in range(last_row + 1):
+                  kind = raw[y * (stride + 1)]
+                  line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+                  if kind == 2:
+                      line = bytearray(map(lambda a, b: (a + b) & 255, line, prior))
+                  elif kind in (1, 3, 4):
+                      for i in range(stride):
+                          a = line[i - step] if i >= step else 0
+                          b = prior[i]
+                          if kind == 1:
+                              line[i] = (line[i] + a) & 255
+                          elif kind == 3:
+                              line[i] = (line[i] + ((a + b) >> 1)) & 255
+                          else:
+                              c = prior[i - step] if i >= step else 0
+                              p = a + b - c
+                              pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                              line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+                  elif kind != 0:
+                      raise ValueError("bad PNG filter")
+                  rows.append(bytes(line))
+                  prior = rows[-1]
+              return (width, height), step, rows
+
+
+          def reading(path, crop, expected, scale):
+              """Recomputes the Swift test's reading from PNG bytes: dominant fill and solid pixels near `expected`."""
+              x, y, w, h = crop
+              if x < 0 or y < 0 or w <= 0 or h <= 0:
+                  raise ValueError("empty crop")
+              size, step, rows = png_rows(path, y + h - 1)
+              if x + w > size[0]:
+                  raise ValueError("crop outside the PNG")
+              pixels = [tuple(rows[r][c * step:c * step + 3]) for r in range(y, y + h) for c in range(x, x + w)]
+              digest = hashlib.sha256(bytes(v for pixel in pixels for v in pixel)).hexdigest()
+              if step == 4 and any(rows[r][c * 4 + 3] != 255 for r in range(y, y + h) for c in range(x, x + w)):
+                  raise ValueError("translucent measured pixels")
+              counts = Counter(pixels)
+              fill = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+              chosen = [(i % w, p) for i, p in enumerate(pixels) if near(p, expected)]
+              others = [item for item in counts.items() if not near(item[0], fill) and not near(item[0], expected)]
+              other = max(others, key=lambda item: (item[1], item[0])) if others else None
+              mean = None
+              if chosen:
+                  mean = [math.floor(sum(p[k] for _, p in chosen) / len(chosen) + 0.5) for k in range(3)]
+              return {
+                  "png": list(size), "crop": list(crop), "fill": list(fill), "fillShare": counts[fill] / len(pixels),
+                  "population": len(chosen), "minimumPopulation": math.ceil(AREA * scale * scale),
+                  "spanPoints": (max(c for c, _ in chosen) - min(c for c, _ in chosen) + 1) / scale if chosen else 0,
+                  "mean": mean, "ratio": ratio(mean, fill) if mean else None,
+                  "other": {"color": list(other[0]), "count": other[1], "ratio": ratio(other[0], fill)} if other else None,
+                  "accentPixels": sum(1 for p in pixels if near(p, ACCENT)), "accentRatio": ratio(ACCENT, fill),
+                  "cropSha256": digest,
+              }
+
+
+          def supported(read):
+              return read["population"] >= read["minimumPopulation"] and read["spanPoints"] >= SPAN
+
+
+          def attachments(folder, udid, errors, where):
+              found = {}
+              try:
+                  groups = json.loads((folder / "manifest.json").read_text())
+              except Exception as error:
+                  errors.append(f"{where}: unreadable attachment manifest ({type(error).__name__})")
+                  return found
+              for group in groups:
+                  test = group["testIdentifier"].removeprefix("PrintFarmerTests/").removeprefix("PrintFarmerUITests/")
+                  for item in group["attachments"]:
+                      label, path = item["suggestedHumanReadableName"], folder / item["exportedFileName"]
+                      match = NAME.fullmatch(label)
+                      if not match:
+                          if not SYSTEM.fullmatch(label):
+                              errors.append(f"{where}: unexpected attachment {label!r}")
+                          continue
+                      key = (test, match["name"], match["ext"])
+                      if (key in found or item["deviceId"] != udid or path.parent != folder or path.is_symlink()
+                              or not path.is_file() or path.suffix != "." + match["ext"]):
+                          errors.append(f"{where}: duplicate, misattributed or missing {match['name']}.{match['ext']}")
+                          continue
+                      found[key] = path
+              return found
+
+
+          def invocation(root, folder, stem, wanted, errors, where):
+              """W01's first-attempt receipt: one attempt, exact inventory, every issue attributed to its own test."""
+              events = runpy.run_path(str(root / "mobile/scripts/run-tests.py"))["TestEvents"]()
+              stream = folder / f"{stem}.events.jsonl"
+              with stream.open() as f:
+                  events.read(f, 0)
+              timing = json.loads((folder / f"{stem}.timing.json").read_text())
+              code = int((folder / f"{stem}.exit").read_text())
+              tests = [{**t, "attempt": 1} for t in events.tests]
+              attempt, = timing["attempt_results"]
+              if (timing["exit_code"] != code or timing["xcodebuild_exit_codes"] != [code]
+                      or timing["termination_reason"] is not None or timing["stream_error"] is not None
+                      or timing["max_attempts_per_test"] != 1 or attempt["attempt"] != 1 or attempt["exit_code"] != code
+                      or attempt["xcodebuild_exit_code"] != code or attempt["termination_reason"] is not None
+                      or attempt["stream_error"] is not None or attempt["tests"] != events.tests
+                      or timing["retry_selectors"] or timing["flaky_tests"] or timing["repetition_errors"]
+                      or events.partial_line or events.active or events.unclassified_issues
+                      or (events.invocation_started, events.invocation_finished,
+                          events.action_started, events.action_finished) != (1, 1, 1, 1)
+                      or timing["tests"] != tests):
+                  errors.append(f"{where}: unexpected exit, stream or timing")
+              statuses = {t["identifier"]: t["status"] for t in tests}
+              if len(statuses) != len(tests) or sorted(statuses) != sorted(wanted):
+                  errors.append(f"{where}: unexpected test inventory")
+              if any(s not in ("Success", "Failure", "Failed") for s in statuses.values()):
+                  errors.append(f"{where}: skipped or unknown test status")
+              failed = sorted(t for t, s in statuses.items() if s in ("Failure", "Failed"))
+              if sorted(timing["failed_tests"]) != failed or sorted(set(events.failure_issues)) != failed:
+                  errors.append(f"{where}: failures not attributed to their tests")
+              if bool(failed) != bool(code) or code not in (0, 65):
+                  errors.append(f"{where}: exit {code} disagrees with failures")
+              issues = []
+              for line in stream.read_text().splitlines():
+                  event = json.loads(line)
+                  if event["name"]["_value"] != "issueEmitted":
+                      continue
+                  issue = event["structuredPayload"]["issue"]
+                  url = issue.get("documentLocationInCreatingWorkspace", {}).get("url", {}).get("_value", "")
+                  location = re.search(r"/(\w+\.swift)#.*\bStartingLineNumber=(\d+)\b", url)
+                  issues.append({
+                      "test": "/".join(issue["testCaseName"]["_value"].rsplit(".", 2)[-2:]),
+                      "file": location[1] if location else None, "line": int(location[2]) + 1 if location else None,
+                      "message": issue["message"]["_value"],
+                  })
+              if len(issues) != len(events.failure_issues) or any(INTERRUPT.search(i["message"]) for i in issues):
+                  errors.append(f"{where}: unattributed or interrupting issue")
+              return {"exit": code, "tests": statuses, "failed": failed, "issues": issues}
+
+
+          def findings(text):
+              """Splits a joined audit text into its issues, each keyed by its kind and its element without pointers."""
+              lines = text.split("\n") if text else []
+              starts = [i - 1 for i, line in enumerate(lines)
+                        if i > 0 and (line.startswith("Attributes: ") or line == "Element unavailable")]
+              blocks, keys = [], []
+              for n, start in enumerate(starts):
+                  block = lines[start:starts[n + 1] if n + 1 < len(starts) else len(lines)]
+                  blocks.append("\n".join(block))
+                  keys.append((block[0], re.sub(r"0x[0-9a-f]+", "0x", block[1])))
+              if text and (not starts or starts[0] != 0 or "\n".join(blocks) != text):
+                  raise ValueError("unparsed audit text")
+              return blocks, keys
+
+
+          def is_contrast_target(key, label):
+              """A contrast finding on the button labelled `label`; no other kind of finding is attributable to its tint."""
+              return key[0].startswith(("Contrast failed: ", "Contrast nearly passed: ")) and re.fullmatch(
+                  rf"Attributes: Button, 0x, \{{\{{[\d.]+, [\d.]+\}}, \{{[\d.]+, [\d.]+\}}\}}, label: '{label}'",
+                  key[1]) is not None
+
+
+          def catalog(leg, root, folder, udid, profile, errors):
+              where = f"{leg} catalog"
+              run = invocation(root, folder, "Catalog", list(SCENARIOS), errors, where)
+              found = attachments(folder / "catalog-attachments", udid, errors, where)
+              scenarios, issues_text = {}, {}
+              for (test, name, ext), path in sorted(found.items()):
+                  if name.startswith("catalog-audit-issues-") and ext == "txt":
+                      issues_text[(test, name.removeprefix("catalog-audit-issues-"))] = path.read_text()
+              for (test, name, ext), path in sorted(found.items()):
+                  unsettled = UNSETTLED.fullmatch(name)
+                  if name.startswith("catalog-receipt-") and ext == "json":
+                      receipt = json.loads(path.read_text())
+                      sid = receipt["scenarioId"]
+                      image = found.get((test, "catalog-image-" + sid, "png"))
+                      if (name != "catalog-receipt-" + sid or sid in scenarios or image is None
+                              or hashlib.sha256(image.read_bytes()).hexdigest() != receipt["sha256"]
+                              or (receipt["appearance"], receipt["themeMode"], receipt["runtime"], receipt["locale"],
+                                  receipt["orientation"], receipt["device"]) != ("dark", "dark", "27.2", "en_US", "portrait",
+                                                                                  profile["model"])
+                              or receipt["audit"] != ("failed" if receipt["auditIssues"] else "passed")
+                              or issues_text.get((test, sid), "") != receipt["auditIssues"]):
+                          errors.append(f"{where}: unverifiable receipt {sid}")
+                          continue
+                      # Native screenshots of the approved device may lose one edge pixel (iPhone 15: 1178 of 1179).
+                      size, _, _ = png_rows(image, 0)
+                      if any(abs(size[i] - profile["points"][i] * profile["scale"]) > 1 for i in (0, 1)):
+                          errors.append(f"{where}: {sid} screenshot {size} is not the approved {profile['device']}")
+                      scenarios[sid] = {"test": test, "settled": "settled", "image": image, "text": receipt["auditIssues"],
+                                        "contentSize": receipt["contentSize"], "sha256": receipt["sha256"]}
+                  elif unsettled and unsettled["part"] == "accessibility-tree":
+                      sid = unsettled["sid"]
+                      stage = ("restoration of the audited rendering" if (test, f"catalog-unsettled-{sid}-audited", "png")
+                               in found else "initial rendering")
+                      if sid in scenarios:
+                          errors.append(f"{where}: {sid} both settled and unsettled")
+                          continue
+                      scenarios[sid] = {"test": test, "settled": stage, "image": None, "text": issues_text.get((test, sid), ""),
+                                        "contentSize": None, "sha256": None}
+              for sid, scenario in scenarios.items():
+                  try:
+                      scenario["blocks"], scenario["keys"] = findings(scenario["text"])
+                  except ValueError as error:
+                      errors.append(f"{where}: {sid} {error}")
+                      scenario["blocks"], scenario["keys"] = [], []
+              for test, required in SCENARIOS.items():
+                  mine = [s for s, v in scenarios.items() if v["test"] == test]
+                  if required not in mine:
+                      errors.append(f"{where}: {test} did not receipt {required}")
+                  pieces = [f"{s}: {b}" for s in mine for b in scenarios[s]["blocks"]]
+                  pieces += [f"{s} did not settle within 20 seconds for {scenarios[s]['settled']}."
+                             for s in mine if scenarios[s]["settled"] != "settled"]
+                  issues = [i for i in run["issues"] if i["test"] == test]
+                  if (test in run["failed"]) != bool(pieces) or len(issues) != (1 if pieces else 0):
+                      errors.append(f"{where}: {test} failure is not exactly its audit and settle receipts")
+                  elif pieces:
+                      message = issues[0]["message"].removeprefix("failed - ")
+                      if ((issues[0]["file"], issues[0]["line"]) != TEARDOWN[:2] or not issues[0]["message"].startswith(
+                              "failed - ") or len(message) != len("\n".join(pieces)) or any(p not in message for p in pieces)):
+                          errors.append(f"{where}: {test} failure message is not its receipted findings")
+              return run, scenarios
+
+
+          def hosted(leg, root, folder, udid, profile, errors):
+              where = f"{leg} hosted"
+              run = invocation(root, folder, "Unit", profile["unitTests"], errors, where)
+              found = attachments(folder / "unit-attachments", udid, errors, where)
+              expected = {(UNIT, f"toolbar-{label}-{mode}{suffix}", ext) for label in ("Done", "Cancel")
+                          for mode in ("light", "dark") for suffix, ext in (("", "png"), ("-receipt", "json"))}
+              if set(found) != expected:
+                  errors.append(f"{where}: attachments differ on {sorted(k[1] for k in set(found) ^ expected)}")
+              reads = {}
+              scale = profile["scale"]
+              bounds = [0.0, 0.0, profile["points"][0], profile["points"][1]]
+              for label in ("Done", "Cancel"):
+                  for mode in ("light", "dark"):
+                      png = found.get((UNIT, f"toolbar-{label}-{mode}", "png"))
+                      path = found.get((UNIT, f"toolbar-{label}-{mode}-receipt", "json"))
+                      if png is None or path is None:
+                          continue
+                      receipt = json.loads(path.read_text())
+                      x, y, w, h = receipt["controlPoints"]
+                      left, top = math.floor((x + INSET) * scale), math.floor((y + INSET) * scale)
+                      crop = [left, top, math.ceil((x + w - INSET) * scale) - left, math.ceil((y + h - INSET) * scale) - top]
+                      try:
+                          read = reading(png, crop, TEXT[mode], scale)
+                      except ValueError as error:
+                          errors.append(f"{where} {label} {mode}: {error}")
+                          continue
+                      wrong = [k for k in ("fill", "population", "minimumPopulation", "mean") if read[k] != receipt[k]]
+                      wrong += [k for k in ("fillShare", "spanPoints") if abs(read[k] - receipt[k]) > 1e-9]
+                      # The Swift ratio passes through SwiftUI's colour resolution, which may round components to Float.
+                      if (read["ratio"] is None) != (receipt["ratio"] is None) or (
+                              read["ratio"] is not None and not math.isclose(read["ratio"], receipt["ratio"], rel_tol=1e-6)):
+                          wrong.append("ratio")
+                      mine, theirs = read["other"], receipt["other"]
+                      if (mine is None) != (theirs is None) or mine and (
+                              (mine["color"], mine["count"]) != (theirs["color"], theirs["count"])
+                              or not math.isclose(mine["ratio"], theirs["ratio"], rel_tol=1e-6)):
+                          wrong.append("other")
+                      if (receipt["label"], receipt["appearance"], receipt["hosted"], receipt["runtime"], receipt["idiom"],
+                              receipt["device"], receipt["scale"], receipt["tolerance"], receipt["expected"],
+                              receipt["minimumSpanPoints"], receipt["minimumRatio"]) != (
+                              label, mode, True, "27.2", profile["idiom"], profile["model"], scale, TOLERANCE,
+                              list(TEXT[mode]), SPAN, FLOOR):
+                          wrong.append("identity")
+                      if (receipt["sceneBounds"] != bounds or receipt["windowBounds"] != bounds
+                              or read["png"] != [round(bounds[2] * scale), round(bounds[3] * scale)]
+                              or receipt["cropPixels"] != crop or receipt["cropSha256"] != read["cropSha256"]
+                              or hashlib.sha256(png.read_bytes()).hexdigest() != receipt["pngSha256"] or min(w, h) < 24 or x < 0 or y < 0 or x + w > bounds[2] or y + h > 160):
+                          wrong.append("geometry")
+                      if wrong:
+                          errors.append(f"{where} {label} {mode}: PNG and receipt disagree on {wrong}")
+                      reads[f"{label}-{mode}"] = {**read, "controlPoints": receipt["controlPoints"],
+                                                  "pngSha256": receipt["pngSha256"]}
+              return run, reads
+
+
+          def changed_pixels(before, after, status_rows):
+              """Pixels that differ between two native screenshots, apart from the status bar.
+
+              The status bar's time is overridden, but iPad also shows the host date beside it."""
+              size, step_b, rows_b = png_rows(before)
+              size_a, step_a, rows_a = png_rows(after)
+              if size != size_a:
+                  raise ValueError("screens differ in size")
+              changed = [(x, y) for y in range(size[1]) if rows_b[y] != rows_a[y] for x in range(size[0])
+                         if rows_b[y][x * step_b:x * step_b + 3] != rows_a[y][x * step_a:x * step_a + 3]]
+              return size, [c for c in changed if c[1] >= status_rows], sum(1 for c in changed if c[1] < status_rows)
+
+
+          def label_change(before, after, scale, status_rows):
+              """Locates the changed label from the two native screenshots and measures it in both."""
+              size, changed, masked = changed_pixels(before, after, status_rows)
+              if not changed:
+                  raise ValueError("label pixels unchanged")
+              left, right = min(x for x, _ in changed), max(x for x, _ in changed)
+              top, bottom = min(y for _, y in changed), max(y for _, y in changed)
+              crop = [left, top, right - left + 1, bottom - top + 1]
+              if crop[2] / scale > 150 or crop[3] / scale > 40 or bottom >= 0.3 * size[1]:
+                  raise ValueError(f"pixels changed beyond a toolbar label: {[round(v / scale, 1) for v in crop]} pt")
+              return {"changedPixels": len(changed), "statusBarPixels": masked, "cropPoints": [round(v / scale, 2) for v in crop],
+                      "before": reading(before, crop, ACCENT, scale), "after": reading(after, crop, TEXT["dark"], scale)}
+
+
+          def compare(results, errors):
+              report = {"hosted": {}, "catalog": {}}
+              before, after = results["before"], results["after"]
+              issues = before["unit"]["issues"]
+              seen = set()
+              for issue in issues:
+                  match = UNIT_MESSAGE.fullmatch(issue["message"])
+                  read = match and before["reads"].get(f"{match['label']}-{match['mode']}")
+                  if (not match or not read or issue["test"] != UNIT or issue["file"] != "ThemeColorsTests.swift"
+                          or (int(match["count"]), match["expected"], match["fill"])
+                          != (read["population"], hexed(TEXT[match["mode"]]), hexed(read["fill"]))
+                          or (match["label"], match["mode"]) in seen):
+                      errors.append(f"before hosted: unexpected failure {issue['message'][:160]!r}")
+                  else:
+                      seen.add((match["label"], match["mode"]))
+              if (before["unit"]["exit"], before["unit"]["failed"], len(seen), len(issues)) != (65, [UNIT], 4, 4):
+                  errors.append("before hosted: expected exactly the four missing pfTextPrimary labels")
+              if (after["unit"]["exit"], after["unit"]["failed"], after["unit"]["issues"]) != (0, [], []):
+                  errors.append("after hosted: the regression did not pass")
+              for key in sorted(set(before["reads"]) | set(after["reads"])):
+                  old, new = before["reads"].get(key), after["reads"].get(key)
+                  if not old or not new:
+                      continue
+                  report["hosted"][key] = {"before": old, "after": new}
+                  if old["controlPoints"] != new["controlPoints"]:
+                      errors.append(f"hosted {key}: the control moved")
+                  # Before, the label is not pfTextPrimary; its own solid colour is the most common other colour.
+                  # Its contrast is observed, not required: on some hosts the non-adaptive tint already passes.
+                  label = old["other"]
+                  if supported(old) or not label or label["count"] < old["minimumPopulation"]:
+                      errors.append(f"hosted {key}: before does not show a label in another colour")
+                  else:
+                      report["hosted"][key]["beforeFinding"] = (
+                          "missing adaptive colour; measured contrast failure" if label["ratio"] < FLOOR
+                          else "missing adaptive colour; measured contrast passes")
+                  if (not supported(new) or new["ratio"] < FLOOR or new["fillShare"] < 0.2
+                          or new["accentPixels"] >= new["minimumPopulation"]):
+                      errors.append(f"hosted {key}: after does not show a supported pfTextPrimary label at the floor")
+              old_s, new_s = before["scenarios"], after["scenarios"]
+              if {(s, v["test"]) for s, v in old_s.items()} != {(s, v["test"]) for s, v in new_s.items()}:
+                  errors.append("catalog: the legs captured different scenarios")
+              for sid in sorted(set(old_s) & set(new_s)):
+                  old, new = old_s[sid], new_s[sid]
+                  entry = {"settled": [old["settled"], new["settled"]], "sameImage": old["sha256"] == new["sha256"],
+                           "resolvedTargets": []}
+                  if old["settled"] != new["settled"] or old["contentSize"] != new["contentSize"]:
+                      errors.append(f"catalog {sid}: settling or content size changed")
+                  added = Counter(new["keys"]) - Counter(old["keys"])
+                  removed = Counter(old["keys"]) - Counter(new["keys"])
+                  if added:
+                      errors.append(f"catalog {sid}: new findings {sorted(added)}")
+                  # Only the target's own contrast finding may go; any other removal, including an unattributed
+                  # "Element unavailable" finding, needs attribution before it can count.
+                  for key in removed.elements():
+                      if sid in TARGETS and is_contrast_target(key, TARGETS[sid]):
+                          entry["resolvedTargets"].append(key)
+                      else:
+                          errors.append(f"catalog {sid}: finding removed without attribution {key}")
+                  if sid in TARGETS and any(is_contrast_target(k, TARGETS[sid]) for k in new["keys"]):
+                      errors.append(f"catalog {sid}: {TARGETS[sid]} still fails its contrast audit")
+                  if sid == CONTROL[0] and any(is_contrast_target(k, CONTROL[1]) for leg in (old, new) for k in leg["keys"]):
+                      errors.append(f"catalog {sid}: the pfTextPrimary control fails its audit")
+                  if sid in TARGETS or sid == CONTROL[0]:
+                      if "settled" not in (old["settled"], new["settled"]) or old["settled"] != new["settled"]:
+                          errors.append(f"catalog {sid}: did not settle and restore in both legs")
+                  if sid in TARGETS and old["image"] and new["image"]:
+                      try:
+                          change = label_change(old["image"], new["image"], results["scale"], results["statusRows"])
+                      except ValueError as error:
+                          errors.append(f"catalog {sid}: {error}")
+                      else:
+                          entry["label"] = change
+                          if change["before"]["ratio"] is not None:
+                              change["beforeFinding"] = ("native accent label below the floor"
+                                                         if change["before"]["ratio"] < FLOOR else "native accent label already passes")
+                          if not supported(change["before"]) or change["before"]["accentPixels"] < change["before"][
+                                  "minimumPopulation"]:
+                              errors.append(f"catalog {sid}: before does not show the accent label")
+                          if (not supported(change["after"]) or change["after"]["ratio"] < FLOOR
+                                  or change["after"]["accentPixels"] >= change["after"]["minimumPopulation"]):
+                              errors.append(f"catalog {sid}: after does not show a supported pfTextPrimary label")
+                  if sid == CONTROL[0] and old["image"] and new["image"]:
+                      _, moved, entry["statusBarPixels"] = changed_pixels(old["image"], new["image"], results["statusRows"])
+                      if moved:
+                          errors.append(f"catalog {sid}: the untouched control screen changed in {len(moved)} pixels")
+                  entry["findings"] = [len(old["keys"]), len(new["keys"])]
+                  report["catalog"][sid] = entry
+              return report
+
+
+          def main():
+              out = Path("evidence")
+              errors, results = [], {}
+              profile = json.loads((out / "profile.json").read_text())
+              results["scale"] = profile["scale"]
+              results["statusRows"] = round(profile["statusBarPoints"] * profile["scale"])
+              for leg in ("before", "after"):
+                  root, folder = Path(leg), out / leg
+                  udid = (folder / "udid.txt").read_text().strip()
+                  source = (root / "mobile/PrintFarmerTests/ThemeColorsTests.swift").read_text()
+                  tests = [f"ThemeColorsTests/{name}()" for name in re.findall(r"^    func (test\w+)\(\)", source, re.M)]
+                  lines = (root / "mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text().split("\n")
+                  if UNIT not in tests or lines[TEARDOWN[1] - 1] != TEARDOWN[2]:
+                      errors.append(f"{leg}: unexpected test sources")
+                  results[leg] = {"unit": {"exit": None, "failed": [], "issues": []}, "reads": {}, "scenarios": {}}
+                  try:
+                      results[leg]["unit"], results[leg]["reads"] = hosted(
+                          leg, root, folder, udid, {**profile, "unitTests": tests}, errors)
+                  except Exception as error:
+                      errors.append(f"{leg} hosted: unreadable evidence ({type(error).__name__}: {error})")
+                  try:
+                      results[leg]["catalog"], results[leg]["scenarios"] = catalog(leg, root, folder, udid, profile, errors)
+                  except Exception as error:
+                      errors.append(f"{leg} catalog: unreadable evidence ({type(error).__name__}: {error})")
+              try:
+                  report = compare(results, errors)
+              except Exception as error:
+                  errors.append(f"comparison failed ({type(error).__name__}: {error})")
+                  report = {}
+              legs = {leg: {"unit": results[leg]["unit"], "catalog": results[leg].get("catalog")} for leg in ("before", "after")}
+              (out / "receipts.json").write_text(json.dumps({"errors": errors, "profile": profile, "legs": legs, **report},
+                                                            indent=2, default=str) + "\n")
+              with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a") as summary:
+                  summary.write(f"### {profile['device']} #4160 receipts\n\n")
+                  for key, value in report.get("hosted", {}).items():
+                      old, new = value["before"], value["after"]
+                      label = old["other"] or {"color": [0, 0, 0], "count": 0, "ratio": 0}
+                      summary.write(f"- hosted {key}: before {label['count']} px {hexed(label['color'])} {label['ratio']:.3f}:1 "
+                                    f"on {hexed(old['fill'])}; after {new['population']} px "
+                                    f"{new['ratio'] and round(new['ratio'], 3)}:1 on {hexed(new['fill'])}\n")
+                  for sid, value in report.get("catalog", {}).items():
+                      line = f"- catalog {sid}: findings {value['findings'][0]} -> {value['findings'][1]}"
+                      if "label" in value:
+                          change = value["label"]
+                          line += (f"; label {change['before']['accentRatio']:.3f}:1 -> "
+                                   f"{change['after']['ratio'] and round(change['after']['ratio'], 3)}:1")
+                      summary.write(line + "\n")
+                  summary.writelines(f"- ERROR {e}\n" for e in errors)
+              if errors:
+                  raise SystemExit("; ".join(errors))
+              print("Both legs verified")
+
+
+          if __name__ == "__main__":
+              main()
+
+      - name: Preserve original results, provenance and partial failures
         if: always()
+        timeout-minutes: 6
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: ios-ui-coverage-${{ matrix.family }}
-          path: mobile/build/ui-coverage
-          retention-days: 3
+          name: proof-4160-toolbar-contrast-${{ github.run_id }}-${{ matrix.family }}
+          path: evidence
+          include-hidden-files: true
+          retention-days: 7
           if-no-files-found: error
