@@ -10377,6 +10377,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(unchanged ? PrintJobStatus.Printing : PrintJobStatus.Queued);
             (await db.DispatchLogs.CountAsync(l => l.Action == DispatchAction.Dispatched))
                 .Should().Be(change is "unchanged" or "dismissed-after-assignment" ? 1 : 0);
+            (await db.DispatchLogs.AnyAsync(l => l.Action == DispatchAction.Failed)).Should().BeFalse();
             if (unchanged)
             {
                 (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).ActorSubject.Should().Be("system:auto-dispatch");

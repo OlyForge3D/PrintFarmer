@@ -1,6 +1,7 @@
 ﻿using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Tests.Builders;
@@ -887,10 +888,12 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             Times.Never);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [Trait("Category", "Dispatch")]
     [Trait("Phase", "2")]
-    public async Task OnPrinterIdle_DispatchThrowsException_LogsFailureAndSendsEvent()
+    public async Task OnPrinterIdle_DispatchThrowsException_ReportsOnlyActualFailure(bool stalePlan)
     {
         DateTimeOffset now = new(2031, 4, 5, 6, 7, 8, TimeSpan.Zero);
         // Arrange: dispatch service throws an exception
@@ -917,19 +920,21 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         _dispatchServiceMock
             .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Printer connection failed"));
+            .ThrowsAsync(stalePlan
+                ? new QueueRevisionConflictException("Ready changed")
+                : new InvalidOperationException("Printer connection failed"));
 
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);
 
-        // Should send dispatchfailed SignalR event once (broadcast is now group-scoped only)
+        _dispatchServiceMock.VerifyAll();
         _clientProxyMock.Verify(
             c => c.SendCoreAsync("dispatchfailed", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()),
-            Times.Once);
+            stalePlan ? Times.Never : Times.Once);
+        _clientProxyMock.Verify(
+            c => c.SendCoreAsync("jobautodispatched", It.IsAny<object?[]>(), It.IsAny<CancellationToken>()),
+            Times.Never);
 
-        // Should log failure to DispatchLogs
-        List<DispatchLog> logs = await _db.DispatchLogs.ToListAsync();
-        logs.Should().ContainSingle(l =>
-            l.PrintJobId == job.Id
-            && l.Action == DispatchAction.Failed);
+        (await _db.DispatchLogs.CountAsync(l => l.PrintJobId == job.Id && l.Action == DispatchAction.Failed))
+            .Should().Be(stalePlan ? 0 : 1);
     }
 }

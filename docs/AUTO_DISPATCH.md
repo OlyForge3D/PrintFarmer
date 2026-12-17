@@ -364,6 +364,7 @@ None → PendingReady → (exact-job dispatch) → None
 **Key Methods:**
 - `FindCandidatesAsync(jobId)` — Scores all printers for a job, returns ranked list
 - `DispatchJobAsync(jobId, printerId, userId)` — Assigns job to printer, logs dispatch, triggers print start
+- `DispatchAutoJobAsync(jobId, printerId, score, jobRevision, dispatchStateRevision)` — Checks that the scored job and Ready approval still match before automatic dispatch.
 
 **Audit Trail:**
 - Logs all dispatch decisions to `DispatchLogs` table
@@ -508,7 +509,7 @@ flowchart TD
 
 9. **Mode: Suggest** — Log the suggestion to `DispatchLogs`. Send `dispatchsuggestion` SignalR event. Operator must manually dispatch via UI.
 
-10. **Mode: Auto** — Call `JobDispatchService.DispatchJobAsync()` to assign and start the job. Log success/failure. Send `jobautodispatched` or `dispatchfailed` SignalR event.
+10. **Mode: Auto** — Call `JobDispatchService.DispatchAutoJobAsync()` with the selected revisions. A stale selection is logged and skipped, not reported as a failed start. Otherwise send `jobautodispatched` on acceptance or `dispatchfailed` on failure.
 
 11. **Release Lock** — Exit the critical section. Another printer's dispatch cycle can now proceed.
 
@@ -677,12 +678,15 @@ Job "Benchy-v2.gcode" suggested for Printer MK4-02 (Score: 92.4)
 **Trigger Response:**
 1. Score candidate jobs for the idle printer
 2. Find best match above minimum threshold
-3. Call `JobDispatchService.DispatchJobAsync()` to assign and start the job
-4. Log dispatch to `DispatchLogs`
-5. Send `jobautodispatched` SignalR event to UI
-6. Job begins printing immediately (subject to Ready Gate confirmation if enabled)
+3. Call `JobDispatchService.DispatchAutoJobAsync()` with the score and both revisions
+4. Log assignment to `DispatchLogs` and recheck the resulting revisions at claim
+5. Send `jobautodispatched` only after the backend accepts the start
 
-**Safety Net:** Even in Auto mode, the Ready Gate (if enabled on printer) requires operator confirmation between consecutive prints.
+The automatic claim records `ReadyConfirmation` with actor `system:auto-dispatch`
+and consumes the approval before upload. An upload failure, rejected Start
+or unknown outcome does not restore Ready. Resolve any uncertain outcome
+before confirming the bed again. A stale selection cannot start a print;
+an assignment already saved before the claim may remain.
 
 ---
 

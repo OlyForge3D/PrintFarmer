@@ -725,14 +725,25 @@ public sealed class AutoDispatchBackgroundService(
                     maxConcurrentDispatches,
                     ct))
             {
-                // Capacity can become available after a manual Start and requeue.
-                dispatched = await dispatchService.DispatchAutoJobAsync(
-                    plan.JobId,
-                    plan.PrinterId,
-                    score,
-                    plan.JobRevision,
-                    plan.DispatchStateRevision,
-                    ct);
+                try
+                {
+                    dispatched = await dispatchService.DispatchAutoJobAsync(
+                        plan.JobId,
+                        plan.PrinterId,
+                        score,
+                        plan.JobRevision,
+                        plan.DispatchStateRevision,
+                        ct);
+                }
+                catch (QueueRevisionConflictException ex)
+                {
+                    logger.LogInformation(
+                        ex,
+                        "[AutoDispatch] Skipping stale selection for job {JobId} on printer {PrinterId}",
+                        plan.JobId,
+                        plan.PrinterId);
+                    return;
+                }
             }
 
             if (dispatched.DispatchResult?.Outcome != DispatchAttemptOutcome.Accepted)
