@@ -603,7 +603,7 @@ public sealed class PrusaLinkPollingService(
                     DateTime? offlineStop = state.OfflineStopObservedAtUtc;
                     if (stopped && !status.IsOnline)
                     {
-                        offlineStop ??= observationStartedAtUtc;
+                        offlineStop = observationStartedAtUtc;
                     }
                     else if (status.IsOnline && !stopped &&
                         (PrintJobCompletionService.IsPrintingState(status.State) || cacheUpdate.State == "Complete"))

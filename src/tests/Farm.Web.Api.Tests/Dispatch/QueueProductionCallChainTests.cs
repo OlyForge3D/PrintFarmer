@@ -11187,6 +11187,52 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         completion.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "DbHeavy")]
+    public async Task TerminalEvent_PrusaOfflineStopBeforeClaim_OnlyAnotherStopBlocksLaterIdle(bool anotherStop)
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink);
+        Guid id = fixture.PrinterId;
+        var completion = new Mock<IPrintJobCompletionService>(MockBehavior.Strict);
+        await using var poller = new PrusaTerminalPolls(seed, id, completion.Object);
+        await poller.TickAsync("STOPPED", offline: true);
+        await poller.TickAsync("READY");
+        DispatchClaimService claims = CreateClaim(seed, poller.Cache);
+        DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+            fixture.JobId, id, "operator-1", "Manual", fixture.AckKey, null, null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        (await claims.RecordBackendCallStartedAsync(claim.Attempt!.Id)).Should().BeTrue();
+        (await claims.RecordBackendAcceptedAsync(claim.Attempt.Id, "uid", "model.gcode")).Should().BeTrue();
+        seed.ChangeTracker.Clear();
+        (await seed.PrintJobs.SingleAsync()).ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+        await seed.SaveChangesAsync();
+
+        // No online PRINTING poll between the two stops. Only the second stop concerns this lease.
+        if (anotherStop)
+        {
+            await poller.TickAsync("STOPPED", offline: true);
+        }
+
+        await poller.TickAsync("READY");
+        await poller.TickAsync("IDLE");
+        await using AppDbContext worker = CreateContext();
+        (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+            poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(anotherStop ? 0 : 1);
+        PrintJob job = await seed.PrintJobs.AsNoTracking().SingleAsync();
+        job.Status.Should().Be(anotherStop ? PrintJobStatus.Printing : PrintJobStatus.Completed);
+        job.CompletedCopies.Should().Be(anotherStop ? 0 : 1);
+        PrinterDispatchState lease = await seed.PrinterDispatchStates.AsNoTracking().SingleAsync();
+        lease.ActiveJobId.Should().Be(anotherStop ? fixture.JobId : null);
+        lease.ActiveDispatchAttemptId.Should().Be(anotherStop ? claim.Attempt.Id : null);
+        (await seed.QueueDispatchOutbox.CountAsync(e => e.AggregateId == fixture.JobId &&
+            (e.EventType == QueueLifecycleEventWriter.EventTypeJobCompleted ||
+             e.EventType == QueueLifecycleEventWriter.EventTypeJobCopyCompleted))).Should().Be(anotherStop ? 0 : 1);
+        completion.VerifyNoOtherCalls();
+    }
+
     private sealed class PrusaTerminalPolls : IAsyncDisposable
     {
         private const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;

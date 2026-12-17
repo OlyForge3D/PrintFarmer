@@ -833,8 +833,9 @@ that attempt orphan completion credit after a rejected or unsent Abort.
 This in-memory evidence does not survive poller teardown, authorize a
 requeue, or block explicit terminal results or a replacement attempt.
 An offline poll cannot prove completion. If PrusaLink reports `STOPPED`
-while offline, the poller retains the poll start time. Cached `STOPPED`
-and subsequent idle readings cannot credit work already claimed then.
+while offline, the poller retains the latest such poll's start time. Cached
+`STOPPED` and subsequent idle readings cannot credit work already claimed
+then. Idle readings do not advance that time or block a later claim.
 An online `PRINTING` restores the active baseline. A fresh online `FINISHED`
 can still settle an aged print through orphan recovery after an offline gap.
 The separate online rollback case without an Abort marker is unchanged (#4140).
