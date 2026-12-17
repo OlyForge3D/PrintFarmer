@@ -149,7 +149,7 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
 
 export function AutoDispatchDashboardPage() {
   const adminHubParent = useAdminHubParent();
-  const { data: status, isLoading, error } = useAutoDispatchGlobalStatus();
+  const { data: status, dataUpdatedAt, isLoading, error } = useAutoDispatchGlobalStatus();
   const { hasPermission } = useAuth();
   const canConfirmCalibration = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
   const canCancelDispatch = hasPermission('queue', 'cancel');
@@ -217,12 +217,14 @@ export function AutoDispatchDashboardPage() {
   // replaced the dashboard, rather than the page.
   const consentPrinterId = readyFlow.challenge?.status.printerId;
   const consentShownFor = useRef<string | undefined>(undefined);
+  const pendingConsentFocus = useRef<{ printerId: string; dataUpdatedAt: number } | null>(null);
   const printersRegion = useRef<HTMLElement>(null);
   const statusError = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const closedFor = consentShownFor.current;
     consentShownFor.current = consentPrinterId;
     if (!closedFor || consentPrinterId) return;
+    pendingConsentFocus.current = { printerId: closedFor, dataUpdatedAt };
     const frame = requestAnimationFrame(() => {
       const active = document.activeElement;
       if (active && active !== document.body && !active.matches(':disabled')) return;
@@ -231,7 +233,42 @@ export function AutoDispatchDashboardPage() {
       (actions ?? printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [consentPrinterId]);
+  }, [consentPrinterId, dataUpdatedAt]);
+
+  useEffect(() => {
+    const pending = pendingConsentFocus.current;
+    if (!pending || dataUpdatedAt <= pending.dataUpdatedAt) return;
+    const printer = status?.printers.find(row => row.printerId === pending.printerId);
+    if (printer?.enabled) return;
+    pendingConsentFocus.current = null;
+
+    const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
+      .find(group => group.dataset.readyActions === pending.printerId);
+    if (!actions) {
+      if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
+        (printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const active = document.activeElement;
+    const activeActions = active instanceof HTMLElement ? active.closest<HTMLElement>('[data-ready-actions]') : null;
+    if (active === document.body || active?.matches(':disabled') && activeActions === actions) {
+      actions.focus({ preventScroll: true });
+    }
+  }, [dataUpdatedAt, status?.printers]);
+
+  useEffect(() => {
+    const preserveOnlyForPrinterActions = (event: FocusEvent) => {
+      const pending = pendingConsentFocus.current;
+      if (!pending || !(event.target instanceof HTMLElement) || event.target === document.body) return;
+      const actions = event.target.closest<HTMLElement>('[data-ready-actions]');
+      const remainsInPrinterActions = actions?.dataset.readyActions === pending.printerId;
+      if (!remainsInPrinterActions) pendingConsentFocus.current = null;
+    };
+    document.addEventListener('focusin', preserveOnlyForPrinterActions);
+    return () => document.removeEventListener('focusin', preserveOnlyForPrinterActions);
+  }, []);
 
   const farmStats = useMemo(() => computeFarmStats(status?.printers ?? []), [status?.printers]);
   const queuedPrinterCount = useMemo(
@@ -562,6 +599,9 @@ function PrinterStatusCard({
     : showSkip && isPrinting ? 'Skip and Cancel need queue cancel permission.'
       : showSkip ? 'Skip needs queue cancel permission.'
         : isPrinting ? 'Cancel needs queue cancel permission.' : null;
+  // Calibration Mark Ready is hidden, not disabled, without both permissions; say why where it would be.
+  const markReadyReason = !canMarkReady && !check && isPendingReady && !isPrinting
+    ? 'Mark Ready needs bed-clear acknowledgement and start permissions.' : null;
   const accent = getAccentKey(printer, isPrinting, isPendingReady);
   const config = accentConfig[accent];
 
@@ -785,8 +825,12 @@ function PrinterStatusCard({
         {isIdle && (!printer.enabled || printer.bedPreConfirmed) && !isPendingReady && !isPrinting && (
           <span className="text-[11px] text-pf-text-muted italic">No actions available</span>
         )}
-        {cancelReason && (
-          <p id={reasonId} className="basis-full text-xs text-pf-text-secondary">{cancelReason}</p>
+        {(markReadyReason || cancelReason) && (
+          <p className="basis-full text-xs text-pf-text-secondary">
+            {markReadyReason && <span>{markReadyReason}</span>}
+            {markReadyReason && cancelReason && ' '}
+            {cancelReason && <span id={reasonId}>{cancelReason}</span>}
+          </p>
         )}
       </div>
     </div>

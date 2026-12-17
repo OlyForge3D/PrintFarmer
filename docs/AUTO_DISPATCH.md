@@ -255,10 +255,16 @@ printing, keeps its check. Leaving the page, for example by signing out or
 switching account, ignores its checks still in flight and starts none for a
 confirmation that answers later. This applies to calibration checks, not to the
 bed-clear record made while auto-dispatch is off.
+While auto-dispatch is off, a calibration check is set aside: the dashboard and
+printer cards drop its stale **Printing** or **Paused** status, and printer
+cards offer that bed-clear record instead. Switching auto-dispatch back on
+restores the check, so a print it already saw still needs fresh printer and
+job reads before bed-clear confirmation returns.
 A new confirmation requires both bed-clear and start permissions and does not
 bypass calibration eligibility checks. When a permission is missing, printer
 cards keep the action focusable but unavailable and name the permission it
-needs; the dashboard hides calibration **Mark Ready** instead. **Skip** and
+needs; the dashboard hides calibration **Mark Ready** instead and says it needs
+both permissions. **Skip** and
 **Cancel** need queue cancel permission; without it they stay focusable but
 unavailable, and the dashboard card says why.
 
@@ -558,7 +564,7 @@ stateDiagram-v2
   1. Performs the filament pre-flight check for the exact queue-head job.
   2. If compatible, attempts that exact job immediately and reports success only when the printer accepts the dispatch.
   3. If incompatible or unknown, returns a confirmation challenge without dispatching and keeps the printer in `PendingReady`.
-  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns. Retiring one printer's ready action does not retire a different printer's eligible action. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
+  4. If the operator confirms, the client sends the reviewed job, dispatch-state, and filament-check revisions. The server rechecks all conditions. If auto-dispatch was switched off before the client saw it, the server refuses the override; the client shows that reason, closes the challenge, records no clear bed and reads auto-dispatch status again, rather than waiting for a refresh already under way. Losing bed-clear acknowledgement or start permission closes the challenge, including one still in flight, and regaining it does not reopen it; the operator must confirm again. The challenge also closes when that printer's ready action is no longer offered, for example because it starts printing, needs recovery, has auto-dispatch switched off or is filtered out of the dashboard. An answer to a request sent before then never opens it, even if the action returns. Retiring one printer's ready action does not retire a different printer's eligible action. An answer that arrives after a newer status for that printer, for example auto-dispatch switched off, leaves that status in place, and the client reads it again. A dashboard **Mark Ready** request sent without both permissions never opens the challenge, even if the permissions return before the server answers; a warning asks the operator to use **Mark Ready** again once they have both. The warning is not shown if the dashboard has closed by then, for example after signing out.
   5. The authoritative dispatch claim reruns the filament check and fences the printer's spool assignment. If any reviewed condition changed, the new warning is shown and confirmation is required again. Otherwise the exact job is dispatched and the override is written to the durable dispatch audit.
 
 - **Skip** — Operator presses Skip button:

@@ -7,10 +7,11 @@ import { flushSync } from 'react-dom';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutoDispatchDashboardPage } from '@/features/auto-dispatch/pages/AutoDispatchDashboardPage';
+import { __resetAutoDispatchGlobalStatusSingleFlightForTests } from '@/features/printers/hooks/useAutoDispatch';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
 import {
   acknowledgeBedClearAndStart, cancelAutoDispatch, confirmAutoDispatchReady, getAutoDispatchStatus,
-  getPrinterDispatchStatus, skipAutoDispatchJob,
+  getPrinterDispatchStatus, markPrinterBedClear, skipAutoDispatchJob,
 } from '@/services/api/autoDispatchApi';
 import type { ApiError, AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult } from '@/types/api';
 import { toast } from 'sonner';
@@ -22,6 +23,7 @@ vi.mock('@/services/api/autoDispatchApi', () => ({
   confirmAutoDispatchReady: vi.fn(),
   getAutoDispatchStatus: vi.fn(),
   getPrinterDispatchStatus: vi.fn(),
+  markPrinterBedClear: vi.fn(),
   skipAutoDispatchJob: vi.fn(),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
@@ -44,6 +46,9 @@ const queued = {
 const post = vi.mocked(acknowledgeBedClearAndStart);
 const readJob = vi.mocked(apiClient.getQueueJob);
 const ready = () => screen.queryByRole('button', { name: 'Mark Ready' });
+
+// A refresh a test leaves unanswered must not satisfy the next test's first read.
+beforeEach(() => __resetAutoDispatchGlobalStatusSingleFlightForTests());
 
 async function observeActive(state: 'Printing' | 'Paused' = 'Printing') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -209,6 +214,51 @@ describe('mounted dashboard calibration after Abort', () => {
     const show = await observeActive();
     hasPermission.mockImplementation((_resource: string, action: string) => action !== missing);
     await show(requeued);
+    expect(ready()).toBeNull();
+    expect(readJob).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Printing', 'Paused'] as const)('drops the observed %s text when the requeue arrives with auto-dispatch off and verifies afresh once it is back on', async state => {
+    const show = await observeActive(state);
+    // A dispatch recovery can queue the same job again, with fresh revisions, while auto-dispatch is off.
+    await show({ ...requeued, enabled: false });
+    const actions = within(screen.getByRole('group', { name: 'Cedar actions' }));
+    expect(actions.queryByRole('status')).toBeNull();
+    expect(actions.queryByText(state)).toBeNull();
+    expect(ready()).toBeDisabled();
+    expect(readJob).toHaveBeenCalledTimes(1);
+    await show(requeued);
+    await waitFor(() => expect(ready()).toBeEnabled());
+    expect(readJob).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves focus to Cedar actions when switching auto-dispatch off sets aside a focused Check again', async () => {
+    const show = await observeActive();
+    readJob.mockRejectedValueOnce(new Error('unavailable'));
+    await show(requeued);
+    const retry = await screen.findByRole('button', { name: 'Check again for Cedar' });
+    act(() => retry.focus());
+    await show({ ...requeued, enabled: false });
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: 'Check again for Cedar' })).toBeNull();
+    expect(ready()).toBeDisabled();
+    expect(readJob).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why Mark Ready is unavailable once switching auto-dispatch off sets aside a held check', async () => {
+    const held = 'Checking needs bed-clear acknowledgement and start permissions.';
+    const show = await observeActive();
+    hasPermission.mockImplementation((_resource: string, action: string) => action !== 'start');
+    await show(requeued);
+    const actions = () => within(screen.getByRole('group', { name: 'Cedar actions' }));
+    expect(actions().getByText(held)).toBeVisible();
+    await show({ ...requeued, enabled: false });
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(actions().queryByText(held)).toBeNull();
+    expect(actions().getByText('Mark Ready needs bed-clear acknowledgement and start permissions.')).toBeVisible();
     expect(ready()).toBeNull();
     expect(readJob).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledTimes(1);
@@ -637,6 +687,50 @@ describe('dashboard calibration answers after the page unmounts', () => {
   });
 });
 
+describe('mounted dashboard says why calibration Mark Ready is hidden', () => {
+  const reason = 'Mark Ready needs bed-clear acknowledgement and start permissions.';
+  const card = () => within(screen.getByRole('group', { name: 'Cedar actions' }));
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it.each([
+    ['acknowledge-bed-clear', true],
+    ['start', true],
+    ['acknowledge-bed-clear', false],
+    ['start', false],
+  ] as const)('without queue:%s (queue cancel granted: %s) explains it in plain text and offers nothing to press', async (missing, cancel) => {
+    const grant = (all: boolean) => hasPermission.mockImplementation((resource, action) =>
+      all || resource !== 'queue' || (action !== missing && (cancel || action !== 'cancel')));
+    grant(false);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockResolvedValue({ globalEnabled: true, printers: [initial] });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(initial);
+    const tree = () => <QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>;
+    const { rerender } = render(tree());
+    await screen.findByRole('heading', { name: 'Cedar' });
+    const note = card().getByText(reason);
+    expect(note).toBeVisible();
+    expect(note.closest('[role="status"],[role="alert"],[aria-live]')).toBeNull();
+    expect(ready()).toBeNull();
+    const skip = card().getByRole('button', { name: 'Skip' });
+    if (cancel) {
+      expect(skip).toBeEnabled();
+      expect(skip).not.toHaveAttribute('aria-describedby');
+    } else {
+      expect(skip).toHaveAccessibleDescription('Skip needs queue cancel permission.');
+      expect(card().getByText('Skip needs queue cancel permission.')).toBeVisible();
+    }
+    grant(true);
+    rerender(tree());
+    expect(await screen.findByRole('button', { name: 'Mark Ready' })).toBeEnabled();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(readJob).not.toHaveBeenCalled();
+  });
+});
+
 describe('mounted dashboard Skip and Cancel need queue cancel permission', () => {
   const pending: AutoDispatchDetailedStatus = { ...initial, nextJobKind: 'Standard', nextJobPrinterConfigRevision: null };
   const printing: AutoDispatchDetailedStatus = {
@@ -756,8 +850,9 @@ describe('mounted dashboard filament consent follows its printer row', () => {
 
   // A failure makes the next status refresh reject while the last rows stay cached.
   type Refresh = readonly AutoDispatchDetailedStatus[] | { reject: unknown };
+  let client!: QueryClient;
   async function mount(initial: readonly AutoDispatchDetailedStatus[] = [cedar, birch]) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let rows: Refresh = initial;
     vi.mocked(getAutoDispatchStatus).mockImplementation(async () => {
       if ('reject' in rows) throw rows.reject;
@@ -829,6 +924,38 @@ describe('mounted dashboard filament consent follows its printer row', () => {
       expect(readyPost).toHaveBeenCalledOnce();
     });
 
+  it('keeps Cedar switched off when its late answer arrives while the refresh is held', async () => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    // Switching auto-dispatch off resets a printer awaiting a clear bed.
+    await show([{ ...cedar, enabled: false, state: 'None' }, birch]);
+    const zap = () => screen.getByRole('button', { name: 'Toggle auto-dispatch for Cedar' });
+    expect(zap()).toHaveAttribute('aria-pressed', 'false');
+    // Logs every cache update that shows Cedar switched on, including one a later refetch would overwrite.
+    const written: unknown[] = [];
+    client.getQueryCache().subscribe(event => {
+      if (event.type !== 'updated') return;
+      const data = event.query.state.data as Partial<AutoDispatchGlobalStatus & AutoDispatchDetailedStatus> | undefined;
+      const row = data?.printers?.find(status => status.printerId === cedar.printerId)
+        ?? (data?.printerId === cedar.printerId ? data : undefined);
+      if (row?.enabled) written.push(event.query.queryKey);
+    });
+    // The refresh the answer requests never completes, so only the answer itself could switch Cedar back on.
+    const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
+    await act(async () => answer(challengeFor(cedar)));
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(written).toEqual([]);
+    expect(zap()).toHaveAttribute('aria-pressed', 'false');
+    expect(within(screen.getByRole('group', { name: 'Cedar actions' })).queryByRole('button', { name: 'Mark Ready' })).toBeNull();
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
   it('drops a late challenge after a filter hides Cedar and shows it again', async () => {
     let answer!: (result: AutoDispatchReadyResult) => void;
     readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
@@ -884,6 +1011,25 @@ describe('mounted dashboard filament consent follows its printer row', () => {
   });
 
   it.each([
+    // Switching auto-dispatch off resets a printer awaiting a clear bed...
+    ['resets Cedar', { ...cedar, enabled: false, state: 'None' as const }],
+    // ...though a dispatch recovery or model defaults can leave it awaiting one.
+    ['leaves Cedar awaiting a clear bed', { ...cedar, enabled: false }],
+  ])('moves keyboard focus to Cedar actions when switching auto-dispatch off %s and closes its consent', async (_, off) => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    const show = await mount();
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await show([off, birch]);
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     ['a filter hides Cedar while Birch still matches', /^Attention/, [printing(cedar), birch], [cedar, birch]],
     ['a filter leaves no printer to show', /^Attention/, [printing(cedar), printing(birch)], [cedar, birch]],
     ['Cedar leaves the dashboard', null, [birch], [cedar, birch]],
@@ -928,5 +1074,123 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(failure).not.toHaveFocus();
     expect(document.body).toHaveFocus();
     expect(readyPost).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused override when Cedar was switched off before the dashboard saw it', async () => {
+    const detail =
+      'Auto-dispatch is off for Cedar, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+    const refusal: ApiError = {
+      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail },
+    };
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockRejectedValueOnce(refusal);
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    fireEvent.click(consent()!);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+    await waitFor(() => expect(consent()).toBeNull());
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(readyPost).toHaveBeenLastCalledWith('p', cedar.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus recovery pending until a fresh read confirms Cedar is disabled', async () => {
+    const user = userEvent.setup();
+    const detail =
+      'Auto-dispatch is off for Cedar, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+    const refusal: ApiError = {
+      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail },
+    };
+    let rows = [cedar, birch];
+    const releaseStatus: ((status: AutoDispatchGlobalStatus) => void)[] = [];
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: [...rows] }));
+    vi.mocked(getPrinterDispatchStatus).mockImplementation(async id => rows.find(row => row.printerId === id) ?? cedar);
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockRejectedValueOnce(refusal);
+    render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole('heading', { name: 'Birch' });
+
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await screen.findByText('Material mismatch on Cedar');
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalled());
+
+    const readsBeforeRefusal = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(() => new Promise(resolve => { releaseStatus.push(resolve); }));
+    await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1));
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+
+    rows = [cedar, birch];
+    await act(async () => releaseStatus[0]({ globalEnabled: true, printers: rows }));
+    await waitFor(() => expect(markReady('Cedar')).toBeEnabled());
+
+    // Chromium restores focus to Mark Ready for one frame, then native disabled-state
+    // fixup blurs it when the authoritative read marks auto-dispatch off.
+    act(() => markReady('Cedar').focus());
+    expect(markReady('Cedar')).toHaveFocus();
+    act(() => {
+      document.body.tabIndex = -1;
+      document.body.focus();
+      document.body.removeAttribute('tabindex');
+    });
+    expect(document.body).toHaveFocus();
+    rows = [{ ...cedar, enabled: false }, birch];
+    const readsBeforeDisable = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(() => new Promise(resolve => { releaseStatus.push(resolve); }));
+    act(() => { void client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeDisable + 1));
+    await act(async () => releaseStatus[1]({ globalEnabled: true, printers: rows }));
+    await waitFor(() => expect(markReady('Cedar')).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
+    expect(readyPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not redirect focus when the operator moves to Birch while Cedar refusal refresh is held', async () => {
+    const user = userEvent.setup();
+    const detail =
+      'Auto-dispatch is off for Cedar, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+    const refusal: ApiError = {
+      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail },
+    };
+    let rows = [cedar, birch];
+    let releaseStatus!: (status: AutoDispatchGlobalStatus) => void;
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: [...rows] }));
+    vi.mocked(getPrinterDispatchStatus).mockImplementation(async id => rows.find(row => row.printerId === id) ?? cedar);
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockRejectedValueOnce(refusal);
+    render(<QueryClientProvider client={client}><MemoryRouter><AutoDispatchDashboardPage /></MemoryRouter></QueryClientProvider>);
+    await screen.findByRole('heading', { name: 'Birch' });
+
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await screen.findByText('Material mismatch on Cedar');
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalled());
+
+    const readsBeforeRefusal = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(() => new Promise(resolve => { releaseStatus = resolve; }));
+    await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1));
+
+    const birchToggle = screen.getByRole('button', { name: 'Toggle auto-dispatch for Birch' });
+    act(() => birchToggle.focus());
+    rows = [{ ...cedar, enabled: false }, birch];
+    await act(async () => releaseStatus({ globalEnabled: true, printers: rows }));
+    await waitFor(() => expect(markReady('Cedar')).toBeDisabled());
+    expect(birchToggle).toHaveFocus();
+    expect(readyPost).toHaveBeenCalledTimes(2);
   });
 });

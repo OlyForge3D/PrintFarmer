@@ -5,7 +5,14 @@
 - Restore **Mark Ready** after Abort returns a calibration job to the queue
   and fresh printer and job reads confirm it needs clearance again. Dashboard
   **Skip** and **Cancel** now say when queue cancel permission is missing
-  instead of failing after a click (#4163).
+  instead of failing after a click, and the dashboard says which permissions
+  a hidden calibration **Mark Ready** needs. Switching auto-dispatch off
+  closes an open filament warning, and closing one on a printer card returns
+  keyboard focus to its bed-clear action while that action is still shown.
+  Printer cards show that action instead of a stale calibration status; a
+  late answer no longer shows auto-dispatch back on, and a filament override
+  refused because auto-dispatch is off now says so and shows it off instead
+  of closing silently (#4163).
 
 - Keep cancelled OctoPrint status checks from making a healthy printer appear
   offline and changing an accepted ad-hoc print to an unknown outcome (#4156).

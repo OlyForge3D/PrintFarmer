@@ -156,6 +156,15 @@ function syncAutoDispatchCaches(queryClient: QueryClient, nextStatus: AutoDispat
   });
 }
 
+/**
+ * A printer's row in the shared status that every surface shows. Structural sharing keeps its identity
+ * when an update leaves it unchanged, so a new identity means a newer status arrived.
+ */
+function cachedRow(queryClient: QueryClient, printerId: string) {
+  return queryClient.getQueryData<AutoDispatchGlobalStatus>(KEYS.globalStatus)?.printers
+    .find(status => status.printerId === printerId);
+}
+
 function requireStatusEtag(
   value: string | null | undefined,
   label: string
@@ -744,9 +753,13 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], perm
         result,
       };
     },
-    onSuccess: (data, variables) => {
+    // What the shared status showed for this printer when the request was sent.
+    onMutate: variables => cachedRow(qc, getReviewedStatus(variables).printerId),
+    onSuccess: (data, variables, sent) => {
       const status = getReviewedStatus(variables);
-      if (data.kind === 'standard') {
+      // Apply the answer only over the status it answers. A newer one, such as auto-dispatch switched
+      // off or reset meanwhile, stays; the refresh below brings both up to date.
+      if (data.kind === 'standard' && cachedRow(qc, status.printerId) === sent) {
         syncAutoDispatchCaches(qc, data.result.status);
       }
       resetAutoDispatchGlobalStatusInFlight();
@@ -767,8 +780,14 @@ export function useConfirmBedClear(visible?: readonly AutoDispatchStatus[], perm
       // Any rejection leaves the reviewed state unknown; refresh it so the
       // banner reflects why dispatch did not start.
       qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
-      // The ready flow records a printer-level bed clear instead (issue #4027).
-      if (hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) return;
+      if (hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) {
+        // The ready flow records a printer-level bed clear instead (issue #4027).
+        if (!('status' in variables && variables.confirmFilamentOverride)) return;
+        // A filament override has no such fallback, so nothing was recorded and its refusal is reported.
+        // Every view still shows auto-dispatch on; read it afresh, not from a refresh begun before the refusal.
+        resetAutoDispatchGlobalStatusInFlight();
+        qc.invalidateQueries({ queryKey: KEYS.globalStatus });
+      }
       void handleMutationError(
         qc,
         error,
@@ -800,7 +819,12 @@ export function useAutoDispatchReadyFlow(
   const locks = useRef(new Set<string>());
   const checkFor = (status: AutoDispatchStatus): StartCheckState | undefined => {
     const id = status.printerId;
-    return [confirmation.checks[id], markBedClear.checks[id]].find(check => {
+    const confirmed = confirmation.checks[id];
+    // With auto-dispatch off, confirming only records a clear bed (issue #4027), which no calibration
+    // check answers. Set such a check aside rather than drop it: once auto-dispatch is back on, an
+    // observed print still needs a fresh read of its requeue.
+    const asked = status.enabled || confirmed?.reviewed?.nextJobKind !== 'FilamentCalibration' ? confirmed : undefined;
+    return [asked, markBedClear.checks[id]].find(check => {
       const reviewed = check?.reviewed;
       if (check?.activeCalibration && reviewed?.nextJobId === status.nextJobId) {
         return !check.verified || !check.candidate || !pendingCalibration(status) ||
@@ -808,16 +832,17 @@ export function useAutoDispatchReadyFlow(
       }
       return reviewed && reviewed.nextJobId === status.nextJobId &&
         (reviewed.dispatchStateETag === status.dispatchStateETag ||
-          (check === confirmation.checks[id] && reviewed.nextJobKind === 'FilamentCalibration'));
+          (check === confirmed && reviewed.nextJobKind === 'FilamentCalibration'));
     });
   };
   const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
   // Consent belongs to the ready action that asked for it. Only a request sent while that printer's
-  // action is offered to an operator who may answer can install a challenge. Each offer has its own
-  // identity and denial has none, so neither an answer to a request sent while denied nor one sent
-  // before the action went away (revoke, occupancy, filter, removal) can open consent, even when the
-  // same row returns. Retiring at commit keeps it out of every later render and handler.
-  const offered = permitted && visible ? visible.map(status => status.printerId) : [];
+  // action is offered, with auto-dispatch on, to an operator who may answer can install a challenge.
+  // Each offer has its own identity and denial has none, so neither an answer to a request sent while
+  // denied nor one sent before the action went away (revoke, occupancy, filter, removal, auto-dispatch
+  // switched off) can open consent, even when the same row returns. Retiring at commit keeps it out of
+  // every later render and handler.
+  const offered = permitted && visible ? visible.filter(status => status.enabled).map(status => status.printerId) : [];
   const offeredKey = offered.join('\n');
   const scopes = useRef(new Map<string, object>());
   const scopeFor = (printerId: string) => {

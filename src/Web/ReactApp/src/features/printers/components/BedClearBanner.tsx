@@ -112,7 +112,8 @@ export function BedClearBanner({
             onClick={handleConfirm}
             loading={isConfirmPending}
             disabled={isAnyPending || !canConfirmBedClear}
-            explainedDisabled={!canConfirmBedClear}
+            // Staying focusable while its own request is pending lets the consent it opens return focus here.
+            explainedDisabled={!canConfirmBedClear || isConfirmPending}
             aria-describedby={confirmDenied ? confirmReasonId : undefined}
             iconCenter={<CheckCircleIcon className="h-4 w-4" />}
             aria-label={`Confirm bed clear for ${printerName}`}

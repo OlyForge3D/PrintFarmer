@@ -1158,6 +1158,45 @@ describe('BedClearBanner', () => {
       expect(toast.error).not.toHaveBeenCalled();
     });
 
+    it('reports a refused filament override instead of recording a clear bed for it', async () => {
+      const detail =
+        'Auto-dispatch is off for col1, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+      // The shared HTTP client rejects with a plain ApiError carrying the server body.
+      const refusal = {
+        message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+        data: { error: 'auto_dispatch_disabled', detail },
+      };
+      vi.mocked(confirmAutoDispatchReady)
+        .mockResolvedValueOnce(readyResultMaterialMismatch)
+        .mockRejectedValueOnce(refusal);
+      render(
+        <BedClearBanner printerId="printer-1" printerName="col1" autoDispatchStatus={baseStatus} />,
+        { wrapper: createWrapper() },
+      );
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for col1'));
+      await screen.findByTestId('filament-override-modal');
+
+      fireEvent.click(screen.getByTestId('print-anyway-btn'));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+      await waitFor(() => expect(screen.queryByTestId('filament-override-modal')).not.toBeInTheDocument());
+      expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
+      expect(confirmAutoDispatchReady).toHaveBeenLastCalledWith(
+        'printer-1', 'dispatch-v2', true, 'job-v1', 'filament-check-v1',
+      );
+      expect(markPrinterBedClear).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+
+      // Only a new press records the clear bed, through the ordinary fallback.
+      vi.mocked(confirmAutoDispatchReady).mockRejectedValueOnce(refusal);
+      vi.mocked(markPrinterBedClear).mockResolvedValueOnce(bedClearRecorded);
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for col1'));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Bed marked clear'));
+      expect(markPrinterBedClear).toHaveBeenCalledExactlyOnceWith('printer-1');
+      expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(3);
+      expect(toast.error).toHaveBeenCalledOnce();
+    });
+
     it('fences stale calibration confirmation and stays busy until printer bed-clear settles', async () => {
       vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({
         kind: 'conflict',

@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactPrinterCard } from '@/features/printers/components/CompactPrinterCard';
+import { __resetAutoDispatchGlobalStatusSingleFlightForTests } from '@/features/printers/hooks/useAutoDispatch';
 import { dispatchReconciliationQueryKey } from '@/features/queue/hooks/useDispatchReconciliation';
 import { apiClient } from '@/services/api';
 import {
@@ -12,7 +13,8 @@ import {
   setAutoDispatchEnabled,
 } from '@/services/api/autoDispatchApi';
 import type {
-  AutoDispatchDetailedStatus, AutoDispatchReadyResult, AutoDispatchStatus, DispatchReconciliationSnapshot, Printer,
+  AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult, AutoDispatchStatus,
+  DispatchReconciliationSnapshot, Printer,
 } from '@/types/api';
 import { toast } from 'sonner';
 
@@ -74,9 +76,24 @@ function renderCard(printer = p, onToggleEnabled?: (printer: Printer) => Promise
 const bedAction = () => screen.getByRole('button', { name: 'Mark bed clear' });
 const toggle = () => screen.getByRole('button', { name: /toggle auto-dispatch/i });
 const header = (label: string) => screen.getByRole('link', { name: `${p.name}, ${label}. Open printer` });
+// Query observers hear about new data on a later task.
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
+// Logs every cache update that shows the printer switched on, including one a later refetch would overwrite.
+function switchedOn(client: QueryClient, printerId: string) {
+  const written: unknown[] = [];
+  client.getQueryCache().subscribe(event => {
+    if (event.type !== 'updated') return;
+    const data = event.query.state.data as Partial<AutoDispatchGlobalStatus & AutoDispatchStatus> | undefined;
+    const row = data?.printers?.find(status => status.printerId === printerId) ?? (data?.printerId === printerId ? data : undefined);
+    if (row?.enabled) written.push(event.query.queryKey);
+  });
+  return written;
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // A refresh a test leaves unanswered must not satisfy the next test's first read.
+  __resetAutoDispatchGlobalStatusSingleFlightForTests();
   mocks.hasPermission.mockReturnValue(true);
   bulk();
 });
@@ -370,6 +387,14 @@ describe('compact filament consent follows the visible bed action', () => {
       emit(status({ state: 'None', readyGateChecks: redGate('No confirmation needed yet'), queueDepth: 0 }));
       await waitFor(() => expect(header('Idle')).toBeInTheDocument());
     }],
+    // A dispatch recovery or model defaults can leave a printer awaiting a clear bed with auto-dispatch off.
+    ['has auto-dispatch switched off while it awaits a clear bed', async () => {
+      emit(status({ enabled: false }));
+      // Open consent hides the card from the accessibility tree, and a pending request disables its action.
+      const off = () => screen.getByRole('button', { name: /toggle auto-dispatch/i, hidden: true });
+      await waitFor(() => expect(off()).toHaveAttribute('aria-pressed', 'false'));
+      expect(screen.getByRole('button', { name: 'Mark bed clear', hidden: true })).toBeInTheDocument();
+    }],
   ];
   const back = async ({ rerender }: View) => {
     rerender(<CompactPrinterCard printer={p} />);
@@ -433,6 +458,39 @@ describe('compact filament consent follows the visible bed action', () => {
       expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
     });
 
+  it.each([
+    // Switching auto-dispatch off resets a printer awaiting a clear bed...
+    ['resets the printer', status({ enabled: false, state: 'None' }), false],
+    // ...though a dispatch recovery or model defaults can leave one awaiting it.
+    ['leaves the printer awaiting a clear bed', status({ enabled: false }), true],
+  ] as const)('keeps auto-dispatch off when a late answer arrives after switching it off %s', async (_, off, awaiting) => {
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const { client } = renderCard();
+    // No hover or focus dwell, which would keep the card showing its earlier action.
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    emit(off);
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-pressed', 'false'));
+    const written = switchedOn(client, p.id);
+    // The refresh the answer requests never completes, so only the answer itself could switch the card back on.
+    const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
+    await act(async () => answer(challenge));
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
+    await settle();
+    expect(written).toEqual([]);
+    expect(dialog()).toBeNull();
+    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    if (awaiting) {
+      await userEvent.click(bedAction());
+      await waitFor(() => expect(markPrinterBedClear).toHaveBeenCalledExactlyOnceWith(p.id));
+    } else {
+      expect(screen.queryByRole('button', { name: 'Mark bed clear' })).toBeNull();
+    }
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+  });
+
   it('moves keyboard focus to the next-action group when consent closes because printing started', async () => {
     const user = userEvent.setup();
     vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
@@ -445,6 +503,73 @@ describe('compact filament consent follows the visible bed action', () => {
     rerender(<CompactPrinterCard printer={{ ...p, state: 'Printing' }} />);
     await waitFor(() => expect(screen.getByRole('group', { name: 'Test Printer next action' })).toHaveFocus());
     expect(dialog()).toBeNull();
+  });
+
+  it.each([
+    // Switching auto-dispatch off resets a printer awaiting a clear bed, taking its bed action...
+    ['resets the printer', status({ enabled: false, state: 'None' }), () => screen.getByRole('group', { name: 'Test Printer next action' })],
+    // ...though a dispatch recovery or model defaults can leave it awaiting one, with the bed-clear record still offered.
+    ['leaves the printer awaiting a clear bed', status({ enabled: false }), bedAction],
+  ] as const)('keeps keyboard focus in the card when switching auto-dispatch off %s and closes consent', async (_, off, target) => {
+    const user = userEvent.setup();
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
+    renderCard();
+    const bed = await screen.findByRole('button', { name: 'Mark bed clear' });
+    act(() => bed.focus());
+    await user.keyboard('{Enter}');
+    const open = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    await waitFor(() => expect(open).toContainElement(document.activeElement as HTMLElement));
+    emit(off);
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() => expect(target()).toHaveFocus());
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+  });
+
+  it('reports a refused override when auto-dispatch was switched off before the card saw it', async () => {
+    const detail =
+      'Auto-dispatch is off for Test Printer, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+    // The shared HTTP client rejects with a plain ApiError carrying the server body.
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockRejectedValueOnce({
+      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail },
+    });
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
+    expect(confirmAutoDispatchReady).toHaveBeenLastCalledWith(p.id, 'dispatch-1', true, 'job-revision', 'material-revision');
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('reads auto-dispatch status afresh after a refused override, not from a refresh already under way', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockRejectedValueOnce({
+      message: 'Auto-dispatch is off for Test Printer.', statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail: 'Auto-dispatch is off for Test Printer.' },
+    });
+    const { client } = renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    const confirm = await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' });
+    // A refresh that started before the server switched auto-dispatch off still answers with it on.
+    let earlier!: (value: AutoDispatchGlobalStatus) => void;
+    vi.mocked(getAutoDispatchStatus).mockReturnValueOnce(new Promise(resolve => { earlier = resolve; }));
+    const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    void client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] });
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
+    bulk(status({ enabled: false }));
+    await userEvent.click(confirm);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 2));
+    await waitFor(() => expect(toggle()).toHaveAttribute('aria-pressed', 'false'));
+    await act(async () => earlier({ globalEnabled: true, printers: [reviewed] }));
+    await settle();
+    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
+    expect(bedAction()).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
   });
 });
 
@@ -471,5 +596,83 @@ describe('compact calibration check while start permissions are lost', () => {
     expect(explanation).toHaveClass('[overflow-wrap:anywhere]');
     expect(within(slot).queryByRole('button')).toBeNull();
     expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+  });
+});
+
+describe('compact calibration check after auto-dispatch is switched off', () => {
+  const reviewed = status({
+    queueDepth: 1, nextJobKind: 'FilamentCalibration', nextJobId: 'j', nextJobETag: 'j1', nextJobPrinterConfigRevision: 7,
+  });
+  const occupied = status({ ...reviewed, state: 'Printing', currentJobName: 'calibration.gcode', queueDepth: 0,
+    nextJobId: null, nextJobKind: null, nextJobETag: null });
+
+  it.each(['Printing', 'Paused'] as const)('offers only the bed-clear record once a %s calibration returns with auto-dispatch off', async observed => {
+    bulk(reviewed);
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(occupied);
+    vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+    const job = { id: 'j', assignedPrinterId: p.id, jobKind: 'FilamentCalibration', status: observed,
+      hasPendingBedClear: false, rowVersion: 'j2', dispatchStateRowVersion: 'dispatch-2' };
+    vi.mocked(apiClient.getQueueJob).mockResolvedValueOnce(job);
+    const { client } = renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(apiClient.getQueueJob).toHaveBeenCalledExactlyOnceWith('j'));
+    const slot = () => screen.getByRole('group', { name: `${p.name} next action` });
+    // The card shows the observed print in place of its action.
+    expect(await within(slot()).findByText(observed)).toBeVisible();
+    // A dispatch recovery or model defaults queue the same job again, with fresh revisions, while auto-dispatch is off.
+    bulk({ ...reviewed, enabled: false, nextJobETag: 'j3', dispatchStateETag: 'dispatch-3' });
+    await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+    await settle();
+    expect(slot()).not.toHaveTextContent(observed);
+    await userEvent.click(within(slot()).getByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(markPrinterBedClear).toHaveBeenCalledExactlyOnceWith(p.id));
+    expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+    expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
+  });
+
+  it('moves focus to the next-action group when switching auto-dispatch off sets aside a focused Check again', async () => {
+    bulk(reviewed);
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(reviewed);
+    vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+    vi.mocked(apiClient.getQueueJob).mockRejectedValueOnce(new Error('unavailable'));
+    const { client } = renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    const retry = await screen.findByRole('button', { name: `Check again for ${p.name}` });
+    act(() => retry.focus());
+    bulk({ ...reviewed, enabled: false });
+    await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+    await waitFor(() => expect(screen.getByRole('group', { name: `${p.name} next action` })).toHaveFocus());
+    expect(screen.queryByRole('button', { name: `Check again for ${p.name}` })).toBeNull();
+    expect(bedAction()).toBeEnabled();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+    expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+  });
+
+  it('shows a denied operator the unavailable bed action and its reason once switching auto-dispatch off sets aside the held check', async () => {
+    const held = 'Checking needs bed-clear acknowledgement and start permissions.';
+    bulk(reviewed);
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValue(reviewed);
+    vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+    vi.mocked(apiClient.getQueueJob).mockReturnValueOnce(new Promise(() => {}));
+    const { client, rerender } = renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await waitFor(() => expect(apiClient.getQueueJob).toHaveBeenCalledExactlyOnceWith('j'));
+    mocks.hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== 'start');
+    rerender(<CompactPrinterCard printer={{ ...p, isReachable: true }} />);
+    const slot = () => screen.getByRole('group', { name: `${p.name} next action` });
+    expect(within(slot()).getByText(held)).toBeVisible();
+    bulk({ ...reviewed, enabled: false });
+    await act(async () => { await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }); });
+    await settle();
+    expect(within(slot()).queryByText(held)).toBeNull();
+    const bed = within(slot()).getByRole('button', { name: 'Mark bed clear' });
+    expect(bed).toHaveAttribute('aria-disabled', 'true');
+    expect(bed).toHaveAccessibleDescription('Bed-clear acknowledgement and start permissions required');
+    fireEvent.click(bed);
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+    expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
   });
 });
