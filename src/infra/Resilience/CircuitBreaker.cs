@@ -54,8 +54,11 @@ public class CircuitBreaker(int failureThreshold = 5, TimeSpan? timeout = null, 
         {
             // A breaker deadline that fired before the caller cancelled is a failure even if the operation reports
             // the later caller cancellation. A cancellation the operation raised for its own reason is also counted if
-            // the deadline happens to fire before this filter runs.
-            OnFailure(ex);
+            // the deadline happens to fire before this filter runs. Such a cancellation's message need not describe the
+            // timeout, so the failure is logged as the breaker timeout it is counted as; the original is still rethrown.
+            OnFailure(IsTransientFailure(ex)
+                ? ex
+                : new TimeoutException($"Breaker deadline of {_timeout} elapsed", ex));
             throw;
         }
     }

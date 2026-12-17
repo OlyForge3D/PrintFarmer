@@ -31,6 +31,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -398,7 +399,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
             throw new TaskCanceledException("unmarked cancellation", null, token);
         }
 
-        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        var breakerLog = new BreakerFailureLog();
+        var breakers = new CircuitBreakerService(breakerLog);
         IPrinterStatusClient status;
         CircuitBreaker breaker;
         if (backend == PrinterBackend.Moonraker)
@@ -469,10 +471,14 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         if (breakerFirst)
         {
             breaker.FailureCount.Should().Be(1, "a breaker timeout stays a printer fault when the caller cancels afterwards");
+            breakerLog.Failures.Should().ContainSingle().Which.Should()
+                .EndWith(": Breaker deadline of 00:00:00.0500000 elapsed")
+                .And.NotContain("cancelled by caller", "the logged failure must describe the breaker timeout it counted");
         }
         else
         {
             breaker.FailureCount.Should().Be(0, "a caller abort is not a printer fault, whatever the transport does next");
+            breakerLog.Failures.Should().BeEmpty();
         }
 
         breaker.State.Should().Be(CircuitState.Closed);
@@ -1501,6 +1507,27 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         {
             await _app.StopAsync();
             await _app.DisposeAsync();
+        }
+    }
+
+    private sealed class BreakerFailureLog : ILogger<CircuitBreakerService>
+    {
+        private readonly ConcurrentQueue<string> _failures = new();
+
+        public IReadOnlyList<string> Failures => [.. _failures];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            string message = formatter(state, exception);
+            if (logLevel == LogLevel.Warning && message.Contains("recorded failure", StringComparison.Ordinal))
+            {
+                _failures.Enqueue(message);
+            }
         }
     }
 }
