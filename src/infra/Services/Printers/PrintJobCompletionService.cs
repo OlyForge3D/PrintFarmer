@@ -1473,6 +1473,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 if (confirmed.Job.Status == PrintJobStatus.Queued &&
                     observation is { IsHistoryJobId: true, ProbeSource: { } historySource })
                 {
+                    await QueuePositionAllocator.EnsureAvailableAsync(_db, confirmed.Job, printerId, ct);
                     var originalJob = _db.Entry(confirmed.Job).OriginalValues;
                     var transition = new JobStateHistory
                     {

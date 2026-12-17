@@ -37,6 +37,7 @@ public sealed class BackendControlCommandConsumerService(
     public const string ObservationEventType = "PrintFarmer.Queue.OperatorControlObservation.v1";
 
     internal const string SupersededObservation = "observation_superseded";
+    internal const string DirectControlInFlight = "direct_control_in_flight";
 
     // Every observation insert already takes this lock during sequence allocation,
     // before saving dispatch state. Join that order without allocating a sequence.
@@ -200,7 +201,20 @@ public sealed class BackendControlCommandConsumerService(
     }
 
     internal static bool CanSupplyTerminalIntent(QueueDispatchOutbox command) =>
-        command.FailureCode is not ("abort_in_flight" or "abort_rejected_cancelled");
+        command.FailureCode is not ("abort_in_flight" or "abort_rejected_cancelled" or DirectControlInFlight or SupersededObservation);
+
+    // Start can settle between registration and the caller giving up. Superseding a
+    // Starting receipt retires its intent, not the provider task. Use creation time
+    // because callback evidence can move the next reconciliation to the Unix epoch.
+    internal static Task<bool> HasRecentSenderAsync(
+        AppDbContext db, QueueDispatchAttempt attempt, DateTime now, CancellationToken ct) =>
+        db.QueueDispatchOutbox.AnyAsync(
+            c => c.EventType == ObservationEventType && c.AttemptId == attempt.Id && c.PrinterId == attempt.PrinterId &&
+                c.CreatedAtUtc >= now - StaleLeaseAge &&
+                ((c.Status == QueueOutboxEventStatus.Processing &&
+                  (c.FailureCode == DirectControlInFlight || c.FailureCode == "abort_in_flight" || c.FailureCode == "backend_control_unknown")) ||
+                 (c.JobStatus == nameof(PrintJobStatus.Starting) && c.FailureCode == SupersededObservation)),
+            ct);
 
     internal static async Task<bool> HasLiveAbortAsync(
         AppDbContext db, QueueDispatchAttempt attempt, DateTime now, CancellationToken ct)
@@ -770,6 +784,7 @@ public sealed class BackendControlCommandConsumerService(
 
         if (abort)
         {
+            await QueuePositionAllocator.EnsureAvailableAsync(db, job, payload.PrinterId, ct);
             dispatchState.InvalidateBedClearance(now);
         }
 
@@ -1145,6 +1160,14 @@ public sealed class BackendControlCommandConsumerService(
                 .FirstOrDefaultAsync(candidate => candidate.Id == commandId, ct);
             if (command is null || command.Status != QueueOutboxEventStatus.Processing)
             {
+                return;
+            }
+
+            // An abandoned sender marker isn't evidence of what was sent or accepted.
+            if (command.EventType == ObservationEventType && command.FailureCode == DirectControlInFlight)
+            {
+                SupersedeObservation(command, _timeProvider.GetUtcNow().UtcDateTime);
+                await db.SaveChangesAsync(ct);
                 return;
             }
 

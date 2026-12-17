@@ -29,10 +29,9 @@ public sealed class AbortHistoryProtection
             {
                 start ??= UnixSecond(originalStart.Value);
             }
-
-            job.ExternalJobId = null;
         }
 
+        ReleaseImportLink(job, attempt.PrinterId);
         if (!string.IsNullOrWhiteSpace(id))
         {
             long claim = UnixSecond(attempt.ClaimedAtUtc);
@@ -41,6 +40,19 @@ public sealed class AbortHistoryProtection
             transition.RetiredLegacyPrinterRevision = endpointHash is null ? attempt.LegacyControlPrinterRevision : null;
             transition.RetiredStartMin = start ?? claim;
             transition.RetiredStartMax = start ?? Math.Max(claim, UnixSecond(transition.TransitionedAtUtc));
+        }
+    }
+
+    private static void ReleaseImportLink(PrintJob job, Guid printerId)
+    {
+        if (job.SourcePrinterId == printerId)
+        {
+            job.ExternalJobId = null;
+            if (!job.IsExternalPrint && !job.WasSeededFromHistory)
+            {
+                // Native matching requires both keys empty. The retirement guards the old copy.
+                job.SourcePrinterId = null;
+            }
         }
     }
 

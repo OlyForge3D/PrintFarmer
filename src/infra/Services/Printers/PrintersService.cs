@@ -4102,6 +4102,11 @@ public class PrintersService(
             return BackendControlOutcome.Rejected("abort_not_sent", "Abort cancelled before delivery.");
         }
 
+        if (operation != BackendControlOperation.Abort)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+
         try
         {
             bool accepted = operation switch
@@ -4117,7 +4122,7 @@ public class PrintersService(
                         printer.Credential,
                         ct).ConfigureAwait(false),
                 BackendControlOperation.Abort =>
-                    await controlClient!.CancelAsync(printer.BackendUrl, printer.Credential, ct)
+                    await PrinterDirectControl.TrackSenderAsync(id, () => controlClient!.CancelAsync(printer.BackendUrl, printer.Credential, ct))
                         .WaitAsync(ct).ConfigureAwait(false),
                 BackendControlOperation.Cancel =>
                     await controlClient!.CancelAsync(
@@ -4174,6 +4179,7 @@ public class PrintersService(
             var backend = (PrinterBackend)p.Backend;
             IBackendClient client = GetBackendClient(backend);
 
+            ct.ThrowIfCancellationRequested();
             return client is ISupportsEmergencyStop emergency &&
                 await emergency.EmergencyStopAsync(p.BackendUrl, p.Credential, ct).ConfigureAwait(false);
         }

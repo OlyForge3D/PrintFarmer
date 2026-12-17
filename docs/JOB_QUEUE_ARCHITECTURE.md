@@ -667,10 +667,14 @@ resolves the open points of the contract above as follows:
 - **Disconnected print.** The same recovery API also accepts a matching
   `Accepted` owner of a `Printing` or `Paused` job when its stored printer
   source no longer matches. It leaves the recorded outcome visible as
-  `Accepted` on the reconciliation read. There must be no physical command
-  barrier or live sender. The service checks the printer again under lock,
-  requires the same operator assertions and revisions, and journals the
-  actual prior state. Check the original printer, not just the replacement.
+  `Accepted` on the reconciliation read, with `hasIndeterminateClaim: false`
+  and `requiresOriginalPrinterCheck: true`. The displayed printer name may
+  identify a replacement. Check the **original device** and isolate it from
+  all senders. In addition to `physicalCheckConfirmed`, submit both
+  `originalPrinterCheckConfirmed: true` and `senderIsolationConfirmed: true`.
+  A generic confirmation returns `409 rejected_original_printer_check_required`.
+  There must be no physical command barrier or live sender. The service
+  rechecks the printer under lock and journals the prior state and assertions.
   Use the API above: read requires `queue:read` and printer View access;
   recovery requires `queue:reconcile` and printer Manage access. The web
   printer card probes `Starting` only, not `Printing` or `Paused`.
@@ -678,7 +682,9 @@ resolves the open points of the contract above as follows:
   the operator confirms a finished final copy, the job is queued and blocked
   exactly as for an indeterminate start. A confirmed final copy retains its
   timestamps but cannot link to replacement history by filename and time.
-  A connected owner is not eligible.
+  Retirement uses the original claim fingerprint, never the replacement's.
+  Without that fingerprint, returning to an old endpoint can import an
+  old occurrence as a separate record. A connected owner is not eligible.
 - **Distinct disposition.** An accepted recovery sets the attempt to the
   terminal, non-retryable `DispatchAttemptOutcome.OperatorRecovered`
   (`errorCode: "operator_recovery"`). It never records backend rejection,
@@ -703,6 +709,16 @@ resolves the open points of the contract above as follows:
   (the operator attests the printer is isolated from the backend), otherwise it
   returns `409 rejected_sender_isolation_required`. Unknown cessation never
   releases.
+- **Disconnected direct controls.** A disconnected owner also retains its
+  claim during a direct Pause, Resume, Cancel, Abort or emergency stop.
+  A timeout or disconnected caller can end the request before the provider
+  task returns. The sending host tracks that task through completion. Other
+  hosts can see recent in-flight observations for five minutes, including
+  when Start becomes accepted during the control request. Superseding a
+  Starting receipt retires its intent, not this short warning. A missing,
+  failed or expired registration is not proof of cessation: explicit sender
+  isolation is required even if the original Start sender settled. A neutral
+  marker never triggers delivery or supplies a terminal outcome.
 - **Request body.** Beyond the fields above, the body accepts optional
   `senderIsolationConfirmed` and `clientReportedAtUtc`. Actor identity and
   `actorRecordedAtUtc`/`serverRecordedAtUtc` are always server-derived; the
@@ -714,8 +730,9 @@ resolves the open points of the contract above as follows:
   has no cascading relationships, is excluded from retention pruning, and
   `AppDbContext` rejects any update or delete. Accepted and denied decisions
   (`rejected_not_indeterminate` 409, `rejected_stale` 412, sender-live and
-  isolation 409) are journaled with their exact response for replay; key reuse
-  with a different fingerprint returns `409 idempotency_key_reused`.
+  isolation or original-device check 409) are journaled with their exact
+  response for replay; changing an assertion requires a new key or returns
+  `409 idempotency_key_reused`.
 - **Revision churn.** The ETag is the printer dispatch-state revision. The
   reconciliation scanner advances it on every pass, so clients must refetch
   the resource and send a new `Idempotency-Key` after a `412`.
@@ -966,6 +983,11 @@ Publishing a receipt alone does not
 exclude genuine completed or failed history. The aborted print releases
 its external import key so a later run, including an OctoPrint filename
 reuse, can be imported without changing the queued job.
+Retirement clears both import fields for a native job so a later dispatch
+can link to its own history. External jobs retain their source printer.
+If another waiting job now occupies the old queue position, Abort,
+disconnected recovery and intermediate exact-history completion reserve
+a free position in the same transaction without moving the waiting job.
 The `PreserveAbortedPrintIdentity` migration backfills older transitions
 when the matching attempt, terminal timestamp and success audit remain.
 `ScopeAbortedHistoryToEndpoint` copies the matching claim fingerprint.
