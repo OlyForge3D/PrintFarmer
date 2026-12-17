@@ -4,6 +4,7 @@ import { CloseIcon } from '@/common/components/icons/MdiIcons';
 import { Button, type ButtonVariant } from '@/common/components/ui/Button';
 import { useModalOpenBodyClass } from '@/common/components/modals/modalBodyClass';
 import {
+  canReceiveFocus,
   getActiveModalRoot,
   getFocusableElements,
   lockBodyScroll,
@@ -25,6 +26,8 @@ const sizeClasses: Record<ModalSize, string> = {
 };
 
 const AUTOFOCUS_SELECTOR = '[data-autofocus], [autofocus]';
+const MAIN_REGION_SELECTOR = '[data-main-content]';
+const MODAL_ROOT_SELECTOR = '[aria-modal="true"]';
 
 export interface ModalProps {
   /** Whether the modal is open */
@@ -141,8 +144,26 @@ export function Modal({
     if (!modalRoot) return;
 
     const previouslyFocusedElement = document.activeElement instanceof HTMLElement
+      && document.activeElement !== document.body
       ? document.activeElement
       : null;
+    // Candidates in order: the opener, then its ancestors recorded now, because closing may disable,
+    // hide, or remove the opener while a container around it (a focus holder) persists. The walk stops
+    // below the page's main region and at the enclosing modal root, so focus never falls back to a landmark.
+    const returnFocusCandidates: HTMLElement[] = [];
+    for (
+      let element = previouslyFocusedElement;
+      element && element !== document.body;
+      element = element.parentElement
+    ) {
+      if (element !== previouslyFocusedElement && element.matches(MAIN_REGION_SELECTOR)) {
+        break;
+      }
+      returnFocusCandidates.push(element);
+      if (element.matches(MODAL_ROOT_SELECTOR)) {
+        break;
+      }
+    }
 
     registerModalRoot(modalRoot);
 
@@ -162,15 +183,30 @@ export function Modal({
       window.cancelAnimationFrame(frame);
       unregisterModalRoot(modalRoot);
 
-      if (previouslyFocusedElement?.isConnected && previouslyFocusedElement !== document.body) {
+      if (returnFocusCandidates.length > 0) {
         window.requestAnimationFrame(() => {
           // A new control or dialog may already own focus by the time this frame runs.
           const current = document.activeElement;
+          if (current && current !== document.body && !modalRoot.contains(current)) {
+            return;
+          }
           const activeModal = getActiveModalRoot();
-          if ((!current || current === document.body || modalRoot.contains(current))
-            && (!activeModal || activeModal.contains(previouslyFocusedElement))
-            && previouslyFocusedElement.isConnected) {
-            previouslyFocusedElement.focus();
+          // Browsers silently refuse focus on some elements that look focusable (e.g. `display: contents`),
+          // so confirm focus landed (or a focus handler forwarded it inward) before settling on a candidate.
+          for (const [index, element] of returnFocusCandidates.entries()) {
+            if (!canReceiveFocus(element, index === 0) || (activeModal && !activeModal.contains(element))) {
+              continue;
+            }
+            if (index === 0) {
+              element.focus();
+            } else {
+              element.focus({ preventScroll: true });
+            }
+            if (element.contains(document.activeElement)) {
+              // Containers can be large; only scroll if the page reflowed the holder out of view.
+              if (index > 0) element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+              return;
+            }
           }
         });
       }

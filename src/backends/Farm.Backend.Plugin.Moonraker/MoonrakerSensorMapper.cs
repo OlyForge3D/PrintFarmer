@@ -445,7 +445,12 @@ internal sealed class MoonrakerSensorTracker
 
     /// <summary>Merges one Moonraker status payload (full or partial) into the tracked sensors.</summary>
     /// <returns>True when a sensor was updated or confirmed.</returns>
-    public bool Apply(JsonElement status, DateTime nowUtc, double? eventTime = null, bool subscriptionSnapshot = false)
+    public bool Apply(
+        JsonElement status,
+        DateTime nowUtc,
+        double? eventTime = null,
+        bool subscriptionSnapshot = false,
+        bool klippyUnavailable = false)
     {
         if (status.ValueKind != JsonValueKind.Object)
         {
@@ -455,7 +460,7 @@ internal sealed class MoonrakerSensorTracker
         lock (_gate)
         {
             bool changed = false;
-            if (eventTime is double seconds && _discovered is not null && _subscription is { } previous)
+            if (!klippyUnavailable && eventTime is double seconds && _discovered is not null && _subscription is { } previous)
             {
                 if (seconds <= previous.EventTime)
                 {
@@ -481,7 +486,7 @@ internal sealed class MoonrakerSensorTracker
 
                 _subscription = (seconds, nowUtc, sampleTime);
             }
-            else if (subscriptionSnapshot && eventTime.HasValue && _discovered is not null)
+            else if (!klippyUnavailable && subscriptionSnapshot && eventTime.HasValue && _discovered is not null)
             {
                 _subscription = (eventTime.Value, nowUtc, eventTime.Value);
             }
@@ -526,7 +531,7 @@ internal sealed class MoonrakerSensorTracker
                     _entries[property.Name] = entry;
                 }
 
-                if (!entry.Available)
+                if (!entry.Available && !klippyUnavailable)
                 {
                     // Preserve disconnected readings only until this object reappears.
                     entry.Values.Clear();
@@ -557,13 +562,18 @@ internal sealed class MoonrakerSensorTracker
                     }
                 }
 
-                entry.Available = true;
+                entry.Available = !klippyUnavailable;
                 if (!entry.Values.ContainsKey("temperature") || property.Value.TryGetProperty("temperature", out _))
                 {
                     entry.LastUpdated = nowUtc;
                 }
 
                 changed = true;
+            }
+
+            if (klippyUnavailable)
+            {
+                changed |= MarkAllUnavailableCore();
             }
 
             return changed;
@@ -576,17 +586,22 @@ internal sealed class MoonrakerSensorTracker
     {
         lock (_gate)
         {
-            bool changed = _settings.Count > 0;
-            _subscription = null;
-            _settings.Clear();
-            foreach (Entry entry in _entries.Values.Where(entry => entry.Available))
-            {
-                entry.Available = false;
-                changed = true;
-            }
-
-            return changed;
+            return MarkAllUnavailableCore();
         }
+    }
+
+    private bool MarkAllUnavailableCore()
+    {
+        bool changed = _settings.Count > 0;
+        _subscription = null;
+        _settings.Clear();
+        foreach (Entry entry in _entries.Values.Where(entry => entry.Available))
+        {
+            entry.Available = false;
+            changed = true;
+        }
+
+        return changed;
     }
 
     /// <summary>Whether any sensor is tracked.</summary>

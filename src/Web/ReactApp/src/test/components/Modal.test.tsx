@@ -522,6 +522,119 @@ describe('Modal', () => {
       });
     });
 
+    describe('when confirming disables, hides, or removes the trigger', () => {
+      type Outcome = 'disabled' | 'hidden' | 'removed' | 'wrapper hidden';
+      const nextFrame = () => new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+
+      function ConfirmHarness({ outcome, holder = true, nestedNext = false, inMain = false }: {
+        outcome: Outcome; holder?: boolean; nestedNext?: boolean; inMain?: boolean;
+      }) {
+        const [open, setOpen] = useState(false);
+        const [done, setDone] = useState(false);
+        const trigger = !(done && outcome === 'removed') && (
+          <button type="button" disabled={done && outcome === 'disabled'} hidden={done && outcome === 'hidden'}
+            onClick={() => setOpen(true)}>Mark done</button>
+        );
+        const wrapped = <span style={{ display: done && outcome === 'wrapper hidden' ? 'none' : undefined }}>{trigger}</span>;
+        const region = holder
+          ? <div role="group" aria-label="Done holder" tabIndex={-1}>{wrapped}</div>
+          : <div>{wrapped}</div>;
+        return (
+          <>
+            {inMain ? <main data-main-content tabIndex={-1}>{region}</main> : region}
+            <Modal isOpen={open} onClose={() => setOpen(false)} showCloseButton={false} title="Confirm">
+              <button type="button" onClick={() => { setDone(true); setOpen(false); }}>Confirm</button>
+            </Modal>
+            <Modal isOpen={nestedNext && done} onClose={vi.fn()} title="Next step">
+              <p>Follow-up</p>
+            </Modal>
+          </>
+        );
+      }
+
+      async function confirmWithKeyboard() {
+        const user = userEvent.setup();
+        screen.getByRole('button', { name: 'Mark done' }).focus();
+        await user.keyboard('{Enter}');
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm' })).toHaveFocus());
+        await user.keyboard('{Enter}');
+        await nextFrame();
+        await nextFrame();
+      }
+
+      it.each<Outcome>(['disabled', 'hidden', 'removed', 'wrapper hidden'])(
+        'returns focus to the nearest focusable container around a %s trigger',
+        async (outcome) => {
+          render(<ConfirmHarness outcome={outcome} />);
+          await confirmWithKeyboard();
+          expect(screen.getByRole('group', { name: 'Done holder' })).toHaveFocus();
+        },
+      );
+
+      it('leaves focus alone rather than jumping to an arbitrary element when nothing around the trigger can hold it', async () => {
+        render(<ConfirmHarness outcome="removed" holder={false} />);
+        await confirmWithKeyboard();
+        expect(document.body).toHaveFocus();
+      });
+
+      it('does not fall back to the page main region', async () => {
+        render(<ConfirmHarness outcome="removed" holder={false} inMain />);
+        await confirmWithKeyboard();
+        expect(document.body).toHaveFocus();
+      });
+
+      it('moves on to the next container when focusing a candidate does not take', async () => {
+        render(<ConfirmHarness outcome="removed" />);
+        const holder = screen.getByRole('group', { name: 'Done holder' });
+        const wrapper = holder.firstElementChild as HTMLElement;
+        wrapper.tabIndex = -1;
+        vi.spyOn(wrapper, 'focus').mockImplementation(() => {});
+        await confirmWithKeyboard();
+        expect(holder).toHaveFocus();
+      });
+
+      it('keeps focus that a holder forwards inward and scrolls the holder only as needed', async () => {
+        render(<div role="region" aria-label="Outer" tabIndex={-1}><ConfirmHarness outcome="removed" /></div>);
+        const holder = screen.getByRole('group', { name: 'Done holder' });
+        const forwarded = document.createElement('button');
+        holder.append(forwarded);
+        vi.spyOn(holder, 'focus').mockImplementation(() => forwarded.focus());
+        const scrollIntoView = vi.fn();
+        holder.scrollIntoView = scrollIntoView;
+        await confirmWithKeyboard();
+        expect(forwarded).toHaveFocus();
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+      });
+
+      it('falls back within the parent dialog when a nested confirmation disables its trigger', async () => {
+        function NestedHarness() {
+          const [open, setOpen] = useState(false);
+          const [done, setDone] = useState(false);
+          return (
+            <Modal isOpen onClose={vi.fn()} title="Parent">
+              <div role="group" aria-label="Done holder" tabIndex={-1}>
+                <button type="button" disabled={done} onClick={() => setOpen(true)}>Mark done</button>
+              </div>
+              <button type="button">Other parent action</button>
+              <Modal isOpen={open} onClose={() => setOpen(false)} showCloseButton={false} title="Confirm">
+                <button type="button" onClick={() => { setDone(true); setOpen(false); }}>Confirm</button>
+              </Modal>
+            </Modal>
+          );
+        }
+        render(<NestedHarness />);
+        await confirmWithKeyboard();
+        expect(screen.getByRole('group', { name: 'Done holder' })).toHaveFocus();
+        expect(screen.getByRole('dialog', { name: 'Parent' })).toBeInTheDocument();
+      });
+
+      it('does not move focus behind a dialog that opened as the confirmation closed', async () => {
+        render(<ConfirmHarness outcome="disabled" nestedNext />);
+        await confirmWithKeyboard();
+        expect(screen.getByRole('dialog', { name: 'Next step' })).toContainElement(document.activeElement as HTMLElement);
+      });
+    });
+
     it('does not take focus back from a control activated between close and the next frame', async () => {
       const harness = (open: boolean) => <>
         <button type="button">Shield</button>
