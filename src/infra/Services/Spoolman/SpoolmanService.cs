@@ -15,8 +15,15 @@ using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Spoolman;
 
-public class SpoolmanService(HttpClient http, ISettingsService settingsService, ILogger<SpoolmanService> logger, IEgressGuard egressGuard) : ISpoolmanService
+public class SpoolmanService(
+    HttpClient http,
+    ISettingsService settingsService,
+    ILogger<SpoolmanService> logger,
+    IEgressGuard egressGuard,
+    IDeletedSpoolReferenceCleaner? deletedSpoolReferenceCleaner = null) : ISpoolmanService
 {
+    private static readonly TimeSpan DeletedSpoolCleanupTimeout = TimeSpan.FromSeconds(10);
+
     private static readonly JsonSerializerOptions TagScanJsonOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -2144,6 +2151,32 @@ public class SpoolmanService(HttpClient http, ISettingsService settingsService, 
         using var httpRequest = new HttpRequestMessage(HttpMethod.Delete, url);
         using HttpResponseMessage response = await http.SendAsync(httpRequest, cts.Token);
         await EnsureSpoolmanSuccessAsync(response, $"delete spool {spoolId}", cts.Token);
+
+        await ClearDeletedSpoolReferencesAsync(cfg.BaseUrl, spoolId);
+    }
+
+    // Best-effort: the remote delete is already confirmed, so a local cleanup failure is logged
+    // rather than reported as a failed delete. Uses its own timeout so a caller cancelling after
+    // the confirmed delete cannot leave toolheads pointing at the deleted spool.
+    private async Task ClearDeletedSpoolReferencesAsync(string centralBaseUrl, int spoolId)
+    {
+        if (deletedSpoolReferenceCleaner is null)
+        {
+            return;
+        }
+
+        using var cleanupCts = new CancellationTokenSource(DeletedSpoolCleanupTimeout);
+        try
+        {
+            _ = await deletedSpoolReferenceCleaner.ClearDeletedCentralSpoolAsync(centralBaseUrl, spoolId, cleanupCts.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError(
+                ex,
+                "Spoolman spool {SpoolId} was deleted but clearing local toolhead references failed",
+                spoolId);
+        }
     }
 
     /// <inheritdoc/>

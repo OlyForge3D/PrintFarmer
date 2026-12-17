@@ -868,6 +868,7 @@ public static class ServiceCollectionExtensions
         {
             AllowAutoRedirect = false
         });
+        _ = services.AddSingleton<Farm.Infrastructure.Services.Spoolman.IDeletedSpoolReferenceCleaner, Farm.Infrastructure.Services.Spoolman.DeletedSpoolReferenceCleaner>();
 
         // Source-aware spool resolution plus filament coverage / runout prediction (issue #709).
         // The scoped resolver is also shared by #710 guided validation and commit-time binding.
