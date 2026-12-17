@@ -2036,8 +2036,12 @@ case "${1:-}" in
         ;;
     image)
         if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}' ]]; then
-            [[ "${!#}" == "${NODE_ID:-$(printf 'sha256:%064d' 3)}" ]] || exit 1
-            echo "${NODE_PLATFORM-linux/amd64}"
+            if [[ "${!#}" == "${NODE_ID:-}" ]]; then
+                echo "${NODE_PLATFORM-linux/amd64}"
+            else
+                [[ "${!#}" == "$(printf 'sha256:%064d' 3)" && "${CACHE_PLATFORM:-}" != unreadable ]] || exit 1
+                echo "${CACHE_PLATFORM-linux/amd64}"
+            fi
         elif [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
         elif [[ "$*" == "image inspect --format {{.Id}}|"* ]]; then
             label=""
@@ -2153,6 +2157,9 @@ case "${1:-}" in
             done
             # Another Compose command replaces an app container meanwhile.
             if [[ -n "${REPLACE_DURING_RESTART:-}" ]]; then touch "$RUNTIME_LOG.replaced"; fi
+        elif [[ "$*" == *"config --environment" ]]; then
+            [[ "${PROJECT_PLATFORM:-}" != unreadable ]] || exit 1
+            echo "DOCKER_DEFAULT_PLATFORM=${PROJECT_PLATFORM:-}"
         elif [[ "$*" == *"config --format json" ]]; then
             printf '%s\n' "$RUNTIME_CONFIG"
         elif [[ "$*" == *" up "* && -n "${RUNTIME_LOG:-}" ]]; then
@@ -2361,8 +2368,17 @@ test_deployment_builds_from_verified_bases() {
     for scenario in "NODE_TAG=22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=linux/aarch64 DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=linux/aarch64 NODE_PLATFORM=linux/arm64 NODE_ID=$node_id DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
-                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_DRIVER=docker-container|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
-                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
+                    "CACHE_PLATFORM=linux/arm64 BUILDER_PLATFORM=linux/aarch64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "CACHE_PLATFORM=linux/arm64 BUILD_TARGET=linux/arm64 DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine+" \
+                    "BUILD_TARGET=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "BUILD_TARGET= DOCKER_DEFAULT_PLATFORM=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "BUILD_TARGET= PROJECT_PLATFORM=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "BUILD_TARGET= PROJECT_PLATFORM=unreadable|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "BUILD_TARGET= FRONTEND_PLATFORM=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
+                    "CACHE_PLATFORM=unreadable|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine" \
+                    "CACHE_PLATFORM=windows/amd64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_DRIVER=docker-container|UBUNTU_TAG=24.04 NODE_TAG=22-alpine NGINX_TAG=alpine" \
+                    "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM= BUILD_TARGET=|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine" \
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
@@ -2376,16 +2392,18 @@ test_deployment_builds_from_verified_bases() {
         output=$(
             cd "$work" || exit 1
             export RUNTIME_LOG="$log" STALE_IMAGE=none
+            unset DOCKER_DEFAULT_PLATFORM
             # shellcheck disable=SC2163,SC2086
             export $setting
             set --
             # shellcheck source=scripts/deploy-docker.sh
             source "$DEPLOY_SCRIPT"
+            DOCKER_BUILD_PLATFORM=${BUILD_TARGET-linux/amd64}
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
             export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
             export ASPNET_TAG=10.0-noble
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
-            export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
+            export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx","build":{"target":"frontend-runtime"},"platform":"'"${FRONTEND_PLATFORM:-}"'"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
             resolve_local_build_git_sha() { printf '%040d' 1; }
             resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
             run_compose_build_with_snapshot_repair() { "$@"; }
@@ -2416,8 +2434,11 @@ test_deployment_builds_from_verified_bases() {
         # build and is removed after it.
         built=$(awk '/--progress=plain build / {n = NR} END {print n}' "$log")
         for arg in $expected; do
-            [[ "$arg" == *+ ]] || continue
             repo=$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}")
+            if [[ "$arg" != *+ ]]; then
+                assert_not_contains "$calls" " $repo:upgraded-pinned-" "$setting: rejected $repo was pinned" || return 0
+                continue
+            fi
             from=${arg#*=}
             id=$checked
             if [[ "$repo" == node && "$setting" == *NODE_ID=* ]]; then id=$node_id; fi
@@ -2441,6 +2462,8 @@ test_deployment_builds_from_verified_bases() {
             source "$DEPLOY_SCRIPT"
             # Sourcing detects the host platform, so choose the build path afterwards.
             export DOCKER_BUILD_PLATFORM=${setting#*=}
+            unset DOCKER_DEFAULT_PLATFORM
+            export RUNTIME_CONFIG='{"services":{"frontend":{"build":{"target":"frontend-runtime"}}}}'
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
             export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
             export ASPNET_TAG=10.0-noble
@@ -3496,14 +3519,17 @@ EOF
 test_base_image_builds_follow_output_tags() {
     start_test "upgraded Ubuntu, Node and nginx bases are built from the base their tag names"
     local bin="$TEST_TEMP_DIR/base-build-bin" log="$TEST_TEMP_DIR/base-build.log" helper="$TEST_TEMP_DIR/base-build.sh"
+    local work="$TEST_TEMP_DIR/base-build-context"
     local setting tag record from label builds versions file cache="$TEST_TEMP_DIR/base-cache-sh" nl=$'\n'
     versions=$(env -u SDK_TAG bash -c 'source "$1" > /dev/null && printf "%s %s" "${ASPNET_TAG%-upgraded}" "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") || {
         fail_test "Could not resolve ASPNET_TAG and SDK_TAG"; return 0; }
     create_base_build_stubs "$bin"
+    mkdir -p "$work/scripts/docker/dockerfiles"
+    cp "$REPO_ROOT/scripts/docker/dockerfiles"/Dockerfile.base-* "$work/scripts/docker/dockerfiles/"
     cat > "$helper" <<EOF
 #!/bin/bash
 set -euo pipefail
-cd "$REPO_ROOT"
+cd "$work"
 source "$DEPLOY_SCRIPT"
 prepare_orcaslicer_binary_cache() { return 0; }
 # As prepare_offline_deployment calls it.

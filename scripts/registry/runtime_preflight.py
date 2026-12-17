@@ -8,7 +8,7 @@ import sys
 
 from printfarmer_registry import (DIGEST_RE, RUNTIME_PINS_LABEL, MigrationError, Runner,
                                  TARGET_TO_COMPONENT, verify_dotnet_image)
-from upgraded_bases import BASE_ARGS, nginx_supported, pin_build_base
+from upgraded_bases import BASE_ARGS, matches_build_platform, nginx_supported, pin_build_base
 
 # The first Compose release whose compose-go applies !reset to every service (v1.14.0).
 RESET_COMPOSE_VERSION = "2.19.0"
@@ -34,15 +34,29 @@ def check_registry_services(compose, services):
             % (", ".join(retained), RESET_COMPOSE_VERSION))
 
 
-def build_service(runner, compose, name, build_args):
+def build_base_compatible(compose, repo, identity, platform):
+    """Check a shell build's candidate before it is tagged for the whole project."""
+    runner = Runner()
+    frontends = []
+    if repo == "nginx":
+        code, text = runner.run(compose + ["config", "--format", "json"], check=False)
+        if code:
+            raise MigrationError("could not resolve the frontend build platform")
+        frontends = [service for service in json.loads(text)["services"].values()
+                     if (service.get("build") or {}).get("target") == "frontend-runtime"]
+    return matches_build_platform(runner, repo, identity, compose, frontends, platform)
+
+
+def build_service(runner, compose, name, service):
     """Build NAME from verified bases, whatever upgraded tags the Compose file names."""
+    build_args = service["build"].get("args") or {}
     options = []
     pinned = []
     try:
         for arg, repo in BASE_ARGS:
             value = build_args.get(arg) or ""
             if value.endswith("-upgraded"):
-                tag, temporary = pin_build_base(runner, repo, value)
+                tag, temporary = pin_build_base(runner, repo, value, compose, service)
                 options += ["--build-arg", "%s=%s" % (arg, tag)]
                 if temporary:
                     pinned.append(temporary)
@@ -88,7 +102,7 @@ def preflight(compose, services, build_missing):
                 aspnet_tag = build_args.get("ASPNET_TAG") or ""
                 if aspnet_tag.endswith("-upgraded") and target != "frontend-runtime":
                     verify_dotnet_image(runner, "mcr.microsoft.com/dotnet/aspnet:" + aspnet_tag, platform)
-                build_service(runner, compose, name, build_args)
+                build_service(runner, compose, name, service)
             else:
                 # Bring in missing dependencies now, not during 'up'. Never
                 # refresh a cached tag merely to perform an offline check.
@@ -115,6 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image")
     parser.add_argument("--platform")
+    parser.add_argument("--check-build-base", nargs=2, metavar=("REPO", "IMAGE_ID"))
     parser.add_argument("--service", action="append", default=[])
     parser.add_argument("--build-missing", action="store_true")
     parser.add_argument("--registry-service", action="append", default=[],
@@ -124,6 +139,9 @@ def main():
     try:
         if args.image:
             verify_dotnet_image(Runner(), args.image, args.platform)
+        elif args.compose[:2] == ["docker", "compose"] and args.check_build_base:
+            if not build_base_compatible(args.compose, *args.check_build_base, args.platform):
+                sys.exit(1)  # The shell reports the fallback with the original image name.
         elif args.compose[:2] == ["docker", "compose"] and args.registry_service:
             check_registry_services(args.compose, args.registry_service)
         elif args.compose[:2] == ["docker", "compose"]:

@@ -223,14 +223,15 @@ Consumers use the checked image, not a tag that could move afterwards:
   (`<repo>:upgraded-pinned-<id>`, which fits any valid source tag) and pass that
   tag to Compose, overriding tags
   already written into the generated Compose file. The pinned tag is removed
-  after the build. The frontend compiles on the builder's native platform,
-  not the deployment target. With the integrated Docker builder, the Node
-  pin must match the engine's Linux amd64 or arm64 platform. For other
-  builders, unavailable platform information or a mismatch, the build uses
-  the standard Node tag. Upgraded Ubuntu and nginx pins are local to the
-  Docker engine; a separate `docker-container` builder cannot use that cache
-  and is not supported. For example, an arm64 Mac targeting amd64 needs
-  the arm64 Node base available locally if building offline.
+  after the build. Each pin must match its Dockerfile stage: Ubuntu always
+  needs `linux/amd64` for OrcaSlicer, Node uses the builder's native platform,
+  and nginx uses the frontend target. Without an explicit target, nginx
+  follows the Compose project's `DOCKER_DEFAULT_PLATFORM` or the native
+  platform. An arm64 Mac targeting amd64 therefore needs an arm64 Node base
+  and an amd64 nginx base locally for offline builds.
+  Pins require the integrated Docker builder. For other builders, mismatched
+  or unknown platforms, or a multi-platform nginx build, the build uses the
+  standard tag instead. Make sure that fallback is cached before going offline.
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
   `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the

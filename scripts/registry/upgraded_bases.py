@@ -18,6 +18,7 @@ Usage:
 
 import hashlib
 import json
+import os
 import re
 import sys
 import tarfile
@@ -210,22 +211,66 @@ def pinned_archive_tags(path):
     return tags
 
 
-def _node_matches_builder(runner, identity):
-    # The frontend compiles on BUILDPLATFORM, not DOCKER_DEFAULT_PLATFORM.
+def _compose_default_platform(runner, compose):
+    if "DOCKER_DEFAULT_PLATFORM" in os.environ:
+        return os.environ["DOCKER_DEFAULT_PLATFORM"]
+    # Compose may also take its default from --env-file. Keep the project
+    # environment in memory and never log it, even when the command fails.
+    code, text = runner.run(compose + ["config", "--environment"], check=False)
+    if code:
+        return None
+    values = [line.partition("=")[2] for line in text.splitlines() if line.startswith("DOCKER_DEFAULT_PLATFORM=")]
+    if not values:
+        return ""  # No default: the integrated builder uses its native platform.
+    return values[0] if len(values) == 1 else None
+
+
+def matches_build_platform(runner, repo, identity, compose, services, requested=None):
+    """Check the immutable image against the stage that consumes it in Dockerfile.multistage."""
     # Only the integrated Docker builder can consume the local daemon's pins.
     code, details = runner.run(["docker", "buildx", "inspect"], check=False)
     if code or not re.search(r"^Driver:[ \t]+docker[ \t]*$", details, re.MULTILINE):
         return False
-    code, host = runner.run(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"], check=False)
-    if code:
-        return False
-    host = {"linux/x86_64": "linux/amd64", "linux/aarch64": "linux/arm64"}.get(host.strip(), host.strip())
     code, image = runner.run(["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", identity],
                              check=False)
-    return not code and host in ("linux/amd64", "linux/arm64") and image.strip() == host
+    image = image.strip()
+    if code or image not in ("linux/amd64", "linux/arm64"):
+        return False
+    if repo == "ubuntu":
+        return image == "linux/amd64"  # orcaslicer-binaries is always amd64.
+
+    # The shell passes one nginx argument to every frontend in the build.
+    # A single image ID cannot satisfy multiple target platforms.
+    if repo == "nginx":
+        if not services or (requested and requested != image):
+            return False
+        default = requested
+        if not default and any(not service.get("platform") for service in services):
+            default = _compose_default_platform(runner, compose)
+            if default is None:
+                return False
+        needs_native = False
+        for service in services:
+            platforms = (service.get("build") or {}).get("platforms") or []
+            if platforms and platforms != [image]:
+                return False
+            target = service.get("platform") or default
+            if target and target != image:
+                return False
+            if not target and not platforms:
+                needs_native = True
+        if not needs_native:
+            return True
+    elif repo != "node":
+        return False
+
+    # Node always compiles on BUILDPLATFORM, independent of the requested target.
+    code, host = runner.run(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"], check=False)
+    host = {"linux/x86_64": "linux/amd64", "linux/aarch64": "linux/arm64"}.get(host.strip(), host.strip())
+    return not code and image == host
 
 
-def pin_build_base(runner, repo, value):
+def pin_build_base(runner, repo, value, compose, service):
     """Return the build argument value for a base named VALUE, and any temporary tag to remove.
 
     A verified upgraded base is tagged by its checked image ID so the build uses
@@ -245,8 +290,8 @@ def pin_build_base(runner, repo, value):
         print("Ignoring %s: it is not verifiably built from %s:%s. Remove it and rebuild with --prepare-offline."
               % (upgraded, repo, source), file=sys.stderr)
         return source, None
-    if repo == "node" and not _node_matches_builder(runner, identity):
-        print("Ignoring %s: cannot confirm the Node image matches the builder platform." % upgraded,
+    if not matches_build_platform(runner, repo, identity, compose, [service]):
+        print("Ignoring %s: cannot confirm the local image matches the build stage platform." % upgraded,
               file=sys.stderr)
         return source, None
     code, _ = runner.run(["docker", "tag", identity, "%s:%s" % (repo, tag)], check=False)

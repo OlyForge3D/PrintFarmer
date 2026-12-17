@@ -83,7 +83,8 @@
   to the parser instead of writing a temporary copy on Bash 3.2. Offline
   loads verify every indexed platform of an upgraded base, including Docker
   Hub aliases, and skip uncheckable archives regardless of filename. Builds
-  use an upgraded Node image only when it matches the builder platform.
+  use upgraded images only when Node matches the builder platform, nginx
+  matches the frontend target and Ubuntu matches the amd64 OrcaSlicer stage.
   The relay is exempt only when its configured and container images are both
   go2rtc, and a local build rejects a non-Alpine nginx before preparing
   OrcaSlicer. Verified bases

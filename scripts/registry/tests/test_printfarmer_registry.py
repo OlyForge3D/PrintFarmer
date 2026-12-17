@@ -1509,12 +1509,13 @@ class UpgradedBaseTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
 
         import subprocess
+        service = {"build": {"args": args}}
         with unittest.mock.patch.object(runtime_preflight.subprocess, "run", fake_run):
             if fail:
                 with self.assertRaises(subprocess.CalledProcessError):
-                    runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", args)
+                    runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", service)
             else:
-                runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", args)
+                runtime_preflight.build_service(FakeRunner(), ["docker", "compose"], "orcaslicer-worker", service)
         return builds[0], calls
 
     def test_build_missing_builds_from_verified_bases_despite_literal_compose_tags(self):
@@ -1558,6 +1559,56 @@ class UpgradedBaseTests(unittest.TestCase):
         self.assertIn(["docker", "tag", checked, self.PINNED], calls)
         self.assertEqual(calls.index(["docker", "image", "rm", self.PINNED]), len(calls) - 2)
         self.assertEqual(pins["services"]["orcaslicer-worker"]["image"], "sha256:" + "d" * 64)
+
+    def test_build_missing_pins_only_bases_matching_their_stage(self):
+        import runtime_preflight
+        checked = "sha256:" + "c" * 64
+        tag = self.PINNED.split(":")[1]
+        amd, arm = "linux/amd64", "linux/arm64"
+        for repo, target, platforms, default, cached, match in (
+                ("ubuntu", arm, [], arm, amd, True), ("ubuntu", arm, [], arm, arm, False),
+                ("ubuntu", amd, [], "", None, False), ("ubuntu", amd, [], "", "windows/amd64", False),
+                ("nginx", amd, [], arm, arm, False), ("nginx", arm, [], amd, arm, True),
+                ("nginx", None, [], amd, arm, False), ("nginx", None, [], arm, arm, True),
+                ("nginx", None, [], "", amd, True), ("nginx", None, [], "", arm, False),
+                ("nginx", None, [arm], "", arm, True), ("nginx", arm, [arm, amd], "", arm, False),
+                ("nginx", amd, [], "", None, False), ("nginx", amd, [], "", "windows/amd64", False)):
+            with self.subTest(repo=repo, target=target, platforms=platforms, default=default, cached=cached), \
+                    unittest.mock.patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": default}):
+                name, stage, source = (("frontend", "frontend-runtime", "alpine") if repo == "nginx"
+                                       else ("orcaslicer-worker", "orcaslicer-worker", "24.04"))
+                arg = repo.upper() + "_TAG"
+                base = repo + ":" + source
+                config = {"services": {name: {"image": "app:local", "platform": target, "build": {
+                    "target": stage, "platforms": platforms, "args": {arg: source + "-upgraded"}}}}}
+                calls = []
+
+                def run(command, check=True):
+                    calls.append(command)
+                    if "config" in command:
+                        return 0, json.dumps(config)
+                    if command[-1] == "app:local":
+                        return (0, "sha256:" + "d" * 64) if build.called else (1, "")
+                    if command[-1] == base + "-upgraded":
+                        return 0, checked + "|" + base
+                    if command[-1] == checked:
+                        return (0, cached) if cached else (1, "")
+                    if command[:2] == ["docker", "info"]:
+                        return 0, "linux/x86_64"
+                    if command == ["docker", "buildx", "inspect"]:
+                        return 0, "Driver: docker"
+                    return 0, ""
+
+                with unittest.mock.patch.object(runtime_preflight, "Runner") as runner, \
+                        unittest.mock.patch.object(runtime_preflight, "verify_dotnet_image"), \
+                        unittest.mock.patch.object(runtime_preflight.subprocess, "run") as build:
+                    runner.return_value.run.side_effect = run
+                    runtime_preflight.preflight(["docker", "compose"], [name], True)
+                self.assertEqual(build.call_args.args[0], ["docker", "compose", "build", "--build-arg",
+                                                          arg + "=" + (tag if match else source), name])
+                self.assertEqual([cmd for cmd in calls if cmd[1] == "tag"],
+                                 [["docker", "tag", checked, repo + ":" + tag]] if match else [])
+                self.assertEqual(["docker", "image", "rm", repo + ":" + tag] in calls, match)
 
     def test_node_pin_must_match_builder_not_requested_target(self):
         checked = "sha256:" + "c" * 64
