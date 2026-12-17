@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useId, useRef } from 'react';
+import { useState, useMemo, useEffect, useEffectEvent, useId, useRef } from 'react';
 import { PageTemplate } from '@/common/components/PageTemplate';
 import { getErrorMessage } from '@/common/utils/apiErrors';
 import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/components/ui';
@@ -220,12 +220,21 @@ export function AutoDispatchDashboardPage() {
   const pendingConsentFocus = useRef<{ printerId: string; dataUpdatedAt: number } | null>(null);
   const printersRegion = useRef<HTMLElement>(null);
   const statusError = useRef<HTMLDivElement>(null);
+  // Read when consent closes; a later status update must not cancel that close's focus frame.
+  const statusRevision = useEffectEvent(() => dataUpdatedAt);
+  // Only a refused or failed override leaves recovery to a later read; any other close ends with its frame.
+  const failedOverrideFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     const closedFor = consentShownFor.current;
     consentShownFor.current = consentPrinterId;
+    if (consentPrinterId) failedOverrideFor.current = undefined;
     if (!closedFor || consentPrinterId) return;
-    pendingConsentFocus.current = { printerId: closedFor, dataUpdatedAt };
+    const pending = { printerId: closedFor, dataUpdatedAt: statusRevision() };
+    pendingConsentFocus.current = pending;
     const frame = requestAnimationFrame(() => {
+      if (failedOverrideFor.current !== closedFor && pendingConsentFocus.current === pending) {
+        pendingConsentFocus.current = null;
+      }
       const active = document.activeElement;
       if (active && active !== document.body && !active.matches(':disabled')) return;
       const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
@@ -233,7 +242,7 @@ export function AutoDispatchDashboardPage() {
       (actions ?? printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [consentPrinterId, dataUpdatedAt]);
+  }, [consentPrinterId]);
 
   useEffect(() => {
     const pending = pendingConsentFocus.current;
@@ -257,6 +266,15 @@ export function AutoDispatchDashboardPage() {
       actions.focus({ preventScroll: true });
     }
   }, [dataUpdatedAt, status?.printers]);
+
+  // A pending recovery whose next read fails instead: the error has replaced the printer's actions.
+  useEffect(() => {
+    if (!error || !pendingConsentFocus.current) return;
+    pendingConsentFocus.current = null;
+    if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
+      statusError.current?.focus({ preventScroll: true });
+    }
+  }, [error]);
 
   useEffect(() => {
     const preserveOnlyForPrinterActions = (event: FocusEvent) => {
@@ -489,8 +507,10 @@ export function AutoDispatchDashboardPage() {
         isPending={readyFlow.confirmation.isPending}
         onCancel={readyFlow.cancelFilamentOverride}
         onConfirm={() => {
+          const printerId = consentPrinterId;
           void readyFlow.confirmFilamentOverride().catch(() => {
             // The mutation's onError handler displays the typed server failure.
+            failedOverrideFor.current = printerId;
           });
         }}
       />

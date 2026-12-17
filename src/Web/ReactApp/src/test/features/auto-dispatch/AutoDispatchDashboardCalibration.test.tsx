@@ -1193,4 +1193,188 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(birchToggle).toHaveFocus();
     expect(readyPost).toHaveBeenCalledTimes(2);
   });
+
+  it('moves keyboard focus to the status error when the read after a refused override fails', async () => {
+    const user = userEvent.setup();
+    const detail =
+      'Auto-dispatch is off for Cedar, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
+    const refusal: ApiError = {
+      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
+      data: { error: 'auto_dispatch_disabled', detail },
+    };
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockRejectedValueOnce(refusal);
+    await mount();
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    await screen.findByText('Material mismatch on Cedar');
+
+    // The fresh read the refusal requests fails after the close frame, once Cedar's Mark Ready has focus again;
+    // the error then replaces it.
+    const readsBeforeRefusal = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+    let failStatus!: (reason: unknown) => void;
+    vi.mocked(getAutoDispatchStatus).mockImplementation(() => new Promise((_, reject) => { failStatus = reject; }));
+    await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1));
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    act(() => markReady('Cedar').focus());
+    expect(markReady('Cedar')).toHaveFocus();
+    await act(async () => failStatus(apiFailure));
+    const failure = await screen.findByText('Failed to load auto-dispatch status: Auto-dispatch status is temporarily unavailable');
+    await waitFor(() => expect(failure).toHaveFocus());
+    expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1);
+    expect(readyPost).toHaveBeenCalledTimes(2);
+    expect(readyPost).toHaveBeenLastCalledWith('p', cedar.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['focus fell to the page', false],
+    ['the operator moved to Birch', true],
+  ])('keeps the printers-region fallback when another update commits before the close frame (%s)', async (_, moved) => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    const show = await mount();
+    fireEvent.click(screen.getByRole('radio', { name: /^Attention/ }));
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+
+    // Hold animation frames so a second status snapshot commits before the close frame runs.
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+    let birchToggle: HTMLElement | undefined;
+    try {
+      await show([printing(cedar), birch]);
+      expect(consent()).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Cedar' })).toBeNull();
+      await show([printing(cedar), { ...birch, queueDepth: 2 }]);
+      if (moved) {
+        birchToggle = screen.getByRole('button', { name: 'Toggle auto-dispatch for Birch' });
+        act(() => birchToggle!.focus());
+      }
+      act(() => {
+        const queued = [...frames.values()];
+        frames.clear();
+        queued.forEach(callback => callback(performance.now()));
+      });
+    } finally {
+      raf.mockRestore();
+      caf.mockRestore();
+    }
+    if (birchToggle) {
+      expect(birchToggle).toHaveFocus();
+    } else {
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Printers' })).toHaveFocus());
+    }
+    expect(readyPost).toHaveBeenCalledOnce();
+  });
+
+  const dispatched = (row: AutoDispatchDetailedStatus): AutoDispatchReadyResult => ({
+    status: printing(row), dispatchInitiated: true, filamentOverrideApplied: true,
+    nextJob: { id: row.nextJobId ?? '', name: 'PETG part', jobKind: 'Standard', jobETag: row.nextJobETag ?? '' },
+  });
+  // Serves later status reads from these rows and settles each read before the next step.
+  const serve = (rows: readonly AutoDispatchDetailedStatus[]) =>
+    vi.mocked(getAutoDispatchStatus).mockImplementation(async () => ({ globalEnabled: true, printers: [...rows] }));
+  const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
+  const push = (rows: readonly AutoDispatchDetailedStatus[]) => act(() => {
+    client.setQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [...rows] });
+  });
+
+  it.each([
+    ['the override starts Cedar printing', true],
+    ['Cedar starts printing elsewhere', false],
+  ])('keeps keyboard focus on Cedar actions when updates commit before the close frame after %s', async (_, override) => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockResolvedValueOnce(dispatched(cedar));
+    const show = await mount();
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+    try {
+      if (override) {
+        serve([printing(cedar), birch]);
+        const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
+        await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+        await waitFor(() => expect(consent()).toBeNull());
+        // The refresh the dispatch requests lands before the close frame.
+        await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
+        await settle();
+      } else {
+        await show([printing(cedar), birch]);
+        expect(consent()).toBeNull();
+      }
+      // A server push for the same dispatch commits before the frame too.
+      push([printing(cedar), { ...birch, queueDepth: 2 }]);
+      await settle();
+      expect(document.body).toHaveFocus();
+      act(() => {
+        const queued = [...frames.values()];
+        frames.clear();
+        queued.forEach(callback => callback(performance.now()));
+      });
+    } finally {
+      raf.mockRestore();
+      caf.mockRestore();
+    }
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
+    expect(readyPost).toHaveBeenCalledTimes(override ? 2 : 1);
+    if (override) {
+      expect(readyPost).toHaveBeenLastCalledWith('p', cedar.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');
+    }
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['is cancelled', false],
+    ['dispatches Cedar', true],
+  ])('does not move focus to Cedar actions later once consent that %s has closed', async (_, override) => {
+    const user = userEvent.setup();
+    readyPost.mockResolvedValueOnce(challengeFor(cedar)).mockResolvedValueOnce(dispatched(cedar));
+    await mount();
+    act(() => markReady('Cedar').focus());
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    const cedarNow = override ? printing(cedar) : cedar;
+    serve([cedarNow, birch]);
+    if (override) {
+      await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+      await waitFor(() => expect(screen.getByRole('group', { name: 'Cedar actions' })).toHaveFocus());
+    } else {
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(markReady('Cedar')).toHaveFocus());
+    }
+    expect(consent()).toBeNull();
+
+    // A click on the page background leaves focus on the page without a focusin.
+    act(() => (document.activeElement as HTMLElement).blur());
+    expect(document.body).toHaveFocus();
+    // Much later, someone else switches Cedar off.
+    push([{ ...cedarNow, enabled: false }, birch]);
+    await settle();
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(document.body).toHaveFocus();
+    expect(readyPost).toHaveBeenCalledTimes(override ? 2 : 1);
+    expect(markPrinterBedClear).not.toHaveBeenCalled();
+  });
 });
