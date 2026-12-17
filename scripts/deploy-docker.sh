@@ -338,7 +338,7 @@ pin_base_build_tag() {
             print_warning "Ignoring $upgraded: it is not verifiably built from $repo:$source. Remove it and rebuild with --prepare-offline." >&2
         elif ! python_cmd=$(resolve_python_cmd) || ! "$python_cmd" "$SCRIPT_DIR/registry/runtime_preflight.py" \
                 --check-build-base "$repo" "$id" --platform="${DOCKER_BUILD_PLATFORM:-}" "$@"; then
-            print_warning "Ignoring $upgraded: could not verify the build stage platform. Using $repo:$source." >&2
+            print_warning "Ignoring $upgraded: no matching build stage and platform confirmed. Passing the standard tag $source for $repo." >&2
         elif pin_checked_base "$repo" "$id"; then
             return 0
         else

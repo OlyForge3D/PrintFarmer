@@ -2436,7 +2436,7 @@ test_deployment_builds_from_verified_bases() {
         for arg in $expected; do
             repo=$(tr '[:upper:]' '[:lower:]' <<< "${arg%%_TAG=*}")
             if [[ "$arg" != *+ ]]; then
-                assert_not_contains "$calls" " $repo:upgraded-pinned-" "$setting: rejected $repo was pinned" || return 0
+                assert_not_contains "$(cat "$log")" " $repo:upgraded-pinned-" "$setting: rejected $repo was pinned" || return 0
                 continue
             fi
             from=${arg#*=}
