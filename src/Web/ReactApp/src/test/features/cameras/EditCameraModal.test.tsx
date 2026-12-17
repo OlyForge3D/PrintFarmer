@@ -690,6 +690,22 @@ describe('EditCameraModal printer links and location', () => {
     }));
   });
 
+  it('keeps the check order of added printers after temporary primary choices', async () => {
+    printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByLabelText('Prusa'));
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p3' } });
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
+    const request = service.updateCamera.mock.calls[0][1];
+    expect(request.printerIds).toEqual(['p1', 'p2', 'p3']);
+    expect(request.representativePrinterId).toBe('p1');
+    expect(request.originalPrinterIds).toEqual(['p1']);
+  });
+
   it('shows the derived location read-only whenever the server reports it as derived', async () => {
     await loadModal({ ...multiPrinterCamera, isLocationDerived: true, effectiveLocationName: 'Office' });
     expect(screen.getByLabelText('Location')).toBeDisabled();

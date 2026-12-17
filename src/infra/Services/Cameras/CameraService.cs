@@ -891,9 +891,15 @@ public class CameraService : ICameraService
         bool anchored = retained.Count > 0
             || (visible.Count > 0 && shown.Contains(visible[0]) && !submitted.Contains(visible[0]));
         int nextSlot = movedFirst ? 1 : anchored ? submitted.TakeWhile(p => !retained.Contains(p)).Count() : 0;
+        int leadingSlot = nextSlot;
 
         List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
-        List<Guid> order = [.. requested];
+
+        // With nothing to anchor them, links someone else added while the caller edited keep their current
+        // place even if the caller also submitted them, so the caller's other additions can't take their lead.
+        List<Guid> order = anchored
+            ? [.. requested]
+            : [.. requested.Where(p => p == leader || !visible.Contains(p) || shown.Contains(p))];
         if (!reordered)
         {
             var ordered = new Queue<Guid>(surviving.Where(p => retained.Contains(p) && p != leader));
@@ -910,32 +916,25 @@ public class CameraService : ICameraService
         for (int i = 0; i < surviving.Count; i++)
         {
             Guid id = surviving[i];
-            if (!requested.Contains(id))
+            if (!order.Contains(id))
             {
-                int slot;
-                if (reordered)
+                // The leader moved, so it is no longer a neighbor of the links that followed it.
+                int previousIndex = -1;
+                for (int previous = i - 1; previous >= 0 && previousIndex < 0; previous--)
                 {
-                    slot = Math.Max(nextSlot, i);
-                }
-                else
-                {
-                    // The leader moved, so it is no longer a neighbor of the links that followed it.
-                    int previousIndex = -1;
-                    for (int previous = i - 1; previous >= 0 && previousIndex < 0; previous--)
+                    if (surviving[previous] != leader)
                     {
-                        if (surviving[previous] != leader)
-                        {
-                            previousIndex = order.IndexOf(surviving[previous]);
-                        }
+                        previousIndex = order.IndexOf(surviving[previous]);
                     }
-
-                    // A link that leads the current order keeps leading, even if the link the caller
-                    // placed a new one after has since disappeared.
-                    slot = previousIndex + 1;
                 }
 
+                // A link that leads the current order keeps leading, even if the link the caller
+                // placed a new one after has since disappeared.
+                int slot = previousIndex + 1;
                 int minimumSlot = leader.HasValue && order.Count > 0 && order[0] == leader.Value ? 1 : 0;
-                slot = Math.Max(Math.Max(nextSlot, minimumSlot), slot);
+
+                // After an explicit reorder, earlier insertions don't bound later ones: each follows its own neighbor.
+                slot = Math.Max(Math.Max(reordered ? leadingSlot : nextSlot, minimumSlot), slot);
                 order.Insert(slot, id);
                 nextSlot = slot + 1;
             }

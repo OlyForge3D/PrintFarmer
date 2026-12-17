@@ -67,6 +67,8 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
+  A concurrent insertion stays after the link it followed, even when you
+  reorder other links.
   Hidden printers keep their place among surviving links and their sort
   rank, including negative or nonconsecutive ranks. Prepending a new printer
   doesn't consume an existing printer's position. Adding or removing a
@@ -100,8 +102,9 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   `[C,A,B]`, and you choose B, the result is `[B,C,A]`. The camera editor
   sends the other links in their opening order and adds new printers in the
   order you checked them. A printer you add doesn't take the lead from a
-  printer someone else linked while you edited unless you choose it as the
-  representative or you removed the printer that was leading. This is separate from
+  printer someone else linked while you edited, even if you also submit that
+  printer, unless you choose it as the representative, place it before a
+  printer you saw, or remove the printer leading when you save. This is separate from
   `isPrimary`, which controls whether the camera becomes primary on linked
   printers.
   If saving fails after a registration attempt, even when the relay's

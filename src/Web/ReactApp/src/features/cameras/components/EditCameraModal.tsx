@@ -29,6 +29,8 @@ interface EditCameraFormData {
   /** Linked printers; the primary printer is always first. */
   printerIds: string[];
   originalPrinterIds: string[];
+  /** Printers checked while editing, in check order. Choosing a primary printer doesn't change it. */
+  checkedPrinterIds: string[];
   /** An explicit selection, even when the user returns to the original printer. */
   representativePrinterId: string | null;
   /** Explicit location, only used when the camera is not linked to exactly one printer. */
@@ -44,6 +46,7 @@ const emptyFormData: EditCameraFormData = {
   isEnabled: true,
   printerIds: [],
   originalPrinterIds: [],
+  checkedPrinterIds: [],
   representativePrinterId: null,
   locationId: '',
 };
@@ -62,14 +65,16 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
 // The editor only chooses a leader. The other links keep their opening order and new links follow in check order.
-const submittedPrinterOrder = (printerIds: readonly string[], originalPrinterIds: readonly string[]) => {
+const submittedPrinterOrder = (
+  printerIds: readonly string[],
+  originalPrinterIds: readonly string[],
+  checkedPrinterIds: readonly string[],
+) => {
   const [leader] = printerIds;
-  if (leader === undefined) return [...printerIds];
-  return [
-    leader,
-    ...originalPrinterIds.filter((id) => id !== leader && printerIds.includes(id)),
-    ...printerIds.filter((id) => id !== leader && !originalPrinterIds.includes(id)),
-  ];
+  if (leader === undefined) return [];
+  const others = [...originalPrinterIds, ...checkedPrinterIds, ...printerIds]
+    .filter((id) => id !== leader && printerIds.includes(id));
+  return [leader, ...new Set(others)];
 };
 
 const hasNormalizedTextChange = (submitted: string, original: string | null | undefined) =>
@@ -215,6 +220,7 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
       isEnabled: camera.isEnabled,
       printerIds: originalPrinterIds,
       originalPrinterIds,
+      checkedPrinterIds: [],
       representativePrinterId: null,
       locationId: getInitialLocationId(camera),
     });
@@ -304,6 +310,9 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
         ? [...formData.printerIds.filter((id) => id !== printerId), printerId]
         : formData.printerIds.filter((id) => id !== printerId),
     );
+    if (checked) {
+      setField('checkedPrinterIds', [...formData.checkedPrinterIds.filter((id) => id !== printerId), printerId]);
+    }
     if (!checked && formData.representativePrinterId === printerId) {
       setField('representativePrinterId', null);
     }
@@ -343,7 +352,8 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
     if (formData.sortOrder !== camera.sortOrder) request.sortOrder = formData.sortOrder;
     if (formData.isEnabled !== camera.isEnabled) request.isEnabled = formData.isEnabled;
     if (hasPrinterChanges) {
-      request.printerIds = submittedPrinterOrder(formData.printerIds, formData.originalPrinterIds);
+      request.printerIds = submittedPrinterOrder(
+        formData.printerIds, formData.originalPrinterIds, formData.checkedPrinterIds);
       request.originalPrinterIds = formData.originalPrinterIds;
     }
     if (formData.representativePrinterId !== null) {
