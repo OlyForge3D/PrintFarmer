@@ -6,6 +6,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/container-versions.conf"
+SDK_TAG="${SDK_TAG%-upgraded}"
 ASPNET_TAG="${ASPNET_TAG%-upgraded}"
 DOCKER_DIR="$SCRIPT_DIR/dockerfiles"
 CACHE_DIR="${CACHE_DIR:-./.docker-cache}"
@@ -21,21 +22,22 @@ echo ""
 # Create cache directory
 mkdir -p "$CACHE_DIR"
 
-# Array of base images to build and cache
+# Base images to build and cache: base|Dockerfile|image deployment and the
+# registry publisher use|archive name
 declare -a IMAGES=(
-    "ubuntu:24.04|Dockerfile.base-ubuntu|ubuntu-24.04-upgraded"
-    "node:24-alpine|Dockerfile.base-node|node-24-alpine-upgraded"
-    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}-upgraded"
-    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|dotnet-sdk-${SDK_TAG}-upgraded"
-    "postgres:16-alpine|Dockerfile.base-postgres|postgres-16-alpine-upgraded"
-    "nginx:alpine|Dockerfile.base-nginx|nginx-alpine-upgraded"
+    "ubuntu:24.04|Dockerfile.base-ubuntu|ubuntu:24.04-upgraded|ubuntu-24.04-upgraded.tar"
+    "node:24-alpine|Dockerfile.base-node|node:24-alpine-upgraded|node-24-alpine-upgraded.tar"
+    "mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}|Dockerfile.base-aspnet|mcr.microsoft.com/dotnet/aspnet:${ASPNET_TAG}-upgraded|aspnet-${ASPNET_TAG}-upgraded.tar"
+    "mcr.microsoft.com/dotnet/sdk:${SDK_TAG}|Dockerfile.base-sdk|mcr.microsoft.com/dotnet/sdk:${SDK_TAG}-upgraded|dotnet-sdk-${SDK_TAG}-upgraded.tar"
+    "postgres:16-alpine|Dockerfile.base-postgres|postgres:16-alpine-upgraded|postgres-16-alpine-upgraded.tar"
+    "nginx:alpine|Dockerfile.base-nginx|nginx:alpine-upgraded|nginx-alpine-upgraded.tar"
 )
 
 SUCCESS_COUNT=0
 FAIL_COUNT=0
 
 for image_config in "${IMAGES[@]}"; do
-    IFS='|' read -r base_image dockerfile tag <<< "$image_config"
+    IFS='|' read -r base_image dockerfile tag tar_name <<< "$image_config"
     
     echo "=========================================="
     echo "Building: $tag"
@@ -60,8 +62,7 @@ for image_config in "${IMAGES[@]}"; do
         echo "✓ Build successful: $tag"
         
         # Export to tar
-        tar_name="${tag##*/}"
-        tar_file="$CACHE_DIR/${tar_name//:/-}.tar"
+        tar_file="$CACHE_DIR/$tar_name"
         echo "  Exporting to: $tar_file"
         
         if docker save -o "$tar_file" "$tag"; then

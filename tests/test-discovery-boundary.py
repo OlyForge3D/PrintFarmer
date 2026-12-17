@@ -470,7 +470,10 @@ export -f bash
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}", deploy, re.MULTILINE | re.DOTALL)
             self.assertIsNotNone(match, name)
             functions.append(match.group())
-        parser = deploy.split("# Parse leftover CLI args", 1)[1].split("# Apply --native-arch", 1)[0]
+        # Stop at the parser's argument reset, before offline image initialization.
+        parser = re.search(r'^# Parse leftover CLI args.*?^set -- [^\n]*_ARGS_KEEP[^\n]*$',
+                           deploy, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(parser, "Cannot locate the deployment CLI parser")
         saved = self.workspace / "entry-point.conf"
         saved.write_text(
             f"NETWORK_MODE='{saved_mode}'\nINCLUDE_DISCOVERY=false\nENABLE_DISCOVERY=false\n"
@@ -508,7 +511,7 @@ configure_external_storage() { :; }
 validate_obico_runtime_platform() { :; }
 validate_configuration() { :; }
 generate_deployment_config() { echo "GENERATE:$5"; exit 0; }
-""" + "\n# Parse leftover CLI args" + parser + "\nmain\n"
+""" + "\n" + parser.group() + "\nmain\n"
         args = ["--non-interactive"] + ([mode] if mode else []) + (["--include-discovery"] if include else [])
         return subprocess.run(
             [self.bash, "-s", "--", ROOT.as_posix(), saved.as_posix(),
