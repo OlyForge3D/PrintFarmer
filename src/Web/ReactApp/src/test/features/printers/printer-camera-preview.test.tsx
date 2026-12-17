@@ -300,6 +300,14 @@ describe('PrinterCameraPreview', () => {
       expect(await screen.findByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
       expect(screen.getByText('Live stream unavailable; no snapshot is configured.')).toHaveClass('sr-only');
       expect(screen.queryByText('Connecting to camera')).toBeNull();
+
+      setDocumentVisibility('hidden');
+      expect(screen.getByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
+      expect(screen.queryByText('Camera preview paused')).toBeNull();
+
+      setDocumentVisibility('visible');
+      expect(screen.getByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
     });
 
     it('reports connecting for a pending snapshot and keeps the failure copy when polling fails', async () => {

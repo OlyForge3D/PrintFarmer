@@ -166,6 +166,60 @@ describe('authenticated camera previews', () => {
     unmount();
   });
 
+  it('keeps a known stream failure across suspension until a frame arrives or the route changes', async () => {
+    let resolveRetry: (response: Response) => void = () => {};
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { resolveRetry = resolve; }))
+      .mockReturnValue(new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result, rerender } = renderHook(
+      ({ url, enabled }) => useAuthenticatedMjpegStream(url, enabled),
+      { initialProps: { url: '/api/cameras/camera-1/stream', enabled: true } },
+    );
+    await waitFor(() => expect(result.current.streamFailed).toBe(true));
+
+    rerender({ url: '/api/cameras/camera-1/stream', enabled: false });
+    expect(result.current.streamFailed).toBe(true);
+
+    rerender({ url: '/api/cameras/camera-1/stream', enabled: true });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(result.current.streamFailed).toBe(true);
+
+    const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(multipartFrame); } });
+    await act(async () => {
+      resolveRetry(new Response(body, { status: 200, headers: { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' } }));
+    });
+    await waitFor(() => expect(result.current.streamSrc).toBe('blob:camera-frame'));
+    expect(result.current.streamFailed).toBe(false);
+
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    rerender({ url: '/api/cameras/camera-2/stream', enabled: true });
+    await waitFor(() => expect(result.current.streamFailed).toBe(true));
+    rerender({ url: '/api/cameras/camera-3/stream', enabled: false });
+    expect(result.current.streamFailed).toBe(false);
+  });
+
+  it('keeps an unsupported stream verdict across suspension for the same route', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
+      .mockReturnValue(new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useAuthenticatedMjpegStream('/api/cameras/camera-1/stream', enabled),
+      { initialProps: { enabled: true } },
+    );
+    await waitFor(() => expect(result.current.streamUnsupported).toBe(true));
+
+    rerender({ enabled: false });
+    expect(result.current.streamUnsupported).toBe(true);
+    rerender({ enabled: true });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(result.current.streamUnsupported).toBe(true);
+  });
+
   it('does not request arbitrary external stream URLs with application credentials', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

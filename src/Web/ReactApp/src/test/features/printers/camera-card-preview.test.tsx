@@ -135,6 +135,17 @@ describe('CameraCard preview fallback', () => {
 
       expect(await screen.findByText('Live stream unavailable; reconnecting')).toBeInTheDocument();
       expect(screen.queryByText('Connecting to camera')).toBeNull();
+
+      setDocumentVisibility('hidden');
+      expect(screen.getByText('Live stream unavailable; reconnecting')).toBeInTheDocument();
+      expect(screen.queryByText('Camera preview paused')).toBeNull();
+
+      setIntersecting(false);
+      setDocumentVisibility('visible');
+      expect(screen.getByText('Live stream unavailable; reconnecting')).toBeInTheDocument();
+      setIntersecting(true);
+      expect(screen.getByText('Live stream unavailable; reconnecting')).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
     });
 
     it('keeps "Camera unavailable" when a displayed frame fails to load', () => {
