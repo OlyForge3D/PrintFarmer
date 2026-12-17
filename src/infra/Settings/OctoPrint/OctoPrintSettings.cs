@@ -20,7 +20,7 @@ public class OctoPrintSettings : IAppSetting
     /// </summary>
     [JsonPropertyName("requireApiKey")]
     [SettingDisplay(Name = "Require API key", Description = "When enabled, slicer connections must provide a valid API key. Disable for trusted local networks.", InputType = SettingInputType.Boolean, Order = 1)]
-    public bool RequireApiKey { get; set; } = false;
+    public bool RequireApiKey { get; set; } = true;
 
     /// <summary>
     /// When enabled, API keys are stored as SHA256 hashes for security.

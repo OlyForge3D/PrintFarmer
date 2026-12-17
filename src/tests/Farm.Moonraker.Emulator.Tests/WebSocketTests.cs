@@ -102,6 +102,48 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
         doc.RootElement.GetProperty("result").GetProperty("eventtime").GetDouble().Should().BeGreaterThanOrEqualTo(0);
     }
 
+    [Theory]
+    [InlineData("/__emulator/reset", false)]
+    [InlineData("/__emulator/printer/reset", false)]
+    [InlineData("/__emulator/reset", true)]
+    [InlineData("/__emulator/printer/reset", true)]
+    public async Task Reset_UnchangedReadyPrinterPublishesFreshSubscribedFields(string route, bool suppressNotifications)
+    {
+        await ResetPrinterAsync();
+        using WebSocket socket = await ConnectAsync();
+        await SendAsync(socket,
+            """{"jsonrpc":"2.0","method":"printer.objects.subscribe","params":{"objects":{"toolhead":["homed_axes"],"print_stats":["state"]}},"id":101}""");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using JsonDocument baseline = await ReceiveAsync(socket, timeout.Token);
+        baseline.RootElement.GetProperty("result").GetProperty("status").GetProperty("toolhead")
+            .GetProperty("homed_axes").GetString().Should().Be("xyz");
+
+        using HttpClient client = _factory.CreateClient();
+        if (suppressNotifications)
+        {
+            using HttpResponseMessage rule = await client.PostAsync(
+                "/__emulator/rules",
+                TestRequests.Json("""{"printerId":"ready","target":"WebSocket","effect":"StaleNotifications","rpcMethod":"printer.objects.query","staleSeconds":30,"repeating":false,"remainingUses":1}"""),
+                timeout.Token);
+            rule.EnsureSuccessStatusCode();
+            await SendAsync(socket,
+                """{"jsonrpc":"2.0","method":"printer.objects.query","params":{"objects":{"toolhead":["homed_axes"]}},"id":102}""");
+            using JsonDocument query = await ReceiveAsync(socket, timeout.Token);
+            query.RootElement.GetProperty("result").GetProperty("status").GetProperty("toolhead")
+                .GetProperty("homed_axes").GetString().Should().Be("xyz");
+        }
+
+        using HttpResponseMessage response = await client.PostAsync(route, null, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        using JsonDocument notification = await ReceiveAsync(socket, timeout.Token);
+        notification.RootElement.GetProperty("method").GetString().Should().Be("notify_status_update");
+        JsonElement status = notification.RootElement.GetProperty("params")[0];
+        status.GetProperty("print_stats").GetProperty("state").GetString().Should().Be("standby");
+        status.GetProperty("toolhead").GetProperty("homed_axes").GetString().Should().Be("xyz");
+        status.GetProperty("toolhead").TryGetProperty("position", out _).Should().BeFalse();
+        status.TryGetProperty("extruder", out _).Should().BeFalse();
+    }
+
     [Fact]
     public async Task StatusNotifications_ContainOnlyFieldsChangedSincePriorSnapshot()
     {

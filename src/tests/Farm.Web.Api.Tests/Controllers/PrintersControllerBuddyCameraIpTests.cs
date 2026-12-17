@@ -32,6 +32,7 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         _factory.Relay.Available = false;
         _factory.Relay.Sources.Clear();
         _factory.Relay.AfterRegistration = null;
+        _factory.Relay.RemovalToken = default;
         _factory.Relay.LoseNextResponse = false;
         await _factory.ResetDataAsync();
         _client = await _factory.CreateAdminClientAsync();
@@ -803,6 +804,32 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
         relay.Sources[cameraId].Should().Be("rtsp://old.example:554/live");
     }
 
+    [Fact]
+    public async Task SaveWithBuddyCameraAsync_CancelledAfterDeletionCommit_StillRemovesRelayStream()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        BuddyRelay relay = _factory.Relay;
+        relay.Available = true;
+        using HttpResponseMessage setup = await PutPrinterAsync(printerId, new UpdatePrinterDto(BuddyCameraIp: "old.example"));
+        setup.EnsureSuccessStatusCode();
+        Guid cameraId = relay.Sources.Single().Key;
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        IPrintersService service = scope.ServiceProvider.GetRequiredService<IPrintersService>();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        using var request = new CancellationTokenSource();
+        Printer printer = (await service.FindByIdForTemplateUpdateAsync(printerId, request.Token))!;
+        db.SavedChanges += (_, _) => request.Cancel();
+
+        await service.SaveWithBuddyCameraAsync(printer, "", request.Token);
+
+        request.IsCancellationRequested.Should().BeTrue();
+        (await db.Cameras.AsNoTracking().AnyAsync(c => c.Id == cameraId)).Should().BeFalse();
+        (await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId)).BuddyCameraIp.Should().BeNull();
+        relay.Sources.Should().NotContainKey(cameraId);
+        relay.RemovalToken.CanBeCanceled.Should().BeTrue();
+        relay.RemovalToken.Should().NotBe(request.Token);
+    }
+
     public sealed class BuddyFactory : CustomWebApplicationFactory
     {
         internal BuddyRelay Relay { get; } = new();
@@ -852,8 +879,13 @@ public class PrintersControllerBuddyCameraIpTests : IClassFixture<PrintersContro
             return new(true, GetSnapshotUrl(cameraId));
         }
 
-        public Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct) =>
-            Task.FromResult(Sources.Remove(cameraId));
+        internal CancellationToken RemovalToken { get; set; }
+
+        public Task<bool> RemoveStreamAsync(Guid cameraId, CancellationToken ct)
+        {
+            RemovalToken = ct;
+            return Task.FromResult(!ct.IsCancellationRequested && Sources.Remove(cameraId));
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
