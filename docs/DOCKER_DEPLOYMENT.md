@@ -246,8 +246,8 @@ Consumers use the checked image, not a tag that could move afterwards:
   and the shell has no `DOCKER_DEFAULT_PLATFORM`, checking the project
   default for an nginx pin requires `docker compose config --environment`
   (Compose 2.28.0 or later). Older versions use the standard nginx tag
-  in that case. An arm64 Mac targeting amd64 needs an arm64 Node base
-  and an amd64 nginx base locally for offline builds. On arm64 Linux, cache
+  in that case. An arm64 Mac targeting amd64 needs arm64 .NET SDK and Node
+  bases and an amd64 nginx base locally for offline builds. On arm64 Linux, cache
   amd64 Ubuntu if the build needs the `orcaslicer-binaries` stage.
   Pins require the integrated Docker builder. For other builders, mismatched
   or unknown platforms, or a multi-platform nginx build, the build uses the
@@ -279,9 +279,11 @@ Consumers use the checked image, not a tag that could move afterwards:
   removes the pinned tag again.
 - Prepare the bundle on a Docker daemon with the **same native architecture
   as the receiving builder**. `--platform` selects the deployment target,
-  not the builder. Preparation builds and pulls Node for the native builder,
-  Ubuntu for amd64 and nginx for the deployment target. Export checks the
-  actual archives for these platforms. An incompatible upgraded archive
+  not the builder. Preparation builds and pulls the .NET SDK and Node for the
+  native builder, Ubuntu for amd64 and nginx for the deployment target.
+  The TAR filename suffix identifies the deployment target, not necessarily
+  the image inside. Export checks each of these archives against the platform
+  of the stage that uses it. An incompatible upgraded archive
   falls back to the standard tag; an incompatible or missing fallback
   leaves the bundle incomplete. If Docker reports the wrong platform in
   `manifest.json` even after a platform-specific pull, the containerd image

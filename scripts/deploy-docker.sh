@@ -369,13 +369,20 @@ canonical_base_platform() {
     fi
 }
 
+requires_stage_platform() {
+    case "${1%%:*}" in
+        ubuntu|node|nginx|mcr.microsoft.com/dotnet/sdk) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Bundles assume the receiving Docker builder has the same native platform
 # as the preparing daemon. BUILDPLATFORM is independent of --platform.
 offline_base_platform() {
     local platform
     case "${1%%:*}" in
         ubuntu) platform=linux/amd64 ;;
-        node)
+        node|mcr.microsoft.com/dotnet/sdk)
             platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1 ;;
         nginx) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
         *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
@@ -1781,15 +1788,14 @@ pull_base_images() {
         fi
 
         local pull_cmd=(docker pull) platform
-        case "$image" in
-            ubuntu:*|node:*|nginx:*)
-                if ! platform=$(offline_base_platform "$image"); then
-                    print_warning "Cannot determine the consuming stage platform for $image"
-                    fail_count=$((fail_count + 1))
-                    continue
-                fi
-                pull_cmd+=(--platform "$platform") ;;
-        esac
+        if requires_stage_platform "$image"; then
+            if ! platform=$(offline_base_platform "$image"); then
+                print_warning "Cannot determine the consuming stage platform for $image"
+                fail_count=$((fail_count + 1))
+                continue
+            fi
+            pull_cmd+=(--platform "$platform")
+        fi
         if "${pull_cmd[@]}" "$image" 2>&1; then
             print_success "✓ $image"
             ((success_count++))
@@ -1897,7 +1903,7 @@ save_images_to_tar() {
         fi
         if [[ "$save_rc" -eq 0 && -f "$tar_file" && -s "$tar_file" ]]; then
             local archive_rc=0
-            if [ -n "$pinned_image" ]; then
+            if requires_stage_platform "$image"; then
                 archive_problem=$(check_upgraded_base_archive "$tar_file" "$image" "$pinned_image") || archive_rc=$?
             fi
             if [ "$archive_rc" -ne 0 ]; then
@@ -1951,15 +1957,13 @@ save_images_to_tar() {
 
         print_info "Exporting $base_image to $tar_file..."
         if docker save -o "$tar_file" "$base_image" > /dev/null 2>&1 && [[ -f "$tar_file" && -s "$tar_file" ]]; then
-            case "$base_image" in
-                ubuntu:*|node:*|nginx:*)
-                    if ! archive_problem=$(check_upgraded_base_archive "$tar_file" "$base_image"); then
-                        print_warning "  Skipping $base_image: ${archive_problem:-the exported archive cannot be checked}."
-                        remove_export_archive "$tar_file" || return 1
-                        incomplete=true
-                        continue
-                    fi ;;
-            esac
+            if requires_stage_platform "$base_image" &&
+                ! archive_problem=$(check_upgraded_base_archive "$tar_file" "$base_image"); then
+                print_warning "  Skipping $base_image: ${archive_problem:-the exported archive cannot be checked}."
+                remove_export_archive "$tar_file" || return 1
+                incomplete=true
+                continue
+            fi
             local file_size
             file_size=$(stat -f%z "$tar_file" 2>/dev/null || stat -c%s "$tar_file" 2>/dev/null)
             local file_size_mb=$((file_size / 1048576))

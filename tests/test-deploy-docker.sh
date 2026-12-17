@@ -3614,9 +3614,12 @@ EOF
     done
     for setting in '--env ASPNET_TAG=10.0-bookworm-slim' '--env=ASPNET_TAG=10.0-bookworm-slim-upgraded'; do
         : > "$log"
+        : > "$log.calls"
         rm -f "$log.saved"
-        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' ASPNET_TAG=10.0-noble CACHED_IMAGES='$sdk-upgraded=${nl}$runtime-upgraded=${nl}mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded=' '$helper' --prepare-offline --images-dir '$work/out' --platform linux/amd64 $setting --env=NODE_TAG=22-alpine --env SDK_TAG=${versions#* }-upgraded"
+        capture_output "HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' BUILDER_PLATFORM=linux/aarch64 SAVED_ARCHES='{\"$sdk-upgraded\":\"arm64\"}' ASPNET_TAG=10.0-noble CACHED_IMAGES='$sdk-upgraded=${nl}$runtime-upgraded=${nl}mcr.microsoft.com/dotnet/aspnet:10.0-noble-upgraded=' '$helper' --prepare-offline --images-dir '$work/out' --platform linux/amd64 $setting --env=NODE_TAG=22-alpine --env SDK_TAG=${versions#* }-upgraded"
         assert_contains "$(cat "$log")" "$sdk-upgraded|$sdk|" || return 0
+        assert_contains "$(grep -F 'Dockerfile.base-sdk ' "$log.calls")" "--platform linux/arm64" "SDK must build on the native platform" || return 0
+        assert_contains "$(grep -F 'Dockerfile.base-aspnet ' "$log.calls")" "--platform linux/amd64" "ASP.NET still targets the deployment" || return 0
         assert_contains "$(cat "$log")" "$runtime-upgraded|$runtime|" "$setting: $(cat "$log")" || return 0
         assert_contains "$(cat "$log")" "node:22-alpine-upgraded|node:22-alpine|" || return 0
         assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
@@ -3818,11 +3821,13 @@ EOF
     done
     # A failed arm64 rebuild leaves a correctly labelled but unusable amd64 nginx.
     # The receiving builder is arm64; Ubuntu is still fixed to amd64.
-    local arches='{"node:22-alpine-upgraded":"arm64","nginx:alpine":"arm64"}'
-    run+=" BUILD_RC=1 BUILD_TARGET=linux/arm64 BUILDER_PLATFORM=linux/aarch64"
+    local sdk_image="mcr.microsoft.com/dotnet/sdk:$sdk"
+    local native="\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image-upgraded\":\"arm64\""
+    local arches="{$native,\"nginx:alpine\":\"arm64\"}"
+    run+=" BUILD_RC=1 BUILDER_PLATFORM=linux/aarch64"
     cache+="${nl}nginx:alpine-upgraded=nginx:alpine"
     : > "$log.calls"
-    capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    capture_output "$run BUILD_TARGET=linux/arm64 CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_file_not_exists "$dir/nginx-alpine-upgraded-linux-arm64.tar" "Stale amd64 upgrade displaced a usable nginx" || return 0
     assert_file_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
@@ -3833,20 +3838,40 @@ EOF
     for scenario in absent amd64 unknown; do
         cache_entries="$cache"
         if [[ "$scenario" == absent ]]; then cache_entries=${cache_entries/nginx:alpine=/}; fi
-        arches="{\"node:22-alpine-upgraded\":\"arm64\",\"nginx:alpine\":\"$scenario\"}"
-        capture_output "$run CACHED_IMAGES='$cache_entries' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+        arches="{$native,\"nginx:alpine\":\"$scenario\"}"
+        capture_output "$run BUILD_TARGET=linux/arm64 CACHED_IMAGES='$cache_entries' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
         assert_equals "1" "$(get_output_exit_code)" "$scenario: $(get_output)" || return 0
         assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
         assert_not_contains "$(cat "$dir/manifest.txt")" "nginx:" || return 0
         assert_file_not_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
         assert_file_not_exists "$dir/nginx-alpine-upgraded-linux-arm64.tar" || return 0
     done
-    # Cross-target prep must not substitute the target for Node's BUILDPLATFORM.
-    arches='{"node:22-alpine-upgraded":"arm64"}'
-    capture_output "$run BUILD_TARGET=linux/amd64 CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    # SDK and Node run on BUILDPLATFORM, not the deployment target in the TAR name.
+    local sdk_tar="$dir/mcr.microsoft.com-dotnet-sdk-$sdk"
+    run+=" BUILD_TARGET=linux/amd64"
+    : > "$log.calls"
+    capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='{$native}' bash '$helper' prepare_offline_deployment '$dir'"
     assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
     assert_file_has_exact_line "$dir/manifest.txt" nginx:alpine-upgraded || return 0
     assert_file_has_exact_line "$dir/manifest.txt" node:22-alpine-upgraded || return 0
+    assert_file_has_exact_line "$log.calls" "pull --platform linux/arm64 $sdk_image" || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" "$sdk_image-upgraded" || return 0
+    assert_file_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
+    # A stale amd64 SDK must not displace a usable standard arm64 SDK.
+    cache+="${nl}$sdk_image="
+    arches="{\"node:22-alpine-upgraded\":\"arm64\",\"$sdk_image\":\"arm64\"}"
+    capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    assert_equals "0" "$(get_output_exit_code)" "$(get_output)" || return 0
+    assert_file_not_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
+    assert_file_has_exact_line "$dir/manifest.txt" "$sdk_image" || return 0
+    assert_file_exists "$sdk_tar-linux-amd64.tar" || return 0
+    arches='{"node:22-alpine-upgraded":"arm64"}'
+    capture_output "$run CACHED_IMAGES='$cache' SAVED_ARCHES='$arches' bash '$helper' prepare_offline_deployment '$dir'"
+    assert_equals "1" "$(get_output_exit_code)" "Both SDK archives are amd64: $(get_output)" || return 0
+    assert_contains "$(get_output)" "Incomplete offline bundle" || return 0
+    assert_not_contains "$(cat "$dir/manifest.txt")" "$sdk_image" || return 0
+    assert_file_not_exists "$sdk_tar-upgraded-linux-amd64.tar" || return 0
+    assert_file_not_exists "$sdk_tar-linux-amd64.tar" || return 0
     pass_test
 }
 
