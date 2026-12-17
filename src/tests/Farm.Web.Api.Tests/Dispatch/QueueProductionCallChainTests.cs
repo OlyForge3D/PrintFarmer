@@ -7166,6 +7166,89 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         reads.Should().OnlyContain(r => r.StartsWith("GET ", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("/api/printer")]
+    [InlineData("/api/job")]
+    [Trait("Category", "DbHeavy")]
+    public async Task ReconcileStaleAttemptsAsync_RepeatedOctoPrintDeadlines_KeepAcceptedLeaseAndBreakerHealthy(
+        string stalledPath)
+    {
+        await using AppDbContext db = CreateContext();
+        await SeedCalibrationArtifactOnlyAsync(db, PrinterBackend.OctoPrint);
+        Printer printer = await db.Printers.SingleAsync();
+        DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(printer.Id));
+        DispatchClaimResult claim = await claims.AcquireAdHocClaimAsync(
+            new AdHocDispatchClaimRequest(printer.Id, "op", "PrinterFile", "accepted.gcode"));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        Guid attemptId = claim.Attempt!.Id;
+        (await claims.RecordBackendAcceptedAsync(attemptId, "accepted")).Should().BeTrue();
+
+        var clock = new ManualTimeProvider();
+        clock.Advance(DateTimeOffset.UtcNow.AddMinutes(11) - clock.GetUtcNow());
+        var reads = new List<string>();
+        int cancellations = 0;
+        bool stall = true;
+        using var handler = new AsyncMessageHandler(async (request, token) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            reads.Add($"{request.Method} {path}");
+            if (stall && path == stalledPath)
+            {
+                Task pending = Task.Delay(Timeout.InfiniteTimeSpan, token);
+                clock.Advance(DefaultBackendTimeoutValues.StatusPollTimeout);
+                if (token.IsCancellationRequested)
+                {
+                    cancellations++;
+                }
+
+                await pending.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+
+            return JsonResponse(path == "/api/printer"
+                ? """{"state":{"text":"Operational","flags":{"operational":true}}}"""
+                : """{"job":{"file":{"name":"accepted.gcode"}}}""");
+        });
+        using var http = new HttpClient(handler);
+        var client = new OctoPrintClient(http);
+        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
+        CircuitBreaker breaker = breakers.GetCircuitBreaker($"octoprint-{printer.Id}");
+        var status = new OctoPrintStatusClient(client, breakers,
+            new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
+                NullLogger<ManagedSpoolProviderHelper>.Instance), NullLogger<OctoPrintStatusClient>.Instance);
+        PrintersService service = CreateConcreteHistoryPrintersService(db, printer, client, backendStatus: status);
+
+        // The sixth scan must reach HTTP even after five consecutive cancelled reads.
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        string[] expectedReads = stalledPath == "/api/printer" ? ["GET /api/printer"] : ["GET /api/printer", "GET /api/job"];
+        for (int scan = 1; scan <= 6; scan++)
+        {
+            reads.Clear();
+            await RunReconciliationAsync(service, clock);
+
+            reads.Should().Equal(expectedReads);
+            cancellations.Should().Be(scan);
+            breaker.State.Should().Be(CircuitState.Closed, "after scan {0}", scan);
+            breaker.FailureCount.Should().Be(0, "after scan {0}", scan);
+            await using AppDbContext verify = CreateContext();
+            QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync();
+            attempt.Id.Should().Be(attemptId);
+            attempt.ReconciliationCount.Should().Be(scan);
+            attempt.Outcome.Should().Be(DispatchAttemptOutcome.Accepted);
+            attempt.BackendCallPhase.Should().Be(DispatchBackendCallPhase.Accepted);
+            attempt.RequiresReconciliation.Should().BeFalse();
+            (await verify.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+        }
+
+        stall = false;
+        reads.Clear();
+        PrinterStatusDto healthy = await status.GetPrinterStatusAsync(printer, CancellationToken.None);
+        healthy.IsOnline.Should().BeTrue();
+        healthy.JobName.Should().Be("accepted.gcode");
+        reads.Should().Equal("GET /api/printer", "GET /api/job");
+        breaker.State.Should().Be(CircuitState.Closed);
+        breaker.FailureCount.Should().Be(0);
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task Reconciler_NullHistoryProbe_RetainsEveryFence()
