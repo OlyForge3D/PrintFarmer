@@ -512,10 +512,10 @@ A fresh subscription does not revive omitted readings from the unavailable state
 
 The printing and paused Benchy fixtures expose `benchy_hull` and
 `benchy_cabin` with centres and outlines in `exclude_object.objects` and
-file metadata. The `printer-details.spec.ts` object-exclusion cases check
-that **Skip object…** sends the confirmed name and does not mark a rejected
-skip as successful. The seeded print has no active PrintFarmer queue job,
-so the existing control guard returns HTTP 409. A separate case simulates
+file metadata. The PrintFarmer seed links the printing fixture to an active
+job. `printer-details.spec.ts` verifies that a stale run ID returns HTTP 409
+without changing the emulator, then that **Skip object…** sends the confirmed
+name and current run ID and excludes only that part. A separate case simulates
 another operator skipping the selected hull on the emulator and checks
 that the open dialog drops the selection live. Run only against the isolated
 validation stack. This does not establish physical print-head behaviour.
