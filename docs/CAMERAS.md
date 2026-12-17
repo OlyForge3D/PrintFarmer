@@ -67,11 +67,12 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
-  A concurrent insertion stays after the link it followed, even a hidden
-  one, when you reorder other links or add printers after that link.
-  Something comes between them only when a printer you can't see keeps its
-  place there, with the printers linked after it, or when the representative
-  you choose follows a printer you can't see that leads.
+  A concurrent insertion you don't list stays after the link it followed,
+  even a hidden one, when you reorder other links or add printers after that
+  link. Other printers can still come between them: a printer you can't see
+  keeps its place, with the printers linked after it, and the printer that
+  leads the ones you can see, whether you chose or added it, goes right
+  after a printer you can't see that leads.
   Hidden printers keep their place among surviving links and their sort
   rank, including negative or nonconsecutive ranks. Prepending a new printer
   doesn't consume an existing printer's position. Adding or removing a
@@ -95,10 +96,10 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   link set, or the edit is rejected with a validation error keyed
   `RepresentativePrinterId`. Switching **Primary Printer** and then choosing
   the original printer again counts as an explicit selection and enables
-  **Save Camera**. Unchecking that printer clears the selection and any
-  earlier **Primary Printer** choice: the printers you kept return to their
-  opening order, followed by printers you checked while editing in the order
-  you checked them.
+  **Save Camera**. Unchecking the printer chosen as **Primary Printer**,
+  including the original printer chosen again, clears that choice and any
+  earlier one: the printers you kept return to their opening order, followed
+  by printers you checked while editing in the order you checked them.
   Selecting a printer removed while you edited has no effect.
   Omit `representativePrinterId` to preserve the representative implied by
   the submitted order and concurrent changes. Choosing a representative, or
