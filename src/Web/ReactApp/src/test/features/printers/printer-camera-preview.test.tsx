@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrinterCameraPreview } from '@/features/printers/components/PrinterCameraPreview';
 import { apiClient } from '@/services/api';
 import {
@@ -240,6 +240,98 @@ describe('PrinterCameraPreview', () => {
     setPreviewIntersecting(true);
     await screen.findByAltText('Protected Cam live camera feed');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  describe('reconnect status copy', () => {
+    const previewStatus = (text: string) => screen.getByText(text).closest('[role="status"]');
+    const setDocumentVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'visibilityState');
+    });
+
+    it('reports paused offscreen or hidden and connecting while a visible stream awaits its first frame', async () => {
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+      vi.stubGlobal('fetch', fetchMock);
+      render(
+        <PrinterCameraPreview
+          printerId="printer-reconnect"
+          printerName="Reconnect Cam"
+          cameraStreamUrl="/api/cameras/camera-1/stream"
+          cameraAccessMode={CameraAccessMode.StreamOnly}
+          cameraStreamFormat={CameraStreamFormat.Mjpeg}
+        />
+      );
+
+      expect(previewStatus('Camera preview paused')).toHaveAttribute('aria-live', 'polite');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      setPreviewIntersecting(true);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(previewStatus('Connecting to camera')).toHaveAttribute('aria-live', 'polite');
+      expect(screen.queryByText('Live stream unavailable')).toBeNull();
+      expect(screen.queryByText(/polling is paused/)).toBeNull();
+
+      setDocumentVisibility('hidden');
+      expect(previewStatus('Camera preview paused')).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+
+      setDocumentVisibility('visible');
+      expect(previewStatus('Connecting to camera')).toBeInTheDocument();
+    });
+
+    it('keeps the failure copy when a visible stream genuinely fails', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      render(
+        <PrinterCameraPreview
+          printerId="printer-reconnect-failed"
+          printerName="Failed Cam"
+          cameraStreamUrl="/api/cameras/camera-1/stream"
+          cameraAccessMode={CameraAccessMode.StreamOnly}
+          cameraStreamFormat={CameraStreamFormat.Mjpeg}
+        />
+      );
+
+      setPreviewIntersecting(true);
+
+      expect(await screen.findByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
+      expect(screen.getByText('Live stream unavailable; no snapshot is configured.')).toHaveClass('sr-only');
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+
+      setDocumentVisibility('hidden');
+      expect(screen.getByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
+      expect(screen.queryByText('Camera preview paused')).toBeNull();
+
+      setDocumentVisibility('visible');
+      expect(screen.getByText('Live stream unavailable', { selector: '[role="status"] > p' })).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+    });
+
+    it('reports connecting for a pending snapshot and keeps the failure copy when polling fails', async () => {
+      let rejectSnapshot: (error: Error) => void = () => {};
+      getPrinterSnapshotMock.mockReturnValue(new Promise<Blob>((_resolve, reject) => { rejectSnapshot = reject; }));
+      render(
+        <PrinterCameraPreview
+          printerId="printer-reconnect-snapshot"
+          printerName="Snapshot Cam"
+          cameraAccessMode={CameraAccessMode.SnapshotOnly}
+          cameraSnapshotStrategy={CameraSnapshotStrategy.SnapmakerU1MonitorJpeg}
+        />
+      );
+
+      setPreviewIntersecting(true);
+      await waitFor(() => expect(getPrinterSnapshotMock).toHaveBeenCalledTimes(1));
+      expect(previewStatus('Connecting to camera')).toBeInTheDocument();
+
+      await act(async () => rejectSnapshot(new Error('offline')));
+
+      expect(screen.getByText('Camera preview unavailable')).toBeInTheDocument();
+      expect(screen.getByText('Snapshot polling is temporarily unavailable; the preview will retry automatically.')).toHaveClass('sr-only');
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+    });
   });
 
   it('renders SnapshotOnly DirectUrl snapshots directly without polling the backend proxy', async () => {
