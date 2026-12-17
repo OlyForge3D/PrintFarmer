@@ -25,6 +25,7 @@ async function buildHarvestHarness() {
     root: fileURLToPath(appRoot),
     configFile: false,
     envDir: false,
+    envPrefix: [],
     publicDir: false,
     resolve: { alias: { '@': fileURLToPath(new URL('src', appRoot)) } },
     define: {
