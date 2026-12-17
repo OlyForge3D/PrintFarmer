@@ -227,8 +227,13 @@ Consumers use the checked image, not a tag that could move afterwards:
   needs `linux/amd64` for OrcaSlicer, Node uses the builder's native platform,
   and nginx uses the frontend target. Without an explicit target, nginx
   follows the Compose project's `DOCKER_DEFAULT_PLATFORM` or the native
-  platform. An arm64 Mac targeting amd64 therefore needs an arm64 Node base
-  and an amd64 nginx base locally for offline builds.
+  platform. When neither the build request nor the service sets a platform
+  and the shell has no `DOCKER_DEFAULT_PLATFORM`, checking the project
+  default for an nginx pin requires `docker compose config --environment`
+  (Compose 2.28.0 or later). Older versions use the standard nginx tag
+  in that case. An arm64 Mac targeting amd64 needs an arm64 Node base
+  and an amd64 nginx base locally for offline builds. On arm64 Linux, cache
+  amd64 Ubuntu if the build needs the `orcaslicer-binaries` stage.
   Pins require the integrated Docker builder. For other builders, mismatched
   or unknown platforms, or a multi-platform nginx build, the build uses the
   standard tag instead. Make sure that fallback is cached before going offline.
