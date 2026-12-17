@@ -1,0 +1,138 @@
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+index 18c4f3a..eba8b38 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+@@ -1296,6 +1296,133 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
+         add(attachment)
+     }
+ 
++    func test_qualify3685_selectorGeometryDiagnostics() async throws {
++        let printer = try makePrinter(backend: .moonraker)
++        var lines: [String] = []
++        func logControls(_ prefix: String, _ view: UIView, window: UIWindow, category: UIContentSizeCategory) {
++            for control in nativeControls(in: view) {
++                var line = "\(prefix) control=\(type(of: control)) id=\(control.accessibilityIdentifier ?? "-")"
++                line += " frame=\(control.convert(control.bounds, to: window)) window=\(window.bounds.size)"
++                line += " traits=\(control.traitCollection.preferredContentSizeCategory.rawValue) env=\(category.rawValue)"
++                if let button = control as? UIButton, let label = button.titleLabel {
++                    let fit = button.sizeThatFits(CGSize(width: button.bounds.width, height: .greatestFiniteMagnitude))
++                    let expected = UIFontMetrics(forTextStyle: .body).scaledFont(
++                        for: UIFont.systemFont(ofSize: 13, weight: button.isSelected ? .semibold : .regular),
++                        compatibleWith: UITraitCollection(preferredContentSizeCategory: category)
++                    )
++                    line += " title=\(label.text ?? "-") labelFrame=\(label.convert(label.bounds, to: window))"
++                    line += " font=\(label.font.pointSize) lineHeight=\(label.font.lineHeight)"
++                    line += " expected13Font=\(expected.pointSize) postLayoutSizeThatFits=\(fit)"
++                }
++                lines.append(line)
++            }
++        }
++        for width: CGFloat in [320, 390, 1068] {
++            for textSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
++                let content = PrinterDetailPanelsHost(
++                    selection: .constant(.status), controlsAvailable: true, printer: printer,
++                    status: { Color.clear }, control: { Color.clear },
++                    filament: { Color.clear }, queue: { Color.clear }
++                )
++                .environment(\.dynamicTypeSize, textSize)
++                .frame(width: width, height: 844)
++                let (window, controller) = install(content)
++                defer { window.isHidden = true }
++                window.frame.size = CGSize(width: width, height: 844)
++                controller.view.frame = window.bounds
++                try await settle(controller)
++                logControls("QUALIFY3685 selector w=\(Int(width)) size=\(textSize)", controller.view, window: window,
++                       category: UIContentSizeCategory(textSize))
++            }
++        }
++        for textSize in [DynamicTypeSize.large, .accessibility5] {
++            let content = VStack(spacing: 8) {
++                ControlActionButton(title: "Cool down", identifier: "qualify.plain", compact: true) {}
++                ControlActionButton(title: "Status", identifier: "qualify.segment", compact: true, textSize: 13, segmented: true) {}
++            }
++            .environment(\.dynamicTypeSize, textSize)
++            .frame(width: 390)
++            let (window, controller) = install(content)
++            defer { window.isHidden = true }
++            try await settle(controller)
++            logControls("QUALIFY3685 standalone w=390 size=\(textSize)", controller.view, window: window,
++                   category: UIContentSizeCategory(textSize))
++        }
++        let hosts: [(CGFloat, CGFloat)] = [(320, 568), (375, 667), (390, 844)]
++        for (width, height) in hosts {
++            for textSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
++                let page = ScrollView {
++                    VStack(alignment: .leading, spacing: 12) {
++                        ForEach(1...12, id: \.self) { row in
++                            Text("Status page row \(row)")
++                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++                                .padding(.horizontal, 12)
++                                .background(Color.pfBackgroundTertiary, in: RoundedRectangle(cornerRadius: 8))
++                        }
++                    }
++                    .padding(16)
++                }
++                let content = PrinterDetailPanelsHost(
++                    selection: .constant(.status), controlsAvailable: true, printer: printer,
++                    status: { page }, control: { Color.clear },
++                    filament: { Color.clear }, queue: { Color.clear }
++                )
++                .environment(\.dynamicTypeSize, textSize)
++                .frame(width: width, height: height)
++                let (window, controller) = install(content)
++                defer { window.isHidden = true }
++                window.frame.size = CGSize(width: width, height: height)
++                controller.view.frame = window.bounds
++                try await settle(controller)
++                func isVisible(_ view: UIView) -> Bool {
++                    var current: UIView? = view
++                    while let candidate = current {
++                        if candidate.isHidden || candidate.alpha <= 0.01 { return false }
++                        current = candidate.superview
++                    }
++                    return view.window === window && view.convert(view.bounds, to: window).intersects(window.bounds)
++                }
++                func scrollViews(in view: UIView) -> [UIScrollView] {
++                    ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
++                }
++                let host = "\(Int(width))x\(Int(height)) \(textSize)"
++                let selectorFrames = nativeControls(in: controller.view)
++                    .filter { isVisible($0) && ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select") }
++                    .map { $0.convert($0.bounds, to: window) }
++                XCTAssertFalse(selectorFrames.isEmpty, "No visible panel selector at \(host)")
++                let selectorBottom = selectorFrames.map(\.maxY).max() ?? 0
++                // The active page's vertical scroll view; the paging TabView scrolls horizontally.
++                let pageScroll = scrollViews(in: controller.view)
++                    .filter { isVisible($0) && $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
++                    .max { $0.contentSize.height < $1.contentSize.height }
++                let scroll = try XCTUnwrap(pageScroll, "No visible status page scroll view at \(host)")
++                let viewport = scroll.convert(scroll.bounds, to: window).intersection(window.bounds)
++                XCTAssertGreaterThanOrEqual(viewport.minY + 0.5, selectorBottom, "The page starts under the selector at \(host)")
++                // Matches the XCUI contract in PrinterDetailPanelsUITests (page.frame.height >= 100).
++                XCTAssertGreaterThanOrEqual(viewport.height, 100, "The pinned header leaves less than a 100pt page viewport at \(host)")
++                if scroll.contentSize.height > viewport.height + 1 {
++                    XCTAssertTrue(scroll.isScrollEnabled, "Overflowing page content cannot scroll at \(host)")
++                }
++                lines.append(
++                    "QUALIFY3685 fullhost \(host) selectorRows=\(Set(selectorFrames.map(\.minY)).count) selectorBottom=\(selectorBottom) pageViewport=\(viewport) pageContentHeight=\(scroll.contentSize.height)"
++                )
++                let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
++                    XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true))
++                }
++                let attachment = XCTAttachment(image: image)
++                attachment.name = "qualify3685-fullhost-\(Int(width))x\(Int(height))-\(textSize)-\(UIDevice.current.userInterfaceIdiom)"
++                attachment.lifetime = .keepAlways
++                add(attachment)
++            }
++        }
++        let text = lines.joined(separator: "\n")
++        print(text)
++        let attachment = XCTAttachment(string: text)
++        attachment.name = "qualify3685-selector-geometry-\(UIDevice.current.userInterfaceIdiom)"
++        attachment.lifetime = .keepAlways
++        add(attachment)
++    }
++
+     func test_snapshot_printerDetailBorderedDestructiveControls_darkMode() {
+         let controls = HStack(spacing: 12) {
+             PrinterDetailBorderedDestructiveButton(kind: .eject, action: {})

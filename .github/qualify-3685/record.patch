@@ -1,0 +1,13 @@
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+index eba8b3882..d88d0d158 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+@@ -1440,7 +1440,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
+ 
+         let hostingController = host(rootView)
+         hostingController.overrideUserInterfaceStyle = .dark
+-        assertSnapshot(of: hostingController, as: .image(on: .iPhone13), named: snapshotName)
++        assertSnapshot(of: hostingController, as: .image(on: .iPhone13), named: snapshotName, record: true)
+     }
+ }
+ 

@@ -1,0 +1,17 @@
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+index 209b3008d..18c4f3acc 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+@@ -693,6 +693,12 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
+                         let required = (try XCTUnwrap(label.text) as NSString).size(withAttributes: [.font: font])
+                         XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(required.width), label.text ?? "")
+                         XCTAssertGreaterThanOrEqual(label.bounds.height + 1, ceil(font.lineHeight), label.text ?? "")
++                        // A wide-enough title can still be drawn past the window edge.
++                        let frame = label.convert(label.bounds, to: window)
++                        XCTAssertTrue(
++                            window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
++                            "\(label.text ?? "") at \(frame) leaves the \(Int(width))pt window at \(textSize)"
++                        )
+                     }
+                     for control in nativeControls(in: controller.view) {
+                         XCTAssertGreaterThanOrEqual(control.bounds.height, 44)

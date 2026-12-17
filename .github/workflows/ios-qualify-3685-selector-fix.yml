@@ -1,0 +1,300 @@
+name: iOS 3685 selector fix qualification (temporary)
+
+# Temporary, isolated pre-commit qualification for PR #4087 / #3685. It never
+# lands. Its branch holds one commit on the reviewed PR head that adds only this
+# workflow and .github/qualify-3685/*; no file under mobile/ or src/ changes in
+# git. The patches are applied in the runner workspace only:
+#   A   unmodified product + strengthened selector test + diagnostics (before)
+#   E0  largest-text XCUI selection on the unmodified product        (before)
+#   B   + product sizing correction                                  (after)
+#   C   + record: true on the strict golden, only if B shows it differs
+#   D   record and diagnostics reverted: the landing-shaped tree, recording off
+#   E1  largest-text XCUI selection on the landing-shaped tree        (after)
+# The non-gating emulator-startup job runs the real live-sensor harness up to
+# its emulator readiness check (cold first, then warm and idle controls) to
+# observe the silent emulator deadline expiry in job 153937485039.
+on:
+  push:
+    branches: [jpapiez-squad-3685-selector-fix-qual]
+
+concurrency:
+  group: ios-qualify-3685-selector-fix
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
+  LANDING_HEAD_SHA: e3c650d69e33ae844c81302c034d8482ac98ebf2
+  PATCH_DIR: .github/qualify-3685
+  TESTS_PATCH_SHA256: 8b272cd0c646fc197a7ff8c156c42100b1b002372e0ba39c5ef08355962ca80d
+  DIAG_PATCH_SHA256: 01720465d06110ee2400b1cd5e4fe665d6ba3a0e41ec6a6299f2bbff2f934bd8
+  PRODUCT_PATCH_SHA256: 68e76d2e3a4357d81a55365779b1cc1f9db87577185e5d7a0af2c9bee7e79f6b
+  RECORD_PATCH_SHA256: 3f2d8115c253638ab3d91c8ec0e541bd424c7f271181939f789db7235a2f78a8
+  PROBE_SHA256: 89a4f307436cd3da4d2a895b88cec19336c5b6cd9a261dfd6f365a886331fbf2
+  PHASES_SHA256: 099e9b37dae1d652545e451ca65b0d12d0ff1c99b2a5602f34080aeb071cc1c8
+  PROVENANCE_SHA256: 0e6d7edc1bd9bfefcd6f7c5abd285867ef274b773619ebac66cad9a4d5f24c1c
+  SNAPSHOT_CLASS: PrintFarmerTests/PrinterDetailControlsSnapshotTests
+  GOLDEN_TEST: PrintFarmerTests/PrinterDetailControlsSnapshotTests/test_snapshot_printerDetailBorderedDestructiveControls_darkMode
+  SNAPSHOT_DIR: PrintFarmerTests/Views/__Snapshots__/PrinterDetailControlsSnapshotTests
+
+jobs:
+  qualify:
+    name: Selector fix qualification (${{ matrix.family }})
+    runs-on: xcode-27
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - family: iPad
+            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
+            golden: test_snapshot_printerDetailBorderedDestructiveControls_darkMode.iPad.png
+            validation: -only-testing:PrintFarmerTests/PrinterDetailControlsSnapshotTests -only-testing:PrintFarmerTests/PrinterDetailPanelsTests -only-testing:PrintFarmerTests/PreheatSubgroupTests -only-testing:PrintFarmerTests/PrinterFilamentSectionTests -only-testing:PrintFarmerTests/JogSubgroupTests
+            min_tests: 200
+            allowed_skips: ""
+          - family: iPhone
+            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+            golden: test_snapshot_printerDetailBorderedDestructiveControls_darkMode.1.png
+            validation: -only-testing:PrintFarmerTests
+            min_tests: 2500
+            # Environment-gated live tests, skipped in every green unit leg (job 152489292167).
+            allowed_skips: APIClientTests/testLiveHTTPSLoginAgainstRealServer() PrinterSensorLiveStateTests/testProductionPrinterStateReceivesHumidityAndAvailabilityAcrossSignalRReconnect()
+    env:
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
+      IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
+      GOLDEN_FILE: ${{ matrix.golden }}
+      VALIDATION_SELECTORS: ${{ matrix.validation }}
+      MIN_TESTS: ${{ matrix.min_tests }}
+      ALLOWED_SKIPS: ${{ matrix.allowed_skips }}
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Prove the git tree is the reviewed PR head plus qualification files
+        run: |
+          set -euo pipefail
+          cd ..
+          echo "$PROVENANCE_SHA256  $PATCH_DIR/provenance.sh" | shasum -a 256 -c -
+          bash "$PATCH_DIR/provenance.sh"
+          test -f "mobile/$SNAPSHOT_DIR/$GOLDEN_FILE" \
+            || { echo "::error::Golden $GOLDEN_FILE is not tracked at mobile/$SNAPSHOT_DIR"; exit 1; }
+          mkdir -p mobile/build/Qualification
+          {
+            printf 'qualification_sha=%s\nlanding_head_sha=%s\n' "$(git rev-parse HEAD)" "$LANDING_HEAD_SHA"
+            shasum -a 256 "$PATCH_DIR"/*
+            shasum -a 256 "mobile/$SNAPSHOT_DIR"/*.png
+          } | tee mobile/build/Qualification/provenance.txt
+
+      - name: Select and verify Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
+        run: |
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+          DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
+          fi
+          if ! xcrun simctl list devices available -j | jq -e \
+            --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
+            '.devices[$runtime][]? | select(.isAvailable == true and (.name | startswith($prefix)))' >/dev/null; then
+            if ! DEVICE_TYPE="$(xcrun simctl list devicetypes -j | jq -e \
+              --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" \
+              --arg preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" \
+              '[($preferences | split(","))[] as $name
+                | .devicetypes[]
+                | select(.name == $name and .productFamily == $family)] | first')"; then
+              echo "::error::No installed $IOS_SIMULATOR_DEVICE_FAMILY simulator type matches its preference list."
+              exit 1
+            fi
+            DEVICE_NAME="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.name')"
+            DEVICE_TYPE_ID="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.identifier')"
+            xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE_ID" "$RUNTIME_ID"
+          fi
+
+      - name: Resolve pinned iOS simulator destination
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Reset and boot iOS simulator
+        run: |
+          xcrun simctl shutdown "$SIMULATOR_UDID" || true
+          xcrun simctl erase "$SIMULATOR_UDID"
+          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
+          {
+            xcodebuild -version
+            printf 'family=%s\nname=%s\nruntime=%s\nudid=%s\n' \
+              "$SIMULATOR_FAMILY" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME" "$SIMULATOR_UDID"
+          } | tee -a build/Qualification/provenance.txt
+
+      - name: Qualify phases A, E0, B, C, D, E1
+        timeout-minutes: 210
+        run: bash "../$PATCH_DIR/phases.sh"
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Upload qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-3685-selector-fix-${{ matrix.family }}
+          path: |
+            mobile/build/A.xcresult
+            mobile/build/E0.xcresult
+            mobile/build/B.xcresult
+            mobile/build/C.xcresult
+            mobile/build/D.xcresult
+            mobile/build/E1.xcresult
+            mobile/build/*.events.jsonl
+            mobile/build/*.timing.json
+            mobile/build/Qualification/
+          retention-days: 7
+
+  emulator-startup:
+    # Observation only (R4087-QUAL-04): reproduces the live-sensor harness up to its
+    # emulator readiness check; its outcome never gates the qualification run.
+    name: Live-sensor emulator startup reproduction (observational)
+    runs-on: xcode-27
+    timeout-minutes: 110
+    continue-on-error: true
+    env:
+      # Same preferences as ios-live-sensor-e2e.yml; the resolver enforces build approval.
+      IOS_SIMULATOR_DEVICE_PREFERENCE: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Prove the git tree is the reviewed PR head plus qualification files
+        run: |
+          set -euo pipefail
+          echo "$PROVENANCE_SHA256  $PATCH_DIR/provenance.sh" | shasum -a 256 -c -
+          bash "$PATCH_DIR/provenance.sh"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Verify selected SDK
+        run: python3 scripts/dotnet-sdk.py verify
+
+      - name: Select and verify Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          echo "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
+        env:
+          IOS_SIMULATOR_DEVICE_FAMILY: iPhone
+        run: |
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+          DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
+          fi
+          if ! xcrun simctl list devices available -j | jq -e \
+            --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
+            '.devices[$runtime][]? | select(.isAvailable == true and (.name | startswith($prefix)))' >/dev/null; then
+            if ! DEVICE_TYPE="$(xcrun simctl list devicetypes -j | jq -e \
+              --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" \
+              --arg preferences "$IOS_SIMULATOR_DEVICE_PREFERENCE" \
+              '[($preferences | split(","))[] as $name
+                | .devicetypes[]
+                | select(.name == $name and .productFamily == $family)] | first')"; then
+              echo "::error::No installed $IOS_SIMULATOR_DEVICE_FAMILY simulator type matches its preference list."
+              exit 1
+            fi
+            DEVICE_NAME="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.name')"
+            DEVICE_TYPE_ID="$(printf '%s\n' "$DEVICE_TYPE" | jq -r '.identifier')"
+            xcrun simctl create "$DEVICE_NAME" "$DEVICE_TYPE_ID" "$RUNTIME_ID"
+          fi
+
+      - name: Record installed simulator runtimes
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Harness contract tests
+        working-directory: mobile
+        run: python3 -m unittest discover -s scripts/tests -p 'test_run_live_sensor_e2e.py' -v
+
+      - name: Restore API and Moonraker emulator
+        timeout-minutes: 15
+        working-directory: src
+        run: |
+          dotnet restore ./api/Farm.Web.Api.csproj
+          dotnet restore ./moonraker-emulator/Farm.Moonraker.Emulator/Farm.Moonraker.Emulator.csproj
+
+      - name: Reproduce harness startup to the emulator readiness check
+        id: probe
+        # The probe starts a new cycle only with time left in its 60-minute budget;
+        # summary.json is rewritten after every cycle.
+        timeout-minutes: 85
+        working-directory: mobile
+        run: |
+          python3 "../$PATCH_DIR/emulator_startup_probe.py" \
+            --harness scripts/run-live-sensor-e2e.py \
+            --out build/EmulatorStartup
+
+      - name: Summarize emulator startup observations
+        if: always()
+        working-directory: mobile
+        env:
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          if [ -f build/EmulatorStartup/summary.json ]; then
+            {
+              echo "## Live-sensor emulator startup reproduction (observational)"
+              echo "Probe step outcome: $PROBE_OUTCOME"
+              echo '```json'
+              jq '{inProgress, verdict, abort, knownDifferences}' build/EmulatorStartup/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No emulator startup summary was written."
+          fi
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
+      - name: Upload emulator startup evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-3685-emulator-startup
+          path: |
+            mobile/build/EmulatorStartup/
+            mobile/build/sensor-e2e-3419.*/
+            !mobile/build/sensor-e2e-3419.*/farm.sqlite*
+          retention-days: 7
