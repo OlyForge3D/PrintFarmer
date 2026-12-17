@@ -402,9 +402,12 @@ public class CameraService : ICameraService
             List<(Guid PrinterId, int SortOrder)>? linkOrder = null;
             if (requested is not null)
             {
+                Guid? leader = submitted is not null && shownPrinterIds is not null
+                    ? ChosenLeader(submitted, requested, shownPrinterIds, representativePrinterId, out _)
+                    : null;
                 List<Guid> order = submitted is not null && shownPrinterIds is not null
-                    ? MergePrinterOrder(submitted, requested, shownPrinterIds, printersBefore.Except(restricted), preserved,
-                        representativePrinterId)
+                    ? MergePrinterOrder(submitted, requested, shownPrinterIds, printersBefore, preserved,
+                        representativePrinterId, restricted)
                     : requested;
                 List<Guid> linked = [.. order.Union(printersBefore.Where(preserved.Contains))];
                 if (linked.Count > 0 && linked.All(restricted.Contains))
@@ -413,7 +416,7 @@ public class CameraService : ICameraService
                     throw new CameraPrinterAccessRequiredException();
                 }
 
-                linkOrder = PlanPrinterLinkOrder(camera, linked, restricted);
+                linkOrder = PlanPrinterLinkOrder(camera, linked, restricted, leader);
             }
 
             string? previousStreamUrl = camera.StreamUrl;
@@ -873,19 +876,17 @@ public class CameraService : ICameraService
         List<Guid> shown,
         IEnumerable<Guid> current,
         HashSet<Guid> preserved,
-        Guid? representativePrinterId = null)
+        Guid? representativePrinterId = null,
+        HashSet<Guid>? restricted = null)
     {
-        // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared,
-        // but only [B,A] still asks for B to lead. A move involving only vanished links asks for nothing.
         List<Guid> retained = shown.Intersect(submitted).ToList();
         List<Guid> kept = retained.Where(requested.Contains).ToList();
-        bool movedFirst = retained.Count > 0 && submitted[0] != retained[0] && kept.Contains(submitted[0]);
 
-        // Choosing a leader only asks for that printer to lead. The other links keep their current order
-        // unless the caller also changed their order relative to each other.
-        Guid? leader = representativePrinterId ?? (movedFirst ? submitted[0] : null);
+        // The other links keep their current order unless the caller also changed their order relative to each other.
+        Guid? leader = ChosenLeader(submitted, requested, shown, representativePrinterId, out bool movedFirst);
         bool reordered = !submitted.Where(p => kept.Contains(p) && p != leader).SequenceEqual(kept.Where(p => p != leader));
-        List<Guid> visible = current.ToList();
+        List<Guid> linkedBefore = current.ToList();
+        List<Guid> visible = [.. linkedBefore.Where(p => restricted?.Contains(p) != true)];
 
         // New links placed before a kept link lead it. With nothing kept, they only replace a leader the caller removed.
         bool anchored = retained.Count > 0
@@ -922,6 +923,7 @@ public class CameraService : ICameraService
         }
 
         List<Guid> surviving = visible.Where(p => requested.Contains(p) || preserved.Contains(p)).ToList();
+        HashSet<Guid> survivors = [.. surviving];
         List<Guid> order = [.. requested.Where(p => !concurrentlyLinked.Contains(p) && !followers.Contains(p))];
         if (!reordered)
         {
@@ -935,60 +937,116 @@ public class CameraService : ICameraService
             }
         }
 
-        // Keep unseen insertions in their current slots relative to surviving neighbors.
-        for (int i = 0; i < surviving.Count; i++)
+        // Keep unseen insertions in their current slots relative to surviving neighbors, hidden ones included.
+        // The leader moved, so it is no longer a neighbor of the links that followed it.
+        int Anchor(Guid id)
         {
-            Guid id = surviving[i];
-            if (!order.Contains(id))
+            int previous = linkedBefore.IndexOf(id) - 1;
+            while (previous >= 0 && restricted?.Contains(linkedBefore[previous]) != true
+                && (!survivors.Contains(linkedBefore[previous]) || linkedBefore[previous] == leader))
             {
-                // The leader moved, so it is no longer a neighbor of the links that followed it.
-                int previousIndex = -1;
-                for (int previous = i - 1; previous >= 0 && previousIndex < 0; previous--)
+                previous--;
+            }
+
+            return previous;
+        }
+
+        List<Guid> unseen = [.. surviving.Where(p => !order.Contains(p))];
+        HashSet<Guid> afterHidden = [];
+        foreach (Guid id in unseen)
+        {
+            int anchor = Anchor(id);
+            if (anchor >= 0 && (restricted?.Contains(linkedBefore[anchor]) == true || afterHidden.Contains(linkedBefore[anchor])))
+            {
+                afterHidden.Add(id);
+            }
+        }
+
+        // A hidden link keeps its place among the surviving links, so after an explicit reorder, links that follow
+        // one are placed last, once the other insertions can no longer shift that place.
+        IEnumerable<Guid> placing = reordered
+            ? unseen.Where(p => !afterHidden.Contains(p)).Concat(unseen.Where(afterHidden.Contains))
+            : unseen;
+        foreach (Guid id in placing)
+        {
+            int anchor = Anchor(id);
+            int slot = 0;
+            if (anchor >= 0 && restricted?.Contains(linkedBefore[anchor]) == true)
+            {
+                // Right after that place: after as many of the other surviving links as preceded the hidden link.
+                int survivorsAhead = linkedBefore.Take(anchor).Count(p => survivors.Contains(p) && p != leader);
+                for (int seen = 0; seen < survivorsAhead && slot < order.Count; slot++)
                 {
-                    if (surviving[previous] != leader)
+                    if (survivors.Contains(order[slot]) && order[slot] != leader)
                     {
-                        previousIndex = order.IndexOf(surviving[previous]);
+                        seen++;
                     }
                 }
-
-                // A link that leads the current order keeps leading, even if the link the caller
-                // placed a new one after has since disappeared.
-                int slot = previousIndex + 1;
-                int minimumSlot = leader.HasValue && order.Count > 0 && order[0] == leader.Value ? 1 : 0;
-
-                // After an explicit reorder, earlier insertions don't bound later ones: each follows its own neighbor.
-                slot = Math.Max(Math.Max(reordered ? leadingSlot : nextSlot, minimumSlot), slot);
-                order.Insert(slot, id);
-                nextSlot = slot + 1;
             }
+            else if (anchor >= 0)
+            {
+                slot = order.IndexOf(linkedBefore[anchor]) + 1;
+            }
+
+            // A link that leads the current order keeps leading, even if the link the caller
+            // placed a new one after has since disappeared.
+            int minimumSlot = leader.HasValue && order.Count > 0 && order[0] == leader.Value ? 1 : 0;
+
+            // After an explicit reorder, earlier insertions don't bound later ones: each follows its own neighbor.
+            slot = Math.Max(Math.Max(reordered ? leadingSlot : nextSlot, minimumSlot), slot);
+            order.Insert(slot, id);
+            nextSlot = slot + 1;
         }
 
         // Once every link has its place, a new printer goes after everything listed ahead of it, including links
         // someone else reordered or linked while the caller edited, so new printers keep the order they were listed in.
-        for (int i = 0; i < submitted.Count; i++)
+        // Links the caller didn't list stay right after the link they follow.
+        HashSet<Guid> listed = [.. submitted];
+        HashSet<Guid> ahead = [];
+        foreach (Guid addition in submitted)
         {
-            Guid addition = submitted[i];
-            List<Guid> ahead = submitted[..i];
-            int position = order.IndexOf(addition);
-            if (added.Contains(addition) && ahead.Any(p => order.IndexOf(p) > position))
+            if (added.Contains(addition) && order.FindLastIndex(ahead.Contains) > order.IndexOf(addition))
             {
                 order.Remove(addition);
-                order.Insert(ahead.Max(p => order.IndexOf(p)) + 1, addition);
+                int slot = order.FindLastIndex(ahead.Contains) + 1;
+                while (slot < order.Count && !listed.Contains(order[slot]))
+                {
+                    slot++;
+                }
+
+                order.Insert(slot, addition);
             }
+
+            ahead.Add(addition);
         }
 
         return order;
     }
 
-    private static List<(Guid PrinterId, int SortOrder)> PlanPrinterLinkOrder(
-        Camera camera, List<Guid> printerIds, HashSet<Guid> restricted)
+    internal static Guid? ChosenLeader(
+        List<Guid> submitted, List<Guid> requested, List<Guid> shown, Guid? representativePrinterId, out bool movedFirst)
+    {
+        // Infer intent before filtering removed links: [A,B] and [B,A] both become [B] if A disappeared,
+        // but only [B,A] still asks for B to lead. A move involving only vanished links asks for nothing.
+        List<Guid> retained = shown.Intersect(submitted).ToList();
+        movedFirst = retained.Count > 0 && submitted[0] != retained[0]
+            && retained.Contains(submitted[0]) && requested.Contains(submitted[0]);
+
+        // Choosing a leader only asks for that printer to lead.
+        return representativePrinterId ?? (movedFirst ? submitted[0] : null);
+    }
+
+    internal static List<(Guid PrinterId, int SortOrder)> PlanPrinterLinkOrder(
+        Camera camera, List<Guid> printerIds, HashSet<Guid> restricted, Guid? leader = null)
     {
         List<CameraPrinter> current = camera.OrderedPrinterLinks().Where(l => printerIds.Contains(l.PrinterId)).ToList();
         Dictionary<Guid, int> fixedRanks = current.Where(l => restricted.Contains(l.PrinterId))
             .ToDictionary(l => l.PrinterId, l => l.SortOrder);
         if (fixedRanks.Count > 0)
         {
-            // Fixed slots count only surviving links. In [X,A] the new X must not consume A's slot.
+            // Fixed slots count only surviving links. In [X,A] the new X must not consume A's slot. A leader the
+            // caller moved first no longer holds its old place, so it doesn't take a hidden link's place either,
+            // but links that already followed it stay after it.
             HashSet<Guid> survivors = current.Select(l => l.PrinterId).ToHashSet();
             printerIds.RemoveAll(fixedRanks.ContainsKey);
             int slot = 0;
@@ -998,9 +1056,14 @@ public class CameraService : ICameraService
                 {
                     printerIds.Insert(slot, link.PrinterId);
                 }
+                else if (link.PrinterId == leader)
+                {
+                    slot = Math.Max(slot, printerIds.IndexOf(link.PrinterId) + 1);
+                    continue;
+                }
                 else
                 {
-                    while (!survivors.Contains(printerIds[slot]))
+                    while (!survivors.Contains(printerIds[slot]) || printerIds[slot] == leader)
                     {
                         slot++;
                     }

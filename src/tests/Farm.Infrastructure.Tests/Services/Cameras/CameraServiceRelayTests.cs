@@ -1,4 +1,5 @@
-﻿using System.Net;
+﻿using System.Globalization;
+using System.Net;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Repositories.Cameras;
@@ -1381,6 +1382,186 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         ordered.First(cam => cam.IsEnabled).Id.Should().Be(peer.Id);
     }
 
+    [Theory]
+    [InlineData("adjacent")]
+    [InlineData("adjacentListed")]
+    [InlineData("sparse")]
+    public async Task UpdateAsync_AdditionAfterConcurrentLink_StaysBehindUnlistedInsertion(string edit)
+    {
+        // X < Q < D < B < A in printer ID order, so a compatible rank can't absorb a needless move.
+        Printer[] sorted = [.. new[]
+        {
+            await AddPrinterAsync("prusa"), await AddPrinterAsync("snapmaker"), await AddPrinterAsync("creality"),
+            await AddPrinterAsync("voron"), await AddPrinterAsync("bambu"),
+        }.OrderBy(p => p.Id)];
+        (Printer x, Printer q, Printer d, Printer b, Printer a) = (sorted[0], sorted[1], sorted[2], sorted[3], sorted[4]);
+        bool sparse = edit == "sparse";
+        Printer fallback = sparse ? a : b;
+        Camera primary = await AddCameraAsync(RtspUrl, fallback);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(fallback.Id, isPrimary: false, sortOrder: sparse ? 3 : 2);
+        Camera camera = await AddCameraAsync(RtspUrl);
+        camera.LinkToPrinter(x.Id, isPrimary: false, sortOrder: 0);
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        camera.LinkToPrinter(a.Id, isPrimary: false, sortOrder: sparse ? 4 : 1);
+        camera.LinkToPrinter(q.Id, isPrimary: false, sortOrder: sparse ? 5 : 2);
+        await _db.SaveChangesAsync();
+        Dictionary<Guid, int> ranksBefore = await RanksAsync(camera.Id);
+
+        // Someone else linked A, then Q. The editor sends X, then A and the new printers in check order.
+        // Q stays right after A unless the caller lists it.
+        (Guid[] submitted, Guid[] expected) = edit switch
+        {
+            "adjacentListed" => (new[] { x.Id, a.Id, b.Id, q.Id }, new[] { x.Id, a.Id, b.Id, q.Id }),
+            "sparse" => (new[] { x.Id, a.Id, b.Id, d.Id }, new[] { x.Id, a.Id, q.Id, b.Id, d.Id }),
+            _ => (new[] { x.Id, a.Id, b.Id }, new[] { x.Id, a.Id, q.Id, b.Id }),
+        };
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [x.Id],
+            PrinterIds = [.. submitted],
+        }, CancellationToken.None);
+
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterIds.Should().Equal(expected);
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected);
+        if (edit != "adjacentListed")
+        {
+            Dictionary<Guid, int> ranksAfter = await RanksAsync(camera.Id);
+            ranksAfter[x.Id].Should().Be(ranksBefore[x.Id]);
+            ranksAfter[a.Id].Should().Be(ranksBefore[a.Id]);
+            ranksAfter[q.Id].Should().Be(ranksBefore[q.Id]);
+            await using var reader = new AppDbContext(_options);
+            List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(fallback.Id, CancellationToken.None);
+            PrinterCameraSelector.OrderCamerasForPrinter(cameras, fallback.Id).First(c => c.IsEnabled).Id.Should().Be(peer.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData("A10 K20 H30 B40", "BAK", true, "BAKH", 'K', 25)]
+    [InlineData("A10 K20 H30 B40", "BAK", false, "BAKH", 'K', 25)]
+    [InlineData("A10 X20 H30 B40 Y50", "BA", false, "BAXHY", 'X', 25)]
+    [InlineData("H5 A10 K20 B40", "BAK", true, "HBAK", 'K', 25)]
+    [InlineData("A10 H20 B30", "AB", true, "AHB", 'A', 15)]
+    public async Task UpdateAsync_ChoosingLeader_KeepsHiddenLinkAfterLinksThatPrecededIt(
+        string current, string sent, bool chosen, string expected, char watched, int peerRank)
+    {
+        Dictionary<char, Printer> printers = [];
+        foreach (char name in "ABHKXY")
+        {
+            printers[name] = await AddPrinterAsync($"printer-{name}");
+        }
+
+        // Nobody moves the watched printer, so its rank and its fallback camera must not change.
+        Printer middle = printers[watched];
+        Camera primary = await AddCameraAsync(RtspUrl, middle);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(middle.Id, isPrimary: false, sortOrder: peerRank);
+        Camera camera = await AddCameraAsync(RtspUrl);
+        (char Name, int Rank)[] links = [.. current.Split(' ').Select(l => (l[0], int.Parse(l[1..], CultureInfo.InvariantCulture)))];
+        foreach ((char name, int rank) in links.Where(l => l.Name is not ('X' or 'Y')))
+        {
+            camera.LinkToPrinter(printers[name].Id, isPrimary: false, sortOrder: rank);
+        }
+
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        foreach ((char name, int rank) in links.Where(l => l.Name is 'X' or 'Y'))
+        {
+            camera.LinkToPrinter(printers[name].Id, isPrimary: false, sortOrder: rank);
+        }
+
+        await _db.SaveChangesAsync();
+
+        // The caller can't see H and only chooses its first printer, or moves it to the front.
+        await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [.. links.Select(l => l.Name).Where(n => n is not ('H' or 'X' or 'Y')).Select(n => printers[n].Id)],
+            PrinterIds = [.. sent.Select(n => printers[n].Id)],
+            RepresentativePrinterId = chosen ? printers[sent[0]].Id : null,
+        }, [printers['H'].Id], CancellationToken.None);
+
+        Dictionary<Guid, int> ranks = await RanksAsync(camera.Id);
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected.Select(n => printers[n].Id));
+        bool unchanged = expected == string.Concat(links.Select(l => l.Name));
+        foreach ((char name, int rank) in links.Where(l => unchanged || l.Name != sent[0]))
+        {
+            ranks[printers[name].Id].Should().Be(rank, $"nobody moved {name}");
+        }
+
+        await using var reader = new AppDbContext(_options);
+        List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(middle.Id, CancellationToken.None);
+        PrinterCameraSelector.OrderCamerasForPrinter(cameras, middle.Id).First(cam => cam.IsEnabled).Id
+            .Should().Be(camera.Id);
+    }
+
+    [Theory]
+    [InlineData("A10 B20 C30 H40 X50", "ACB", "ACBHX")]
+    [InlineData("A10 B20 H30 X31 C50", "ACB", "ACHXB")]
+    [InlineData("A10 B20 C30 H40 X41 D50 Y60", "ADBC", "ADYHXBC")]
+    public async Task UpdateAsync_ExplicitReorder_KeepsConcurrentInsertionRightAfterHiddenLink(
+        string current, string sent, string expected)
+    {
+        // H > B > X in printer ID order, so X can keep its rank right after H only in that slot.
+        Printer[] sorted = [.. new[]
+        {
+            await AddPrinterAsync("anker"), await AddPrinterAsync("voron"), await AddPrinterAsync("snapmaker"),
+        }.OrderByDescending(p => p.Id)];
+        Dictionary<char, Printer> printers = new() { ['H'] = sorted[0], ['B'] = sorted[1], ['X'] = sorted[2] };
+        foreach (char name in "ACDY")
+        {
+            printers[name] = await AddPrinterAsync($"printer-{name}");
+        }
+
+        Printer x = printers['X'];
+        Camera primary = await AddCameraAsync(RtspUrl, x);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(x.Id, isPrimary: false, sortOrder: 45);
+        Camera camera = await AddCameraAsync(RtspUrl);
+        (char Name, int Rank)[] links = [.. current.Split(' ').Select(l => (l[0], int.Parse(l[1..], CultureInfo.InvariantCulture)))];
+        foreach ((char name, int rank) in links.Where(l => l.Name is not ('X' or 'Y')))
+        {
+            camera.LinkToPrinter(printers[name].Id, isPrimary: false, sortOrder: rank);
+        }
+
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+        foreach ((char name, int rank) in links.Where(l => l.Name is 'X' or 'Y'))
+        {
+            camera.LinkToPrinter(printers[name].Id, isPrimary: false, sortOrder: rank);
+        }
+
+        await _db.SaveChangesAsync();
+
+        // The caller can't see H. X, linked right after H while the caller reordered, stays right after H.
+        await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            OriginalPrinterIds = [.. links.Select(l => l.Name).Where(n => n is not ('H' or 'X' or 'Y')).Select(n => printers[n].Id)],
+            PrinterIds = [.. sent.Select(n => printers[n].Id)],
+        }, [printers['H'].Id], CancellationToken.None);
+
+        Dictionary<Guid, int> ranks = await RanksAsync(camera.Id);
+        int Stored(char name) => links.Single(l => l.Name == name).Rank;
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected.Select(n => printers[n].Id));
+        ranks[printers['A'].Id].Should().Be(Stored('A'));
+        ranks[printers['H'].Id].Should().Be(Stored('H'));
+        ranks[x.Id].Should().Be(Stored('X'));
+
+        await using var reader = new AppDbContext(_options);
+        List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(x.Id, CancellationToken.None);
+        PrinterCameraSelector.OrderCamerasForPrinter(cameras, x.Id).First(cam => cam.IsEnabled).Id
+            .Should().Be(Stored('X') < 45 ? camera.Id : peer.Id);
+    }
+
     [Fact]
     public void MergePrinterOrder_EveryBoundedSave_KeepsCurrentOrderAndCheckOrder()
     {
@@ -1393,7 +1574,8 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
 
         // The caller opened with X or [X,Y], or unlinked, while someone else linked A and/or C anywhere and may have
         // reordered the originals. It sends the originals it kept in opening order, interleaved anywhere with checked
-        // printers (A/C again, new B/D) in check order. The editor always sends the originals first.
+        // printers (A/C again, new B/D) in check order. The editor always sends the originals first. Every link here
+        // is visible; the theories above cover hidden links.
         foreach (Guid[] opening in new[] { Array.Empty<Guid>(), [x], [x, y] })
         {
             foreach (Guid[] concurrent in new[] { Array.Empty<Guid>(), [a], [a, c], [c, a] })
@@ -1448,6 +1630,16 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
                 return "moves a link nobody chose";
             }
 
+            // A link someone else made that the caller didn't list stays right after the link it follows now.
+            for (int i = 1; i < surviving.Count; i++)
+            {
+                if (!sent.Contains(surviving[i]) && surviving[i - 1] != representative
+                    && result.IndexOf(surviving[i]) != result.IndexOf(surviving[i - 1]) + 1)
+                {
+                    return $"separates {Name(surviving[i])} from {Name(surviving[i - 1])}";
+                }
+            }
+
             List<Guid> added = [.. sent.Where(p => IsNew(p) && p != representative)];
             if (!result.Where(added.Contains).SequenceEqual(added))
             {
@@ -1469,35 +1661,158 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             Guid? leader = representative ?? (leads ? sent[0] : surviving.Concat(sent).FirstOrDefault());
             return result.Count > 0 && result[0] != leader ? "changes the leader" : null;
         }
+    }
 
-        static IEnumerable<List<Guid>> Interleavings(Guid[] first, Guid[] second)
+    [Fact]
+    public void PlanPrinterLinkOrder_EveryBoundedSaveAroundHiddenLink_KeepsItsPlaceAndFollowers()
+    {
+        Guid h = Guid.NewGuid(), x = Guid.NewGuid(), y = Guid.NewGuid();
+        Guid[] originals = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        string Name(Guid p) => p == h ? "H" : p == x ? "X" : p == y ? "Y" : ((char)('A' + Array.IndexOf(originals, p))).ToString();
+        string Show(IEnumerable<Guid> ids) => $"[{string.Join(',', ids.Select(Name))}]";
+        HashSet<Guid> restricted = [h];
+        List<string> failures = [];
+        int cases = 0;
+
+        // The caller opened up to four printers it can see, with H, which it can't, anywhere among them. Someone else
+        // may have reordered them and linked X, then Y, anywhere. The caller keeps any of the originals in any order,
+        // optionally choosing one. Each save goes through the real merge and rank planning.
+        for (int count = 1; count <= originals.Length; count++)
         {
-            if (first.Length == 0 || second.Length == 0)
+            Guid[] opening = originals[..count];
+            foreach (List<Guid> arranged in OrderedSelections(opening).Where(o => o.Count == count))
             {
-                yield return [.. first, .. second];
-                yield break;
-            }
+                for (int hiddenAt = 0; hiddenAt <= count; hiddenAt++)
+                {
+                    Guid[] withHidden = [.. arranged[..hiddenAt], h, .. arranged[hiddenAt..]];
+                    foreach (Guid[] concurrent in new[] { Array.Empty<Guid>(), [x], [x, y] })
+                    {
+                        foreach (List<Guid> current in Interleavings(withHidden, concurrent))
+                        {
+                            Dictionary<Guid, int> before = current.Select((p, i) => (p, i)).ToDictionary(l => l.p, l => 10 * (l.i + 1));
+                            foreach (List<Guid> sent in OrderedSelections(opening).Where(o => o.Count > 0))
+                            {
+                                // A chosen printer is always sent first, so choosing the first covers every choice.
+                                foreach (Guid? representative in new Guid?[] { null, sent[0] })
+                                {
+                                    var camera = new Camera { Id = Guid.NewGuid(), Name = "camera", StreamUrl = RtspUrl };
+                                    foreach (Guid p in current)
+                                    {
+                                        camera.LinkToPrinter(p, sortOrder: before[p]);
+                                    }
 
-            foreach (List<Guid> rest in Interleavings(first[1..], second))
-            {
-                yield return [first[0], .. rest];
-            }
-
-            foreach (List<Guid> rest in Interleavings(first, second[1..]))
-            {
-                yield return [second[0], .. rest];
+                                    HashSet<Guid> preserved = [h, .. concurrent];
+                                    List<Guid> result = CameraService.MergePrinterOrder(
+                                        sent, sent, [.. opening], current, preserved, representative, restricted);
+                                    Guid? leader = CameraService.ChosenLeader(sent, sent, [.. opening], representative, out _);
+                                    Dictionary<Guid, int> ranks = CameraService.PlanPrinterLinkOrder(
+                                            camera, [.. result.Union(current.Where(preserved.Contains))], restricted, leader)
+                                        .ToDictionary(l => l.PrinterId, l => l.SortOrder);
+                                    ranks[h] = before[h];
+                                    List<Guid> saved = [.. ranks.OrderBy(r => r.Value).ThenBy(r => r.Key).Select(r => r.Key)];
+                                    cases++;
+                                    if (Violation(saved, ranks, before, current, opening, sent, representative) is string failure)
+                                    {
+                                        failures.Add($"opened {Show(opening)}, current {Show(current)}, sent {Show(sent)}, "
+                                            + $"chose {(representative is Guid r ? Name(r) : "none")}: {Show(saved)} {failure}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        static IEnumerable<List<Guid>> OrderedSelections(Guid[] items)
+        cases.Should().BeGreaterThan(400_000);
+        failures.Take(10).Should().BeEmpty($"{failures.Count} of {cases} saves broke the contract");
+
+        string? Violation(List<Guid> saved, Dictionary<Guid, int> ranks, Dictionary<Guid, int> before, List<Guid> current,
+            Guid[] opening, List<Guid> sent, Guid? representative)
         {
-            yield return [];
-            foreach (Guid item in items)
+            List<Guid> retained = [.. opening.Where(sent.Contains)];
+            Guid? leader = representative ?? (sent[0] != retained[0] ? sent[0] : null);
+
+            // H keeps leading only if no surviving link preceded it.
+            bool hiddenLeads = !current.TakeWhile(p => p != h).Any(saved.Contains);
+            if (sent.Where(p => p != leader).SequenceEqual(retained.Where(p => p != leader)))
             {
-                foreach (List<Guid> rest in OrderedSelections([.. items.Where(p => p != item)]))
+                // Choosing or moving one printer first moves only that printer, and reselecting it changes nothing.
+                List<Guid> expected = [.. current.Where(p => saved.Contains(p) && p != leader)];
+                if (leader is Guid first)
                 {
-                    yield return [item, .. rest];
+                    expected.Insert(hiddenLeads ? 1 : 0, first);
                 }
+
+                if (!saved.SequenceEqual(expected))
+                {
+                    return "moves a printer nobody moved";
+                }
+
+                if (saved.SequenceEqual(current.Where(saved.Contains)) && saved.Any(p => ranks[p] != before[p]))
+                {
+                    return "changes a rank without changing the order";
+                }
+            }
+            else if (!saved.Where(sent.Contains).SequenceEqual(sent))
+            {
+                return "ignores the order the caller chose";
+            }
+
+            Dictionary<Guid, Guid> followed = [];
+            foreach (Guid unseen in current.Where(p => p == x || p == y))
+            {
+                Guid neighbor = current.Take(current.IndexOf(unseen)).LastOrDefault(p => saved.Contains(p) && p != leader);
+                if (neighbor != Guid.Empty)
+                {
+                    followed[unseen] = neighbor;
+                }
+            }
+
+            bool AfterHidden(Guid p) => followed.TryGetValue(p, out Guid neighbor) && (neighbor == h || AfterHidden(neighbor));
+            foreach ((Guid unseen, Guid neighbor) in followed)
+            {
+                // A chosen printer leads ahead of H's followers even when H leads.
+                List<Guid> between = saved[(saved.IndexOf(neighbor) + 1)..Math.Max(saved.IndexOf(neighbor) + 1, saved.IndexOf(unseen))];
+                if (saved.IndexOf(unseen) < saved.IndexOf(neighbor)
+                    || (AfterHidden(unseen) && between.Count > 0 && !(hiddenLeads && leader is Guid chosen && between.SequenceEqual([chosen])))
+                    || (!AfterHidden(unseen) && between.Any(p => p != h && !AfterHidden(p))))
+                {
+                    return $"separates {Name(unseen)} from {Name(neighbor)}";
+                }
+            }
+
+            return null;
+        }
+    }
+
+    private static IEnumerable<List<Guid>> Interleavings(Guid[] first, Guid[] second)
+    {
+        if (first.Length == 0 || second.Length == 0)
+        {
+            yield return [.. first, .. second];
+            yield break;
+        }
+
+        foreach (List<Guid> rest in Interleavings(first[1..], second))
+        {
+            yield return [first[0], .. rest];
+        }
+
+        foreach (List<Guid> rest in Interleavings(first, second[1..]))
+        {
+            yield return [second[0], .. rest];
+        }
+    }
+
+    private static IEnumerable<List<Guid>> OrderedSelections(Guid[] items)
+    {
+        yield return [];
+        foreach (Guid item in items)
+        {
+            foreach (List<Guid> rest in OrderedSelections([.. items.Where(p => p != item)]))
+            {
+                yield return [item, .. rest];
             }
         }
     }
@@ -1933,31 +2248,74 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
         (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(a.Id, hidden.Id);
     }
 
-    [Fact]
-    public async Task UpdateAsync_ReorderAcrossTwoRestrictedLinks_KeepsBothFixedSlots()
+    [Theory]
+    [InlineData("A-99 H-10 B1 G100", "BA", true, "BAHG", 'A', -50, false)]
+    [InlineData("A-99 H-10 B1 G100", "BA", true, "BAHG", 'A', -50, true)]
+    [InlineData("A-99 H-10 B1 C50 G100 D150", "DCAB", true, "DCHABG", 'B', 5, false)]
+    [InlineData("A-99 H-10 B1 C50 G100 D150", "DCAB", true, "DCHABG", 'B', 5, true)]
+    [InlineData("A-99 H-10 B1 C50 G100 D150", "ACDB", false, "AHCDGB", 'C', 60, false)]
+    [InlineData("A-99 H-10 B1 C50 G100 D150", "ACDB", false, "AHCDGB", 'C', 60, true)]
+    public async Task UpdateAsync_MoveAcrossTwoRestrictedLinks_KeepsBothFixedSlots(
+        string current, string sent, bool chosen, string expected, char watched, int peerRank, bool promote)
     {
-        Printer a = await AddPrinterAsync("prusa");
-        Printer b = await AddPrinterAsync("voron");
-        Printer first = await AddPrinterAsync("bambu");
-        Printer second = await AddPrinterAsync("snapmaker");
-        Camera camera = await AddCameraAsync(RtspUrl, a, b);
-        camera.PrinterLinks.Single(l => l.PrinterId == a.Id).SortOrder = -99;
-        camera.LinkToPrinter(first.Id, isPrimary: false, sortOrder: -10);
-        camera.LinkToPrinter(second.Id, isPrimary: true, sortOrder: 100);
+        // H and G are hidden. Choosing a representative moves only that printer; a real reorder keeps each hidden
+        // link after as many of the other surviving links as preceded it.
+        Dictionary<char, Printer> printers = [];
+        foreach (char name in "ABCDGH")
+        {
+            printers[name] = await AddPrinterAsync($"printer-{name}");
+        }
+
+        Camera primary = await AddCameraAsync(RtspUrl, printers[watched]);
+        primary.IsEnabled = false;
+        Camera peer = await AddCameraAsync(RtspUrl);
+        peer.SnapshotUrl = "http://peer.example/snapshot.jpg";
+        peer.LinkToPrinter(printers[watched].Id, isPrimary: false, sortOrder: peerRank);
+        Camera camera = await AddCameraAsync(RtspUrl);
+        (char Name, int Rank)[] links = [.. current.Split(' ').Select(l => (l[0], int.Parse(l[1..], CultureInfo.InvariantCulture)))];
+        foreach ((char name, int rank) in links)
+        {
+            camera.LinkToPrinter(printers[name].Id, isPrimary: name == 'G', sortOrder: rank);
+        }
+
         await _db.SaveChangesAsync();
         CameraService pending = await PreloadInOtherContextAsync(camera.Id);
 
-        CameraDto? saved = await pending.UpdateAsync(camera.Id,
-            new UpdateCameraDto { PrinterIds = [b.Id, a.Id], RepresentativePrinterId = b.Id, IsPrimary = true },
-            [first.Id, second.Id], CancellationToken.None);
+        // Without originalPrinterIds the server's first read is the opening order. IsPrimary doesn't order links.
+        CameraDto? saved = await pending.UpdateAsync(camera.Id, new UpdateCameraDto
+        {
+            PrinterIds = [.. sent.Select(n => printers[n].Id)],
+            RepresentativePrinterId = chosen ? printers[sent[0]].Id : null,
+            IsPrimary = promote,
+        }, [printers['H'].Id, printers['G'].Id], CancellationToken.None);
 
-        saved!.PrinterIds.Should().Equal(b.Id, first.Id, a.Id, second.Id);
-        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(b.Id, first.Id, a.Id, second.Id);
+        using var assertions = new FluentAssertions.Execution.AssertionScope();
+        saved!.PrinterIds.Should().Equal(expected.Select(n => printers[n].Id));
+        (await OrderedPrinterIdsAsync(camera.Id)).Should().Equal(expected.Select(n => printers[n].Id));
         (await _db.Set<CameraPrinter>().AsNoTracking()
-            .Where(l => l.CameraId == camera.Id && (l.PrinterId == first.Id || l.PrinterId == second.Id))
+            .Where(l => l.CameraId == camera.Id && (l.PrinterId == printers['H'].Id || l.PrinterId == printers['G'].Id))
             .OrderBy(l => l.SortOrder).Select(l => new { l.PrinterId, l.SortOrder, l.IsPrimary }).ToListAsync())
-            .Should().Equal(new { PrinterId = first.Id, SortOrder = -10, IsPrimary = false },
-                new { PrinterId = second.Id, SortOrder = 100, IsPrimary = true });
+            .Should().Equal(new { PrinterId = printers['H'].Id, SortOrder = -10, IsPrimary = false },
+                new { PrinterId = printers['G'].Id, SortOrder = 100, IsPrimary = true });
+
+        // The watched printer keeps its place relative to both hidden links, so its rank stays.
+        (await RanksAsync(camera.Id))[printers[watched].Id].Should().Be(links.Single(l => l.Name == watched).Rank);
+        await using var reader = new AppDbContext(_options);
+        List<Camera> cameras = await new EfCameraRepository(reader).GetByPrinterIdAsync(printers[watched].Id, CancellationToken.None);
+        cameras.Single(c => c.Id == camera.Id).PrinterLinks.Single(l => l.PrinterId == printers[watched].Id).IsPrimary
+            .Should().Be(promote);
+        cameras.Single(c => c.Id == primary.Id).PrinterLinks.Single().IsPrimary.Should().Be(!promote);
+        IReadOnlyList<Camera> ordered = PrinterCameraSelector.OrderCamerasForPrinter(cameras, printers[watched].Id);
+        if (promote)
+        {
+            // Promotion puts the camera first by IsPrimary, which says nothing about its rank.
+            ordered[0].Id.Should().Be(camera.Id);
+        }
+        else
+        {
+            // Still non-primary behind the disabled primary, so only its kept rank puts it ahead of the peer.
+            ordered.Select(c => c.Id).Should().Equal(primary.Id, camera.Id, peer.Id);
+        }
     }
 
     [Theory]

@@ -242,23 +242,59 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
         Guid[] visibleOrder = listedBeforeKeptLink ? [a.Id, b.Id, d.Id] : [a.Id, b.Id];
         Guid[] expected = [x.Id, y.Id, .. visibleOrder];
         (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!.PrinterIds.Should().Equal(expected);
-        var access = new Mock<IQueueResourceAuthorizationService>();
-        access.Setup(s => s.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
-                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
-                ids.Where(id => id != x.Id && id != y.Id).ToHashSet());
-        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
-        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
-
-        ActionResult<CameraDto> read = await controller.GetCameraAsync(opened.Id, CancellationToken.None);
 
         // A reader who can't see X or Y gets A as the representative, not an addition listed after it.
-        CameraDto visible = read.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Subject;
+        CameraDto visible = await ReadThroughControllerAsync(opened.Id, id => id != x.Id && id != y.Id);
         visible.PrinterId.Should().Be(a.Id);
         visible.PrinterName.Should().Be("A");
         visible.PrinterIds.Should().Equal(visibleOrder);
         visible.Printers.Select(p => p.Id).Should().Equal(visibleOrder);
+    }
+
+    [Fact]
+    public async Task UpdateEndpoint_AdditionsAfterConcurrentLink_StayBehindUnseenInsertion()
+    {
+        Printer x = await CreatePrinterAsync("X");
+        Printer a = await CreatePrinterAsync("A");
+        Printer c = await CreatePrinterAsync("C");
+        Printer b = await CreatePrinterAsync("B");
+        Printer d = await CreatePrinterAsync("D");
+        CameraDto opened = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Shared",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [x.Id],
+        });
+        string url = $"/api/cameras/{opened.Id}";
+        (await Client.PostAsync($"{url}/printers/{a.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Client.PostAsync($"{url}/printers/{c.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Someone else linked A, then C. The editor sends X, then the A, B and D the caller checked; C stays after A.
+        using HttpResponseMessage update = await Client.PutAsJsonAsync(url,
+            new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { x.Id, a.Id, b.Id, d.Id } });
+
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!.PrinterIds.Should().Equal(x.Id, a.Id, c.Id, b.Id, d.Id);
+        CameraDto visible = await ReadThroughControllerAsync(opened.Id, id => id == b.Id || id == c.Id);
+        visible.PrinterId.Should().Be(c.Id);
+        visible.PrinterName.Should().Be("C");
+        visible.PrinterIds.Should().Equal(c.Id, b.Id);
+        visible.Printers.Select(p => p.Id).Should().Equal(c.Id, b.Id);
+    }
+
+    private async Task<CameraDto> ReadThroughControllerAsync(Guid cameraId, Func<Guid, bool> canView)
+    {
+        var access = new Mock<IQueueResourceAuthorizationService>();
+        access.Setup(s => s.FilterAccessiblePrinterIdsAsync(It.IsAny<ClaimsPrincipal>(), It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ClaimsPrincipal _, IReadOnlyCollection<Guid> ids, PrinterGroupAccessLevel _, CancellationToken _) =>
+                ids.Where(canView).ToHashSet());
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        CamerasController controller = ActivatorUtilities.CreateInstance<CamerasController>(scope.ServiceProvider, access.Object);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        ActionResult<CameraDto> read = await controller.GetCameraAsync(cameraId, CancellationToken.None);
+        return read.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<CameraDto>().Subject;
     }
 
     [Fact]

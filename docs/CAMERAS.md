@@ -67,8 +67,8 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   returns 404. Omitting a now-hidden printer won't unlink it. Adding a
   printer or making the camera primary preserves concurrent insertions
   and the representative printer unless you explicitly change the order.
-  A concurrent insertion stays after the link it followed, even when you
-  reorder other links.
+  A concurrent insertion stays right after the link it followed, even a
+  hidden one, when you reorder other links or add printers after that link.
   Hidden printers keep their place among surviving links and their sort
   rank, including negative or nonconsecutive ranks. Prepending a new printer
   doesn't consume an existing printer's position. Adding or removing a
@@ -96,12 +96,13 @@ camera id and, if no snapshot URL was given, uses the relay's snapshot URL for t
   Selecting a printer removed while you edited has no effect.
   Omit `representativePrinterId` to preserve the representative implied by
   the submitted order and concurrent changes. Choosing a representative, or
-  moving one printer first, moves only that printer: the other links keep
-  their current order unless you also change their order relative to each
-  other. For example, if you saw `[A,B,C]`, someone else reordered it to
-  `[C,A,B]`, and you choose B, the result is `[B,C,A]`. The camera editor
-  sends the other links in their opening order and adds new printers in the
-  order you checked them. A printer you add doesn't take the lead from a
+  moving one printer first, moves only that printer: the other links,
+  including printers you can't see, keep their current order unless you also
+  change their order relative to each other. A printer you can't see that
+  leads stays first. For example, if you saw `[A,B,C]`, someone else
+  reordered it to `[C,A,B]`, and you choose B, the result is `[B,C,A]`. The
+  camera editor sends the other links in their opening order and adds new
+  printers in the order you checked them. A printer you add doesn't take the lead from a
   printer someone else linked while you edited, even if you also submit that
   printer. A printer you add can lead only if you choose it as the
   representative, or if you list it before every printer you kept and every
