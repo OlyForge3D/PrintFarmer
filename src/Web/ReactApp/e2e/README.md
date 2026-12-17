@@ -11,6 +11,14 @@ npm run test:e2e:chromium            # Chromium only
 npm run test:e2e -- --project=firefox  # Firefox only
 ```
 
+The profile-import motion regression holds a mocked import open and checks the
+dialog's accessible feedback and computed animations with both motion preferences.
+It requires no backend or printer:
+
+```bash
+npm run test:e2e -- e2e/profile-import-motion.spec.ts --project=chromium --project=mobile-chrome
+```
+
 ## Settings Editor to Real Orca G-code
 
 The opt-in `slicer-settings` suite inventories **all** process and filament
