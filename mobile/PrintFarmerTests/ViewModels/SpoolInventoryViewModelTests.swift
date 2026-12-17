@@ -972,6 +972,105 @@ final class SpoolInventoryViewModelTests: XCTestCase {
         }
     }
 
+    func testLinkBehindScanSheetRevealsOnlyAfterDismissalAndOutlivesOldExpiry() async throws {
+        let router = AppRouter()
+        router.selectedTab = .filament
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "PETG")], totalCount: 2
+        )
+        let oldExpiry = AsyncBarrier()
+        let newExpiry = AsyncBarrier()
+        defer { oldExpiry.close(); newExpiry.close(); viewModel.clearHighlight() }
+        viewModel._highlightExpirySleepOverride = { _, spool in
+            await (spool == 1 ? oldExpiry : newExpiry).arriveAndWait()
+        }
+        router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+        let expiring = try XCTUnwrap(viewModel._currentHighlightExpiryTask)
+
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1, "Nothing new is revealed behind the scanner")
+
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 2)
+        oldExpiry.release()
+        await expiring.value
+        XCTAssertEqual(viewModel.highlightedSpoolId, 2, "The superseded expiry cannot clear the revealed link")
+    }
+
+    func testResultRoutedDuringDismissalWaitsForRetriedScanAndOutlivesOldExpiry() async throws {
+        try await checkRoutedResultWaitsForRetriedScan(retryRoutes: false)
+    }
+
+    func testRetriedScanResultSupersedesResultWaitingBehindIt() async throws {
+        try await checkRoutedResultWaitsForRetriedScan(retryRoutes: true)
+    }
+
+    /// The scanner's own result and an external link arriving while it
+    /// dismisses route the same way. A queued retry then presents Scan again
+    /// from ContentView's onDismiss, so no route is deferred.
+    private func checkRoutedResultWaitsForRetriedScan(retryRoutes: Bool) async throws {
+        let router = AppRouter()
+        router.selectedTab = .filament
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "PETG"), makeSpool(id: 3, material: "ABS")],
+            totalCount: 3
+        )
+        let oldExpiry = AsyncBarrier()
+        let newExpiry = AsyncBarrier()
+        defer { oldExpiry.close(); newExpiry.close(); viewModel.clearHighlight() }
+        viewModel._highlightExpirySleepOverride = { _, spool in
+            await (spool == 1 ? oldExpiry : newExpiry).arriveAndWait()
+        }
+        router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+        let expiring = try XCTUnwrap(viewModel._currentHighlightExpiryTask)
+        let reads = mockService.listSpoolsCallHistory.count
+
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.beginScanFlowDismissal(queuedExternalRequestID: UUID())
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(mockService.listSpoolsCallHistory.count, reads, "Nothing loads while the scanner dismisses")
+
+        router.completeScanFlowDismissal(capabilities: .defaults)
+        XCTAssertTrue(router.consumeExternalScanRequest())
+        router.scanSheetPresented(scan)
+        XCTAssertFalse(router.hasDeferredRoute)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(mockService.listSpoolsCallHistory.count, reads, "Nothing loads behind the retried scanner")
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+
+        var revealed = 2
+        if retryRoutes {
+            router.beginScanFlowDismissal(queuedExternalRequestID: nil)
+            router.navigate(to: .spoolDetail(id: 3), capabilities: .defaults)
+            router.completeScanFlowDismissal(capabilities: .defaults)
+            revealed = 3
+        }
+        router.scanSheetDismissed(scan)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertGreaterThan(mockService.listSpoolsCallHistory.count, reads)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, revealed)
+        oldExpiry.release()
+        await expiring.value
+        XCTAssertEqual(viewModel.highlightedSpoolId, revealed, "The superseded expiry cannot clear the revealed result")
+    }
+
     func testNewScanDoesNotWaitForSupersededMissingSpoolLookup() async throws {
         try await checkScanSupersedesLookup(routed: false)
     }

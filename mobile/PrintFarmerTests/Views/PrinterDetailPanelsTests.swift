@@ -730,7 +730,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                     try await capture(state)
                     for button in controls() {
                         XCTAssertEqual(button.accessibilityTraits.contains(.notEnabled),
-                                       state != "recovered" && !(allowAbort && button.accessibilityLabel == "Abort"),
+                                       !state.hasSuffix("recovered") && !(allowAbort && button.accessibilityLabel == "Abort"),
                                        "\(status) \(state)")
                     }
                 }
@@ -813,6 +813,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 if kind == .pause { await model.pauseJob() } else { await model.resumeJob() }
             }
             await command.waitUntilArrived()
+            XCTAssertTrue(model.canSend(.abort(job.id)), "Abort may overlap the in-flight \(kind)")
             var returning: Task<Void, Never>?
             if overlap {
                 service.getHandler = { _ in
@@ -823,44 +824,49 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 await read.waitUntilArrived()
                 try await capture("pending", true)
             }
-            service.getHandler = { _ in throw NetworkError.serverError(500) }
+            let followUp = AsyncBarrier()
+            defer { followUp.close() }
+            service.getHandler = { _ in
+                await followUp.arriveAndWait()
+                throw NetworkError.serverError(500)
+            }
             command.release()
+            await followUp.waitUntilArrived()
+            XCTAssertFalse(model.canSend(.abort(job.id)), "Abort waits for the accepted \(kind) read")
+            followUp.release()
             await pending.value
             XCTAssertNotNil(model.errorMessage)
             XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
             try await waitForHost("Accepted control and failed read visible", in: view) {
                 VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
             }
-            try await capture(overlap ? "overlap-failed" : "control-failed", !overlap)
+            try await capture(overlap ? "overlap-failed" : "control-failed", false)
             service.pauseCalledWith = nil
             service.resumeCalledWith = nil
             service.actionErrorToThrow = NetworkError.notFound
             await model.pauseJob()
             await model.resumeJob()
+            await model.abortJob()
             if overlap {
-                await model.abortJob()
                 read.release()
                 await returning?.value
                 XCTAssertNotNil(model.errorMessage, "A superseded read cannot restore authority")
                 await model.pauseJob()
                 await model.resumeJob()
                 await model.abortJob()
-                XCTAssertNil(service.abortCalledWith)
             }
             XCTAssertNil(service.pauseCalledWith)
             XCTAssertNil(service.resumeCalledWith)
+            XCTAssertNil(service.abortCalledWith, "A failed accepted-control read cannot confirm the Abort target")
             XCTAssertEqual(model.printControls.feedback.map(\.kind), [kind])
             XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
-            if !overlap {
-                await model.abortJob()
-                XCTAssertEqual(service.abortCalledWith, job.id)
-            }
             service.getHandler = nil
             await model.loadJob()
             try await waitForHost("Fresh status removed the stale warning", in: view) {
                 model.errorMessage == nil && !VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
             }
-            if overlap { try await capture("recovered", true) }
+            try await capture(overlap ? "recovered" : "control-recovered", true)
+            XCTAssertTrue(model.canSend(.abort(job.id)))
             service.beforePause = nil
             service.beforeResume = nil
             service.actionErrorToThrow = nil
@@ -918,6 +924,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
         XCTAssertTrue(model.canAbort)
         XCTAssertTrue(try XCTUnwrap(model.printControls.feedback.first).hasStartWarning)
+        XCTAssertFalse(model.canSend(.abort(jobID)), "A failed refresh cannot confirm the job Abort would target")
+        let abort = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+            $0.accessibilityLabel == "Abort" && $0.accessibilityTraits.contains(.button)
+        })
+        XCTAssertTrue(abort.accessibilityTraits.contains(.notEnabled))
         attachRouteState(window, name: "Job-refresh-failed")
 
         await model.loadJob()
@@ -961,6 +972,125 @@ final class PrinterDetailPanelsTests: XCTestCase {
             VisibleText.collect(in: controller.view).contains { $0.contains("pause request was rejected") }
         }
         attachRouteState(window, name: "Job-read-error-late-rejection")
+    }
+
+    func testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory() async throws {
+        executionTimeAllowance = 60
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let spoolsPath = "/api/spoolman/spools"
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            guard request.url?.path == spoolsPath else { return try await existing(request) }
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.spoolmanPagedResult.utf8))
+        }
+        let router = AppRouter()
+        let auth = AuthViewModel(services: fixture.services)
+        auth.isAuthenticated = true
+        auth.currentUser = try TestData.decodeUser(from: TestJSON.userDTO)
+        let controller = DetailHostingController(rootView: ContentView()
+            .environment(fixture.services)
+            .environment(fixture.registry)
+            .environment(auth)
+            .environment(router)
+            .transaction { $0.disablesAnimations = true })
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
+        @MainActor func button(_ label: String, in view: UIView) -> NSObject? {
+            VisibleText.elements(in: view).first {
+                $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button)
+            }
+        }
+        @MainActor func activate(_ element: NSObject) {
+            if let control = element as? UIControl {
+                control.sendActions(for: .touchUpInside)
+            } else {
+                XCTAssertTrue(element.accessibilityActivate())
+            }
+        }
+        // Inventory pages 200, ID lookups 500; the iPad badge and probe count 1. Others fail.
+        @MainActor func spoolReads() -> (inventory: Int, lookups: Int) {
+            var reads = (inventory: 0, lookups: 0)
+            for request in fixture.api.capturedRequests where request.url?.path.hasPrefix(spoolsPath) == true {
+                let query = request.url?.query ?? ""
+                switch (request.httpMethod ?? "", request.url?.path ?? "", query) {
+                case ("GET", spoolsPath, "limit=200&offset=0"): reads.inventory += 1
+                case ("GET", spoolsPath, "limit=1&offset=0"): break
+                case ("GET", spoolsPath, _) where query.hasPrefix("limit=500&offset=") && Int(query.dropFirst(17)) != nil:
+                    reads.lookups += 1
+                default: XCTFail("Unclassified spool request \(request.httpMethod ?? "") \(request)")
+                }
+            }
+            return reads
+        }
+        // Spool 2 minus spool 1, 8 pt inside each edge of the visible list.
+        @MainActor func rowDeltas() -> [SIMD3<Int>]? {
+            let elements = VisibleText.elements(in: controller.view)
+            guard let screen = window.windowScene?.screen.coordinateSpace, let list = elements
+                .compactMap({ $0 as? UICollectionView }).first(where: { $0.accessibilityIdentifier == "inventory.spoolList" })
+                .map({ $0.convert($0.bounds, to: window) }) else { return nil }
+            func rowY(_ name: String) -> CGFloat? {
+                let row = elements.first { $0.accessibilityLabel?.hasPrefix(name + ",") == true }
+                let visible = row.map { window.convert($0.accessibilityFrame, from: screen).intersection(list) }
+                return visible.flatMap { $0.height >= 8 ? $0.midY : nil }
+            }
+            let format = UIGraphicsImageRendererFormat(for: UITraitCollection(displayScale: 1))
+            var drawn = false
+            let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }.cgImage
+            func rgb(_ x: CGFloat, _ y: CGFloat) -> SIMD3<Int>? {
+                guard drawn, window.bounds.contains(CGPoint(x: x, y: y)),
+                      let pixel = image?.cropping(to: CGRect(x: Int(x), y: Int(y), width: 1, height: 1)),
+                      let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return nil }
+                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+                return SIMD3(Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
+            }
+            guard let target = rowY("eSUN PETG"), let card = rowY("Prusament PLA") else { return nil }
+            var deltas: [SIMD3<Int>] = []
+            for x in [list.minX + 8, list.maxX - 8] {
+                guard let highlighted = rgb(x, target), let plain = rgb(x, card) else { return nil }
+                deltas.append(highlighted &- plain)
+            }
+            return deltas
+        }
+        // pfAccent at 15% over the card lowers red and lets green lead.
+        func tinted(_ deltas: [SIMD3<Int>]?) -> Bool { deltas?.allSatisfy { $0.x <= -15 && $0.y - $0.x >= 12 } == true }
+        func cleared(_ deltas: [SIMD3<Int>]?) -> Bool {
+            deltas?.allSatisfy { abs($0.x) <= 3 && abs($0.y) <= 3 && abs($0.z) <= 3 } == true
+        }
+        try await waitForHost("Farm shell mounted", in: controller.view) {
+            controller.hasAppeared && button("Scan", in: controller.view) != nil
+        }
+        activate(try XCTUnwrap(button("Scan", in: controller.view)))
+        try await waitForHost("Global Scan sheet presented", in: controller.view) {
+            controller.presentedViewController.map { button("Done", in: $0.view) != nil } ?? false
+        }
+        let scanner = try XCTUnwrap(controller.presentedViewController)
+
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertEqual(router.selectedTab, .farm, "The link must not switch tabs behind the scanner")
+        XCTAssertTrue(router.hasDeferredRoute)
+        // Outlast the expiry a highlight revealed behind the scanner would use.
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(spoolReads().inventory, 0, "No inventory read may run behind the scanner")
+        XCTAssertEqual(spoolReads().lookups, 0, "No spool lookup may run behind the scanner")
+        XCTAssertTrue(controller.presentedViewController === scanner)
+        attachRouteState(window, name: "Scan-spool-link-waiting")
+
+        activate(try XCTUnwrap(button("Done", in: scanner.view)))
+        try await waitForHost("Dismissal reveals the linked spool", in: controller.view) {
+            controller.presentedViewController == nil && router.selectedTab == .filament
+                && !router.hasDeferredRoute && router.pendingSpoolHighlightId == nil && spoolReads().inventory > 0
+        }
+        attachRouteState(window, name: "Scan-spool-link-revealed")
+        XCTAssertEqual(spoolReads().lookups, 0, "Spool 2 is on the first inventory page")
+        // The highlight is set as the pending link clears, so a tint seen now was captured.
+        try await waitForHost("Revealed spool 2 is highlighted", in: controller.view) { tinted(rowDeltas()) }
+        try await waitForHost("The highlight expires", in: controller.view) { cleared(rowDeltas()) }
     }
 
     private func showRouteState(_ controller: UIViewController) throws -> (UIWindow, @MainActor () -> Void) {

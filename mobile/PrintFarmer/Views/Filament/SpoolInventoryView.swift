@@ -159,7 +159,7 @@ struct SpoolInventoryView: View {
 
     // A failed lookup can present an alert only after the scan sheet is gone.
     private var inventoryLoadEpoch: Int? {
-        router.selectedTab == .filament && !router.isScanFlowDismissing && !router.hasDeferredRoute
+        router.selectedTab == .filament && !router.isScanSheetCovering && !router.hasDeferredRoute
             ? router.navigationEpoch : nil
     }
 
@@ -171,7 +171,7 @@ struct SpoolInventoryView: View {
         viewModel.inventoryRouter = router
         let epoch = router.navigationEpoch
         func isCurrent() -> Bool {
-            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanFlowDismissing
+            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanSheetCovering
                 && router.navigationEpoch == epoch
         }
         guard isCurrent() else { return }

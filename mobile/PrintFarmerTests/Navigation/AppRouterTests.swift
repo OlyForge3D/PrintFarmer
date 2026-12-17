@@ -889,6 +889,90 @@ final class AppRouterTests: XCTestCase {
         XCTAssertFalse(router.consumeExternalScanRequest())
     }
 
+    func testExternalRouteWaitsForItsScanSheetDismissal() {
+        let router = AppRouter()
+        let scan = UUID()
+        router.selectedTab = .queue
+        router.scanSheetPresented(scan)
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertTrue(router.shouldUseSidebar(for: .regular), "Scanning keeps the iPad sidebar shell")
+
+        // A cancelled dismissal reports nothing, and neither another sheet,
+        // a stale token nor the presenting shell reappearing releases it.
+        let editor = UUID()
+        router.tabSheetPresented(editor)
+        router.tabSheetDismissed(editor)
+        router.scanSheetDismissed(UUID())
+        router.scanSheetHostAppeared(scan)
+        router.scanSheetPresented(scan)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+
+        let deferredEpoch = router.navigationEpoch
+        router.scanSheetDismissed(scan)
+        XCTAssertNotEqual(router.navigationEpoch, deferredEpoch)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        XCTAssertNil(router.pendingNFCReadyPrinterId, "Only the newest link resumes")
+        XCTAssertFalse(router.hasDeferredRoute)
+
+        router.pendingSpoolHighlightId = nil
+        router.scanSheetDismissed(scan)
+        XCTAssertNil(router.pendingSpoolHighlightId, "A dismissal resumes its route only once")
+    }
+
+    func testScanRequestsAndScannerOwnedResultsProceedWhileScanSheetIsOpen() {
+        let router = AppRouter()
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        router.navigate(to: .scan, capabilities: capabilities)
+        XCTAssertFalse(router.hasDeferredRoute, "A newer Scan request replaces the waiting link")
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertTrue(router.consumeExternalScanRequest())
+
+        router.beginScanFlowDismissal(queuedExternalRequestID: nil)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertFalse(router.hasDeferredRoute)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        router.completeScanFlowDismissal(capabilities: capabilities)
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+    }
+
+    func testReplacedScanHostOrIdentityResetCannotStrandOrReplayRoutes() {
+        let router = AppRouter()
+        let replaced = UUID()
+        router.scanSheetPresented(replaced)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.scanSheetHostAppeared(UUID())
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        router.pendingSpoolHighlightId = nil
+        router.scanSheetDismissed(replaced)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.selectedTab = .queue
+        router.navigate(to: .printerReady(id: printerId), capabilities: capabilities)
+        router.invalidatePendingNavigation()
+        XCTAssertFalse(router.hasDeferredRoute)
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        router.navigate(to: .farm, capabilities: capabilities)
+        XCTAssertEqual(router.selectedTab, .farm, "The previous identity's Scan sheet no longer defers links")
+    }
+
     func testDeferredExternalScanSurvivesAuthenticationAndServerNavigationReset() {
         let router = AppRouter()
         let requestID = UUID()

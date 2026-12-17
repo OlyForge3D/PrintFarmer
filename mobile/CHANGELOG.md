@@ -22,6 +22,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 - **Retained tabs (#4089)** — Late swipes no longer discard a link waiting
   for assignment acknowledgement. Job controls wait for refreshed status
   on return, and Filament holds offscreen NFC results until visible.
+  After Pause, Resume or Abort, Abort stays disabled until the job's status
+  refreshes. Links opened while Scan is showing wait until you close it.
 
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.

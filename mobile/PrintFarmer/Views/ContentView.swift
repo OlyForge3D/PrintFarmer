@@ -64,6 +64,8 @@ struct ContentView: View {
     @State private var showScan = false
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
+    // Lets the router tell this shell's Scan sheet from a replaced shell's.
+    @State private var scanSheetID = UUID()
     @State private var sidebarCounts: [AppTab: Int] = [:]
 
     // Replacing the navigation container would tear down the active sheet
@@ -178,6 +180,7 @@ struct ContentView: View {
                 }
             }
         }
+        .onAppear { router.scanSheetHostAppeared(scanSheetID) }
         .task { presentPendingExternalScan() }
         .onChange(of: useSidebar) { _, regular in
             if regular { router.compactShellRemoved() }
@@ -196,6 +199,8 @@ struct ContentView: View {
             externalScanRequestID = nil
             router.completeScanFlowDismissal(capabilities: services.capabilitiesService.resolved)
             presentPendingExternalScan()
+            // An immediate re-presentation keeps routes waiting for its dismissal.
+            if !showScan { router.scanSheetDismissed(scanSheetID) }
         }) {
             ScanFlowView(externalScanRequestID: externalScanRequestID)
         }
@@ -250,8 +255,7 @@ struct ContentView: View {
 
     private var scanButton: some View {
         Button {
-            scanSessionActive = true
-            showScan = true
+            presentScan()
         } label: {
             Label("Scan", systemImage: "barcode.viewfinder")
                 .font(.body.weight(.semibold))
@@ -359,8 +363,13 @@ struct ContentView: View {
         let requestID = router.pendingExternalScanRequestID
         guard router.consumeExternalScanRequest() else { return }
         externalScanRequestID = requestID
+        presentScan()
+    }
+
+    private func presentScan() {
         scanSessionActive = true
         showScan = true
+        router.scanSheetPresented(scanSheetID)
     }
 
     private var sidebarCountTaskKey: String {

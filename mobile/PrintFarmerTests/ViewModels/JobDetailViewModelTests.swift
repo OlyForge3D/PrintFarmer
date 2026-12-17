@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import PrintFarmer
 
 @MainActor
@@ -164,8 +165,11 @@ final class JobDetailViewModelTests: XCTestCase {
             let service = MockJobService()
             viewModel.configure(jobService: service)
             viewModel.job = job
+            let command = AsyncBarrier()
             let followUp = AsyncBarrier()
-            defer { followUp.close() }
+            defer { command.close(); followUp.close() }
+            service.beforePause = { await command.arriveAndWait() }
+            service.beforeResume = { await command.arriveAndWait() }
             service.getHandler = { _ in
                 await followUp.arriveAndWait()
                 return job
@@ -173,7 +177,11 @@ final class JobDetailViewModelTests: XCTestCase {
             let accepted = Task {
                 if status == "Printing" { await viewModel.pauseJob() } else { await viewModel.resumeJob() }
             }
+            await command.waitUntilArrived()
+            XCTAssertTrue(viewModel.canSend(.abort(testJobId)), "Abort may overlap the in-flight \(status) command")
+            command.release()
             await followUp.waitUntilArrived()
+            XCTAssertFalse(viewModel.canSend(.abort(testJobId)), "Abort waits for the accepted command's read")
             accepted.cancel()
             followUp.release()
             await accepted.value
@@ -183,9 +191,106 @@ final class JobDetailViewModelTests: XCTestCase {
             service.actionErrorToThrow = NetworkError.notFound
             await viewModel.pauseJob()
             await viewModel.resumeJob()
+            await viewModel.abortJob()
             XCTAssertNil(service.pauseCalledWith)
             XCTAssertNil(service.resumeCalledWith)
+            XCTAssertNil(service.abortCalledWith, "A cancelled read cannot confirm the job Abort would target")
             XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [true])
+            service.getHandler = nil
+            service.jobToReturn = job
+            await viewModel.loadJob()
+            XCTAssertTrue(viewModel.canSend(.abort(testJobId)))
+            await viewModel.abortJob()
+            XCTAssertEqual(service.abortCalledWith, testJobId)
+        }
+    }
+
+    func testAcceptedAbortOverlappingPauseWaitsForCurrentRead() async throws {
+        let job = try TestData.decodePrintJob()
+        viewModel.job = job
+        let pause = AsyncBarrier()
+        let abortRead = AsyncBarrier()
+        let pauseRead = AsyncBarrier()
+        defer { pause.close(); abortRead.close(); pauseRead.close() }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        mockJobService.beforePause = { await pause.arriveAndWait() }
+        mockJobService.getHandler = { _ in
+            let read = reads.withLock { count in
+                count += 1
+                return count
+            }
+            await (read == 1 ? abortRead : pauseRead).arriveAndWait()
+            return job
+        }
+        let command = Task { await viewModel.pauseJob() }
+        await pause.waitUntilArrived()
+        XCTAssertTrue(viewModel.canSend(.abort(testJobId)))
+        let abort = Task { await viewModel.abortJob() }
+        await abortRead.waitUntilArrived()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.pause])
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.accepted), [true])
+        XCTAssertFalse(viewModel.canSend(.abort(testJobId)), "An accepted Abort cannot repeat while Pause is pending")
+        mockJobService.abortCalledWith = nil
+        // A regressed probe is rejected, so it cannot start another parked GET.
+        mockJobService.actionErrorToThrow = NetworkError.notFound
+        await viewModel.abortJob()
+        XCTAssertNil(mockJobService.abortCalledWith)
+        mockJobService.actionErrorToThrow = nil
+
+        pause.release()
+        await pauseRead.waitUntilArrived()
+        XCTAssertEqual(viewModel.printControls.feedback.map(\.kind), [.abort(testJobId), .pause])
+        abortRead.release()
+        await abort.value
+        XCTAssertFalse(viewModel.canSend(.abort(testJobId)), "The superseded Abort read cannot restore authority")
+        mockJobService.actionErrorToThrow = NetworkError.notFound
+        await viewModel.abortJob()
+        XCTAssertNil(mockJobService.abortCalledWith)
+        pauseRead.release()
+        await command.value
+        XCTAssertTrue(viewModel.canSend(.abort(testJobId)))
+        await viewModel.abortJob()
+        XCTAssertEqual(mockJobService.abortCalledWith, testJobId)
+    }
+
+    func testPostControlAndReturnReadsRestoreAbortOnlyFromLatestRead() async throws {
+        for followUpFirst in [true, false] {
+            let job = try TestData.decodePrintJob()
+            let service = MockJobService()
+            viewModel.configure(jobService: service)
+            viewModel.job = job
+            let followUp = AsyncBarrier()
+            let returning = AsyncBarrier()
+            defer { followUp.close(); returning.close() }
+            service.getHandler = { _ in
+                await followUp.arriveAndWait()
+                return job
+            }
+            let command = Task { await viewModel.pauseJob() }
+            await followUp.waitUntilArrived()
+            service.getHandler = { _ in
+                await returning.arriveAndWait()
+                return job
+            }
+            let refresh = Task { await viewModel.loadJob() }
+            await returning.waitUntilArrived()
+            XCTAssertFalse(viewModel.canSend(.abort(testJobId)))
+            if followUpFirst {
+                followUp.release()
+                await command.value
+                XCTAssertFalse(viewModel.canSend(.abort(testJobId)), "The superseded follow-up cannot restore Abort")
+                returning.release()
+                await refresh.value
+            } else {
+                returning.release()
+                await refresh.value
+                XCTAssertTrue(viewModel.canSend(.abort(testJobId)))
+                followUp.release()
+                await command.value
+            }
+            XCTAssertTrue(viewModel.canSend(.abort(testJobId)), "follow-up first: \(followUpFirst)")
+            XCTAssertNil(service.abortCalledWith)
             await viewModel.abortJob()
             XCTAssertEqual(service.abortCalledWith, testJobId)
         }
@@ -239,6 +344,11 @@ final class JobDetailViewModelTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(viewModel.printControls.feedback.first).hasStartWarning)
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["POST", "GET"])
+        XCTAssertFalse(viewModel.canSend(.abort(testJobId)))
+        await viewModel.abortJob()
+        XCTAssertEqual(api.capturedRequests.map(\.httpMethod), ["POST", "GET"],
+                       "A failed follow-up cannot authorize another Abort")
+        XCTAssertTrue(try XCTUnwrap(viewModel.printControls.feedback.first).hasStartWarning)
 
         await viewModel.loadJob()
         XCTAssertNil(viewModel.job, "A later failed tab refresh cannot reuse an old command response")

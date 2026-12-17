@@ -331,7 +331,7 @@ final class SpoolInventoryViewModel {
     private var isInventoryVisible: Bool {
         guard isViewActive else { return false }
         guard let router = inventoryRouter else { return true }
-        return router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanFlowDismissing
+        return router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanSheetCovering
     }
 
     private var canPresentScan: Bool {

@@ -34,8 +34,14 @@ final class AppRouter {
     var isScanFlowDismissing = false
     var notificationRoutingError: String?
     private var tabSheets: Set<UUID> = []
+    // The global Scan sheet covers every tab, but joining `tabSheets` would
+    // also take the iPad shell out of its sidebar while scanning.
+    private var presentedScanSheet: UUID?
     private var deferredRoute: (destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities, resetAllTabs: Bool)?
     var hasDeferredRoute: Bool { deferredRoute != nil }
+    /// The Scan sheet still covers the tabs while it dismisses, and again when
+    /// a queued retry presents it immediately after a result already routed.
+    var isScanSheetCovering: Bool { presentedScanSheet != nil || isScanFlowDismissing }
     // History owns one barrier. A nested editor or an assignment awaiting
     // acknowledgement must release its own before History can auto-dismiss.
     var canDismissHistoryForRoute: Bool { hasDeferredRoute && tabSheets.count == 1 }
@@ -79,6 +85,22 @@ final class AppRouter {
         resumeDeferredRoute()
     }
 
+    func scanSheetPresented(_ id: UUID) {
+        presentedScanSheet = id
+    }
+
+    func scanSheetDismissed(_ id: UUID) {
+        guard presentedScanSheet == id else { return }
+        presentedScanSheet = nil
+        if tabSheets.isEmpty { resumeDeferredRoute() }
+    }
+
+    /// A replaced shell can drop its Scan sheet without running `onDismiss`.
+    func scanSheetHostAppeared(_ id: UUID) {
+        guard let presentedScanSheet, presentedScanSheet != id else { return }
+        scanSheetDismissed(presentedScanSheet)
+    }
+
     func compactShellRemoved() {
         // Replacing the entire presentation host can skip its onDismiss.
         tabSheets.removeAll()
@@ -107,9 +129,12 @@ final class AppRouter {
 
     func navigate(to destination: DeepLinkDestination, capabilities: ResolvedSystemCapabilities) {
         navigationEpoch &+= 1
-        // A retained tab's sheet outlives a tab switch. Wait for its actual
-        // dismissal before pushing a detail that may present a confirmation.
-        guard tabSheets.isEmpty else {
+        // A retained tab's sheet outlives a tab switch, and the Scan sheet
+        // covers every tab. Wait for the actual dismissal before loading a
+        // destination behind either. A scanner-owned result is already
+        // dismissing it, and a Scan request belongs to the open scanner.
+        let behindScan = presentedScanSheet != nil && !isScanFlowDismissing && destination != .scan
+        guard tabSheets.isEmpty, !behindScan else {
             deferredRoute = (destination, capabilities, false)
             return
         }
@@ -154,6 +179,7 @@ final class AppRouter {
     func invalidatePendingNavigation() {
         navigationEpoch &+= 1
         tabSheets.removeAll()
+        presentedScanSheet = nil
         printersPath = NavigationPath()
         jobsPath = NavigationPath()
         inventoryPath = NavigationPath()

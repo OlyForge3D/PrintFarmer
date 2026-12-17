@@ -16,7 +16,7 @@ final class JobDetailViewModel {
         didSet {
             if !isViewActive {
                 invalidatePrintControls()
-                controlStatus = .awaitingReturnRead
+                hasCurrentRead = false
                 showCancelConfirmation = false
             }
         }
@@ -27,14 +27,15 @@ final class JobDetailViewModel {
     private var sessionGeneration = 0
     private var loadGeneration = 0
     private var retainedForPendingControl = false
-    private enum ControlStatus {
-        case current, awaitingReturnRead, awaitingControlRead
-    }
-    private var controlStatus = ControlStatus.current
+    /// Only a successful read on the selected tab authorizes the cached row.
+    private var hasCurrentRead = true
+    /// An accepted control may have changed the print, so Abort can no longer
+    /// overlap a pending Pause or Resume until a current read lands.
+    private var acceptedControlAwaitingRead = false
     var isTabSelected = true {
         didSet {
             if !isTabSelected {
-                controlStatus = .awaitingReturnRead
+                hasCurrentRead = false
                 showCancelConfirmation = false
             }
         }
@@ -57,7 +58,8 @@ final class JobDetailViewModel {
         sessionGeneration += 1
         loadGeneration += 1
         retainedForPendingControl = false
-        controlStatus = .current
+        hasCurrentRead = true
+        acceptedControlAwaitingRead = false
         isLoading = false
         printControls = PrintControlState()
     }
@@ -72,14 +74,10 @@ final class JobDetailViewModel {
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
-        // A command's follow-up may supersede a return GET, but only a successful
-        // current read can restore the authority lost on that return.
-        if !afterAcceptedControl {
-            controlStatus = .awaitingReturnRead
-            showCancelConfirmation = false
-        } else if controlStatus == .current {
-            controlStatus = .awaitingControlRead
-        }
+        // Return and post-control reads may supersede each other; only a
+        // successful current read restores the authority either one suspends.
+        hasCurrentRead = false
+        if !afterAcceptedControl { showCancelConfirmation = false }
         if job == nil { errorMessage = nil }
         defer {
             if generation == loadGeneration { isLoading = false }
@@ -89,7 +87,8 @@ final class JobDetailViewModel {
             let result = try await jobService.get(id: jobId)
             guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
             retainedForPendingControl = false
-            controlStatus = isTabSelected ? .current : .awaitingReturnRead
+            hasCurrentRead = isTabSelected
+            if hasCurrentRead { acceptedControlAwaitingRead = false }
             errorMessage = nil
             job = result
         } catch {
@@ -188,7 +187,7 @@ final class JobDetailViewModel {
     }
 
     var canSendQueueAction: Bool {
-        isViewActive && isTabSelected && job?.id == jobId && controlStatus == .current
+        isViewActive && isTabSelected && job?.id == jobId && hasCurrentRead
             && !isLoading && !isPerformingAction
     }
 
@@ -209,11 +208,14 @@ final class JobDetailViewModel {
         guard isViewActive, isTabSelected, job?.id == jobId,
               !printControls.pendingKinds.contains(kind) else { return false }
         switch kind {
-        case .pause: return canPause && controlStatus == .current
-        case .resume: return canResume && controlStatus == .current
+        case .pause: return canPause && hasCurrentRead
+        case .resume: return canResume && hasCurrentRead
         case .abort(let id):
-            return id == jobId && canAbort
-                && (controlStatus != .awaitingReturnRead || !printControls.pendingKinds.isEmpty)
+            // A failed or cancelled follow-up read leaves no current identity:
+            // the server may resolve this ID to the printer's next print.
+            let overlapsPendingControl = !acceptedControlAwaitingRead
+                && (printControls.pendingKinds.contains(.pause) || printControls.pendingKinds.contains(.resume))
+            return id == jobId && canAbort && (hasCurrentRead || overlapsPendingControl)
         }
     }
 
@@ -248,6 +250,7 @@ final class JobDetailViewModel {
         printControls.finish(kind)
         if feedback.accepted {
             retainedForPendingControl = false
+            acceptedControlAwaitingRead = true
             await loadJob(afterAcceptedControl: true)
         } else if retainedForPendingControl && printControls.pendingKinds.isEmpty {
             retainedForPendingControl = false
