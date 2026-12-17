@@ -371,7 +371,10 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
                     var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     using (token.Register(() =>
                     {
-                        propagationHeld.TrySetResult(caller.IsCancellationRequested);
+                        // Sampled when the breaker token fires, before the hold lets the caller cancel.
+                        bool callerAlreadyCancelled = caller.IsCancellationRequested;
+                        callerCancelledWhenBreakerTokenFired = callerAlreadyCancelled;
+                        propagationHeld.TrySetResult(callerAlreadyCancelled);
                         releasePropagation.Wait(TestWait);
                         held.TrySetResult();
                     }))
@@ -379,7 +382,6 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
                         await held.Task.WaitAsync(TestWait);
                     }
 
-                    callerCancelledWhenBreakerTokenFired = false;
                     throw new TaskCanceledException("unmarked cancellation", null, token);
             }
 
@@ -764,7 +766,7 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
 
         Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
         CancellationToken request = await reached.Task.WaitAsync(TestWait);
-        await CancelCallerHoldingPropagationAsync(caller, request, deadlineFired.Task);
+        await CancelCallerHoldingPropagationAsync(caller, deadlineFired.Task, request);
 
         await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
         Snapshot(paths).Should().Contain(stalledPath, "the read must reach the {0} stage", stalledPath);
@@ -800,15 +802,26 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         Printer printer = BuildPrinter(PrinterBackend.SDCP, server.BaseUrl);
         using var http = new HttpClient();
         var client = new SdcpClient(http, NullLogger<SdcpClient>.Instance, ShortClientDeadlines);
+        // Forwards to the real client, capturing the breaker-linked token the adapter hands it, so the hold can
+        // observe that caller propagation into the read is genuinely still pending.
+        var readToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var forwarding = new Mock<ISdcpClient>(MockBehavior.Strict);
+        forwarding.Setup(c => c.GetCompositeStatusAsync(printer.BackendUrl, It.IsAny<CancellationToken>()))
+            .Returns(async (string url, CancellationToken token) =>
+            {
+                readToken.TrySetResult(token);
+                return await client.GetCompositeStatusAsync(url, token);
+            });
         var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
         CircuitBreaker breaker = breakers.GetCircuitBreaker($"sdcp-{printer.Id}");
-        var status = new SdcpStatusClient(client, breakers, CreateSpoolHelper(), NullLogger<SdcpStatusClient>.Instance);
+        var status = new SdcpStatusClient(forwarding.Object, breakers, CreateSpoolHelper(), NullLogger<SdcpStatusClient>.Instance);
         using var caller = new CancellationTokenSource();
 
         Task read = Task.Run(async () => await ReadAsync(status, printer, dtoRead, caller.Token));
         await reached.Task.WaitAsync(TestWait);
+        CancellationToken request = await readToken.Task.WaitAsync(TestWait);
         Task<bool> clientAborted = serverSawAbort.Task;
-        await CancelCallerHoldingPropagationAsync(caller, request: null, clientAborted);
+        await CancelCallerHoldingPropagationAsync(caller, clientAborted, request);
 
         (await clientAborted).Should().BeTrue("only the client's own deadline can abort while caller propagation is held");
         await AssertCallerFirstNeutralAsync(read, dtoRead, caller, breaker);
@@ -848,8 +861,8 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
     /// </summary>
     private static async Task CancelCallerHoldingPropagationAsync(
         CancellationTokenSource caller,
-        CancellationToken? request,
-        Task clientDeadlineFired)
+        Task clientDeadlineFired,
+        CancellationToken request)
     {
         using var release = new ManualResetEventSlim();
         var holding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -857,14 +870,15 @@ public sealed class StatusReadCancellationTests : IAsyncDisposable
         // Registered after the read linked its tokens to the caller, so it runs before that propagation.
         using CancellationTokenRegistration hold = caller.Token.Register(() =>
         {
-            holding.TrySetResult(request?.IsCancellationRequested ?? false);
+            // Neither the caller's propagation into the read nor the client's own deadline may have happened yet.
+            holding.TrySetResult(request.IsCancellationRequested || clientDeadlineFired.IsCompleted);
             release.Wait(TestWait);
         });
         Task cancelling = Task.Run(caller.Cancel);
         try
         {
             (await holding.Task.WaitAsync(TestWait)).Should()
-                .BeFalse("caller propagation must still be held when the hold starts");
+                .BeFalse("caller propagation must still be held, and the client deadline not yet fired, when the hold starts");
             await clientDeadlineFired.WaitAsync(TestWait);
         }
         finally
