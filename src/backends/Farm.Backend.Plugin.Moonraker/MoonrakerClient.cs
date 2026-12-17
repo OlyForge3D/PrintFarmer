@@ -85,23 +85,22 @@ public partial class MoonrakerClient(
 
     private async Task<PrinterStatus> GetStatusAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
     {
+        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct);
         try
         {
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(_timeouts.StatusPollTimeout);
             Uri baseUri = new(baseUrl);
             Uri uri = new(baseUri, "printer/info");
             _logger.LogDebug("[Moonraker] Querying status at: {Uri}", uri);
             using HttpRequestMessage request = CreateSafetyDiscoveryRequest(uri, credential);
-            using HttpResponseMessage resp = await _http.SendAsync(request, cts.Token);
+            using HttpResponseMessage resp = await _http.SendAsync(request, deadline.Token);
             if (!resp.IsSuccessStatusCode)
             {
                 _logger.LogDebug("[Moonraker] Status query failed with status {RespStatusCode} at {Uri}", resp.StatusCode, uri);
                 return new PrinterStatus(false, null);
             }
 
-            await using Stream stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-            using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+            await using Stream stream = await resp.Content.ReadAsStreamAsync(deadline.Token);
+            using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: deadline.Token);
             string? state = null;
             JsonElement root = doc.RootElement;
             if (root.TryGetProperty("state", out JsonElement s1) && s1.ValueKind == JsonValueKind.String)
@@ -116,6 +115,11 @@ public partial class MoonrakerClient(
 
             _logger.LogDebug("[Moonraker] Status retrieved: state={State}", state);
             return new PrinterStatus(true, state);
+        }
+        catch (OperationCanceledException ex) when (deadline.TimedOut)
+        {
+            // Keep the status deadline a timeout even if the caller cancels before this handler runs.
+            throw deadline.CreateTimeoutException("Moonraker status query timed out.", ex);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1732,10 +1736,9 @@ public partial class MoonrakerClient(
     {
         string? stream = null;
         string? snapshot = null;
+        using OrderedDeadline deadline = new(_timeouts.StatusPollTimeout, ct);
         try
         {
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(_timeouts.StatusPollTimeout);
             Uri baseUri = new(baseUrl);
             Uri listUri = new(baseUri, "server/webcams/list");
             using var listRequest = new HttpRequestMessage(HttpMethod.Get, listUri);
@@ -1744,14 +1747,14 @@ public partial class MoonrakerClient(
                 listRequest.Headers.Add("X-Api-Key", credential.ApiKey);
             }
 
-            using HttpResponseMessage resp = await _http.SendAsync(listRequest, cts.Token);
+            using HttpResponseMessage resp = await _http.SendAsync(listRequest, deadline.Token);
             if (!resp.IsSuccessStatusCode)
             {
                 return (null, null);
             }
 
-            await using Stream streamContent = await resp.Content.ReadAsStreamAsync(cts.Token);
-            using JsonDocument doc = await JsonDocument.ParseAsync(streamContent, cancellationToken: cts.Token);
+            await using Stream streamContent = await resp.Content.ReadAsStreamAsync(deadline.Token);
+            using JsonDocument doc = await JsonDocument.ParseAsync(streamContent, cancellationToken: deadline.Token);
             JsonElement root = doc.RootElement;
             if (!((root.TryGetProperty("webcams", out JsonElement cams) && cams.ValueKind == JsonValueKind.Array) ||
                   (root.TryGetProperty("result", out JsonElement res) && res.ValueKind == JsonValueKind.Object && res.TryGetProperty("webcams", out cams) && cams.ValueKind == JsonValueKind.Array)))
@@ -1805,11 +1808,11 @@ public partial class MoonrakerClient(
                             testRequest.Headers.Add("X-Api-Key", credential.ApiKey);
                         }
 
-                        using HttpResponseMessage tresp = await _http.SendAsync(testRequest, cts.Token);
+                        using HttpResponseMessage tresp = await _http.SendAsync(testRequest, deadline.Token);
                         if (tresp.IsSuccessStatusCode)
                         {
-                            await using Stream tstream = await tresp.Content.ReadAsStreamAsync(cts.Token);
-                            using JsonDocument tdoc = await JsonDocument.ParseAsync(tstream, cancellationToken: cts.Token);
+                            await using Stream tstream = await tresp.Content.ReadAsStreamAsync(deadline.Token);
+                            using JsonDocument tdoc = await JsonDocument.ParseAsync(tstream, cancellationToken: deadline.Token);
                             JsonElement troot = tdoc.RootElement;
                             if (troot.TryGetProperty("result", out JsonElement tresult))
                             {
@@ -1870,6 +1873,11 @@ public partial class MoonrakerClient(
                     return (stream, snapshot);
                 }
             }
+        }
+        catch (OperationCanceledException ex) when (deadline.TimedOut)
+        {
+            // Keep the camera deadline a timeout even if the caller cancels before this handler runs.
+            throw deadline.CreateTimeoutException("Moonraker camera query timed out.", ex);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

@@ -996,13 +996,12 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
 
     public async Task<PrinterCompositeStatus> GetCompositeStatusAsync(string baseUrl, CancellationToken ct = default)
     {
+        using OrderedDeadline deadline = new(_timeouts.CommandTimeout, ct);
         try
         {
-            using CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(_timeouts.CommandTimeout);
             string requestId = Guid.NewGuid().ToString("N");
 
-            var (ws, wsUri) = await ConnectWebSocketAsync(baseUrl, operation: "GetCompositeStatus", correlationId: requestId, cts.Token);
+            var (ws, wsUri) = await ConnectWebSocketAsync(baseUrl, operation: "GetCompositeStatus", correlationId: requestId, deadline.Token);
             using (ws)
             {
                 _ = wsUri.ToString();
@@ -1020,11 +1019,11 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
 
                 string json = JsonSerializer.Serialize(statusRequest, JsonOptions);
                 byte[] bytes = Encoding.UTF8.GetBytes(json);
-                await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cts.Token);
+                await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, deadline.Token);
 
                 LogSdcp(LogLevel.Debug, "SDCP WS composite status request sent");
 
-                SdcpStatusResponse? statusResponse = await ReceiveStatusBroadcastAsync(ws, baseUrl, "GetCompositeStatus", requestId, cts.Token);
+                SdcpStatusResponse? statusResponse = await ReceiveStatusBroadcastAsync(ws, baseUrl, "GetCompositeStatus", requestId, deadline.Token);
                 if (statusResponse?.Status != null)
                 {
                     SdcpStatus status = statusResponse.Status;
@@ -1064,7 +1063,7 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
 
                     try
                     {
-                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, cts.Token);
+                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, deadline.Token);
                     }
                     catch (Exception ex)
                     {
@@ -1098,9 +1097,15 @@ public sealed class SdcpClient(HttpClient httpClient, ILogger<SdcpClient> logger
                     };
                 }
 
-                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, cts.Token);
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, string.Empty, deadline.Token);
                 return new PrinterCompositeStatus(true, "online", null, null, null, null, null);
             }
+        }
+        catch (OperationCanceledException ex) when (deadline.TimedOut)
+        {
+            // Keep the command deadline a timeout even if the caller cancels before this handler runs.
+            LogSdcp(LogLevel.Debug, "SDCP composite status timed out", ex);
+            throw deadline.CreateTimeoutException("SDCP composite status timed out.", ex);
         }
         catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
         {

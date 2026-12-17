@@ -145,11 +145,14 @@ public class MoonrakerStatusClient : IPrinterStatusClient, IManagedSpoolProvider
         breaker.ExecuteAsync(
             async token =>
             {
+                // Record whether the caller or the breaker deadline cancelled the breaker token before the
+                // client can observe it, so a caller cancel after a breaker timeout keeps counting that timeout.
+                using CancellationOrigin origin = new(token, ct);
                 try
                 {
-                    return await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, token);
+                    return await _client.GetCompositeStatusAsync(printer.BackendUrl, printer.Credential, origin.Token);
                 }
-                catch (TaskCanceledException ex) when (ct.IsCancellationRequested && ex.InnerException is not TimeoutException)
+                catch (TaskCanceledException ex) when (origin.CancelledByCaller && ex.InnerException is not TimeoutException)
                 {
                     // The breaker counts HTTP TaskCanceledException as a fault, but a caller abort isn't one.
                     throw new OperationCanceledException("Moonraker status read cancelled by caller.", ex, ct);
