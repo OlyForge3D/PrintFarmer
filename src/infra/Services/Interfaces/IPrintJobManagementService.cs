@@ -81,6 +81,7 @@ public interface IPrintJobManagementService
     /// <param name="dateEnd">Optional end date filter (inclusive).</param>
     /// <param name="deadlineStart">Optional inclusive minimum deadline timestamp (UTC).</param>
     /// <param name="deadlineEnd">Optional inclusive maximum deadline timestamp (UTC).</param>
+    /// <param name="viewerSubject">Actor subject to scope history to, or null for a trusted unrestricted caller.</param>
     /// <param name="cancellationToken">Cancellation token to cancel the operation.</param>
     Task<QueueHistoryPageDto> GetQueueHistoryAsync(
         int limit = 50,
@@ -91,6 +92,7 @@ public interface IPrintJobManagementService
         DateTime? dateEnd = null,
         DateTime? deadlineStart = null,
         DateTime? deadlineEnd = null,
+        string? viewerSubject = null,
         CancellationToken cancellationToken = default);
 
     // ============= COMMAND OPERATIONS =============

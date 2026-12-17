@@ -353,8 +353,9 @@ function CameraViewCard({ camera, canManage, onEdit, onDelete, onPreviewDelivery
   // Authenticated app-proxy streams are fetched as multipart frames; external streams remain unauthenticated images.
   const visibility = useCameraPreviewVisibility();
   const { previewContainerRef, isPreviewVisible } = visibility;
+  // Pass the stream only while it is selected, so leaving stream mode clears a remembered stream failure.
   const { streamSrc, streamUnsupported, streamFailed } = useAuthenticatedMjpegStream(
-    camera.streamUrl,
+    cameraMode === 'stream' && hasStream ? camera.streamUrl : null,
     cameraMode === 'stream' && hasStream && isPreviewVisible,
   );
   const safeStreamRoute = getAuthenticatedCameraProxyRoute(camera.streamUrl);

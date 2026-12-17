@@ -5,6 +5,8 @@
 - Show a **Take a tour** label on web page help and enlarge the touch targets
   for tour help and **Retry loading objects** (#4022, #4088).
 
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
 - Require authentication by default for OctoPrint-compatible slicer uploads
   and queue submissions (#4004). Saved operator overrides are preserved; see
   [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).

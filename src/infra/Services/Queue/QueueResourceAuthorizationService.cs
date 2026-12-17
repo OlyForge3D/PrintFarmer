@@ -270,9 +270,10 @@ public sealed class QueueResourceAuthorizationService(AppDbContext db)
             return distinctJobIds.ToHashSet();
         }
 
+        // History can pass more IDs than fit in a provider's scalar parameter limit.
         List<JobAccessScope> scopes = await _db.PrintJobs
             .AsNoTracking()
-            .Where(job => distinctJobIds.Contains(job.Id))
+            .Where(job => EF.Parameter(distinctJobIds).Contains(job.Id))
             .Select(job => new JobAccessScope(
                 job.Id,
                 job.CreatorSubject,
@@ -290,7 +291,7 @@ public sealed class QueueResourceAuthorizationService(AppDbContext db)
             ? []
             : await _db.PrinterGroupAccesses
                 .AsNoTracking()
-                .Where(rule => groupIds.Contains(rule.PrinterGroupId))
+                .Where(rule => EF.Parameter(groupIds).Contains(rule.PrinterGroupId))
                 .ToListAsync(ct);
         HashSet<Guid> userRoles = (await _db.UserRoles
                 .AsNoTracking()
@@ -307,7 +308,7 @@ public sealed class QueueResourceAuthorizationService(AppDbContext db)
                 .AsNoTracking()
                 .Where(project =>
                      project.OwnerUserId == userId &&
-                     projectIds.Contains(project.Id))
+                     EF.Parameter(projectIds).Contains(project.Id))
                 .Select(project => project.Id)
                 .ToListAsync(ct))
             .ToHashSet();

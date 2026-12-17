@@ -551,7 +551,7 @@ describe('PrinterCameraPreview maximize and restore', () => {
 
       // The media is back, so the toggle is, but its first frame is not: the message stays, and focus with it.
       rerender(withPolledSnapshot);
-      const message = screen.getByText('Camera preview unavailable').closest<HTMLElement>('[role="status"]') as HTMLElement;
+      const message = screen.getByText('Connecting to camera').closest<HTMLElement>('[role="status"]') as HTMLElement;
       expect(maximizeButton()).toBeInTheDocument();
       expect(message).toHaveFocus();
 
