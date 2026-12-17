@@ -7,12 +7,14 @@ import { PrintJobPriority, type DispatchUploadProgressDto } from "@/types/api";
 import { QueueJobReorderControls } from "@/features/queue/components/QueueJobReorderControls";
 import { QueueJobActionButton, type IsJobControlPending } from "@/features/queue/components/QueueJobActionButton";
 import type { QueueReorderInteractions } from "@/features/queue/components/QueueJobReorderControls";
+import type { RenderStartCheck } from "@/features/queue/components/ManualStartCheck";
 
 const DUE_SOON_HOURS = 24;
 
 interface QueueJobsCollectionViewProps extends QueueReorderInteractions {
   jobs: QueuedPrintJobWithFileMetaDto[];
-  dispatchingJobId?: string | null;
+  renderStartCheck?: RenderStartCheck;
+  dispatchingJobIds?: ReadonlySet<string>;
   isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   /** Live print progress (0-100) keyed by assigned printer id, from SignalR printer status. */
@@ -82,7 +84,7 @@ function QueueJobActions({
   jobContext,
   status,
   hasAssignedPrinter,
-  dispatchingJobId,
+  dispatching,
   isJobControlPending,
   dispatchUploadProgressByJobId,
   onPause,
@@ -96,7 +98,7 @@ function QueueJobActions({
   jobContext?: string;
   status: string;
   hasAssignedPrinter: boolean;
-  dispatchingJobId: string | null;
+  dispatching: boolean;
   isJobControlPending?: IsJobControlPending;
   dispatchUploadProgressByJobId?: Record<string, DispatchUploadProgressDto>;
   onPause?: (jobId: string) => void;
@@ -109,7 +111,7 @@ function QueueJobActions({
   const dispatchProgress = dispatchUploadProgressByJobId?.[jobId];
   const canStart = (status === "Queued" || status === "Assigned") && hasAssignedPrinter;
   const dispatchProgressText = (() => {
-    if (!canStart || dispatchingJobId !== jobId) return undefined;
+    if (!canStart || !dispatching) return undefined;
     if (!dispatchProgress || dispatchProgress.isCompleted) {
       if (dispatchProgress?.isFailed) return "Failed";
       return "Starting...";
@@ -165,7 +167,8 @@ function QueueJobActions({
 
 function QueueJobCommon({
   jobWrapper,
-  dispatchingJobId = null,
+  renderStartCheck,
+  dispatchingJobIds,
   isJobControlPending,
   dispatchUploadProgressByJobId,
   printProgressByPrinterId,
@@ -189,6 +192,7 @@ function QueueJobCommon({
   reorderNeighbors,
 }: QueueJobsCollectionViewProps & { jobWrapper: QueuedPrintJobWithFileMetaDto; compact?: boolean }) {
   const job = jobWrapper.job;
+  const startCheck = renderStartCheck?.(jobWrapper);
   const jobId = job.id;
   const fileName = jobWrapper.gcodeFile?.name || jobWrapper.gcodeFile?.fileName || job.name || "Unknown File";
   const printerName = jobWrapper.assignedPrinter?.name || "Unknown Printer";
@@ -238,6 +242,7 @@ function QueueJobCommon({
   return (
     <article
       role="listitem"
+      data-start-check-focus
       aria-label={`Print job: ${fileName}${deadlineState === "overdue" ? ", overdue deadline" : deadlineState === "due-soon" ? ", due soon" : ""}`}
       tabIndex={0}
       {...(canDrag ? { draggable: true } : {})}
@@ -368,8 +373,8 @@ function QueueJobCommon({
               jobId={jobId}
               jobContext={compact ? undefined : `${fileName} on ${printerName} ${status}`}
               status={status}
-              hasAssignedPrinter={Boolean(jobWrapper.assignedPrinter)}
-              dispatchingJobId={dispatchingJobId}
+              hasAssignedPrinter={!startCheck && Boolean(jobWrapper.assignedPrinter)}
+              dispatching={dispatchingJobIds?.has(jobId) ?? false}
               isJobControlPending={isJobControlPending}
               dispatchUploadProgressByJobId={dispatchUploadProgressByJobId}
               onPause={onPause}
@@ -379,6 +384,7 @@ function QueueJobCommon({
               onDispatch={onDispatch}
               onSchedule={onSchedule}
             />
+            {startCheck}
           </div>
         </div>
       </div>

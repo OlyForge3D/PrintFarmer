@@ -335,6 +335,25 @@ public sealed class JobQueueBedClearProjectionTests
         result.BedClearExpiresAtUtc.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(InvalidationCase.Terminal)]
+    [InlineData(InvalidationCase.Expired)]
+    [InlineData(InvalidationCase.WrongJob)]
+    [InlineData(InvalidationCase.Reordered)]
+    public async Task GetJobAsync_StandardBedClear_OnlyReportsPendingWhileCurrent(InvalidationCase invalidation)
+    {
+        await using ProjectionFixture fixture = await ProjectionFixture.CreateAsync(JobKind.Standard);
+        await fixture.AcknowledgeAsync();
+        JobQueuePrintJobDto pending = await fixture.ReadAsync();
+        pending.HasPendingBedClear.Should().BeTrue();
+        pending.BedClearState.Should().BeNull();
+        pending.BedClearCommandId.Should().BeNull();
+        pending.BedClearIdempotencyKeySha256.Should().BeNull();
+
+        await fixture.ApplyInvalidationAsync(invalidation);
+        (await fixture.ReadAsync()).HasPendingBedClear.Should().BeFalse();
+    }
+
     [Fact]
     public void HashIdempotencyKey_IsCaseSensitiveLowerCaseSha256()
     {

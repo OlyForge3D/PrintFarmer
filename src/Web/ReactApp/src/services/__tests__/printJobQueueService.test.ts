@@ -57,6 +57,21 @@ describe('printJobQueueService', () => {
       expect(result).toEqual(mockResponse);
     });
 
+    it('sends the request ID as Idempotency-Key without auth replay', async () => {
+      const request: EnqueuePrintJobRequest = { gcodeFileId: 'file-123' };
+      vi.mocked(apiClient.post).mockResolvedValue(createApiResponse({
+        id: 'job-1', gcodeFileId: 'file-123', gcodeFileName: 'a.gcode', status: 'Queued',
+        queuePosition: 1, createdAt: '2024-01-01T00:00:00Z',
+      }));
+
+      await printJobQueueService.enqueue(request, { allowAuthReplay: false, requestId: 'req-1' });
+
+      expect(apiClient.post).toHaveBeenCalledWith('/job-queue', request, {
+        allowAuthReplay: false,
+        headers: { 'Idempotency-Key': 'req-1' },
+      });
+    });
+
     it('should enqueue a print job with assigned printer', async () => {
       const request: EnqueuePrintJobRequest = {
         gcodeFileId: 'file-456',

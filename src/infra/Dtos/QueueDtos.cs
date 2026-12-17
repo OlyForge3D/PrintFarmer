@@ -293,6 +293,9 @@ public class JobQueuePrintJobDto
     /// </summary>
     public DispatchAttemptResultDto? DispatchResult { get; set; }
 
+    /// <summary>A saved bed-clear command is waiting for this job, not a confirmed start.</summary>
+    public bool HasPendingBedClear { get; set; }
+
     /// <summary>Server-derived job classification (never client-supplied).</summary>
     public JobKind? JobKind { get; set; }
 
