@@ -1845,13 +1845,35 @@ and `/api/cameras/{id}/snapshot` proxy paths.
 | `GET` | `/api/cameras/{id}` | Authenticated | Get one camera |
 | `GET` | `/api/cameras/by-printer/{printerId}` | Authenticated | Cameras linked to a printer |
 | `POST` | `/api/cameras` | `cameras:admin` | Create a camera; accepts `printerIds`, `isPrimary`, `locationId` |
-| `PUT` | `/api/cameras/{id}` | `cameras:admin` | Update a camera; accepts `printerIds`, `isPrimary`, `locationId`, `clearLocationId` |
+| `PUT` | `/api/cameras/{id}` | `cameras:admin` | Update a camera; accepts `printerIds`, `originalPrinterIds`, `representativePrinterId`, `isPrimary`, `locationId`, `clearLocationId` |
 | `POST` | `/api/cameras/{id}/printers/{printerId}` | `cameras:admin` | Link a camera to a printer (idempotent); optional body `{ "isPrimary": true }` |
 | `DELETE` | `/api/cameras/{id}/printers/{printerId}` | `cameras:admin` | Unlink; the camera is kept. `204`, or `404` if not linked |
 | `DELETE` | `/api/printers/{printerId}/cameras/{cameraId}` | `printers:admin` | Remove from a printer (see below) |
 | `POST` | `/api/printers/{id}/cameras/discover` | `printers:admin` | Run plugin camera discovery now; returns the printer's cameras |
 
-**Camera fields.** `CameraDto` includes `printerIds` (primary link first),
+**Editing printer links.** Send the desired `printerIds` with the ordered
+visible `originalPrinterIds` from when editing began (`[]` if unlinked).
+The server merges the changes into the current links. Omitting the opening
+list uses the first read during the PUT, so earlier concurrent edits can be lost.
+The opening list never grants access.
+
+For example, if you opened an unlinked camera and someone linked A, sending
+`originalPrinterIds: []` and `printerIds: [B]` saves `[A,B]`. To save `[B,A]`,
+also send `representativePrinterId: B`. This optional ID must be nonempty and
+in `printerIds`, or the API returns HTTP 400 with a `RepresentativePrinterId`
+validation error. A and B stand for visible printer IDs.
+
+Two link conflicts return HTTP 400 without saving the edit:
+
+- `camera_printer_access_required` (`PrinterIds` validation error): the result
+  would link the camera only to printers you cannot view at write time.
+  Removing all links is allowed if no hidden links remain.
+- `camera_printer_order_conflict`: the requested order cannot fit around
+  hidden links. Change the order or ask a farm administrator for help.
+
+See [camera editing rules](./CAMERAS.md#rtsp-relay-go2rtc) for ordering and access examples.
+
+**Camera fields.** `CameraDto` includes `printerIds` (visible representative first),
 `printers` (`id`, `name`, `isPrimary`), `locationId`, `effectiveLocationId`,
 `effectiveLocationName`, `isLocationDerived`, and `userModified`. The legacy
 `printerId`/`printerName` fields remain for compatibility.
