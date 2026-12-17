@@ -304,16 +304,18 @@ export function EditCameraModal({ camera, isOpen, onClose, onSuccess, lockPrinte
 
   const togglePrinter = (printerId: string, checked: boolean) => {
     if (!checked && printerId === lockPrinterId) return;
-    setField(
-      'printerIds',
-      checked
-        ? [...formData.printerIds.filter((id) => id !== printerId), printerId]
-        : formData.printerIds.filter((id) => id !== printerId),
-    );
+    const remaining = formData.printerIds.filter((id) => id !== printerId);
+    const clearsChoice = !checked && formData.representativePrinterId === printerId;
+    // Clearing the chosen primary also drops earlier primary choices, restoring the order the checks alone produce.
+    const unchosen = () => [
+      ...formData.originalPrinterIds.filter((id) => !formData.checkedPrinterIds.includes(id)),
+      ...formData.checkedPrinterIds,
+    ].filter((id) => remaining.includes(id));
+    setField('printerIds', checked ? [...remaining, printerId] : clearsChoice ? unchosen() : remaining);
     if (checked) {
       setField('checkedPrinterIds', [...formData.checkedPrinterIds.filter((id) => id !== printerId), printerId]);
     }
-    if (!checked && formData.representativePrinterId === printerId) {
+    if (clearsChoice) {
       setField('representativePrinterId', null);
     }
   };

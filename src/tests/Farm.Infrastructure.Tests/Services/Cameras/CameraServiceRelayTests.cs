@@ -2249,6 +2249,40 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_LeaderMoveThatCannotFitBetweenHiddenLinks_RejectsBeforeStaging(bool chosen)
+    {
+        // H1 leads and stays first; moving only L puts L and S between ranks 0 and 2. With L > S no tie fits, and
+        // moving S past H2 would reorder a link the caller didn't move.
+        List<Printer> created = [];
+        for (int i = 0; i < 4; i++)
+        {
+            created.Add(await AddPrinterAsync($"printer-{i}"));
+        }
+
+        Printer[] sorted = [.. created.OrderBy(p => p.Id)];
+        (Printer h2, Printer s, Printer l, Printer h1) = (sorted[0], sorted[1], sorted[2], sorted[3]);
+        Camera camera = await AddCameraAsync(RtspUrl, h1, s, h2, l);
+        camera.PrinterLinks.Single(link => link.PrinterId == h1.Id).IsPrimary = false;
+        await _db.SaveChangesAsync();
+        CameraService pending = await PreloadInOtherContextAsync(camera.Id);
+
+        Func<Task> save = () => pending.UpdateAsync(camera.Id,
+            new UpdateCameraDto { PrinterIds = [l.Id, s.Id], RepresentativePrinterId = chosen ? l.Id : null },
+            [h1.Id, h2.Id], CancellationToken.None);
+
+        await save.Should().ThrowAsync<CameraPrinterOrderConflictException>();
+        _otherContexts[^1].ChangeTracker.HasChanges().Should().BeFalse();
+        (await _db.Set<CameraPrinter>().AsNoTracking().Where(link => link.CameraId == camera.Id)
+            .OrderBy(link => link.SortOrder).Select(link => new { link.PrinterId, link.SortOrder, link.IsPrimary }).ToListAsync())
+            .Should().Equal(new { PrinterId = h1.Id, SortOrder = 0, IsPrimary = false },
+                new { PrinterId = s.Id, SortOrder = 1, IsPrimary = true },
+                new { PrinterId = h2.Id, SortOrder = 2, IsPrimary = true },
+                new { PrinterId = l.Id, SortOrder = 3, IsPrimary = true });
+    }
+
+    [Theory]
     [InlineData("A-99 H-10 B1 G100", "BA", true, "BAHG", 'A', -50, false)]
     [InlineData("A-99 H-10 B1 G100", "BA", true, "BAHG", 'A', -50, true)]
     [InlineData("A-99 H-10 B1 C50 G100 D150", "DCAB", true, "DCHABG", 'B', 5, false)]

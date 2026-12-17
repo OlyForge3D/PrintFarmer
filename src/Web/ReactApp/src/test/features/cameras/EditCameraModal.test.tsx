@@ -706,6 +706,29 @@ describe('EditCameraModal printer links and location', () => {
     expect(request.originalPrinterIds).toEqual(['p1']);
   });
 
+  it.each([
+    { uncheck: 'Prusa', shown: 'p1', expected: { printerIds: ['p1', 'p2'] } },
+    { uncheck: null, shown: 'p2', expected: { printerIds: ['p2', 'p1', 'p3'], representativePrinterId: 'p2' } },
+  ])('drops earlier primary choices when the chosen primary is unchecked (uncheck: $uncheck)', async ({ uncheck, shown, expected }) => {
+    printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByLabelText('Prusa'));
+    const primary = screen.getByLabelText('Primary Printer');
+    fireEvent.change(primary, { target: { value: 'p2' } });
+    if (uncheck) {
+      fireEvent.change(primary, { target: { value: 'p3' } });
+      fireEvent.click(screen.getByLabelText(uncheck));
+    }
+
+    expect(primary).toHaveValue(shown);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(singlePrinterCamera.id, {
+      originalPrinterIds: ['p1'],
+      ...expected,
+    }));
+  });
+
   it('shows the derived location read-only whenever the server reports it as derived', async () => {
     await loadModal({ ...multiPrinterCamera, isLocationDerived: true, effectiveLocationName: 'Office' });
     expect(screen.getByLabelText('Location')).toBeDisabled();

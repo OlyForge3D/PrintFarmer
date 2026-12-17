@@ -214,6 +214,55 @@ public class CameraMultiPrinterTests : IClassFixture<CustomWebApplicationFactory
     }
 
     [Theory]
+    [InlineData("cleared", false, "AB")]
+    [InlineData("cleared", true, "AB")]
+    [InlineData("explicit", false, "BA")]
+    [InlineData("explicit", true, "BA")]
+    [InlineData("implicitLead", false, "BA")]
+    [InlineData("implicitLead", true, "AB")]
+    public async Task UpdateEndpoint_EditorPrimaryChoice_ReopensWithSavedLeader(string choice, bool concurrent, string expected)
+    {
+        // The editor opened [A] and the user checked B. "cleared" is the payload after unchecking a chosen primary,
+        // "explicit" chooses B, and "implicitLead" lists B first without choosing it.
+        Printer a = await CreatePrinterAsync("A");
+        Printer b = await CreatePrinterAsync("B");
+        CameraDto opened = await CreateCameraAsync(new CreateCameraDto
+        {
+            Name = "Bench",
+            StreamUrl = "http://example.com/stream",
+            PrinterIds = [a.Id],
+        });
+        string url = $"/api/cameras/{opened.Id}";
+        if (concurrent)
+        {
+            (await Client.PostAsync($"{url}/printers/{b.Id}", content: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        object editor = choice switch
+        {
+            "cleared" => new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { a.Id, b.Id } },
+            "explicit" => new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { b.Id, a.Id }, representativePrinterId = b.Id },
+            _ => new { originalPrinterIds = opened.PrinterIds, printerIds = new[] { b.Id, a.Id } },
+        };
+        using HttpResponseMessage update = await Client.PutAsJsonAsync(url, editor);
+
+        update.StatusCode.Should().Be(HttpStatusCode.OK);
+        Guid[] order = [.. expected.Select(name => name == 'A' ? a.Id : b.Id)];
+        // The editor reopens from the camera list or the display list after saving.
+        CameraDto[] reads =
+        [
+            (await Client.GetFromJsonAsync<CameraDto>(url, JsonOptions))!,
+            (await Client.GetFromJsonAsync<List<CameraDto>>("/api/cameras", JsonOptions))!.Single(c => c.Id == opened.Id),
+            (await Client.GetFromJsonAsync<List<CameraDto>>("/api/cameras/display", JsonOptions))!.Single(c => c.Id == opened.Id),
+        ];
+        foreach (CameraDto read in reads)
+        {
+            read.PrinterIds.Should().Equal(order);
+            read.PrinterId.Should().Be(order[0]);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UpdateEndpoint_AdditionsAfterConcurrentLink_FollowItForRestrictedReader(bool listedBeforeKeptLink)
