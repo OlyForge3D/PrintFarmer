@@ -1023,6 +1023,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
     [InlineData("selectAndAppend")]
     [InlineData("selectAfterInsertion")]
     [InlineData("selectLeaderOfInsertion")]
+    [InlineData("selectAfterMidListInsertion")]
     [InlineData("explicitReorder")]
     public async Task UpdateAsync_LeaderFromStaleOpeningOrder_KeepsCurrentOrderOfOtherLinks(string edit)
     {
@@ -1040,6 +1041,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             {
                 "selectAfterInsertion" => [c.Id, inserted.Id, a.Id, b.Id],
                 "selectLeaderOfInsertion" => [a.Id, b.Id, inserted.Id, c.Id],
+                "selectAfterMidListInsertion" => [a.Id, inserted.Id, b.Id, c.Id],
                 _ => [c.Id, a.Id, b.Id],
             };
             await CreateSut().UpdateAsync(camera.Id, new UpdateCameraDto { PrinterIds = current }, CancellationToken.None);
@@ -1055,6 +1057,7 @@ public sealed class CameraServiceRelayTests : IAsyncDisposable
             "selectAndAppend" => ([b.Id, a.Id, c.Id, added.Id], b.Id, [b.Id, c.Id, a.Id, added.Id]),
             "selectAfterInsertion" => ([b.Id, a.Id, c.Id], b.Id, [b.Id, c.Id, inserted.Id, a.Id]),
             "selectLeaderOfInsertion" => ([b.Id, a.Id, c.Id], b.Id, [b.Id, a.Id, inserted.Id, c.Id]),
+            "selectAfterMidListInsertion" => ([c.Id, a.Id, b.Id], c.Id, [c.Id, a.Id, inserted.Id, b.Id]),
             _ => ([b.Id, c.Id, a.Id], b.Id, [b.Id, c.Id, a.Id]),
         };
 
