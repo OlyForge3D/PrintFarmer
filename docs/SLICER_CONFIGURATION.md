@@ -68,12 +68,16 @@ subsequent requests without restarting PrintFarmer.
 | Off | Leave the API key blank | Anonymous compatibility checks, uploads, and queue submission are allowed. |
 | On (default) | Supply a valid, active, user-owned OctoPrint-purpose API key | Uploads use the owning user's queue permissions and printer-group access. |
 
-On upgrade, saved settings and deployment overrides are not rewritten. If you
-previously relied on the old default without saving an override, configure a
-user-owned OctoPrint-purpose key in each slicer before upgrading. To keep
-anonymous compatibility deliberately, turn the setting off on a trusted
+Before upgrading, check **Require API key** and enable it unless you
+intentionally allow anonymous access. A saved OctoPrint section can retain the
+old `false` value even if you only changed another option. The upgrade does not
+rewrite saved settings or deployment overrides. If you relied on the old
+default, configure a user-owned OctoPrint-purpose key in each slicer before
+enabling the requirement or upgrading.
+
+To keep anonymous compatibility deliberately, turn the setting off on a trusted
 network, or set `OctoPrint:RequireApiKey=false` (environment variable:
-`PFARM__OctoPrint__RequireApiKey=false`) when no saved OctoPrint setting takes
+`PFARM__OctoPrint__RequireApiKey=false`) when no saved OctoPrint section takes
 precedence.
 
 Anonymous mode is intended for trusted networks: anyone who can reach these

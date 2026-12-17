@@ -12,6 +12,7 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
 using Farm.Infrastructure.Repositories.Api;
+using Farm.Infrastructure.Repositories.Settings;
 using Farm.Infrastructure.Repositories.Users;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.Authentication;
@@ -73,9 +74,6 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
             .Setup(service => service.IsTokenRevokedAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
-        string databaseName = $"octoprint-optional-auth-{Guid.NewGuid()}";
-        var settingsService = new Mock<ISettingsService>();
-        settingsService.Setup(service => service.Get<OctoPrintSettings>()).Returns(() => _settings);
         _users.Setup(repository => repository.GetUserEntityAsync(_userId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new User { Id = _userId, Username = "slicer-user", IsActive = true });
         _users.Setup(repository => repository.GetActiveRoleNamesAsync(_userId, It.IsAny<CancellationToken>()))
@@ -109,25 +107,49 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
                 AssignedPrinterName = "Test Qidi Plus 4",
             }));
 
-        _host = new HostBuilder().ConfigureWebHost(builder => builder
+        _host = CreateHost();
+    }
+
+    private IHost CreateHost(bool useRealSettings = false, string? appSettingsPath = null)
+    {
+        string databaseName = $"octoprint-optional-auth-{Guid.NewGuid()}";
+        return new HostBuilder().ConfigureWebHost(builder => builder
             .UseTestServer()
             .UseEnvironment("Testing")
-            .ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
-                new Dictionary<string, string?>
+            .ConfigureAppConfiguration((_, configuration) =>
+            {
+                if (appSettingsPath is not null)
+                {
+                    configuration.AddJsonFile(appSettingsPath);
+                }
+
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["Jwt:Key"] = SigningKey,
                     ["OctoPrint:GlobalApiKey"] = GlobalApiKeyValue,
-                }))
+                });
+            })
             .ConfigureServices((context, services) =>
             {
                 services.AddPrintFarmerAuthentication(context.Configuration, context.HostingEnvironment);
-                services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(databaseName));
+                services.AddDbContextFactory<AppDbContext>(options => options.UseInMemoryDatabase(databaseName));
                 services.AddLogging();
                 services.AddSingleton(_tokenRevocationService.Object);
                 services.AddSingleton<CapturingWarningLoggerProvider>();
                 services.AddSingleton<ILoggerProvider>(serviceProvider =>
                     serviceProvider.GetRequiredService<CapturingWarningLoggerProvider>());
-                services.AddSingleton(settingsService.Object);
+                if (useRealSettings)
+                {
+                    services.AddScoped<IAppSettingsRepository, EfAppSettingsRepository>();
+                    services.AddScoped<ISettingsService, SettingsService>();
+                }
+                else
+                {
+                    var settingsService = new Mock<ISettingsService>();
+                    settingsService.Setup(service => service.Get<OctoPrintSettings>()).Returns(() => _settings);
+                    services.AddSingleton(settingsService.Object);
+                }
+
                 services.AddSingleton(_apiKeys.Object);
                 services.AddSingleton(_users.Object);
                 services.AddScoped<IOctoPrintAuthService, OctoPrintAuthService>();
@@ -229,24 +251,25 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
     [InlineData(true, true)]
     public async Task Upload_DefaultWithoutCredentials_RejectsBeforeSaving(bool loadShippedSettings, bool print)
     {
-        _settings = new OctoPrintSettings();
-        if (loadShippedSettings)
-        {
-            DirectoryInfo? root = new(AppContext.BaseDirectory);
-            while (root is not null && !File.Exists(Path.Combine(root.FullName, "VERSION")))
-            {
-                root = root.Parent;
-            }
-
-            Assert.NotNull(root);
-            using var configuration = new ConfigurationManager();
-            configuration.AddJsonFile(Path.Combine(root.FullName, "src", "api", "appsettings.json"));
-            configuration.GetSection(OctoPrintSettings.SectionName).Bind(_settings);
-        }
-
-        using HttpResponseMessage response = await UploadAsync(print);
+        using IHost host = CreateHost(
+            useRealSettings: true, appSettingsPath: loadShippedSettings ? FindShippedSettingsPath() : null);
+        await host.StartAsync();
+        using HttpClient client = host.GetTestClient();
+        using HttpResponseMessage response = await UploadAsync(print, client);
 
         await AssertAuthenticationRejectedAsync(response);
+    }
+
+    private static string FindShippedSettingsPath()
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "VERSION")))
+        {
+            root = root.Parent;
+        }
+
+        Assert.NotNull(root);
+        return Path.Combine(root.FullName, "src", "api", "appsettings.json");
     }
 
     [Theory]
@@ -618,14 +641,14 @@ public sealed class OctoPrintOptionalAuthenticationTests : IAsyncLifetime
             "Bearer", new JwtSecurityTokenHandler().WriteToken(token));
     }
 
-    private async Task<HttpResponseMessage> UploadAsync(bool print = true)
+    private async Task<HttpResponseMessage> UploadAsync(bool print = true, HttpClient? client = null)
     {
         using var form = new MultipartFormDataContent();
         using var content = new ByteArrayContent(Encoding.UTF8.GetBytes(Gcode));
         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         form.Add(content, "file", "upload.gcode");
         form.Add(new StringContent(print ? "true" : "false"), "print");
-        return await _client.PostAsync($"/api/files/local?printerId={_printerId}", form);
+        return await (client ?? _client).PostAsync($"/api/files/local?printerId={_printerId}", form);
     }
 
     private static MeterListener CaptureQueueAdmissionOutcomes(ConcurrentQueue<string?> outcomes)
