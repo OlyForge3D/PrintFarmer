@@ -1,0 +1,118 @@
+name: iOS 4087 isolated History and filter diagnostics
+on:
+  push:
+    branches: [jpapiez-squad-4087-catalog-controls]
+permissions:
+  contents: read
+concurrency:
+  group: ios-4087-catalog-controls
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: Native observations (${{ matrix.family }})
+    runs-on: xcode-27
+    timeout-minutes: ${{ matrix.limit }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - family: iPhone
+            model: iPhone 15
+            limit: 200
+          - family: iPad
+            model: iPad Pro 13-inch (M5)
+            limit: 115
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
+      MODEL: ${{ matrix.model }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      PROBE: .github/qualify-4087/probe.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Admit first creation push only
+        run: |
+          set -euo pipefail
+          python3 -B "$PROBE" admit
+          mkdir evidence
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4087/* .github/workflows/ios-4087-catalog-controls.yml > evidence/sources.txt
+
+      - name: Verify standard runtime and create only the diagnostic device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd mobile
+          sw_vers > ../evidence/host.txt
+          xcodebuild -version > ../evidence/xcode.txt
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
+          xcrun simctl list runtimes -j > ../evidence/runtimes.json
+          jq -e --arg id "$RUNTIME" \
+            '[.runtimes[] | select(.identifier == $id and .version == "27.2" and .buildversion == "24B8117" and .isAvailable)] | length == 1' \
+            ../evidence/runtimes.json
+          type_id="$(xcrun simctl list devicetypes -j | jq -er --arg family "$IOS_SIMULATOR_DEVICE_FAMILY" --arg name "$MODEL" \
+            '[.devicetypes[] | select(.productFamily == $family and .name == $name)] | if length == 1 then .[0].identifier else error("No exact type") end')"
+          name="$MODEL catalog-controls-$GITHUB_RUN_ID"
+          xcrun simctl create "$name" "$type_id" "$RUNTIME" > ../evidence/created.txt
+          xcrun simctl list devices available -j > ../evidence/devices.json
+          IOS_SIMULATOR_DEVICE_PREFIX="$name" IOS_SIMULATOR_DEVICE_PREFERENCE="$name" \
+            ../scripts/ci/resolve-ios-simulator.sh --udid > ../evidence/selected.txt 2> ../evidence/resolver.log
+          cmp ../evidence/created.txt ../evidence/selected.txt
+
+      - name: Boot the isolated device with catalog system chrome
+        id: boot
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cd mobile
+          test "$SIMULATOR_UDID" = "$(cat ../evidence/created.txt)"
+          test "$SIMULATOR_FAMILY" = "$IOS_SIMULATOR_DEVICE_FAMILY"
+          xcrun simctl boot "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          xcrun simctl status_bar "$SIMULATOR_UDID" override --time "9:41" --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
+          xcrun simctl list devices available -j > ../evidence/booted.json
+          jq -e --arg id "$RUNTIME" --arg device "$SIMULATOR_UDID" \
+            '.devices[$id][] | select(.udid == $device and .state == "Booted" and .isAvailable)' ../evidence/booted.json
+
+      - name: D2 real inventory with unmodified production sources
+        if: matrix.family == 'iPhone'
+        timeout-minutes: 51
+        run: python3 -B "$PROBE" real
+      - name: D1 History queries and independent action edges
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 72
+        run: python3 -B "$PROBE" history
+      - name: D2 isolated conditional and static menu controls
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' && matrix.family == 'iPhone' }}
+        timeout-minutes: 31
+        run: python3 -B "$PROBE" variants
+
+      - name: Delete only the created device
+        if: always()
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          cd mobile
+          if test -s ../evidence/created.txt; then
+            device="$(cat ../evidence/created.txt)"
+            [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]]
+            xcrun simctl delete "$device"
+            xcrun simctl list devices -j > ../evidence/after.json
+            jq -e --arg id "$device" '[.devices[][] | select(.udid == $id)] | length == 0' ../evidence/after.json
+          fi
+
+      - name: Retain raw observations including incomplete and negative results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-4087-controls-${{ matrix.family }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7

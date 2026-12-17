@@ -1,0 +1,298 @@
+diff --git a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+index 673233de0190d8c3f365a10e4ef44d4f511d2698..815708af584b7f8e1e9e143b7d94d79cc709e865 100644
+--- a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
++++ b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+@@ -844,6 +844,293 @@ final class AppStoreScreenshotUITests: ScreenshotCaptureUITestCase {
+ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
+     override var capturesCatalog: Bool { true }
+ 
++    private func recordProbe(_ name: String, _ values: [String: Any]) throws {
++        let bytes = try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
++        let record = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.json")
++        record.name = name
++        record.lifetime = .keepAlways
++        add(record)
++    }
++
++    private func probeScreen(_ name: String) {
++        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
++        screen.name = name
++        screen.lifetime = .keepAlways
++        add(screen)
++    }
++
++    private func boundsProbe(_ frame: CGRect) -> [CGFloat] {
++        [frame.minX, frame.minY, frame.width, frame.height]
++    }
++
++    private func describeProbe(_ element: XCUIElement) throws -> [String: Any] {
++        guard element.exists else { return ["absent": true] }
++        let node = try element.snapshot()
++        return ["id": node.identifier, "label": node.label, "role": node.elementType.rawValue,
++                "value": node.value as? String ?? "", "selected": node.isSelected,
++                "hit": element.isHittable, "frame": boundsProbe(node.frame)]
++    }
++
++    private func describeProbe(_ query: XCUIElementQuery) throws -> [[String: Any]] {
++        try query.allElementsBoundByIndex.map { try describeProbe($0) }
++    }
++
++    func testProbeHistoryLargeLeft() throws { try historyEdge("left", ax: false) }
++    func testProbeHistoryLargeRight() throws { try historyEdge("right", ax: false) }
++    func testProbeHistoryLargeUp() throws { try historyEdge("up", ax: false) }
++    func testProbeHistoryLargeDown() throws { try historyEdge("down", ax: false) }
++    func testProbeHistoryAX5Left() throws { try historyEdge("left", ax: true) }
++    func testProbeHistoryAX5Right() throws { try historyEdge("right", ax: true) }
++    func testProbeHistoryAX5Up() throws { try historyEdge("up", ax: true) }
++    func testProbeHistoryAX5Down() throws { try historyEdge("down", ax: true) }
++
++    private func historyEdge(_ direction: String, ax: Bool) throws {
++        captureContentSize = ax ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"
++        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
++        relaunchAppForTest(additionalArguments: [
++            "--uitesting-catalog-read-only", "--uitesting-catalog-history", "--uitesting-catalog-history-probe"
++        ])
++        XCUIDevice.shared.orientation = .portrait
++        let key = "history-\(ax ? "ax5" : "large")-\(direction)"
++        let list = app.descendants(matching: .any)["jobList.history"]
++        let open = app.buttons["jobList.history.open"]
++        let job = app.buttons["job.row.30000000-0003-0000-0000-000000000007"]
++        let detail = app.scrollViews["job.detail.scroll"]
++        let done = app.buttons["jobList.history.done"]
++        let window = app.windows.firstMatch
++        openJobHistoryMenuAndSelect()
++        let label = NSPredicate(format: "label == %@", "Done")
++        let bar = app.navigationBars["Job History"]
++        let generic = app.buttons["Done"]
++        let title = app.staticTexts["job.detail.title"]
++        var record: [String: Any] = ["key": key]
++        var samples: [[String: Any]] = []
++        var actions = 0
++        var valid = false
++        defer {
++            do {
++                record["samples"] = samples
++                record["completed"] = valid
++                try recordProbe(key, record)
++            } catch {
++                XCTFail("Could not record \(key): \(error)")
++            }
++        }
++        try require(job)
++        try require(bar)
++        let screen = window.frame
++        let pixels = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
++        let scale = min(CGFloat(pixels.width) / screen.width, CGFloat(pixels.height) / screen.height)
++        XCTAssertEqual(CGFloat(pixels.width) / screen.width, CGFloat(pixels.height) / screen.height, accuracy: 0.01)
++        if direction == "left" { probeScreen(key + "-origin") }
++        record["scale"] = scale
++        record["byLabel"] = try describeProbe(app.buttons.matching(label))
++        record["byID"] = try describeProbe(app.buttons.matching(NSPredicate(format: "identifier == %@", "jobList.history.done")))
++        record["toolbar"] = try describeProbe(bar.buttons.matching(label))
++        func presentation() throws -> [String: Any] {
++            let direct = try describeProbe(app.buttons["Done"])
++            let identified = try describeProbe(app.buttons["jobList.history.done"])
++            return ["generic": direct, "identifier": identified, "window": boundsProbe(window.frame),
++                    "job": boundsProbe(job.frame), "bar": boundsProbe(bar.frame)]
++        }
++        let original = try presentation()
++        record["origin"] = original
++        guard done.exists, generic.exists, done.isHittable, generic.isHittable,
++              done.identifier == "jobList.history.done", generic.label == "Done",
++              window.frame == screen else { throw CatalogNavigationError.missingElement }
++        let initial = done.frame
++        let center = CGPoint(x: initial.midX, y: initial.midY)
++        record["center"] = [center.x, center.y]
++        func stable() throws -> [String: Any] {
++            guard list.exists, bar.exists, job.exists, !detail.exists, !title.exists,
++                  app.alerts.count == 0, initial == done.frame else { throw CatalogNavigationError.missingElement }
++            let observed = try presentation()
++            guard NSDictionary(dictionary: original).isEqual(to: observed) else {
++                record["unstable"] = observed
++                throw CatalogNavigationError.missingElement
++            }
++            return observed
++        }
++        let vector: CGVector
++        let limit: CGFloat
++        switch direction {
++        case "left": vector = CGVector(dx: -1, dy: 0); limit = center.x - screen.minX
++        case "right": vector = CGVector(dx: 1, dy: 0); limit = screen.maxX - center.x
++        case "up": vector = CGVector(dx: 0, dy: -1); limit = center.y - max(bar.frame.minY, screen.minY)
++        default: vector = CGVector(dx: 0, dy: 1); limit = min(job.frame.minY, screen.maxY) - center.y
++        }
++        func sample(_ distance: CGFloat, mode: String = "coordinate") throws -> Bool {
++            let before = try stable()
++            let point = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
++                dx: center.x - screen.minX + distance * vector.dx,
++                dy: center.y - screen.minY + distance * vector.dy
++            ))
++            let tap = point.screenPoint
++            guard screen.contains(tap) else { throw CatalogNavigationError.missingElement }
++            let index = samples.count
++            samples.append(["distance": distance, "mode": mode, "before": before, "outcome": "unconfirmed"])
++            if mode == "identifier" {
++                done.tap()
++            } else if mode == "generic" {
++                generic.tap()
++            } else {
++                samples[index]["x"] = tap.x
++                samples[index]["y"] = tap.y
++                point.tap()
++            }
++            let outcome: String
++            var signal = ""
++            if detail.exists || title.exists {
++                outcome = "job-navigation"
++            } else if !list.exists || !done.exists {
++                if list.waitForNonExistence(timeout: 5), !bar.exists, !detail.exists, !title.exists,
++                   !job.exists, !done.exists, !generic.exists, app.alerts.count == 0,
++                   app.descendants(matching: .any)["jobList.root"].exists,
++                   open.waitForExistence(timeout: 5), open.isHittable {
++                    samples[index]["queueActive"] = true
++                    signal = open.value as? String ?? ""
++                    if signal == "Done actions: \(actions + 1)" {
++                        outcome = "done"
++                    } else if signal == "Done actions: \(actions)" {
++                        outcome = "sheet-dismissal"
++                    } else {
++                        outcome = "unconfirmed"
++                    }
++                } else {
++                    outcome = detail.exists || title.exists ? "job-navigation" : "unconfirmed"
++                }
++            } else if mode == "coordinate" && bar.exists && job.exists && done.isHittable {
++                outcome = "miss"
++            } else {
++                outcome = "unconfirmed"
++            }
++            samples[index]["outcome"] = outcome
++            samples[index]["signal"] = signal
++            guard outcome == "done" || outcome == "miss" else {
++                probeScreen("\(key)-\(outcome)")
++                throw CatalogNavigationError.missingElement
++            }
++            if outcome == "done" {
++                actions += 1
++                try tapRequired(open)
++                try tapRequired(app.buttons["jobList.history.select"])
++                try require(list)
++                try require(job)
++                try require(done)
++                try require(bar)
++                samples[index]["reopened"] = true
++            }
++            samples[index]["after"] = try stable()
++            return outcome == "done"
++        }
++        guard try sample(0) else { throw CatalogNavigationError.missingElement }
++        var hit: CGFloat = 0
++        var outside = min(80, limit - 1 / scale)
++        guard outside > 0 else { throw CatalogNavigationError.missingElement }
++        if try !sample(outside) {
++            for _ in 0..<8 where outside - hit > 0.5 {
++                let next = (outside + hit) / 2
++                if try sample(next) { hit = next } else { outside = next }
++            }
++        }
++        guard try sample(0, mode: "generic"), try sample(0, mode: "identifier") else {
++            throw CatalogNavigationError.missingElement
++        }
++        valid = true
++    }
++
++    func testProbeRealPETGLarge() throws { try realPETG("L") }
++    func testProbeRealPETGXXXL() throws { try realPETG("XXXL") }
++    func testProbeRealPETGAX5() throws { try realPETG("AccessibilityXXXL") }
++
++    private func reportMenu(_ key: String) throws {
++        let buttons = app.buttons
++        let predicate = NSPredicate(format: "label == %@", "PETG")
++        let identifier = NSPredicate(format: "identifier == %@", "inventory.filter.material.PETG")
++        let size = try describeProbe(app.staticTexts.matching(identifier: "probe.size"))
++        let labels = try describeProbe(buttons.matching(predicate))
++        let ids = try describeProbe(buttons.matching(identifier))
++        let anchor = try describeProbe(buttons.matching(NSPredicate(format: "label == %@", "No NFC")))
++        let filters = app.descendants(matching: .any)["inventory.filters"]
++        let chips = filters.exists ? try describeProbe(filters.buttons.matching(predicate)) : []
++        if key.hasSuffix("-unselected") || key.hasSuffix("-selected") || key.hasSuffix("-0") {
++            probeScreen(key)
++        }
++        try recordProbe(key, [
++            "key": key, "window": boundsProbe(app.windows.firstMatch.frame),
++            "width": app.windows.firstMatch.horizontalSizeClass.rawValue, "size": size,
++            "more": try describeProbe(buttons.matching(identifier: "inventory.filter.more")),
++            "byLabel": labels, "byID": ids, "control": anchor, "chips": chips,
++            "allRoles": try describeProbe(app.descendants(matching: .any).matching(NSCompoundPredicate(
++                orPredicateWithSubpredicates: [predicate, identifier]
++            )))
++        ])
++    }
++
++    private func realPETG(_ size: String) throws {
++        try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategory" + size)
++        try openFilament()
++        let filters = app.descendants(matching: .any)["inventory.filters"]
++        let petg = app.buttons["inventory.filter.material.PETG"]
++        let more = app.buttons["inventory.filter.more"]
++        try require(filters)
++        try require(app.buttons["inventory.filter.material.PLA"])
++        let direct = petg.exists || filters.buttons.matching(NSPredicate(format: "label == %@", "PETG")).count > 0
++        let target = direct ? petg : more
++        let key = "real-\(size)-\(direct ? "chip" : "menu")"
++        if direct && !petg.exists {
++            try reportMenu(key + "-unresolved")
++            throw CatalogNavigationError.missingElement
++        }
++        try require(target)
++        for _ in 0..<4 where !filters.frame.contains(target.frame) { filters.swipeLeft() }
++        try reportMenu(key + "-before")
++        if !direct {
++            try tapRequired(more)
++            try require(app.buttons["No NFC"])
++            try reportMenu(key + "-unselected")
++        }
++        guard petg.waitForExistence(timeout: 5), petg.identifier == "inventory.filter.material.PETG",
++              petg.label == "PETG", petg.isHittable else {
++            try reportMenu(key + "-unresolved")
++            throw CatalogNavigationError.missingElement
++        }
++        petg.tap()
++        if !direct { XCTAssertTrue(app.buttons["No NFC"].waitForNonExistence(timeout: 5)) }
++        try require(app.descendants(matching: .any)["inventory.spool.3"])
++        try reportMenu(key + "-applied")
++        if !direct {
++            XCTAssertEqual(more.value as? String, "A material filter is active")
++            try tapRequired(more)
++            try require(app.buttons["No NFC"])
++            try reportMenu(key + "-selected")
++        }
++    }
++
++    func testProbeVariantsLarge() throws { try menuVariants("L", selected: false) }
++    func testProbeVariantsXXXL() throws { try menuVariants("XXXL", selected: false) }
++    func testProbeVariantsAX5() throws { try menuVariants("AccessibilityXXXL", selected: false) }
++    func testProbeSelectedLarge() throws { try menuVariants("L", selected: true) }
++    func testProbeSelectedXXXL() throws { try menuVariants("XXXL", selected: true) }
++    func testProbeSelectedAX5() throws { try menuVariants("AccessibilityXXXL", selected: true) }
++
++    private func menuVariants(_ size: String, selected: Bool) throws {
++        let flags = ["--uitesting-catalog-menu-probe"] + (selected ? ["--probe-petg-selected"] : [])
++        try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategory" + size, additionalArguments: flags)
++        try tapRequired(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8))
++        try require(app.staticTexts["probe.size"])
++        try reportMenu("probe-\(size)-\(selected ? "selected" : "default")-profile")
++        for index in (selected ? 0...0 : 0...6) {
++            try tapRequired(app.buttons["probe.more.\(index)"])
++            let close = app.buttons["No NFC"]
++            try require(close)
++            try reportMenu("probe-\(size)-\(selected ? "selected" : "default")-\(index)")
++            try tapRequired(close)
++            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
++            if !selected && index < 6 { try tapRequired(app.buttons["probe.next"]) }
++        }
++    }
++
+     func testAnimatedCaptureContractMasksOnlySpinnerBounds() {
+         let baseline = ScreenshotPixelBuffer(
+             width: 4,

@@ -1,0 +1,97 @@
+diff --git a/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift b/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
+index 3e5a6fa1129a99ba723552ab63e90b54b9753e71..d0fe82bf4a2d4996093c272e0bfc9aae1fcc9521 100644
+--- a/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
++++ b/mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift
+@@ -1,5 +1,81 @@
+ import SwiftUI
+ 
++private struct CatalogMenuControl: View {
++    private let items = ["ABS", "ASA", "PETG", "TPU"]
++    @Environment(\.horizontalSizeClass) private var width
++    @Environment(\.dynamicTypeSize) private var type
++    @State private var variant = 0
++    let selected: Bool
++
++    private var profile: String {
++        switch type {
++        case .large: return "L"
++        case .xxxLarge: return "XXXL"
++        case .accessibility5: return "AccessibilityXXXL"
++        default: return "unknown"
++        }
++    }
++
++    var body: some View {
++        VStack {
++            Text("\(width == .compact ? "compact" : "other") \(profile) \(selected ? "selected" : "default")")
++                .accessibilityIdentifier("probe.size")
++            switch variant {
++            case 0:
++                menu {
++                    Section("Material") {
++                        ForEach(items, id: \.self) { item in
++                            Button {} label: {
++                                if selected && item == "PETG" {
++                                    Label(item, systemImage: "checkmark")
++                                } else {
++                                    Text(item)
++                                }
++                            }
++                            .accessibilityIdentifier("inventory.filter.material.\(item)")
++                        }
++                    }
++                }
++            case 1:
++                menu { Section("Material") { ForEach(items, id: \.self) { text($0) } } }
++            case 2:
++                menu { ForEach(items, id: \.self) { text($0) } }
++            case 3:
++                menu { Section("Material") { text("ABS"); text("ASA"); text("PETG"); text("TPU") } }
++            case 4:
++                menu { Section("Material") { ForEach(items, id: \.self) { label($0) } } }
++            case 5:
++                menu { label("PETG") }
++            default:
++                menu { text("PETG") }
++            }
++            Button("Next variant") { variant += 1 }
++                .accessibilityIdentifier("probe.next")
++        }
++    }
++
++    private func menu<Items: View>(@ViewBuilder _ content: () -> Items) -> some View {
++        Menu {
++            content()
++            Button {} label: { Label("No NFC", systemImage: "wave.3.right.circle") }
++                .accessibilityIdentifier("inventory.filter.no-nfc")
++        } label: {
++            Text("More")
++        }
++        .accessibilityIdentifier("probe.more.\(variant)")
++    }
++
++    private func text(_ material: String) -> some View {
++        Button {} label: { Text(material) }
++            .accessibilityIdentifier("inventory.filter.material.\(material)")
++    }
++
++    private func label(_ material: String) -> some View {
++        Button {} label: { Label(material, systemImage: "checkmark") }
++            .accessibilityIdentifier("inventory.filter.material.\(material)")
++    }
++}
++
+ // Bundles spool + filament so the sheet always receives both values atomically.
+ private struct NFCWriteTarget: Identifiable {
+     let spool: SpoolmanSpool
+@@ -23,7 +99,9 @@ struct SpoolInventoryView: View {
+ 
+         NavigationStack(path: $router.inventoryPath) {
+             Group {
+-                if let error = viewModel.errorMessage, viewModel.spools.isEmpty {
++                if CommandLine.arguments.contains("--uitesting-catalog-menu-probe") {
++                    CatalogMenuControl(selected: CommandLine.arguments.contains("--probe-petg-selected"))
++                } else if let error = viewModel.errorMessage, viewModel.spools.isEmpty {
+                     ContentUnavailableView {
+                         Label("Error", systemImage: "exclamationmark.triangle")
+                     } description: {

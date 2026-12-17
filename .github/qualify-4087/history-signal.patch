@@ -1,0 +1,30 @@
+diff --git a/mobile/PrintFarmer/Views/Jobs/JobListView.swift b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+index 01471a198d1230b603ef6e6e88eba61b16a10d9e..24948655d2512be672e698dabec41b12a509bdf6 100644
+--- a/mobile/PrintFarmer/Views/Jobs/JobListView.swift
++++ b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+@@ -11,6 +11,7 @@ struct JobListView: View {
+     @State private var queueEditMode: EditMode = .inactive
+     @State private var retryTask: Task<Void, Never>?
+     @State private var showsJobHistory = false
++    @State private var diagnosticDoneCount = 0
+     @State private var historyNavigationPath: [AppDestination] = []
+     @Environment(\.scenePhase) private var scenePhase
+ 
+@@ -197,6 +198,9 @@ struct JobListView: View {
+ 
+     private var jobHistoryDoneButton: some View {
+         Button {
++            if CommandLine.arguments.contains("--uitesting-catalog-history-probe") {
++                diagnosticDoneCount += 1
++            }
+             showsJobHistory = false
+         } label: {
+             Text("Done")
+@@ -392,6 +396,7 @@ struct JobListView: View {
+             .accessibilityLabel("Job history")
+             .accessibilityHint("Opens completed and cancelled jobs.")
+             .accessibilityIdentifier("jobList.history.open")
++            .accessibilityValue("Done actions: \(diagnosticDoneCount)")
+             DynamicTypeText(text: "\(count)", textColor: UIColor(Color.pfTextSecondary), textStyle: .caption1)
+         }
+         .accessibilityElement(children: .contain)
