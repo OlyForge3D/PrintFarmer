@@ -78,23 +78,32 @@ public class OctoPrintClientTests
         BreakerThenCaller,
         CallerFirst,
         CallerBeforeCall,
+        ClientDeadlineOnly,
         ClientDeadlineThenCaller,
     }
 
     // Issue #4161: the first cancellation source decides breaker accounting at either status GET, through the real
-    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it.
+    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it. The breaker deadline runs on a
+    // manual clock advanced only once the stalled request is held, and OctoPrint's real 1 s command deadline applies
+    // only to that held request, so no passing read races a wall-clock deadline. One prior failure is recorded while
+    // the stalled request is held (after any earlier stage's successful reset), so a reset (0), a neutral outcome (1)
+    // and a counted timeout (2) are distinguishable.
     [Theory]
-    [InlineData("/api/printer", StatusStall.BreakerOnly, 1)]
-    [InlineData("/api/job", StatusStall.BreakerOnly, 1)]
-    [InlineData("/api/printer", StatusStall.BreakerThenCaller, 1)]
-    [InlineData("/api/job", StatusStall.BreakerThenCaller, 1)]
-    [InlineData("/api/printer", StatusStall.CallerFirst, 0)]
-    [InlineData("/api/job", StatusStall.CallerFirst, 0)]
-    [InlineData("/api/printer", StatusStall.CallerBeforeCall, 0)]
-    // OctoPrint's own command deadline is not a breaker failure (the client returns null); a later caller
-    // cancellation must not change that.
-    [InlineData("/api/printer", StatusStall.ClientDeadlineThenCaller, 0)]
-    [InlineData("/api/job", StatusStall.ClientDeadlineThenCaller, 0)]
+    [InlineData("/api/printer", StatusStall.BreakerOnly, 2)]
+    [InlineData("/api/job", StatusStall.BreakerOnly, 2)]
+    [InlineData("/api/printer", StatusStall.BreakerThenCaller, 2)]
+    [InlineData("/api/job", StatusStall.BreakerThenCaller, 2)]
+    [InlineData("/api/printer", StatusStall.CallerFirst, 1)]
+    [InlineData("/api/job", StatusStall.CallerFirst, 1)]
+    [InlineData("/api/printer", StatusStall.CallerBeforeCall, 1)]
+    // Existing policy, pinned rather than changed: OctoPrint's own command deadline makes the client return null, which
+    // the breaker records as a success (at the printer stage the job read then also succeeds).
+    [InlineData("/api/printer", StatusStall.ClientDeadlineOnly, 0)]
+    [InlineData("/api/job", StatusStall.ClientDeadlineOnly, 0)]
+    // When the caller cancels after the client deadline fired but before the cancellation is handled, the client
+    // classifies it by caller state at catch time and rethrows; the read ends as a neutral caller cancellation.
+    [InlineData("/api/printer", StatusStall.ClientDeadlineThenCaller, 1)]
+    [InlineData("/api/job", StatusStall.ClientDeadlineThenCaller, 1)]
     public async Task GetPrinterStatusAsync_CancellationOrder_CountsOnlyBreakerFirstTimeouts_AndRecovers(
         string stalledPath,
         StatusStall stall,
@@ -108,40 +117,62 @@ public class OctoPrintClientTests
             Backend = (int)PrinterBackend.OctoPrint,
         };
         using var caller = new CancellationTokenSource();
-        bool breakerFirst = stall is StatusStall.BreakerOnly or StatusStall.BreakerThenCaller;
-        var breakers = new CircuitBreakerService(NullLogger<CircuitBreakerService>.Instance);
-        CircuitBreaker breaker = breakers.GetCircuitBreaker(
-            $"octoprint-{printer.Id}",
-            timeout: breakerFirst ? TimeSpan.FromMilliseconds(500) : null);
-        var timeouts = new Farm.Infrastructure.Settings.BackendTimeoutSettings();
-        if (stall == StatusStall.ClientDeadlineThenCaller)
-        {
-            timeouts.CommandTimeoutSeconds = 1;
-        }
+        bool clientDeadline = stall is StatusStall.ClientDeadlineOnly or StatusStall.ClientDeadlineThenCaller;
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        var breaker = new CircuitBreaker(5, TimeSpan.FromMinutes(1), null, NullLogger<CircuitBreaker>.Instance, clock);
+        var breakers = new Mock<ICircuitBreakerService>(MockBehavior.Strict);
+        breakers.Setup(b => b.GetCircuitBreaker(
+                $"octoprint-{printer.Id}", It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<TimeSpan?>()))
+            .Returns(breaker);
 
         using var handler = new GatedOctoPrintHandler(stalledPath, () => caller.IsCancellationRequested);
         using var http = new HttpClient(handler);
+        var normal = new OctoPrintClient(http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings());
+        var shortDeadline = new OctoPrintClient(
+            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 1 });
+        IOctoPrintClient For(string path) => clientDeadline && !handler.Healthy && path == stalledPath ? shortDeadline : normal;
+        var client = new Mock<IOctoPrintClient>(MockBehavior.Strict);
+        client.Setup(c => c.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async (string url, PrinterCredential? credential, CancellationToken token) =>
+                await For("/api/printer").GetPrinterStateAsync(url, credential, token));
+        client.Setup(c => c.GetJobStatusAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Returns(async (string url, PrinterCredential? credential, CancellationToken token) =>
+                await For("/api/job").GetJobStatusAsync(url, credential, token));
         var status = new OctoPrintStatusClient(
-            new OctoPrintClient(http, null, timeouts),
-            breakers,
+            client.Object,
+            breakers.Object,
             new ManagedSpoolProviderHelper(Mock.Of<Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache>(),
                 NullLogger<ManagedSpoolProviderHelper>.Instance),
             NullLogger<OctoPrintStatusClient>.Instance);
 
+        async Task SeedPriorFailureAsync()
+        {
+            await breaker.Invoking(b => b.ExecuteAsync<int>(_ => Task.FromException<int>(new TimeoutException("prior"))))
+                .Should().ThrowAsync<TimeoutException>();
+            breaker.FailureCount.Should().Be(1);
+        }
+
         if (stall == StatusStall.CallerBeforeCall)
         {
+            await SeedPriorFailureAsync();
             await caller.CancelAsync();
         }
 
         Task<PrinterStatusDto> read = Task.Run(async () => await status.GetPrinterStatusAsync(printer, caller.Token));
-        if (stall == StatusStall.CallerFirst)
-        {
-            await handler.Entered.Task.WaitAsync(StatusTestWait);
-            await caller.CancelAsync();
-        }
-
         if (stall != StatusStall.CallerBeforeCall)
         {
+            await handler.Entered.Task.WaitAsync(StatusTestWait);
+            await SeedPriorFailureAsync();
+            if (stall == StatusStall.CallerFirst)
+            {
+                await caller.CancelAsync();
+            }
+            else if (!clientDeadline)
+            {
+                // Fires the held read's breaker deadline; only that read's deadline timer is active.
+                clock.Advance(TimeSpan.FromMinutes(1));
+            }
+
             bool callerCancelledWhenFired = await handler.Fired.Task.WaitAsync(StatusTestWait);
             callerCancelledWhenFired.Should().Be(stall == StatusStall.CallerFirst);
             if (stall is StatusStall.BreakerThenCaller or StatusStall.ClientDeadlineThenCaller)
@@ -154,13 +185,16 @@ public class OctoPrintClientTests
         }
 
         PrinterStatusDto result = await read.WaitAsync(StatusTestWait);
-        result.IsOnline.Should().BeFalse();
+        // A null job read still reports the operational printer; every other failed read reports offline.
+        result.IsOnline.Should().Be(stall == StatusStall.ClientDeadlineOnly && stalledPath == "/api/job");
         breaker.FailureCount.Should().Be(expectedFailures);
         breaker.State.Should().Be(CircuitState.Closed);
         string[] expectedRequests = stall switch
         {
             StatusStall.CallerBeforeCall => [],
             _ when stalledPath == "/api/job" => ["/api/printer", "/api/job"],
+            // A null printer read does not stop the job read.
+            StatusStall.ClientDeadlineOnly => ["/api/printer", "/api/job"],
             _ => ["/api/printer"],
         };
         handler.Snapshot().Should().Equal(expectedRequests, "a failed status read is not replayed");
