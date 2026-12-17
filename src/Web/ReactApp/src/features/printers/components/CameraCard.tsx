@@ -112,6 +112,18 @@ export function CameraCard({
   const imageError = !!activeUrl && failedUrl === activeUrl;
   const mediaClassName = getCameraMediaTransformClassName(rotation);
   const externalUrl = activeUrl && !getAuthenticatedCameraProxyRoute(activeUrl) ? activeUrl : null;
+  const previewFailed = imageError || snapshotFailed || streamImageFailed;
+  const placeholderMessage = streamUnsupported
+    ? hasSnapshot ? 'Live preview unsupported; using snapshot preview' : 'Live preview unsupported; no snapshot configured'
+    : streamFailed
+      ? 'Live stream unavailable; reconnecting'
+      : !hasCameraUrls
+        ? 'No linked camera configured'
+        : previewFailed
+          ? 'Camera unavailable'
+          : isPreviewVisible
+            ? 'Connecting to camera'
+            : 'Camera preview paused';
 
   return (
     <div className="rounded-lg shadow-lg backdrop-blur-xl bg-pf-bg-0/5 border border-white/10 hover:border-white/20 transition-colors overflow-hidden flex flex-col min-h-0">
@@ -136,9 +148,7 @@ export function CameraCard({
         ) : (
           <div role="status" aria-live="polite" className="absolute inset-0 flex flex-col items-center justify-center text-pf-text-tertiary p-4">
             <CameraIcon className="w-12 h-12 mb-2 opacity-30" />
-            <span className="text-sm">{streamUnsupported
-              ? hasSnapshot ? 'Live preview unsupported; using snapshot preview' : 'Live preview unsupported; no snapshot configured'
-              : streamFailed ? 'Live stream unavailable; reconnecting' : hasCameraUrls ? 'Camera unavailable' : 'No linked camera configured'}</span>
+            <span className="text-sm">{placeholderMessage}</span>
             {snapshotFailed && (
               <span className="sr-only">
                 Snapshot polling is temporarily unavailable; the preview will retry automatically.

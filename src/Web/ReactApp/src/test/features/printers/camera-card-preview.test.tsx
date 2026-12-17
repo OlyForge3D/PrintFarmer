@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CameraCard } from '@/features/printers/components/CameraCard';
 import type { Printer } from '@/types/api';
 
@@ -74,5 +74,77 @@ describe('CameraCard preview fallback', () => {
     expect(screen.queryByText('Printing')).not.toBeInTheDocument();
     expect(screen.queryByText('Test model')).not.toBeInTheDocument();
     expect(screen.getByText(printer.name)).toHaveAttribute('title', expect.stringContaining('Test model · Online · Printing'));
+  });
+
+  describe('reconnect status copy', () => {
+    const observers: IntersectionObserverCallback[] = [];
+    const protectedPrinter = {
+      ...printer,
+      id: 'printer-card-reconnect',
+      cameraStreamUrl: '/api/printers/printer-card-reconnect/camera/stream',
+      cameraSnapshotUrl: undefined,
+    } as Printer;
+    const setIntersecting = (isIntersecting: boolean) => act(() => {
+      for (const callback of observers) callback([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    const setDocumentVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    const previewStatus = (text: string) => screen.getByText(text).closest('[role="status"]');
+
+    beforeEach(() => {
+      observers.length = 0;
+      localStorage.removeItem(`printfarmer-camera-mode:printer:${printer.id}`);
+      vi.stubGlobal('IntersectionObserver', vi.fn(function (callback: IntersectionObserverCallback) {
+        observers.push(callback);
+        return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn(), takeRecords: vi.fn(() => []) };
+      }));
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(document, 'visibilityState');
+      vi.unstubAllGlobals();
+    });
+
+    it('reports paused offscreen or hidden and connecting while a visible stream awaits its first frame', async () => {
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+      vi.stubGlobal('fetch', fetchMock);
+      render(<CameraCard printer={protectedPrinter} />);
+
+      expect(previewStatus('Camera preview paused')).toHaveAttribute('aria-live', 'polite');
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      setIntersecting(true);
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(previewStatus('Connecting to camera')).toHaveAttribute('aria-live', 'polite');
+      expect(screen.queryByText('Camera unavailable')).toBeNull();
+
+      setDocumentVisibility('hidden');
+      expect(previewStatus('Camera preview paused')).toBeInTheDocument();
+
+      setDocumentVisibility('visible');
+      expect(previewStatus('Connecting to camera')).toBeInTheDocument();
+    });
+
+    it('keeps the failure copy when a visible stream genuinely fails', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      render(<CameraCard printer={protectedPrinter} />);
+
+      setIntersecting(true);
+
+      expect(await screen.findByText('Live stream unavailable; reconnecting')).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+    });
+
+    it('keeps "Camera unavailable" when a displayed frame fails to load', () => {
+      render(<CameraCard printer={{ ...printer, cameraSnapshotUrl: undefined }} />);
+      setIntersecting(true);
+
+      fireEvent.error(screen.getByAltText('Stream Snapshot Printer live camera feed'));
+
+      expect(screen.getByText('Camera unavailable')).toBeInTheDocument();
+      expect(screen.queryByText('Connecting to camera')).toBeNull();
+    });
   });
 });

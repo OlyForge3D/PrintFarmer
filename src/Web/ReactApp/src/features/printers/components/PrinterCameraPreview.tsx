@@ -135,7 +135,7 @@ export function PrinterCameraPreview({
   const liveStreamSrc = safeStreamRoute ? streamSrc : cameraStreamUrl;
   const streamHasFailed = streamUnsupported || streamFailed || failedRawStreamKey === rawStreamKey;
   const shouldRenderLiveStream = showLiveStream && !!liveStreamSrc && !streamHasFailed;
-  const { snapshotSrc, snapshotFailed, isPollingPaused } = usePrinterSnapshotPreview(
+  const { snapshotSrc, snapshotFailed } = usePrinterSnapshotPreview(
     printerId,
     pollSnapshotPreview,
     refreshIntervalMs,
@@ -153,11 +153,17 @@ export function PrinterCameraPreview({
         : undefined
     : undefined;
   // CameraContractClassifier emits UnsupportedStream only when no snapshot exists; keep the snapshot branch defensive.
+  const previewFailed = snapshotFailed || (showLiveStream ? streamHasFailed : !hasSnapshot);
+  const awaitingFrame = hasCameraSource && !unsupportedPreview && !previewFailed;
   const placeholderTitle = unsupportedPreview
     ? 'No live preview available'
-    : hasCameraSource
+    : !hasCameraSource
+    ? 'No linked camera configured'
+    : !awaitingFrame
     ? (showLiveStream ? 'Live stream unavailable' : 'Camera preview unavailable')
-    : 'No linked camera configured';
+    : isPreviewVisible
+    ? 'Connecting to camera'
+    : 'Camera preview paused';
 
   const frame = (
     <div
@@ -213,12 +219,8 @@ export function PrinterCameraPreview({
         ) : (
           <div ref={fallbackFocusRef} tabIndex={-1} role="status" aria-live="polite" className={PLACEHOLDER_CLASS_NAME}>
             <CameraIcon className="mb-2 h-8 w-8 opacity-45" />
-            <p className="text-sm font-medium">
-              {hasCameraSource
-                ? (showLiveStream ? 'Live stream unavailable' : 'Camera preview unavailable')
-                : 'No linked camera configured'}
-            </p>
-            {hasCameraSource && (
+            <p className="text-sm font-medium">{placeholderTitle}</p>
+            {hasCameraSource && !awaitingFrame && (
               <p className="sr-only">
                 {streamUnsupported
                   ? hasSnapshot
@@ -230,8 +232,6 @@ export function PrinterCameraPreview({
                     : 'Live stream unavailable; no snapshot is configured.'
                   : snapshotFailed
                   ? 'Snapshot polling is temporarily unavailable; the preview will retry automatically.'
-                  : isPollingPaused
-                  ? 'Snapshot polling is paused while the page is hidden.'
                   : 'Use live mode for the embedded stream or open the feed in a new tab.'}
               </p>
             )}
