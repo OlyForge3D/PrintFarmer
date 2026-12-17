@@ -2035,13 +2035,15 @@ case "${1:-}" in
         fi
         ;;
     image)
-        if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}' ]]; then
+        if [[ "${4:-}" == '{{.Os}}/{{.Architecture}}'*'.Variant'* ]]; then
             if [[ "${!#}" == "${NODE_ID:-}" ]]; then
                 echo "${NODE_PLATFORM-linux/amd64}"
             else
                 [[ "${!#}" == "$(printf 'sha256:%064d' 3)" && "${CACHE_PLATFORM:-}" != unreadable ]] || exit 1
                 echo "${CACHE_PLATFORM-linux/amd64}"
             fi
+        elif [[ "$*" == "image inspect orcaslicer-binaries:"* && -n "${ORCA_PREBUILD:-}" ]]; then
+            exit 1
         elif [[ "$*" == "image inspect --format {{.Id}} "* ]]; then image_id "${!#}"
         elif [[ "$*" == "image inspect --format {{.Id}}|"* ]]; then
             label=""
@@ -2352,6 +2354,7 @@ test_deployment_builds_from_verified_bases() {
     long="24-alpine-$(printf '%0109d' 0)"
     create_installer_docker_stub "$work/bin"
     touch "$work/Dockerfile.multistage" "$work/docker-compose.yml"
+    ln -s "$REPO_ROOT/scripts/registry" "$work/registry"
     if command -v envsubst > /dev/null 2>&1; then
         cp "$REPO_ROOT/scripts/docker/compose-templates/docker-compose.yml" "$work/generated.yml"
         (
@@ -2371,6 +2374,9 @@ test_deployment_builds_from_verified_bases() {
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine BUILDER_PLATFORM=linux/aarch64 NODE_PLATFORM=linux/arm64 NODE_ID=$node_id DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "CACHE_PLATFORM=linux/arm64 BUILDER_PLATFORM=linux/aarch64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
                     "CACHE_PLATFORM=linux/arm64 BUILD_TARGET=linux/arm64 DOCKER_DEFAULT_PLATFORM=linux/amd64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine+" \
+                    "CACHE_PLATFORM=linux/arm64 BUILD_TARGET=linux/arm64/v8|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine+" \
+                    "CACHE_PLATFORM=linux/arm64 BUILD_TARGET= PROJECT_PLATFORM=linux/aarch64|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine+" \
+                    "CACHE_PLATFORM=linux/arm64 BUILD_TARGET=linux/arm64/v9|UBUNTU_TAG=24.04 NODE_TAG=24-alpine NGINX_TAG=alpine" \
                     "BUILD_TARGET=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
                     "BUILD_TARGET= DOCKER_DEFAULT_PLATFORM=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
                     "BUILD_TARGET= PROJECT_PLATFORM=linux/arm64|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine" \
@@ -2383,8 +2389,9 @@ test_deployment_builds_from_verified_bases() {
                     "NODE_TAG=22-alpine-upgraded BASE_LABELS=node:22-alpine-upgraded=node:22-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:22-alpine MOVE_AFTER_CHECK=node:22-alpine-upgraded|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=22-alpine BASE_LABELS=node:22-alpine-upgraded=node:24-alpine|UBUNTU_TAG=24.04+ NODE_TAG=22-alpine NGINX_TAG=alpine+" \
-                    "UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04+ NODE_TAG=24-alpine+ NGINX_TAG=1.27-alpine" \
-                    "UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine+ NGINX_TAG=alpine+" \
+                    "ORCA_PREBUILD=yes UBUNTU_TAG=22.04 NGINX_TAG=1.27-alpine BASE_LABELS=ubuntu:22.04-upgraded=ubuntu:22.04|UBUNTU_TAG=22.04+ NODE_TAG=24-alpine+ NGINX_TAG=1.27-alpine" \
+                    "ORCA_PREBUILD=yes UBUNTU_TAG=22.04-upgraded|UBUNTU_TAG=22.04 NODE_TAG=24-alpine+ NGINX_TAG=alpine+" \
+                    "ORCA_CACHED=yes|UBUNTU_TAG=24.04+ NODE_TAG=24-alpine+ NGINX_TAG=alpine+" \
                     "NODE_TAG=$long BASE_LABELS=node:$long-upgraded=node:$long|UBUNTU_TAG=24.04+ NODE_TAG=$long+ NGINX_TAG=alpine+"; do
         setting=${scenario%%|*} expected=${scenario#*|}
         rm -f "$log.moved"
@@ -2393,7 +2400,7 @@ test_deployment_builds_from_verified_bases() {
         output=$(
             cd "$work" || exit 1
             export RUNTIME_LOG="$log" STALE_IMAGE=none
-            unset DOCKER_DEFAULT_PLATFORM
+            unset DOCKER_DEFAULT_PLATFORM GITHUB_TOKEN
             # shellcheck disable=SC2163,SC2086
             export $setting
             set --
@@ -2401,7 +2408,11 @@ test_deployment_builds_from_verified_bases() {
             source "$DEPLOY_SCRIPT"
             DOCKER_BUILD_PLATFORM=${BUILD_TARGET-linux/amd64}
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
-            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=${ORCA_PREBUILD:-${ORCA_CACHED:-no}} ORCA_WORKER_COUNT=1
+            IS_ARM_PLATFORM=false
+            SCRIPT_DIR=$work
+            prepare_orcaslicer_binary_cache() { echo 'validated cache' >> "$log"; }
+            validate_orcaslicer_binary_image() { echo 'validated binary' >> "$log"; }
             export ASPNET_TAG=10.0-noble
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
             export RUNTIME_CONFIG='{"services":{"api":{"image":"custom-api:current"},"frontend":{"image":"nginx","build":{"target":"frontend-runtime"},"platform":"'"${FRONTEND_PLATFORM:-}"'"},"database":{"image":"postgres"},"orcaslicer-worker-2":{"image":"worker:current"}}}'
@@ -2428,6 +2439,22 @@ test_deployment_builds_from_verified_bases() {
         done
         assert_equals "${wanted# }" "$(grep -oE -- '--build-arg (UBUNTU|NODE|NGINX)_TAG=[^ ]+' <<< "$calls" | sed 's/^--build-arg //' | paste -sd ' ' -)" \
             "$setting: $calls" || return 0
+        if [[ "$setting" == ORCA_CACHED=yes ]]; then
+            assert_file_has_exact_line "$log" 'validated cache' || return 0
+            assert_not_contains "$(cat "$log")" "--target orcaslicer-binaries " || return 0
+            assert_contains "$calls" "--build-arg _SKIP_ORCA_BINARY_BUILD=1" || return 0
+            assert_equals "1" "$(grep -cF "tag $checked ubuntu:$pin" "$log")" "Only Compose needs the pin" || return 0
+        elif [[ "$setting" == *ORCA_PREBUILD=yes* ]]; then
+            arg=${wanted# }
+            assert_contains "$(grep -F -- '--target orcaslicer-binaries ' "$log")" "--build-arg ${arg%% *} " \
+                "Preliminary build must use the same Ubuntu selection as Compose" || return 0
+            assert_file_has_exact_line "$log" 'validated binary' || return 0
+            if [[ "$arg" == UBUNTU_TAG=upgraded-pinned-* ]]; then
+                assert_contains "$(sed -n '/--target orcaslicer-binaries /,/^validated binary$/p' "$log")" "image rm ubuntu:$pin" \
+                    "Release the preliminary pin before binary validation can fail" || return 0
+                assert_equals "2" "$(grep -cF "tag $checked ubuntu:$pin" "$log")" "Both builds need independent pins" || return 0
+            fi
+        fi
         if [[ "$expected" == *"NODE_TAG=22-alpine "* ]]; then
             assert_contains "$output" "Ignoring node:22-alpine-upgraded" || return 0
         fi
@@ -2452,7 +2479,7 @@ test_deployment_builds_from_verified_bases() {
         done
     done
     # A failed build removes the pins too, with or without the DOCKER_DEFAULT_PLATFORM retry.
-    for setting in DOCKER_BUILD_PLATFORM= DOCKER_BUILD_PLATFORM=linux/amd64; do
+    for setting in DOCKER_BUILD_PLATFORM= DOCKER_BUILD_PLATFORM=linux/amd64 ORCA_PREBUILD=yes ORCA_PREBUILD=attestation; do
         : > "$log"
         rc=0
         output=$(
@@ -2463,18 +2490,33 @@ test_deployment_builds_from_verified_bases() {
             source "$DEPLOY_SCRIPT"
             # Sourcing detects the host platform, so choose the build path afterwards.
             export DOCKER_BUILD_PLATFORM=${setting#*=}
-            unset DOCKER_DEFAULT_PLATFORM
+            unset DOCKER_DEFAULT_PLATFORM GITHUB_TOKEN
             export RUNTIME_CONFIG='{"services":{"frontend":{"build":{"target":"frontend-runtime"}}}}'
             export ENV_FILE="$work/not-generated" COMPOSE_FILE="$work/docker-compose.yml"
             export ARCHITECTURE=microservices DB_PROVIDER=postgres ENABLE_ORCA_WORKER=no ORCA_WORKER_COUNT=0
+            if [[ "$setting" == ORCA_PREBUILD=* ]]; then
+                export ORCA_PREBUILD=yes ENABLE_ORCA_WORKER=yes IS_ARM_PLATFORM=false DOCKER_BUILD_PLATFORM=linux/amd64
+            fi
             export ASPNET_TAG=10.0-noble
             export ORCA_ASSET_IMAGE="" ORCA_ASSET_PATH="" ORCA_ASSET_URL=""
             resolve_local_build_git_sha() { printf '%040d' 1; }
             resolve_orcaslicer_container_digest() { export ORCASLICER_CONTAINER_DIGEST=""; }
-            run_compose_build_with_snapshot_repair() { "$@"; return 1; }
+            run_compose_build_with_snapshot_repair() { "$@" && [[ "$setting" == ORCA_PREBUILD=attestation ]]; }
+            validate_orcaslicer_binary_image() { return 1; }
             deploy_containers 2>&1
         ) || rc=$?
         assert_not_equals "0" "$rc" "$setting: failed build reported success: $output" || return 0
+        if [[ "$setting" == ORCA_PREBUILD=* ]]; then
+            if [[ "$setting" == ORCA_PREBUILD=attestation ]]; then
+                assert_contains "$output" "failed identity validation" || return 0
+            else
+                assert_contains "$output" "Failed to build orcaslicer-binaries:" || return 0
+            fi
+            assert_contains "$(grep -F -- '--target orcaslicer-binaries ' "$log")" "--build-arg UBUNTU_TAG=$pin " || return 0
+            assert_contains "$(tail -1 "$log")" "image rm ubuntu:$pin" "Failed preliminary build leaked its pin" || return 0
+            assert_not_contains "$(cat "$log")" "--progress=plain build " || return 0
+            continue
+        fi
         expected=1
         [[ "$setting" == *linux/amd64 ]] && expected=2
         assert_equals "$expected" "$(grep -c -- '--progress=plain build ' "$log")" "$setting: $(cat "$log")" || return 0
@@ -3692,6 +3734,24 @@ test_offline_export_completeness() {
     sdk=$(env -u SDK_TAG bash -c 'source "$1" >/dev/null && printf %s "$SDK_TAG"' _ "$REPO_ROOT/scripts/docker/container-versions.conf") ||
         { fail_test "Could not resolve SDK_TAG"; return 0; }
     run="HOME='$TEST_TEMP_DIR' PATH='$bin:$PATH' BUILD_LOG='$log' SDK_TAG=$sdk-upgraded NODE_TAG=22-alpine UBUNTU_TAG=24.04 NGINX_TAG=alpine ASPNET_TAG=10.0-noble"
+    for scenario in --platform=linux/arm64/v8 '--platform linux/aarch64'; do
+        rm -f "$dir/nginx-alpine-linux-arm64.tar"
+        capture_output "$run CACHED_IMAGES='nginx:alpine=' SAVED_ARCHES='{\"nginx:alpine\":\"arm64\"}' bash '$DEPLOY_SCRIPT' --save-images --images-dir '$dir' $scenario"
+        assert_equals "0" "$(get_output_exit_code)" "$scenario: $(get_output)" || return 0
+        assert_file_exists "$dir/nginx-alpine-linux-arm64.tar" || return 0
+        assert_equals "nginx:alpine" "$(cat "$dir/manifest.txt")" || return 0
+    done
+    cp "$dir/nginx-alpine-linux-arm64.tar" "$dir/other-linux-amd64.tar"
+    capture_output "$run bash -c 'source \"\$1\" --platform linux/arm64/v8; _load_tar_images \"\$2\"' _ '$DEPLOY_SCRIPT' '$dir'"
+    assert_equals "0" "$(get_output_exit_code)" "Alias load: $(get_output)" || return 0
+    assert_equals "nginx-alpine-linux-arm64.tar" "$(cat "$log.loaded")" "Alias must load only matching TARs" || return 0
+    rm -f "$dir/other-linux-amd64.tar" "$dir/nginx-alpine-linux-arm64.tar"
+    : > "$log.calls"
+    capture_output "$run bash '$DEPLOY_SCRIPT' --save-images --images-dir '$dir' --platform linux/arm64/v9"
+    assert_not_equals "0" "$(get_output_exit_code)" || return 0
+    assert_contains "$(get_output)" "linux/arm64/v9" || return 0
+    assert_equals "" "$(sed '/^info$/d' "$log.calls")" "Invalid target must stop before image operations" || return 0
+    assert_equals "nginx:alpine" "$(cat "$dir/manifest.txt")" "Invalid target replaced prior manifest" || return 0
     printf 'stale\n' > "$dir/manifest.txt"
     capture_output "$run CACHED_IMAGES='node:22-alpine-upgraded=node:24-alpine' bash '$DEPLOY_SCRIPT' --save-images --images-dir '$dir'"
     assert_equals "1" "$(get_output_exit_code)" "Empty direct save: $(get_output)" || return 0

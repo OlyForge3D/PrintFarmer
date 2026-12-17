@@ -357,6 +357,18 @@ nginx_tag_supported() {
     return 1
 }
 
+# Match only containerd aliases of the baselines checked in upgraded_bases.py.
+canonical_base_platform() {
+    local arm='^linux/(arm64|aarch64)(/(8|v8|v8\.0))?$' amd='^linux/(amd64|x86_64|x86-64)(/v1)?$'
+    if [[ "$1" =~ $arm ]]; then
+        printf '%s' linux/arm64
+    elif [[ "$1" =~ $amd ]]; then
+        printf '%s' linux/amd64
+    else
+        return 1
+    fi
+}
+
 # Bundles assume the receiving Docker builder has the same native platform
 # as the preparing daemon. BUILDPLATFORM is independent of --platform.
 offline_base_platform() {
@@ -364,16 +376,11 @@ offline_base_platform() {
     case "${1%%:*}" in
         ubuntu) platform=linux/amd64 ;;
         node)
-            platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1
-            case "$platform" in
-                linux/x86_64) platform=linux/amd64 ;;
-                linux/aarch64) platform=linux/arm64 ;;
-            esac ;;
+            platform=$(docker info --format '{{.OSType}}/{{.Architecture}}' 2>/dev/null) || return 1 ;;
         nginx) platform="${DOCKER_BUILD_PLATFORM:-}" ;;
         *) printf '%s' "${DOCKER_BUILD_PLATFORM:-}"; return 0 ;;
     esac
-    [[ "$platform" == linux/amd64 || "$platform" == linux/arm64 ]] || return 1
-    printf '%s' "$platform"
+    canonical_base_platform "$platform"
 }
 
 # Load checks all upgraded labels. Export also checks the saved stage
@@ -3118,6 +3125,8 @@ OPTIONS:
     --native-arch           Build for the host's native architecture instead of forcing amd64.
                             Use on Raspberry Pi or when building ARM images on Apple Silicon.
     --platform PLATFORM     Explicitly set the Docker build platform (e.g., linux/arm64).
+                            Offline images require linux/amd64 or linux/arm64
+                            (including linux/aarch64 and linux/arm64/v8).
 SMART IMAGE CACHING - Automatic offline support:
     * Downloaded images are automatically cached for offline use
     * Subsequent deployments use cached images when available (NO arguments needed)
@@ -6408,29 +6417,35 @@ EOF
                 exit 1
             fi
 
-            ORCA_BUILD_CMD=(docker build)
-            if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
-                ORCA_BUILD_CMD+=(--platform "${DOCKER_BUILD_PLATFORM}")
-            fi
-            if [[ "$orca_clean_rebuild" == "true" ]]; then
-                ORCA_BUILD_CMD+=(--no-cache)
-            fi
-            ORCA_BUILD_CMD+=(-f Dockerfile.multistage --target orcaslicer-binaries -t "orcaslicer-binaries:${ORCA_VERSION}" -t "orcaslicer-binaries:latest" $BUILD_ARGS .)
-
             if [ "${_PF_SKIP_ORCA_BUILD:-0}" = "1" ]; then
                 print_success "Skipping orcaslicer-binaries build (using prebuilt image)"
             else
-                if run_compose_build_with_snapshot_repair "${ORCA_BUILD_CMD[@]}"; then
-                    if ! validate_orcaslicer_binary_image "orcaslicer-binaries:${ORCA_VERSION}" "$ORCA_VERSION" "$ORCASLICER_SHA256"; then
-                        print_error "New OrcaSlicer binary layer failed identity validation."
-                        exit 1
+                # Keep this pin through a snapshot retry, but release it before
+                # binary attestation without replacing the caller's EXIT trap.
+                if ! (
+                    trap unpin_base_build_tags EXIT
+                    pin_base_build_tag "ubuntu" "${UBUNTU_TAG:-24.04}" "${compose_cmd[@]}" || exit 1
+                    ORCA_BUILD_CMD=(docker build)
+                    if [ -n "${DOCKER_BUILD_PLATFORM:-}" ]; then
+                        ORCA_BUILD_CMD+=(--platform "${DOCKER_BUILD_PLATFORM}")
                     fi
-                    print_success "orcaslicer-binaries:${ORCA_VERSION} layer built successfully (cached for future builds)"
-                else
+                    if [[ "$orca_clean_rebuild" == "true" ]]; then
+                        ORCA_BUILD_CMD+=(--no-cache)
+                    fi
+                    ORCA_BUILD_CMD+=(-f Dockerfile.multistage --target orcaslicer-binaries
+                        -t "orcaslicer-binaries:${ORCA_VERSION}" -t "orcaslicer-binaries:latest"
+                        $BUILD_ARGS --build-arg "UBUNTU_TAG=$PINNED_BASE_TAG" .)
+                    run_compose_build_with_snapshot_repair "${ORCA_BUILD_CMD[@]}"
+                ); then
                     print_error "Failed to build orcaslicer-binaries:${ORCA_VERSION} layer"
                     print_error "This layer contains the OrcaSlicer binary and will be cached for optimal build performance"
                     exit 1
                 fi
+                if ! validate_orcaslicer_binary_image "orcaslicer-binaries:${ORCA_VERSION}" "$ORCA_VERSION" "$ORCASLICER_SHA256"; then
+                    print_error "New OrcaSlicer binary layer failed identity validation."
+                    exit 1
+                fi
+                print_success "orcaslicer-binaries:${ORCA_VERSION} layer built successfully (cached for future builds)"
             fi
         fi
 
@@ -9056,6 +9071,15 @@ if [ "$USE_NATIVE_ARCH" = "true" ]; then
         x86_64|amd64)  DOCKER_BUILD_PLATFORM="linux/amd64" ;;
     esac
     print_info "Using native architecture: $DOCKER_BUILD_PLATFORM (--native-arch)"
+fi
+
+# Use the same suffix for saving and selecting archives across equivalent CLI spellings.
+if canonical_target=$(canonical_base_platform "$DOCKER_BUILD_PLATFORM"); then
+    DOCKER_BUILD_PLATFORM=$canonical_target
+elif [[ "$PREPARE_OFFLINE" == true || "$DEPLOY_OFFLINE" == true || "$PULL_IMAGES" == true ||
+        "$SAVE_IMAGES" == true || "$LOAD_IMAGES" == true ]]; then
+    print_error "Unsupported offline platform '$DOCKER_BUILD_PLATFORM'. Use linux/amd64 or linux/arm64."
+    exit 2
 fi
 
 postgres_readiness_check() {

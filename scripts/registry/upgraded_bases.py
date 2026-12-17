@@ -69,7 +69,7 @@ def nginx_supported(value):
     return "alpine" in source_tag(value)
 
 
-def _index_targets(archive):
+def _index_targets(archive, export_name, platform):
     """Map each name in an OCI index.json to the digests it was saved as, or None without one."""
     try:
         index = _read_json(archive, "index.json")
@@ -83,7 +83,10 @@ def _index_targets(archive):
         for key in (IMAGE_NAME_ANNOTATION, "org.opencontainers.image.ref.name"):
             name = annotations.get(key)
             if name:
-                targets.setdefault(_normalize(name), set()).add(descriptor["digest"])
+                name = _normalize(name)
+                if name == export_name and descriptor.get("platform") and _platform(descriptor["platform"]) != platform:
+                    raise ValueError("OCI export target has a different platform")
+                targets.setdefault(name, set()).add(descriptor["digest"])
     return targets
 
 
@@ -107,17 +110,33 @@ def _buildkit_attestation(child):
             and child.get("mediaType") == "application/vnd.oci.image.manifest.v1+json")
 
 
+def _canonical_platform(value):
+    """Only containerd aliases of the two supported Linux baselines match."""
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"linux/(arm64|aarch64)(/(8|v8|v8\.0))?", value):
+        return "linux/arm64"
+    if re.fullmatch(r"linux/(amd64|x86_64|x86-64)(/v1)?", value):
+        return "linux/amd64"
+    return None
+
+
 def _platform(config):
-    return "%s/%s" % (config.get("os"), config.get("architecture"))
+    variant = config.get("variant", "")
+    arch = config.get("architecture")
+    if not isinstance(variant, str) or not isinstance(arch, str) or "/" in arch or config.get("os") != "linux":
+        return None
+    value = "linux/" + arch
+    return _canonical_platform(value if variant == "" else "%s/%s" % (value, variant))
 
 
-def _oci_configs(archive, targets, selected=None):
+def _oci_configs(archive, targets, selected, require_all):
     """Follow nested platform indexes, not just docker save's host manifest."""
-    pending = set(targets)
+    pending = {(digest, True) for digest in targets}
     seen = set()
     while pending:
-        digest = pending.pop()
-        seen.add(digest)
+        digest, eligible = pending.pop()
+        seen.add((digest, eligible))
         document = _oci_blob(archive, digest)
         if document.get("schemaVersion") != 2 or ("config" in document) == ("manifests" in document):
             raise ValueError("invalid OCI target")
@@ -125,15 +144,21 @@ def _oci_configs(archive, targets, selected=None):
             config = _oci_blob(archive, document["config"]["digest"])
             if not isinstance(config.get("config"), dict):
                 raise ValueError("missing OCI image config")
-            yield config
+            yield config, eligible
         else:
             children = document["manifests"]
             if not isinstance(children, list):
                 raise ValueError("invalid OCI index")
             # A standard pull can retain the upstream index without downloading
             # other architectures. Upgraded labels still require every child.
-            images = {child["digest"] for child in children if not _buildkit_attestation(child)
-                      and (not selected or not child.get("platform") or _platform(child["platform"]) == selected)}
+            images = set()
+            for child in children:
+                if _buildkit_attestation(child):
+                    continue
+                matches = eligible and (not selected or not child.get("platform")
+                                        or _platform(child["platform"]) == selected)
+                if require_all or matches:
+                    images.add((child["digest"], matches))
             if not images:
                 raise ValueError("OCI index has no image")
             pending.update(images - seen)
@@ -151,14 +176,16 @@ def archive_problem(path, expect=None, export=None):
     """Return None when the archive holds only verified upgraded bases, otherwise the reason."""
     if expect is not None:
         expect = tuple(_normalize(name) for name in expect)
-    export_name, platform = (_normalize(export[0]), export[1]) if export else (None, None)
+    export_name, platform = (_normalize(export[0]), _canonical_platform(export[1])) if export else (None, None)
+    if export and not platform:
+        return "unsupported export platform: %s" % export[1]
 
     with tarfile.open(path) as archive:
         manifest = _read_json(archive, "manifest.json")
         if not isinstance(manifest, list):
             raise ValueError("manifest.json is not a list")
         entries = [[_normalize(name) for name in entry.get("RepoTags") or []] for entry in manifest]
-        targets = _index_targets(archive)
+        targets = _index_targets(archive, export_name, platform)
         if expect is not None:
             # manifest.json groups names by the host platform's manifest, so a tag
             # moved to an index holding the checked image would still share an
@@ -194,12 +221,12 @@ def archive_problem(path, expect=None, export=None):
                     continue
                 compatible = False
                 is_base = BASE_TAG_RE.fullmatch(name)
-                for config in _oci_configs(archive, targets[name], None if is_base else platform):
+                for config, eligible in _oci_configs(archive, targets[name], platform, require_all=bool(is_base)):
                     if is_base:
                         problem = _base_problem(name, config)
                         if problem:
                             return problem
-                    if name == export_name and _platform(config) == platform:
+                    if name == export_name and eligible and _platform(config) == platform:
                         compatible = True
                 if name == export_name and not compatible:
                     return "%s lacks %s in the OCI index" % (name, platform)
@@ -260,10 +287,10 @@ def matches_build_platform(runner, repo, identity, compose, services, requested=
     code, details = runner.run(["docker", "buildx", "inspect"], check=False)
     if code or not re.search(r"^Driver:[ \t]+docker[ \t]*$", details, re.MULTILINE):
         return False
-    code, image = runner.run(["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", identity],
-                             check=False)
-    image = image.strip()
-    if code or image not in ("linux/amd64", "linux/arm64"):
+    fmt = "{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}"
+    code, image = runner.run(["docker", "image", "inspect", "--format", fmt, identity], check=False)
+    image = _canonical_platform(image.strip())
+    if code or not image:
         return False
     if repo == "ubuntu":
         return image == "linux/amd64"  # orcaslicer-binaries is always amd64.
@@ -271,7 +298,7 @@ def matches_build_platform(runner, repo, identity, compose, services, requested=
     # The shell passes one nginx argument to every frontend in the build.
     # A single image ID cannot satisfy multiple target platforms.
     if repo == "nginx":
-        if not services or (requested and requested != image):
+        if not services or (requested and _canonical_platform(requested) != image):
             return False
         default = requested
         if not default and any(not service.get("platform") for service in services):
@@ -281,10 +308,11 @@ def matches_build_platform(runner, repo, identity, compose, services, requested=
         needs_native = False
         for service in services:
             platforms = (service.get("build") or {}).get("platforms") or []
-            if platforms and platforms != [image]:
+            if platforms and (not isinstance(platforms, list) or len(platforms) != 1
+                              or _canonical_platform(platforms[0]) != image):
                 return False
             target = service.get("platform") or default
-            if target and target != image:
+            if target and _canonical_platform(target) != image:
                 return False
             if not target and not platforms:
                 needs_native = True
@@ -295,8 +323,7 @@ def matches_build_platform(runner, repo, identity, compose, services, requested=
 
     # Node always compiles on BUILDPLATFORM, independent of the requested target.
     code, host = runner.run(["docker", "info", "--format", "{{.OSType}}/{{.Architecture}}"], check=False)
-    host = {"linux/x86_64": "linux/amd64", "linux/aarch64": "linux/arm64"}.get(host.strip(), host.strip())
-    return not code and image == host
+    return not code and image == _canonical_platform(host.strip())
 
 
 def pin_build_base(runner, repo, value, compose, service):

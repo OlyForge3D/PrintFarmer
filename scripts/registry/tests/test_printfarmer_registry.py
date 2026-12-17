@@ -1336,7 +1336,7 @@ class RealGeneratorTests(RegistryTestCase):
         self.check_provider("sqlserver")
 
 
-def write_image_archive(path, entries, descriptors=None, attestation=None, architectures=None):
+def write_image_archive(path, entries, descriptors=None, attestation=None, architectures=None, variant="", descriptor=None):
     """Write a docker save style archive; ENTRIES are (repo tags, base label or None).
 
     DESCRIPTORS lists (image name, tuple of platform config indices or digest).
@@ -1365,8 +1365,12 @@ def write_image_archive(path, entries, descriptors=None, attestation=None, archi
             data = {"config": {"Labels": labels}}
             if architectures:
                 data.update(os="linux", architecture=architectures[i])
+                if variant:
+                    data["variant"] = variant
             config = blob(data)
             platforms.append(blob({"schemaVersion": 2, "config": config, "layers": []}))
+            if descriptor:
+                platforms[-1]["platform"] = descriptor
             if tags:
                 manifest_entries.append({"Config": "blobs/" + config["digest"].replace(":", "/"),
                                          "RepoTags": tags, "Layers": []})
@@ -1577,6 +1581,13 @@ class UpgradedBaseTests(unittest.TestCase):
                 ("nginx", None, [], amd, arm, False), ("nginx", None, [], arm, arm, True),
                 ("nginx", None, [], "", amd, True), ("nginx", None, [], "", arm, False),
                 ("nginx", None, [arm], "", arm, True), ("nginx", arm, [arm, amd], "", arm, False),
+                ("nginx", "linux/arm64/v8", ["linux/aarch64"], "", arm, True),
+                ("nginx", None, [], "linux/aarch64", "linux/arm64/v8", True),
+                ("nginx", arm, [], "", "linux/aarch64", True),
+                ("nginx", "linux/arm64/v9", [], "", arm, False),
+                ("nginx", arm, ["linux/arm/v7"], "", arm, False),
+                ("nginx", arm, [], "", "linux/arm64/v9", False),
+                ("nginx", arm, [arm, "linux/aarch64"], "", arm, False),
                 ("nginx", amd, [], "", None, False), ("nginx", amd, [], "", "windows/amd64", False)):
             with self.subTest(repo=repo, target=target, platforms=platforms, default=default, cached=cached), \
                     unittest.mock.patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": default}):
@@ -1620,6 +1631,8 @@ class UpgradedBaseTests(unittest.TestCase):
         cached = {"node:22-alpine-upgraded": checked + "|node:22-alpine"}
         for builder, platform, match in (("linux/aarch64", "linux/amd64", False),
                                          ("linux/aarch64", "linux/arm64", True),
+                                         ("linux/arm64/v8", "linux/aarch64", True),
+                                         ("linux/arm64/v9", "linux/arm64", False),
                                          ("", "linux/amd64", False), ("linux/amd64", "", False),
                                          ("linux/amd64", "windows/amd64", False)):
             with self.subTest(builder=builder, platform=platform), \
@@ -1719,6 +1732,25 @@ class UpgradedBaseTests(unittest.TestCase):
                 rc = self.bases.main(["check", path, "--export", image, "linux/amd64", pinned])
             # Only a standard fallback may omit the irrelevant platform's blobs.
             self.assertEqual(rc == 0, not pinned)
+
+    def test_export_matches_arm64_variant_in_descriptor_and_image(self):
+        path = os.path.join(self.tmp, "images.tar")
+        for target, descriptor, config, accepted in (("linux/aarch64", "v8", "", True),
+                                                     ("linux/arm64/v8", "", "v8", True),
+                                                     ("linux/arm64", "v9", "", False),
+                                                     ("linux/arm64", "", "v9", False),
+                                                     ("linux/arm64/v9", "v9", "v9", False)):
+            for pinned in ("", self.PINNED):
+                with self.subTest(target=target, descriptor=descriptor, config=config, pinned=pinned):
+                    image = "node:22-alpine-upgraded" if pinned else "node:22-alpine"
+                    names = [image, pinned] if pinned else [image]
+                    label = "node:22-alpine" if pinned else None
+                    write_image_archive(path, [(names, label)], [(n, (0,)) for n in names],
+                                        architectures=["arm64"], variant=config, attestation="omitted",
+                                        descriptor={"os": "linux", "architecture": "arm64", "variant": descriptor})
+                    with unittest.mock.patch("sys.stdout", io.StringIO()):
+                        rc = self.bases.main(["check", path, "--export", image, target, pinned])
+                    self.assertEqual(rc == 0, accepted)
 
     def preflight_config(self, config, build_missing=True, present=(), mutations=None):
         import runtime_preflight

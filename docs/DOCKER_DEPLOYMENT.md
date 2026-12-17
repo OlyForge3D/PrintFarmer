@@ -234,8 +234,11 @@ Consumers use the checked image, not a tag that could move afterwards:
 - Deployment builds tag each verified upgraded base with its checked image ID
   (`<repo>:upgraded-pinned-<id>`, which fits any valid source tag) and pass that
   tag to Compose, overriding tags
-  already written into the generated Compose file. The pinned tag is removed
-  after the build. Each pin must match its Dockerfile stage: Ubuntu always
+  already written into the generated Compose file. If the checkout needs to
+  build the OrcaSlicer binary layer first, that build also uses the checked
+  Ubuntu pin or the configured standard `UBUNTU_TAG`, not a hardcoded default.
+  A verified binary cache skips that build. Each build releases its own pins.
+  Each pin must match its Dockerfile stage: Ubuntu always
   needs `linux/amd64` for OrcaSlicer, Node uses the builder's native platform,
   and nginx uses the frontend target. Without an explicit target, nginx
   follows the Compose project's `DOCKER_DEFAULT_PLATFORM` or the native
@@ -249,6 +252,10 @@ Consumers use the checked image, not a tag that could move afterwards:
   Pins require the integrated Docker builder. For other builders, mismatched
   or unknown platforms, or a multi-platform nginx build, the build uses the
   standard tag instead. Make sure that fallback is cached before going offline.
+- Offline image commands accept `linux/amd64` and `linux/arm64`. Equivalent
+  spellings such as `linux/aarch64` and `linux/arm64/v8` select the same
+  `-linux-arm64.tar` files. A different variant such as `linux/arm64/v9`
+  is not equivalent: offline commands reject it before changing the bundle.
 - The registry `--build-missing` preflight, used by
   `deploy-docker.sh --use-registry`, `pfdev deploy` and `pfdev redeploy`, and
   `runtime_preflight.ps1`, pins upgraded tags in Compose build arguments the
