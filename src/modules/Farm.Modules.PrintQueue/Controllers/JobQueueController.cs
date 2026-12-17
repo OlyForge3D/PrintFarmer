@@ -253,7 +253,7 @@ public class JobQueueController(
             SetJobRevisionHeaders(dto);
             return Ok(dto);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsJobReadFailure(ex))
         {
             logger.LogError(ex, "Error retrieving print job {Id}", id);
             return Problem("An error occurred while retrieving the job", statusCode: 500);
@@ -306,12 +306,19 @@ public class JobQueueController(
             SetJobRevisionHeaders(dto);
             return Ok(dto);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsJobReadFailure(ex))
         {
             logger.LogError(ex, "Error retrieving print job by request ID");
             return Problem("An error occurred while retrieving the job", statusCode: 500);
         }
     }
+
+    /// <summary>
+    /// Storage and timeout failures a job read can raise. These get a sanitized 500; any other
+    /// exception is a defect and is left to the global exception handler.
+    /// </summary>
+    private static bool IsJobReadFailure(Exception ex) =>
+        ex is System.Data.Common.DbException or InvalidOperationException or TimeoutException;
 
     private void SetJobRevisionHeaders(JobQueuePrintJobDto dto)
     {

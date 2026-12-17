@@ -1110,6 +1110,33 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task GetJobAsync_StorageFailure_ReturnsSanitizedProblem()
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new Microsoft.Data.Sqlite.SqliteException("disk I/O error: /var/lib/farm.db", 10));
+
+        ActionResult<JobQueuePrintJobDto> result = await _controller.GetJobAsync(jobId);
+
+        ObjectResult problem = Assert.IsType<ObjectResult>(result.Result);
+        Assert.Equal(500, problem.StatusCode);
+        ProblemDetails details = Assert.IsType<ProblemDetails>(problem.Value);
+        Assert.DoesNotContain("/var/lib", details.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetJobAsync_UnexpectedDefect_IsLeftToTheGlobalHandler()
+    {
+        Guid jobId = Guid.NewGuid();
+        _queueServiceMock
+            .Setup(s => s.GetJobAsync(jobId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new NotSupportedException("defect"));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => _controller.GetJobAsync(jobId));
+    }
+
+    [Fact]
     public async Task GetJobAsync_InaccessibleResource_ReturnsHiddenNotFound()
     {
         await using var db = new AppDbContext(

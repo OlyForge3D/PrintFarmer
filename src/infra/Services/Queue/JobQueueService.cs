@@ -429,6 +429,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         string? requestScope = null;
         string? requestKey = null;
         string? requestIdSha256 = null;
+        HashSet<object>? pendingBeforeCreate = null;
         if (!isCalibrationJob && userId.HasValue && !string.IsNullOrEmpty(effectiveRequest.IdempotencyKey))
         {
             if (!IdempotencyKeyUtilities.IsValidKey(effectiveRequest.IdempotencyKey))
@@ -456,6 +457,8 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             {
                 return QueueJobAddResult.Queued(replay);
             }
+
+            pendingBeforeCreate = SnapshotPendingWrites();
         }
 
         Guid? assignedPrinterId = effectiveRequest.AssignedPrinterId;
@@ -784,13 +787,20 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                     }
                 }
             }
-            catch (DbUpdateException ex) when (requestKey is not null)
+            catch (DbUpdateException ex) when (requestKey is not null && IsRequestIdIndexViolation(ex))
             {
+                DiscardWritesStagedSince(pendingBeforeCreate!);
+                if (pendingBeforeCreate!.Count > 0)
+                {
+                    // The failed save also carried the caller's earlier work, which this
+                    // create cannot vouch for, so it must not be reported as a success.
+                    throw;
+                }
+
                 _logger.LogInformation(
                     ex,
                     "[Queue] Request ID create race lost for Scope={Scope}; rereading winner",
                     LogSanitizer.Sanitize(requestScope));
-                DiscardPendingWrites();
                 JobQueuePrintJobDto? winner = await TryResolveIdempotentReplayAsync(
                     requestScope!,
                     requestKey,
@@ -1781,6 +1791,8 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     private const string StandardRequestMismatchMessage =
         "The provided idempotency key was already used with a different queue request.";
 
+    private const string RequestIdIndexName = "IX_PrintJobs_Idempotency_Request";
+
     /// <summary>Caller-owned namespace for standard queue request IDs.</summary>
     private static string QueueRequestScope(Guid userId) => $"queue-request:user:{userId:N}";
 
@@ -1822,13 +1834,29 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     }
 
     /// <summary>
-    /// Drops the uncommitted losing write (added rows and in-memory modifications) after a
-    /// unique request-ID race so the shared context cannot later persist it.
+    /// Captures the entities the shared context already had pending before a request-ID
+    /// create staged anything, so a lost race discards only this create's own writes.
     /// </summary>
-    private void DiscardPendingWrites()
+    private HashSet<object> SnapshotPendingWrites() =>
+        _db!.ChangeTracker.Entries()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            .Select(entry => entry.Entity)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Drops the uncommitted losing write (added rows and in-memory modifications) after a
+    /// unique request-ID race so the shared context cannot later persist it. Entities that
+    /// were already pending before the create are left untouched.
+    /// </summary>
+    private void DiscardWritesStagedSince(HashSet<object> pendingBeforeCreate)
     {
         foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in _db!.ChangeTracker.Entries().ToList())
         {
+            if (pendingBeforeCreate.Contains(entry.Entity))
+            {
+                continue;
+            }
+
             if (entry.State == EntityState.Added)
             {
                 entry.State = EntityState.Detached;
@@ -1839,6 +1867,45 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 entry.State = EntityState.Unchanged;
             }
         }
+    }
+
+    /// <summary>
+    /// True only when a save failed on the standard request-ID unique index, so foreign-key,
+    /// other unique-index, and transient failures still surface unchanged. Covers SQLite
+    /// (extended code + column list), PostgreSQL (SQLSTATE 23505 + constraint name), and
+    /// SQL Server (error 2601/2627 + index name), matching ProfileFamilyService.
+    /// </summary>
+    internal static bool IsRequestIdIndexViolation(DbUpdateException exception)
+    {
+        for (Exception? inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is Microsoft.Data.Sqlite.SqliteException sqlite
+                && sqlite.SqliteExtendedErrorCode is 1555 or 2067)
+            {
+                return sqlite.Message.Contains(
+                    "PrintJobs.IdempotencyScope, PrintJobs.IdempotencyKey",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (inner is System.Data.Common.DbException dbException
+                && string.Equals(dbException.SqlState, "23505", StringComparison.Ordinal))
+            {
+                string? constraintName =
+                    inner.GetType().GetProperty("ConstraintName")?.GetValue(inner) as string;
+                return string.Equals(constraintName, RequestIdIndexName, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (inner.GetType().FullName is
+                    "Microsoft.Data.SqlClient.SqlException" or
+                    "System.Data.SqlClient.SqlException"
+                && inner.GetType().GetProperty("Number")?.GetValue(inner) is int number
+                && number is 2601 or 2627)
+            {
+                return inner.Message.Contains(RequestIdIndexName, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
     }
 
     /// <inheritdoc />
