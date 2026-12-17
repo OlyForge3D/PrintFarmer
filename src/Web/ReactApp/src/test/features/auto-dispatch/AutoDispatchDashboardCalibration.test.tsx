@@ -973,7 +973,7 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
     // Switching auto-dispatch off resets a printer awaiting a clear bed.
     await show([{ ...cedar, enabled: false, state: 'None' }, birch]);
-    const zap = () => screen.getByRole('button', { name: 'Toggle auto-dispatch for Cedar' });
+    const zap = () => screen.getByRole('button', { name: 'Auto-dispatch On/Off for Cedar' });
     expect(zap()).toHaveAttribute('aria-pressed', 'false');
     // Logs every cache update that shows Cedar switched on, including one a later refetch would overwrite.
     const written: unknown[] = [];
@@ -1433,7 +1433,7 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(readsBeforeRefusal + 1));
 
-    const birchToggle = screen.getByRole('button', { name: 'Toggle auto-dispatch for Birch' });
+    const birchToggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Birch' });
     act(() => birchToggle.focus());
     rows = [{ ...cedar, enabled: false }, birch];
     await act(async () => releaseStatus({ globalEnabled: true, printers: rows }));
@@ -1513,7 +1513,7 @@ describe('mounted dashboard filament consent follows its printer row', () => {
       expect(screen.queryByRole('heading', { name: 'Cedar' })).toBeNull();
       await show([printing(cedar), { ...birch, queueDepth: 2 }]);
       if (moved) {
-        birchToggle = screen.getByRole('button', { name: 'Toggle auto-dispatch for Birch' });
+        birchToggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Birch' });
         act(() => birchToggle!.focus());
       }
       act(() => {

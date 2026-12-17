@@ -4,7 +4,7 @@ import { act, render, renderHook, screen, fireEvent, waitFor, within } from '@te
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { AutoDispatchReadyResult, AutoDispatchStatus } from '@/types/api';
+import { PrinterBackend, type AutoDispatchReadyResult, type AutoDispatchStatus } from '@/types/api';
 
 vi.mock('@/services/api', () => ({
   apiClient: {
@@ -650,6 +650,27 @@ describe('BedClearBanner', () => {
     await waitFor(() => expect(screen.queryByTestId('filament-override-modal')).toBeNull());
     expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Focus', 'Idle', false],
+    ['Detailed', 'Idle', true],
+    ['Detailed', 'Paused', false],
+  ] as const)('rechecks the %s banner rules when the fleet now reports offline and %s', async (surface, state, allowed) => {
+    const client = new QueryClient();
+    const printer = { id: 'printer-1', name: 'MK4', backend: PrinterBackend.Moonraker, isOnline: true, state: 'Idle' };
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+    if (allowed) vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultOverrideDispatched);
+    render(<QueryClientProvider client={client}>
+      <BedClearBanner printerId={printer.id} printerName={printer.name} autoDispatchStatus={baseStatus}
+        printerState={printer.state} focusPrinter={surface === 'Focus' ? printer : undefined} />
+    </QueryClientProvider>);
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    fireEvent.click(await screen.findByTestId('print-anyway-btn'));
+    client.setQueryData(['printers'], [{ ...printer, isOnline: false, state }]);
+    await waitFor(() => expect(screen.queryByTestId('filament-override-modal')).toBeNull());
+    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(allowed ? 2 : 1);
+    expect(toast.success).toHaveBeenCalledTimes(allowed ? 1 : 0);
   });
 
   it('retries with an explicit server override and only reports dispatch after acceptance', async () => {

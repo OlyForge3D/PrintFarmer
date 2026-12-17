@@ -15,7 +15,7 @@ import {
 } from '@/services/api/autoDispatchApi';
 import type {
   AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult, AutoDispatchStatus,
-  DispatchReconciliationSnapshot, Printer, PrinterStatusUpdate,
+  DispatchReconciliationSnapshot, FailureDetectionEvent, FailureDetectionPrinterStatusDto, Printer, PrinterStatusUpdate,
 } from '@/types/api';
 import { toast } from 'sonner';
 
@@ -28,13 +28,13 @@ const mocks = vi.hoisted(() => ({
     return () => mocks.listeners.delete(cb);
   }),
   lastStatus: vi.fn<(printerId: string) => PrinterStatusUpdate | undefined>(),
+  onFailureDetected: vi.fn<(cb: (event: FailureDetectionEvent) => void) => () => void>().mockReturnValue(() => {}),
 }));
 vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: mocks.hasPermission }) }));
 vi.mock('@/services/printer-signalr', () => ({ printerSignalRService: {
   connect: mocks.connect, onAutoDispatchStateChanged: mocks.subscribe, getLastStatus: mocks.lastStatus,
+  onFailureDetected: mocks.onFailureDetected,
 } }));
-vi.mock('@/features/printers/hooks/useFailureDetectionAlert', () => ({ useFailureDetectionAlert: () => ({ recentEvents: [] }) }));
-vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({ usePrinterFailureDetectionStatus: () => ({}) }));
 vi.mock('@/features/printers/hooks/usePrinterTagsFleet', () => ({ usePrinterTagsFromFleet: () => ({ data: [] }) }));
 vi.mock('@/features/printers/hooks/useQueueSummariesFleet', () => ({
   useQueueSummaryFromFleet: () => ({}), queueSummariesFleetQueryKey: ['printer-queue-summaries'],
@@ -95,6 +95,7 @@ const switchedOn = (client: QueryClient, printerId: string) => writes(client, pr
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(confirmAutoDispatchReady).mockReset();
   // A refresh a test leaves unanswered must not satisfy the next test's first read.
   __resetAutoDispatchGlobalStatusSingleFlightForTests();
   mocks.hasPermission.mockReturnValue(true);
@@ -521,6 +522,88 @@ describe('compact dispatch safety', () => {
     await settle();
     expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(allowed ? 2 : 1);
     expect(mismatch()).toBeNull();
+  });
+
+  it.each([
+    'live offline', 'fleet offline', 'fleet occupied', 'out of service', 'removed', 'recovery', 'failed refresh',
+    'misconfigured detection', 'detection alert', 'live online over stale fleet', 'temperature', 'other printer detection',
+  ] as const)('checks current printer availability before sending consent: %s', async change => {
+    const reviewed = status({ nextJobId: challengedJob.id, nextJobETag: challengedJob.jobETag });
+    const challenge = filamentChallenge(reviewed);
+    const accepted = {
+      status: status({ state: 'Printing', dispatchStateETag: 'accepted' }),
+      nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true,
+    };
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockResolvedValueOnce(accepted);
+    const { client } = renderCard();
+    client.setQueryData(['printers'], [p]);
+    client.setQueryData(['printers', p.id], p);
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    const answerWrites = writes(client, p.id, row => row.dispatchStateETag === 'accepted');
+    const idle = { id: p.id, isOnline: true, state: 'Idle' };
+    if (change === 'live offline') mocks.lastStatus.mockReturnValue({ ...idle, isOnline: false });
+    if (change === 'failed refresh') {
+      vi.mocked(getAutoDispatchStatus).mockRejectedValueOnce(new Error('Refresh failed'));
+      await act(() => client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }));
+      expect(client.getQueryState(['auto-dispatch', 'global-status'])?.status).toBe('error');
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    // Mutation submission follows the click, before the next fleet render.
+    if (change === 'out of service' || change === 'live online over stale fleet') mocks.lastStatus.mockReturnValue(idle);
+    if (change === 'recovery') client.setQueryData(dispatchReconciliationQueryKey(p.id), {
+      reconciliation: { printerId: p.id, printerName: p.name, hasIndeterminateClaim: true, recoveryPermission: false },
+      etag: 'claim',
+    } satisfies DispatchReconciliationSnapshot);
+    if (change === 'misconfigured detection' || change === 'other printer detection') {
+      const detection: FailureDetectionPrinterStatusDto = {
+        printerId: change === 'other printer detection' ? 'other' : p.id, printerName: p.name,
+        state: 'misconfigured', reason: 'Check configuration', detectionSource: 'PrintGuard', isPrinting: false, lastOutcome: 'Unknown',
+      };
+      client.setQueryData(['failure-detection-status'], { printers: [detection] });
+    }
+    if (change === 'detection alert') await act(async () => {
+      mocks.onFailureDetected.mock.calls[0][0]({
+        provider: 'PrintGuard', printerId: p.id, printerName: p.name, confidence: 0.95,
+        detectedAt: '2026-03-25T00:00:00Z', autoPaused: false,
+      });
+    });
+    const fleet = change === 'removed' ? [] : [{
+      ...p, isEnabled: change !== 'out of service',
+      isOnline: change !== 'fleet offline' && change !== 'live online over stale fleet',
+      state: change === 'fleet occupied' ? 'Paused' : 'Idle',
+      hotendTemp: change === 'temperature' ? 35 : undefined,
+    }];
+    client.setQueryData(['printers'], fleet);
+    await waitFor(() => expect(mismatch()).toBeNull());
+    await settle();
+    if (change === 'live online over stale fleet' || change === 'temperature' || change === 'other printer detection') {
+      expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
+      expect(toast.success).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+    expect(answerWrites).toEqual([]);
+    expect(client.getQueryData(['printers'])).toEqual(fleet);
+    expect(client.getQueryData(['printers', p.id])).toEqual(p);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+
+    if (change === 'detection alert') return;
+    // Restoring the action releases the printer for a fresh review, never an automatic retry.
+    mocks.lastStatus.mockReturnValue(undefined);
+    client.setQueryData(['printers'], [p]);
+    client.setQueryData(dispatchReconciliationQueryKey(p.id), null);
+    client.setQueryData(['failure-detection-status'], { printers: [] });
+    await act(() => client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }));
+    await waitFor(() => expect(bedAction()).toBeEnabled());
+    expect(mismatch()).toBeNull();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+    vi.mocked(confirmAutoDispatchReady).mockReset().mockResolvedValueOnce(challenge);
+    await userEvent.click(bedAction());
+    expect(await screen.findByRole('dialog', { name: 'Filament Mismatch' })).toBeVisible();
+    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
   });
 
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {

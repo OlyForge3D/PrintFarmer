@@ -720,7 +720,7 @@ function PrinterStatusCard({
                 : 'text-pf-text-secondary bg-pf-bg-2/50 border-pf-text-secondary hover:text-pf-text-primary hover:bg-pf-bg-2',
               'disabled:cursor-not-allowed',
             )}
-            aria-label={`Toggle auto-dispatch for ${printer.printerName}`}
+            aria-label={`Auto-dispatch On/Off for ${printer.printerName}`}
             aria-pressed={printer.enabled}
             iconLeft={<Zap className="w-4 h-4" fill={printer.enabled ? 'currentColor' : 'none'} />}
           >

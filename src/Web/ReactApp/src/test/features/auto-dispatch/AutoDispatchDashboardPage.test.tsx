@@ -320,7 +320,8 @@ describe('AutoDispatchDashboardPage', () => {
       </TestWrapper>
     );
 
-    const printerToggle = screen.getByLabelText(/Toggle auto-dispatch for Printer 1/);
+    const printerToggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Printer 1', pressed: true });
+    expect(printerToggle).toHaveTextContent('On');
     await user.click(printerToggle);
 
     await waitFor(() => {
@@ -592,8 +593,7 @@ describe('AutoDispatchDashboardPage', () => {
     expect(screen.queryByText(/offline/i)).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Printer Online: passed' })).toBeInTheDocument();
     expect(screen.getByText('Awaiting Bed Clear')).toBeInTheDocument();
-    const toggle = screen.getByRole('button', { name: 'Toggle auto-dispatch for Printer 1' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const toggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Printer 1', pressed: false });
     expect(toggle).toHaveTextContent('Off');
     expect(toggle).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Mark Ready' })).toBeDisabled();

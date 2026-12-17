@@ -85,7 +85,10 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const [held, setHeld] = useState<Slot | null>(null);
   const dwell = useRef({ pointer: false, focus: false });
   const shown = held ?? slot;
-  const ready = useBedClearReadyFlow(printer.id, canConfirmBed && shown === 'bed' && slot === 'bed' ? dispatch : undefined, canConfirmBed);
+  const ready = useBedClearReadyFlow(
+    printer.id, canConfirmBed && shown === 'bed' && slot === 'bed' ? dispatch : undefined, canConfirmBed,
+    { view: 'compact', printer },
+  );
   const check = dispatch && ready.checkFor?.(dispatch);
   // Consent that closes because the bed action ended also removes the button that opened it;
   // keep keyboard focus in this card's action area rather than the page.

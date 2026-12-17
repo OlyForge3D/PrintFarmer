@@ -5,7 +5,7 @@ import { useSkipNextJob, useCancelAutoDispatch } from '@/features/printers/hooks
 import { useBedClearReadyFlow } from '@/features/printers/hooks/useBedClearReadyFlow';
 import { requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
 import { toast } from 'sonner';
-import type { AutoDispatchStatus } from '@/types/api';
+import type { AutoDispatchStatus, Printer } from '@/types/api';
 import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 
@@ -14,6 +14,7 @@ interface BedClearBannerProps {
   printerName: string;
   autoDispatchStatus: AutoDispatchStatus | undefined;
   printerState?: string | null;
+  focusPrinter?: Printer;
   canConfirmBedClear?: boolean;
   canCancelDispatch?: boolean;
 }
@@ -23,6 +24,7 @@ export function BedClearBanner({
   printerName,
   autoDispatchStatus,
   printerState,
+  focusPrinter,
   canConfirmBedClear = true,
   canCancelDispatch = true,
 }: BedClearBannerProps) {
@@ -34,7 +36,8 @@ export function BedClearBanner({
   const confirmable = visible && canConfirmBedClear ? autoDispatchStatus : undefined;
   // Hiding the banner or losing confirm permission retires any override it was showing;
   // only losing the permission pauses calibration reads.
-  const readyFlow = useBedClearReadyFlow(printerId, confirmable, canConfirmBedClear);
+  const readyFlow = useBedClearReadyFlow(printerId, confirmable, canConfirmBedClear,
+    focusPrinter && { view: 'focus', printer: focusPrinter });
 
   // Keep outstanding checks across occupancy.
   if (!visible || !autoDispatchStatus) return null;

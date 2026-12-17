@@ -582,13 +582,15 @@ stateDiagram-v2
 
 - **Confirm** — The operator confirms a clear bed on the banner or selects **Mark Ready** on the dashboard.
   1. For a standard job, the server checks the exact queue-head job. Filament mismatches are advisory; the current server does not require a filament override to dispatch it.
-  2. **Compatibility with servers that return a filament challenge:** The client checks the latest cached status immediately before sending the override, even if an update arrived after the click or the page has not rendered it yet. It checks the reviewed job, dispatch-state revision and the view's ready action. If they still match, it sends the reviewed dispatch-state, job and filament-check revisions.
+  2. **Compatibility with servers that return a filament challenge:** When submitting an override to the API client, the app checks the latest cached status, even if an update arrived after the click or the page has not rendered it yet. It checks the reviewed job, dispatch-state revision and the view's ready action. If they still match, it sends the reviewed dispatch-state, job and filament-check revisions.
 
      A replacement job (even at the same revision), a new job revision, a requeue or a different dispatch-state revision retires consent. The challenge's own dispatch-state revision and unrelated updates do not. Losing bed-clear acknowledgement or start permission, printing, recovery, disabling auto-dispatch, removing the printer or filtering it out also closes the challenge. Restoring the action does not reopen it.
 
      A dashboard **Mark Ready** request sent without both permissions cannot open a challenge, even if permissions return before the answer. A warning asks the operator to use **Mark Ready** again once they have both. It is not shown after leaving the page.
 
-     The client cannot see changes that have not reached it. The server rechecks conditions. If the server refuses the override because auto-dispatch is off, the client shows the reason, closes the challenge, records no clear bed and requests fresh status.
+     Compact and Focus also check that the printer is online, in service and not awaiting dispatch recovery. Compact checks whether **Review detection** has replaced the action. If shared dispatch status failed to refresh or the action is no longer available at submission, the dialog closes without an override or a success message. Review the current printer status before confirming again.
+
+     The app cannot account for changes it has not received or changes after submission. The [server rechecks filament at claim time](#auto-dispatch-ready-gate). Changed evidence requires fresh review. An unconfirmed start is shown as pending, not successful. If the server refuses because auto-dispatch is off, the client shows the reason, closes the challenge, records no clear bed and requests fresh status.
 
 - **Skip** — Operator presses Skip button:
   1. Cancels next queued job (`Status = Cancelled`)
