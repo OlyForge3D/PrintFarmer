@@ -22,7 +22,8 @@ public class SpoolmanService(
     ILogger<SpoolmanService> logger,
     IEgressGuard egressGuard,
     IDeletedSpoolReferenceCleaner? deletedSpoolReferenceCleaner = null,
-    SpoolBindingMutationGate? spoolBindingMutationGate = null) : ISpoolmanService
+    SpoolBindingMutationGate? spoolBindingMutationGate = null,
+    DeletedSpoolCleanupRecovery? cleanupRecovery = null) : ISpoolmanService
 {
     private static readonly TimeSpan DeletedSpoolCleanupAttemptTimeout = TimeSpan.FromSeconds(5);
 
@@ -2139,15 +2140,15 @@ public class SpoolmanService(
     /// <inheritdoc/>
     public async Task DeleteSpoolFromSpoolmanAsync(int spoolId, CancellationToken ct)
     {
-        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is null
-            ? null
-            : await spoolBindingMutationGate.EnterAsync(spoolId, ct).ConfigureAwait(false);
         SpoolmanConfigDto? cfg = GetConfig();
         if (cfg is null || string.IsNullOrWhiteSpace(cfg.BaseUrl))
         {
             throw new InvalidOperationException("Spoolman is not configured.");
         }
 
+        using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is null
+            ? null
+            : await spoolBindingMutationGate.EnterAsync(cfg.BaseUrl, spoolId, ct).ConfigureAwait(false);
         string url = $"{cfg.BaseUrl.TrimEnd('/')}{SpoolApiPath}/{spoolId}";
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -2186,6 +2187,7 @@ public class SpoolmanService(
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 logger.LogError(ex, "Spoolman spool {SpoolId} was deleted but clearing local toolhead references failed", spoolId);
+                cleanupRecovery?.Enqueue(centralBaseUrl, spoolId);
                 return;
             }
         }

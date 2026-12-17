@@ -4826,7 +4826,7 @@ public class PrintersService(
     public async Task<CommandResult> SetActiveSpoolAsync(Guid id, int? spoolId, CancellationToken ct)
     {
         using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId.HasValue
-            ? await spoolBindingMutationGate.EnterAsync(spoolId.Value, ct).ConfigureAwait(false)
+            ? await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId.Value, ct).ConfigureAwait(false)
             : null;
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
         if (p is null)
@@ -4988,7 +4988,7 @@ public class PrintersService(
         CancellationToken ct)
     {
         using SpoolBindingMutationGate.Lease? bindingLease = spoolBindingMutationGate is not null && spoolId > 0
-            ? await spoolBindingMutationGate.EnterAsync(spoolId, ct).ConfigureAwait(false)
+            ? await spoolBindingMutationGate.EnterAsync(_spoolmanService.GetConfig()?.BaseUrl, spoolId, ct).ConfigureAwait(false)
             : null;
 
         // Load printer with toolheads collection

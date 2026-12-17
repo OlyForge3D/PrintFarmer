@@ -7,6 +7,7 @@ using Farm.Infrastructure.Settings;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -20,16 +21,12 @@ public sealed class DeletedSpoolReferenceCleanerTests : IDisposable
     private readonly ServiceProvider _provider;
     private readonly Mock<IFilamentCoverageBroadcaster> _broadcaster = new();
     private readonly BeforeToolheadUpdate _beforeUpdate = new();
-    private string _currentUrl = CentralUrl;
+    private readonly ConfigurationManager _configuration = new() { ["Spoolman:BaseUrl"] = CentralUrl };
 
     public DeletedSpoolReferenceCleanerTests()
     {
         AppDbTestHelpers.CreateContext(_connection, ensureCreated: true).Dispose();
-        var settings = new Mock<ISettingsService>();
-        settings.Setup(s => s.GetSectionSnapshot(SpoolmanSettings.SectionName)).Returns(() =>
-            new SettingsSectionSnapshot(new SpoolmanSettings { BaseUrl = _currentUrl }, SettingsSectionSnapshot.AbsentRowVersion));
         _provider = new ServiceCollection()
-            .AddSingleton(settings.Object)
             .AddDbContext<AppDbContext>(options => options.UseSqlite(_connection).AddInterceptors(_beforeUpdate))
             .BuildServiceProvider();
     }
@@ -107,7 +104,7 @@ public sealed class DeletedSpoolReferenceCleanerTests : IDisposable
         using var handler = new DeleteHandler(async (request, ct) =>
         {
             Assert.Equal($"{CentralUrl}/api/v1/spool/7", request.RequestUri?.AbsoluteUri);
-            _currentUrl = "http://replacement-spoolman.local";
+            _configuration["Spoolman:BaseUrl"] = "http://replacement-spoolman.local";
             await using AppDbContext db = AppDbTestHelpers.CreateContext(_connection);
             Toolhead toolhead = await db.Toolheads.SingleAsync(t => t.Id == toolheadId, ct);
             toolhead.CurrentSpoolId = 7;
@@ -150,14 +147,114 @@ public sealed class DeletedSpoolReferenceCleanerTests : IDisposable
         _broadcaster.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClearDeletedCentralSpoolAsync_ExistingSettingsRevisionChanges_RechecksSource(bool sameSource)
+    {
+        (_, Guid toolheadId) = Seed(PrinterBackend.PrusaLink, spoolId: 7);
+        await using AppDbContext seed = AppDbTestHelpers.CreateContext(_connection);
+        seed.AppSettingsEntities.Add(new AppSettingsEntity
+        {
+            Key = SpoolmanSettings.SectionName,
+            SettingsJson = """{"baseUrl":"http://spoolman.local"}""",
+        });
+        await seed.SaveChangesAsync();
+        _beforeUpdate.RunAsync = async ct =>
+        {
+            await using AppDbContext db = AppDbTestHelpers.CreateContext(_connection);
+            AppSettingsEntity settings = await db.AppSettingsEntities.SingleAsync(s => s.Key == SpoolmanSettings.SectionName, ct);
+            settings.SettingsJson = sameSource
+                ? """{"baseUrl":"http://spoolman.local","barcodeScanDebugLoggingEnabled":true}"""
+                : """{"baseUrl":"http://replacement-spoolman.local"}""";
+            await db.SaveChangesAsync(ct);
+        };
+
+        Assert.Equal(sameSource ? 1 : 0, await Cleaner().ClearDeletedCentralSpoolAsync(CentralUrl, 7, CancellationToken.None));
+
+        Toolhead persisted = await ReadToolheadAsync(toolheadId);
+        Assert.Equal(sameSource ? (null, null, null) : ((int?)7, "PLA", "#111111"),
+            (persisted.CurrentSpoolId, persisted.CurrentMaterial, persisted.CurrentFilamentColor));
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_ImmediateCleanupExhausted_RecoversWithoutAnotherDelete()
+    {
+        (_, Guid deletedId) = Seed(PrinterBackend.PrusaLink, spoolId: 7);
+        (_, Guid replacementId) = Seed(PrinterBackend.PrusaLink, spoolId: 7);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _broadcaster.Setup(b => b.BroadcastPrinterChangedAsync(It.IsAny<Guid>(), FilamentCoverageChangeReasons.SpoolBinding,
+                It.IsAny<CancellationToken>()))
+            .Callback(() => recovered.TrySetResult())
+            .Returns(Task.CompletedTask);
+        int failures = 0;
+        Task FailUpdateAsync(CancellationToken ct)
+        {
+            if (++failures < 2)
+            {
+                _beforeUpdate.RunAsync = FailUpdateAsync;
+            }
+
+            throw new TimeoutException("Database unavailable during immediate cleanup");
+        }
+
+        _beforeUpdate.RunAsync = FailUpdateAsync;
+        var gate = new SpoolBindingMutationGate();
+        DeletedSpoolReferenceCleaner cleaner = Cleaner();
+        using var recovery = new DeletedSpoolCleanupRecovery(cleaner, gate, NullLogger<DeletedSpoolCleanupRecovery>.Instance);
+        int deletes = 0;
+        using var handler = new DeleteHandler((_, _) =>
+        {
+            Assert.Equal(1, ++deletes);
+            return Task.CompletedTask;
+        });
+        using var http = new HttpClient(handler);
+        var settings = new Mock<ISettingsService>();
+        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(new SpoolmanSettings { BaseUrl = CentralUrl });
+        var service = new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
+            AppDbTestHelpers.PermissiveEgressGuard(), cleaner, gate, recovery);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        CancellationToken ct = timeout.Token;
+
+        await service.DeleteSpoolFromSpoolmanAsync(7, ct);
+        Assert.Equal(2, failures);
+        Assert.Equal(7, (await ReadToolheadAsync(deletedId)).CurrentSpoolId);
+        await using AppDbContext db = AppDbTestHelpers.CreateContext(_connection);
+        Toolhead replacement = await db.Toolheads.SingleAsync(t => t.Id == replacementId, ct);
+        replacement.CurrentSpoolId = 8;
+        replacement.CurrentMaterial = "PETG";
+        replacement.CurrentFilamentColor = "#222222";
+        await db.SaveChangesAsync(ct);
+
+        await recovery.StartAsync(ct);
+        try
+        {
+            await recovered.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            await recovery.StopAsync(ct);
+        }
+
+        Toolhead persisted = await ReadToolheadAsync(deletedId);
+        Assert.Null(persisted.CurrentSpoolId);
+        Assert.Null(persisted.CurrentMaterial);
+        Assert.Null(persisted.CurrentFilamentColor);
+        replacement = await ReadToolheadAsync(replacementId);
+        Assert.Equal((8, "PETG", "#222222"), (replacement.CurrentSpoolId, replacement.CurrentMaterial, replacement.CurrentFilamentColor));
+        Assert.Equal(1, deletes);
+    }
+
     public void Dispose()
     {
         _provider.Dispose();
         _connection.Dispose();
+        _configuration.Dispose();
     }
 
     private DeletedSpoolReferenceCleaner Cleaner() => new(
         _provider.GetRequiredService<IServiceScopeFactory>(),
+        _configuration,
         NullLogger<DeletedSpoolReferenceCleaner>.Instance,
         _broadcaster.Object);
 

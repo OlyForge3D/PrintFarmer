@@ -150,7 +150,9 @@ All deletion and preview routes require `spoolman:admin`.
 Each confirmed permanent deletion of a central spool attempts to clear its
 local toolhead bindings, even if a later step in a bulk or filament deletion
 fails. A failed remote deletion does not clear a binding. Archiving preserves
-bindings because an archived spool can still be physically loaded.
+bindings because an archived spool can still be physically loaded. If immediate
+local cleanup fails, the API retries without repeating the remote delete.
+Deferred retries are bounded and are not retained across an API restart.
 
 - `GET /api/spoolman/filaments/{id}/delete-preview` reads fresh references,
   including archived spools, and returns

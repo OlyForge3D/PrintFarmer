@@ -1,7 +1,9 @@
-﻿using Farm.Infrastructure.Data;
+﻿using System.Text.Json;
+using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Settings;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -31,6 +33,7 @@ public interface IDeletedSpoolReferenceCleaner
 /// </summary>
 public sealed class DeletedSpoolReferenceCleaner(
     IServiceScopeFactory scopeFactory,
+    IConfiguration configuration,
     ILogger<DeletedSpoolReferenceCleaner> logger,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null) : IDeletedSpoolReferenceCleaner
 {
@@ -43,32 +46,64 @@ public sealed class DeletedSpoolReferenceCleaner(
         string deletedSource = CanonicalSpoolIdentity.NormalizeSourceIdentity(centralBaseUrl);
         await using AsyncServiceScope scope = _scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        SettingsSectionSnapshot settings = scope.ServiceProvider.GetRequiredService<ISettingsService>()
-            .GetSectionSnapshot(SpoolmanSettings.SectionName);
-        if (settings.Value is not SpoolmanSettings current ||
-            string.IsNullOrWhiteSpace(current.BaseUrl) ||
-            CanonicalSpoolIdentity.NormalizeSourceIdentity(current.BaseUrl) != deletedSource)
-        {
-            _logger.LogWarning("Skipping cleanup for deleted spool {SpoolId} because the central Spoolman source changed", spoolId);
-            return 0;
-        }
-
-        // Check the settings revision, backend and binding in the UPDATE itself.
         IQueryable<AppSettingsEntity> centralSettings = db.AppSettingsEntities
             .Where(s => s.Key == SpoolmanSettings.SectionName);
-        IQueryable<Toolhead> matching = db.Toolheads.Where(t =>
-            t.CurrentSpoolId == spoolId &&
-            t.Printer != null && t.Printer.Backend != (int)PrinterBackend.Moonraker);
-        if (settings.RowVersion == SettingsSectionSnapshot.AbsentRowVersion)
+        int cleared = 0;
+
+        // A non-URL settings edit invalidates the SQL guard, but needn't prevent cleanup.
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            matching = matching.Where(_ => !centralSettings.Any());
-        }
-        else
-        {
-            long revision = RevisionETag.Decode(Convert.FromBase64String(settings.RowVersion));
-            matching = matching.Where(_ => centralSettings.Any(s => s.Revision == revision));
+            AppSettingsEntity? settings = await centralSettings.AsNoTracking().SingleOrDefaultAsync(ct).ConfigureAwait(false);
+            string? configuredUrl = ReadBaseUrl(settings);
+            if (string.IsNullOrWhiteSpace(configuredUrl) ||
+                CanonicalSpoolIdentity.NormalizeSourceIdentity(configuredUrl) != deletedSource)
+            {
+                _logger.LogWarning("Skipping cleanup for deleted spool {SpoolId} because the central Spoolman source changed", spoolId);
+                return cleared;
+            }
+
+            IQueryable<AppSettingsEntity> matchingSettings = settings is null
+                ? centralSettings
+                : centralSettings.Where(s => s.Id == settings.Id && s.Revision == settings.Revision);
+            IQueryable<Toolhead> matching = db.Toolheads.Where(t =>
+                t.CurrentSpoolId == spoolId &&
+                t.Printer != null && t.Printer.Backend != (int)PrinterBackend.Moonraker);
+            matching = settings is null
+                ? matching.Where(_ => !matchingSettings.Any())
+                : matching.Where(_ => matchingSettings.Any());
+            cleared += await ClearMatchingAsync(matching, spoolId, ct).ConfigureAwait(false);
+            bool exists = await matchingSettings.AnyAsync(ct).ConfigureAwait(false);
+            if (exists == (settings is not null))
+            {
+                return cleared;
+            }
         }
 
+        throw new TimeoutException("Spoolman settings kept changing during local spool cleanup.");
+    }
+
+    private string? ReadBaseUrl(AppSettingsEntity? settings)
+    {
+        if (!string.IsNullOrWhiteSpace(settings?.SettingsJson))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<SpoolmanSettings>(settings.SettingsJson) is { } stored)
+                {
+                    return stored.BaseUrl;
+                }
+            }
+            catch (JsonException ex)
+            {
+                _logger.LogWarning(ex, "Invalid stored Spoolman settings; using configured defaults for cleanup");
+            }
+        }
+
+        return configuration[$"{SpoolmanSettings.SectionName}:BaseUrl"];
+    }
+
+    private async Task<int> ClearMatchingAsync(IQueryable<Toolhead> matching, int spoolId, CancellationToken ct)
+    {
         List<Guid> printerIds = await matching.Select(t => t.PrinterId).Distinct().ToListAsync(ct).ConfigureAwait(false);
         DateTime nowUtc = DateTime.UtcNow;
         int cleared = 0;

@@ -3,17 +3,23 @@
 /// <summary>Orders local binding commits with central spool deletion within the API process.</summary>
 public sealed class SpoolBindingMutationGate
 {
-    private readonly Dictionary<int, Entry> _entries = [];
+    private readonly Dictionary<CanonicalSpoolIdentity, Entry> _entries = [];
 
-    internal async Task<Lease> EnterAsync(int spoolId, CancellationToken ct)
+    internal async Task<Lease?> EnterAsync(string? baseUrl, int spoolId, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(baseUrl) || spoolId <= 0)
+        {
+            return null;
+        }
+
+        var identity = new CanonicalSpoolIdentity(SpoolSourceKind.Central, baseUrl, spoolId);
         Entry entry;
         lock (_entries)
         {
-            if (!_entries.TryGetValue(spoolId, out Entry? existing))
+            if (!_entries.TryGetValue(identity, out Entry? existing))
             {
                 existing = new Entry();
-                _entries.Add(spoolId, existing);
+                _entries.Add(identity, existing);
             }
 
             entry = existing;
@@ -23,23 +29,23 @@ public sealed class SpoolBindingMutationGate
         try
         {
             await entry.Semaphore.WaitAsync(ct).ConfigureAwait(false);
-            return new Lease(this, spoolId, entry);
+            return new Lease(this, identity, entry);
         }
         catch (OperationCanceledException)
         {
-            ReleaseReference(spoolId);
+            ReleaseReference(identity);
             throw;
         }
     }
 
-    private void ReleaseReference(int spoolId)
+    private void ReleaseReference(CanonicalSpoolIdentity identity)
     {
         lock (_entries)
         {
-            Entry entry = _entries[spoolId];
+            Entry entry = _entries[identity];
             if (--entry.Users == 0)
             {
-                _entries.Remove(spoolId);
+                _entries.Remove(identity);
                 entry.Dispose();
             }
         }
@@ -56,7 +62,7 @@ public sealed class SpoolBindingMutationGate
         public void Dispose() => Semaphore.Dispose();
     }
 
-    internal sealed class Lease(SpoolBindingMutationGate owner, int spoolId, Entry entry) : IDisposable
+    internal sealed class Lease(SpoolBindingMutationGate owner, CanonicalSpoolIdentity identity, Entry entry) : IDisposable
     {
         internal bool DeletedWhileWaiting => entry.Deleted;
 
@@ -65,7 +71,7 @@ public sealed class SpoolBindingMutationGate
         public void Dispose()
         {
             entry.Semaphore.Release();
-            owner.ReleaseReference(spoolId);
+            owner.ReleaseReference(identity);
         }
     }
 }
