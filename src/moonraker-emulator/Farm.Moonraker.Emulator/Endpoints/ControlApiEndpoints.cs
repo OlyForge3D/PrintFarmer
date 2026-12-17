@@ -268,7 +268,7 @@ public static class ControlApiEndpoints
             : ReconnectSubscribersForObjectDiscoveryAsync(printer);
 
     private static Task ReconnectSubscribersForObjectDiscoveryAsync(PrinterAggregate printer) =>
-        Task.WhenAll(printer.Connections.Values.ToArray().Select(CloseForObjectDiscoveryAsync));
+        Task.WhenAll(printer.Connections.Values.Select(CloseForObjectDiscoveryAsync));
 
     private static async Task CloseForObjectDiscoveryAsync(WsSubscription subscription)
     {
@@ -298,7 +298,8 @@ public static class ControlApiEndpoints
                 "Emulator fixture topology changed; reconnect to rediscover objects.",
                 deadline.Token);
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested ||
+            socket.State is WebSocketState.Aborted or WebSocketState.Closed)
         {
             socket.Abort();
         }

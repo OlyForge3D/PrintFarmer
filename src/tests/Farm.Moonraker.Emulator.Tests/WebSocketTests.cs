@@ -431,11 +431,13 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
     }
 
     [Theory]
-    [InlineData("/__emulator/reset", true)]
-    [InlineData("/__emulator/printer/reset", true)]
-    [InlineData("/__emulator/reset", false)]
-    [InlineData("/__emulator/printer/reset", false)]
-    public async Task Reset_WithDifferentMmuTopologyReconnectsDespiteAStalledInactivePeer(string route, bool gateHeld)
+    [InlineData("/__emulator/reset", true, false)]
+    [InlineData("/__emulator/printer/reset", true, false)]
+    [InlineData("/__emulator/reset", false, false)]
+    [InlineData("/__emulator/printer/reset", false, false)]
+    [InlineData("/__emulator/reset", false, true)]
+    [InlineData("/__emulator/printer/reset", false, true)]
+    public async Task Reset_WithDifferentMmuTopologyReconnectsDespiteAStalledInactivePeer(string route, bool gateHeld, bool peerCanceledClose)
     {
         await ResetPrinterAsync();
         using HttpClient client = _factory.CreateClient();
@@ -450,14 +452,24 @@ public sealed class WebSocketTests : IClassFixture<ReadyPrinterFactory>
         using JsonDocument initial = await ReceiveAsync(live, timeout.Token);
         initial.RootElement.GetProperty("result").GetProperty("status").TryGetProperty("mmu", out _).Should().BeTrue();
 
+        WebSocketState peerState = WebSocketState.Open;
         var stalled = new Mock<WebSocket>(MockBehavior.Strict);
-        stalled.SetupGet(peer => peer.State).Returns(WebSocketState.Open);
+        stalled.SetupGet(peer => peer.State).Returns(() => peerState);
         stalled.Setup(peer => peer.Abort()).Verifiable();
         if (!gateHeld)
         {
             stalled.Setup(peer => peer.CloseOutputAsync(
                     WebSocketCloseStatus.EndpointUnavailable, It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns((WebSocketCloseStatus _, string _, CancellationToken ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct))
+                .Returns((WebSocketCloseStatus _, string _, CancellationToken ct) =>
+                {
+                    if (!peerCanceledClose)
+                    {
+                        return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                    }
+
+                    peerState = WebSocketState.Aborted;
+                    return Task.FromCanceled(new CancellationToken(canceled: true));
+                })
                 .Verifiable();
         }
 
