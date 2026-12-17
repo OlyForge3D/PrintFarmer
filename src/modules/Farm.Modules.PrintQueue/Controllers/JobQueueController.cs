@@ -314,11 +314,17 @@ public class JobQueueController(
     }
 
     /// <summary>
-    /// Storage and timeout failures a job read can raise. These get a sanitized 500; any other
-    /// exception is a defect and is left to the global exception handler.
+    /// Storage and timeout failures a job read can raise, including EF retry exhaustion over
+    /// one of them. These get a sanitized 500; any other exception is a defect and is left to
+    /// the global exception handler.
     /// </summary>
-    private static bool IsJobReadFailure(Exception ex) =>
-        ex is System.Data.Common.DbException or InvalidOperationException or TimeoutException;
+    private static bool IsJobReadFailure(Exception ex) => ex switch
+    {
+        System.Data.Common.DbException or InvalidOperationException or TimeoutException => true,
+        Microsoft.EntityFrameworkCore.Storage.RetryLimitExceededException { InnerException: { } inner } =>
+            IsJobReadFailure(inner),
+        _ => false,
+    };
 
     private void SetJobRevisionHeaders(JobQueuePrintJobDto dto)
     {
