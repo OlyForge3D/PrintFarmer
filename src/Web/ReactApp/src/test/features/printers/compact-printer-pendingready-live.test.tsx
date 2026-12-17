@@ -471,6 +471,35 @@ describe('compact dispatch safety', () => {
     expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
   });
 
+  it.each(jobChanges)('answers consent clicked before the card renders a %s only while it still applies', async (change, fields) => {
+    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
+    bulk(reviewed);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
+    renderCard();
+    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
+    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
+    if (keepsConsent(change)) {
+      vi.mocked(confirmAutoDispatchReady)
+        .mockResolvedValueOnce({ status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true });
+    }
+    const confirm = within(mismatch()!).getByRole('button', { name: 'Confirm and Dispatch Anyway' });
+    // The new row is cached at once, but the card hears about it a task later: the click reaches the older consent.
+    const next = { ...reviewed, ...fields };
+    bulk(next);
+    emit(next);
+    expect(confirm).toBeInTheDocument();
+    fireEvent.click(confirm);
+    await settle();
+    await settle();
+    if (keepsConsent(change)) {
+      await waitFor(() => expect(confirmAutoDispatchReady)
+        .toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision'));
+    } else {
+      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+      expect(mismatch()).toBeNull();
+    }
+  });
+
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {
     const reviewed = status();
     bulk(reviewed);

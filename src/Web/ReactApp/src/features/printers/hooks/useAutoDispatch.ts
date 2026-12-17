@@ -926,6 +926,8 @@ export function useAutoDispatchReadyFlow(
   // A late answer installed against a row that has already moved on is retired at its own commit as well.
   useLayoutEffect(() => { retireScopes(); }, [offeredKey, challenge]);
   const live = challenge && answerable(challenge) ? challenge : null;
+  const shown = useRef(live);
+  useLayoutEffect(() => { shown.current = live; });
   // Signing out or switching account unmounts this page; a late answer must not warn the next session.
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -1049,6 +1051,13 @@ export function useAutoDispatchReadyFlow(
     const id = reviewed.status.printerId;
     if (checkFor(reviewed.status) || locks.current.has(id)) return;
     locks.current.add(id);
+    // Views hear about newly cached rows a task later. Let this one catch up, so consent answers only a
+    // challenge it still shows; each view decides which rows it offers.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!mounted.current || shown.current !== reviewed) {
+      locks.current.delete(id);
+      return;
+    }
     const scope = scopeFor(id, reviewed.job);
     let response: ConfirmBedClearResult;
     try {

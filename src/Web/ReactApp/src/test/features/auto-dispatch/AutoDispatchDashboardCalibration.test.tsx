@@ -1073,6 +1073,50 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(readyPost).toHaveBeenCalledOnce();
   });
 
+  // Query observers hear about a newer status a task after it is cached, so a click can still reach the
+  // consent rendered for the older one.
+  const clickBeforeRender = async (next: Refresh) => {
+    const button = consent()!;
+    if ('reject' in next) {
+      vi.mocked(getAutoDispatchStatus).mockRejectedValueOnce(next.reject);
+      await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }).catch(() => undefined);
+    } else {
+      client.setQueryData<AutoDispatchGlobalStatus>(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [...next] });
+    }
+    expect(button).toBeInTheDocument();
+    fireEvent.click(button);
+  };
+
+  it.each([
+    ...jobChanges.map(([name, fields]): [string, Refresh] => [`shows ${name}`, [{ ...cedar, ...fields }, birch]]),
+    ...leave,
+  ])('sends no override for consent clicked as Cedar %s', async (_, next) => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    await clickBeforeRender(next);
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(readyPost).toHaveBeenCalledOnce();
+    expect(consent()).toBeNull();
+  });
+
+  it.each([
+    ['its unrelated updates', cedar, { queueDepth: 2, attentionMessage: 'Check the spool' }],
+    ['the challenge revision', { ...cedar, dispatchStateETag: 'AQAAAAAAAAAZ' }, { dispatchStateETag: 'AQAAAAAAAAAZ' }],
+  ] as const)('sends the override for consent clicked as Cedar shows %s', async (_, offered, fields) => {
+    readyPost.mockResolvedValueOnce(challengeFor(offered))
+      .mockResolvedValueOnce({ status: offered, dispatchInitiated: true, filamentOverrideApplied: true,
+        nextJob: challengeFor(offered).nextJob });
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    await clickBeforeRender([{ ...cedar, ...fields }, { ...birch, nextJobId: 'k2' }]);
+    await waitFor(() => expect(readyPost).toHaveBeenCalledTimes(2));
+    expect(readyPost).toHaveBeenLastCalledWith('p', offered.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ');
+  });
+
   it('keeps Cedar consent through its unrelated updates and a new job on Birch', async () => {
     readyPost.mockResolvedValueOnce(challengeFor(cedar))
       .mockResolvedValueOnce({ status: cedar, dispatchInitiated: true, filamentOverrideApplied: true,
