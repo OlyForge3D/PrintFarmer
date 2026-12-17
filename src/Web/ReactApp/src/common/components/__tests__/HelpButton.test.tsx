@@ -21,14 +21,10 @@ describe('HelpButton', () => {
     expect(button).toBeInTheDocument();
   });
 
-  it('has an accessible aria-label', () => {
+  it('shows the tour hint and includes it in the accessible name', () => {
     render(<HelpButton onClick={vi.fn()} />);
-    const button = screen.getByRole('button');
-    expect(
-      button.getAttribute('aria-label') ||
-      button.getAttribute('title') ||
-      button.textContent,
-    ).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Take a tour of this page' });
+    expect(button).toHaveTextContent('Take a tour');
   });
 
   it('calls onClick handler when clicked', () => {
