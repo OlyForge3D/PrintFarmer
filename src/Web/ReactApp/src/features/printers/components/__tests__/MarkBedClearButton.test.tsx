@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -125,5 +125,39 @@ describe('MarkBedClearButton', () => {
     api.getPrinterBedClear.mockResolvedValue({ ...unconfirmed, confirmed: true });
     renderButton();
     expect(await screen.findByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
+  });
+
+  it.each([
+    ['settles from the delayed read', false],
+    ['offers Check again when the read also stalls', true],
+  ])('checks a first unconfirmed mark without repeating it: %s', async (_label, readStalls) => {
+    renderButton();
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear for Core One' }));
+    vi.useFakeTimers();
+    try {
+      api.markPrinterBedClear.mockReturnValueOnce(new Promise<never>(() => {}));
+      let resolveRead: (value: typeof unconfirmed) => void = () => {};
+      api.getPrinterBedClear.mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark bed clear' }));
+
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.getByRole('status')).toHaveTextContent('Checking Core One…');
+
+      if (readStalls) {
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(screen.getByText('Can’t confirm Core One.')).toBeInTheDocument();
+        api.getPrinterBedClear.mockResolvedValueOnce({ ...unconfirmed, confirmed: true });
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again for Core One' })));
+      } else {
+        await act(async () => resolveRead({ ...unconfirmed, confirmed: true }));
+      }
+
+      expect(screen.getByRole('button', { name: 'Bed marked clear for Core One' })).toBeDisabled();
+      expect(api.markPrinterBedClear).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
