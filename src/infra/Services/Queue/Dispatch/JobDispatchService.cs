@@ -196,6 +196,23 @@ public class JobDispatchService(
             filamentOverride,
             ct);
 
+    public Task<QueuedPrintJobDto> DispatchAutoJobAsync(
+        Guid jobId,
+        Guid printerId,
+        DispatchScore score,
+        long jobRevision,
+        long dispatchStateRevision,
+        CancellationToken ct = default) =>
+        DispatchJobCoreAsync(
+            jobId,
+            printerId,
+            QueueActorIdentity.AutoDispatch,
+            score,
+            RevisionETag.Encode(jobRevision),
+            RevisionETag.EncodeBytes(dispatchStateRevision),
+            filamentOverride: null,
+            ct);
+
     public Task<QueuedPrintJobDto> DispatchJobAsync(Guid jobId, Guid printerId, string userId, DispatchScore preComputedScore, CancellationToken ct = default)
     {
         // Caller already scored — skip the redundant scoring pass
@@ -278,7 +295,7 @@ public class JobDispatchService(
                 !expectedDispatchStateRowVersion.SequenceEqual(reviewedDispatchState.RowVersion))
             {
                 throw new QueueRevisionConflictException(
-                    "The printer dispatch state changed after the filament override was reviewed.",
+                    "The printer dispatch state changed after dispatch was reviewed.",
                     job.RowVersion,
                     reviewedDispatchState?.RowVersion);
             }

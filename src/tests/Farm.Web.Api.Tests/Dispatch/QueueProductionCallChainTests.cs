@@ -2956,6 +2956,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData(true, "duplicate")]
     [InlineData(false, "unknown")]
     [InlineData(true, "unknown")]
+    [InlineData(false, "after-claim")]
+    [InlineData(true, "after-claim")]
     [InlineData(false, "older")]
     [InlineData(true, "older")]
     [Trait("Category", "DbHeavy")]
@@ -2972,8 +2974,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         db.ChangeTracker.Clear();
         PrintJob original = await db.PrintJobs.SingleAsync();
         original.Name = file;
-        DateTime priorStart = DateTimeOffset.FromUnixTimeSeconds(
-            new DateTimeOffset(DateTime.SpecifyKind(original.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds() - 3600).UtcDateTime;
+        long claimSecond = new DateTimeOffset(DateTime.SpecifyKind(claim.Attempt.ClaimedAtUtc, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        DateTime priorStart = DateTimeOffset.FromUnixTimeSeconds(claimSecond - 3600).UtcDateTime;
         var duplicate = new PrintJob
         {
             Id = Guid.NewGuid(),
@@ -2982,10 +2984,15 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             ExternalJobId = "duplicate",
             SourcePrinterId = fixture.PrinterId,
             AssignedPrinterId = fixture.PrinterId,
-            Status = PrintJobStatus.Cancelled,
+            Status = occurrence == "after-claim" ? PrintJobStatus.Completed : PrintJobStatus.Cancelled,
             ActualStartTime = occurrence == "duplicate" ? original.ActualStartTime : priorStart,
         };
         db.PrintJobs.Add(duplicate);
+        if (occurrence == "after-claim" && !await db.PrinterServiceStates.AnyAsync())
+        {
+            db.PrinterServiceStates.Add(new PrinterServiceState { PrinterId = fixture.PrinterId });
+        }
+
         await db.SaveChangesAsync();
         var printers = new Mock<IPrintersService>(MockBehavior.Strict);
         printers.Setup(p => p.ExecuteControlAsync(fixture.PrinterId, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
@@ -2994,9 +3001,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .ReturnsAsync(new HistoryListResponse
             {
                 Count = 1,
-                Jobs = [new HistoryJob { JobId = "duplicate", Filename = file, Status = occurrence == "duplicate" ? "cancelled" : "completed",
-                    StartTime = occurrence == "unknown" ? 0 :
-                        new DateTimeOffset(DateTime.SpecifyKind(duplicate.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds() }],
+                Jobs = [new HistoryJob
+                {
+                    JobId = "duplicate",
+                    Filename = file,
+                    Status = occurrence is "duplicate" or "after-claim" ? "cancelled" : "completed",
+                    StartTime = occurrence switch
+                    {
+                        "unknown" => 0,
+                        "after-claim" => claimSecond + 45,
+                        _ => new DateTimeOffset(DateTime.SpecifyKind(duplicate.ActualStartTime!.Value, DateTimeKind.Utc)).ToUnixTimeSeconds(),
+                    },
+                }],
             });
         var controller = CreateJobQueueController(CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
             controls: CreateOperatorControls(fixture.PrinterId, printers.Object, new ManualTimeProvider()));
@@ -3027,9 +3043,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         printers.VerifyAll();
         (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == original.Id)).Status.Should().Be(PrintJobStatus.Printing);
         PrintJob retained = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == duplicate.Id);
-        retained.Status.Should().Be(occurrence == "older" ? PrintJobStatus.Completed : PrintJobStatus.Cancelled);
+        retained.Status.Should().Be(occurrence is "older" or "after-claim" ? PrintJobStatus.Completed : PrintJobStatus.Cancelled);
         retained.ActualStartTime.Should().Be(duplicate.ActualStartTime);
         (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+        if (occurrence == "after-claim")
+        {
+            await using AppDbContext seed = CreateContext();
+            await CreateManagementService(seed, printers.Object).SeedHistoryFromPrintersAsync();
+            printers.Verify(p => p.GetHistoryListAsync(fixture.PrinterId, It.IsAny<int?>(), 0, null, null, null, It.IsAny<CancellationToken>()), Times.Exactly(2));
+            (await seed.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc.Should().BeNull();
+        }
     }
 
     [Theory]
@@ -3842,6 +3865,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     {
         await using AppDbContext db = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(db, withAck: true);
+        (await db.Printers.SingleAsync()).AutoDispatchEnabled = true;
+        (await db.PrinterDispatchStates.SingleAsync()).BedPreConfirmed = true;
+        await db.SaveChangesAsync();
         DispatchClaimService claims = CreateClaim(db, DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
         DispatchClaimResult claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
             fixture.JobId, fixture.PrinterId, "operator-1", "Manual", fixture.AckKey, null, null));
@@ -3882,6 +3908,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             .Should().Be(settled ? 1 : 0);
         (await check.QueueDispatchOutbox.CountAsync(e => e.EventType == DispatchClaimService.EventTypeKnownFailure))
             .Should().Be(settled ? 0 : 1);
+        if (settled)
+        {
+            await AssertStartupIntentAsync(check, fixture.PrinterId, expected: false);
+        }
+
         printers.VerifyNoOtherCalls();
     }
 
@@ -4173,6 +4204,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var storage = new Mock<IStoragePathService>();
         await using (AppDbContext controlContext = CreateContext())
         {
+            (await controlContext.Printers.SingleAsync()).AutoDispatchEnabled = true;
+            (await controlContext.PrinterDispatchStates.SingleAsync()).AutoDispatchState = AutoDispatchState.Ready;
+            await controlContext.SaveChangesAsync();
             PrintJob current = await controlContext.PrintJobs.SingleAsync(
                 candidate => candidate.Id == fixture.JobId);
             PrintJobManagementService management = CreateManagementService(
@@ -4206,6 +4240,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             : QueueLifecycleEventWriter.EventTypeJobCancelled;
         job.Status.Should().Be(
             abort ? PrintJobStatus.Queued : PrintJobStatus.Cancelled);
+        if (abort)
+        {
+            await AssertStartupIntentAsync(verify, fixture.PrinterId, expected: false);
+        }
+
         attempt.IsRetryable.Should().Be(abort);
         command.Status.Should().Be(QueueOutboxEventStatus.Published);
         command.FailureCode.Should().BeNull();
@@ -10218,12 +10257,154 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
     }
 
-    private async Task AssertStartupIntentAsync(AppDbContext db, Guid id, bool expected)
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("abort")]
+    [InlineData("copy")]
+    [InlineData("dismissed")]
+    [InlineData("job-edited")]
+    [InlineData("dismissed-after-assignment")]
+    [Trait("Category", "DbHeavy")]
+    public async Task AutoDispatch_SelectedReadyPlan_WaitingForCapacityRequiresOriginalApproval(string change)
+    {
+        await using AppDbContext db = CreateContext();
+        Fixture fixture = await SeedStandardJobAsync(db);
+        Guid id = fixture.PrinterId;
+        PrintJob job = await db.PrintJobs.SingleAsync();
+        job.Status = PrintJobStatus.Queued;
+        job.Copies = 2;
+        (await db.Printers.SingleAsync()).AutoDispatchEnabled = true;
+        (await db.PrinterDispatchStates.SingleAsync()).AutoDispatchState = AutoDispatchState.Ready;
+        DispatchSettings settings = await EnableAutomaticDispatchAsync(db);
+        settings.MaxConcurrentDispatches = 1;
+        await db.SaveChangesAsync();
+
+        string root = Path.Join(AppContext.BaseDirectory, $"auto-plan-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Join(root, "gcode"));
+        try
+        {
+            string file = (await db.GcodeFiles.SingleAsync()).FileName;
+            await File.WriteAllBytesAsync(Path.Join(root, "gcode", file), AuthoritativeGcodeBytes);
+            var storage = new Mock<IStoragePathService>();
+            storage.Setup(s => s.GetGcodeStorageDirectory()).Returns(root);
+            var printers = new Mock<IPrintersService>();
+            printers.Setup(p => p.UploadAndStartPrintAsync(id, It.IsAny<string>(), It.IsAny<Stream>(),
+                It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(UploadAndPrintResult.Ok("automatic"));
+            var scorer = new Mock<IDispatchScorer>(MockBehavior.Strict);
+            scorer.Setup(s => s.ScorePrinterForJobAsync(job.Id, id, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new DispatchScore(id, "printer", 100, [], false, []));
+            var idle = DispatchTestDoubles.OnlineIdleReader(id);
+            var selected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var coverage = new Mock<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster>();
+            if (change == "dismissed-after-assignment")
+            {
+                coverage.Setup(c => c.BroadcastPrinterChangedAsync(id, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                    .Returns(async () =>
+                    {
+                        await using AppDbContext other = CreateContext();
+                        (await other.PrinterDispatchStates.SingleAsync()).AutoDispatchState = AutoDispatchState.Dismissed;
+                        await other.SaveChangesAsync();
+                    });
+            }
+
+            await using ServiceProvider services = new ServiceCollection()
+                .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString))
+                .AddSingleton(scorer.Object)
+                .AddScoped<IJobDispatchService>(sp =>
+                {
+                    AppDbContext workerDb = sp.GetRequiredService<AppDbContext>();
+                    var management = CreateManagementService(workerDb, printers.Object, storage.Object, idle);
+                    selected.SetResult();
+                    return new JobDispatchService(scorer.Object, management, Mock.Of<ISpoolmanService>(), workerDb,
+                        NullLogger<JobDispatchService>.Instance,
+                        coverage.Object,
+                        Mock.Of<Farm.Infrastructure.Services.PartsInventory.IPartOutputSnapshotService>());
+                })
+                .BuildServiceProvider();
+            using var concurrency = new DispatchConcurrencyCoordinator();
+            using var worker = new AutoDispatchBackgroundService(new AutoDispatchTrigger(),
+                services.GetRequiredService<IServiceScopeFactory>(), concurrency, CreateHubContext(),
+                NullLogger<AutoDispatchBackgroundService>.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            Task pending;
+            using (await concurrency.AcquireCapacityAsync(1, timeout.Token))
+            {
+                pending = worker.ProcessPrinterIdleAsync(id, skipIdleThreshold: true, timeout.Token);
+                await selected.Task.WaitAsync(timeout.Token);
+                pending.IsCompleted.Should().BeFalse();
+                if (change is "abort" or "copy")
+                {
+                    DispatchClaimService claims = CreateClaim(db, idle);
+                    DispatchClaimResult claim = await claims.AcquireClaimAsync(
+                        new DispatchClaimRequest(job.Id, id, "operator-1", "Manual", null, null, null));
+                    claim.Success.Should().BeTrue(claim.ErrorDetail);
+                    (await claims.RecordBackendAcceptedAsync(claim.Attempt!.Id, "manual", file)).Should().BeTrue();
+                    db.ChangeTracker.Clear();
+                    if (change == "abort")
+                    {
+                        printers.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
+                            .ReturnsAsync(BackendControlOutcome.Accepted());
+                        var controller = CreateJobQueueController(CreateManagementService(db), Mock.Of<IBedClearAcknowledgementService>(), db,
+                            controls: CreateOperatorControls(id, printers.Object, TimeProvider.System));
+                        (await controller.AbortPrintAsync(job.Id)).Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(200);
+                    }
+                    else
+                    {
+                        (await CreateCompletionService(db).MarkCurrentJobAsCompletedAsync(id, "finished",
+                            new PrinterTerminalObservation(file, claim.Attempt.Id))).Should().BeTrue();
+                    }
+                }
+                else if (change == "dismissed")
+                {
+                    (await db.PrinterDispatchStates.SingleAsync()).AutoDispatchState = AutoDispatchState.Dismissed;
+                    await db.SaveChangesAsync();
+                }
+                else if (change == "job-edited")
+                {
+                    job.Priority = (int)PrintJobPriority.High;
+                    await db.SaveChangesAsync();
+                }
+
+                (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Queued);
+            }
+
+            await pending.WaitAsync(timeout.Token);
+            bool unchanged = change == "unchanged";
+            printers.Verify(p => p.UploadAndStartPrintAsync(id, It.IsAny<string>(), It.IsAny<Stream>(),
+                It.IsAny<IProgress<UploadAndPrintStage>?>(), It.IsAny<CancellationToken>()), unchanged ? Times.Once : Times.Never);
+            (await db.QueueDispatchAttempts.CountAsync()).Should().Be(change is "unchanged" or "abort" or "copy" ? 1 : 0);
+            (await db.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(unchanged ? PrintJobStatus.Printing : PrintJobStatus.Queued);
+            (await db.DispatchLogs.CountAsync(l => l.Action == DispatchAction.Dispatched))
+                .Should().Be(change is "unchanged" or "dismissed-after-assignment" ? 1 : 0);
+            if (unchanged)
+            {
+                (await db.QueueDispatchAttempts.AsNoTracking().SingleAsync()).ActorSubject.Should().Be("system:auto-dispatch");
+                (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).AutoDispatchState.Should().Be(AutoDispatchState.None);
+            }
+            else if (change == "dismissed-after-assignment")
+            {
+                (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).AutoDispatchState.Should().Be(AutoDispatchState.Dismissed);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task<DispatchSettings> EnableAutomaticDispatchAsync(AppDbContext db)
     {
         DispatchSettings? settings = await db.DispatchSettings.SingleOrDefaultAsync();
         settings ??= db.DispatchSettings.Add(new DispatchSettings()).Entity;
         settings.AutoDispatchEnabled = true;
         settings.AutoDispatchMode = AutoDispatchMode.Auto;
+        return settings;
+    }
+
+    private async Task AssertStartupIntentAsync(AppDbContext db, Guid id, bool expected)
+    {
+        await EnableAutomaticDispatchAsync(db);
         await db.SaveChangesAsync();
         await using ServiceProvider services = new ServiceCollection()
             .AddDbContext<AppDbContext>(o => o.UseSqlite(_connectionString))

@@ -1008,6 +1008,10 @@ public sealed class DispatchClaimService(
             {
                 dispatchState.QueueRevision++;
                 ClearAcknowledgement(dispatchState);
+                if (pendingIntent.Operation == "abort")
+                {
+                    dispatchState.InvalidateBedClearance(nowUtc);
+                }
             }
         }
 

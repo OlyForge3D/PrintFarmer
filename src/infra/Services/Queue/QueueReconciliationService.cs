@@ -764,6 +764,10 @@ public sealed class QueueReconciliationService(
                     if (pendingIntent is not null)
                     {
                         ClearAcknowledgement(activeState);
+                        if (pendingIntent.Operation == "abort")
+                        {
+                            activeState.InvalidateBedClearance(reconciledAt);
+                        }
                     }
                 }
 

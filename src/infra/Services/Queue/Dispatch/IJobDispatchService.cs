@@ -79,10 +79,18 @@ public interface IJobDispatchService
         FilamentOverrideAuthorization filamentOverride,
         CancellationToken ct = default);
 
+    /// <summary>Dispatches a scored Ready selection only if both observed revisions still match.</summary>
+    Task<QueuedPrintJobDto> DispatchAutoJobAsync(
+        Guid jobId,
+        Guid printerId,
+        DispatchScore score,
+        long jobRevision,
+        long dispatchStateRevision,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Assigns a job to the specified printer using a pre-computed dispatch score,
-    /// skipping the redundant scoring pass. Use this overload when the caller
-    /// (e.g. auto-dispatch) already has a valid score.
+    /// skipping the redundant scoring pass for a batch dispatch.
     /// </summary>
     /// <param name="jobId">The print job to dispatch.</param>
     /// <param name="printerId">The target printer.</param>

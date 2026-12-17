@@ -276,7 +276,14 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             .ReturnsAsync(goodScore);
 
         _dispatchServiceMock
-            .Setup(d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, goodScore, job.Revision, printer.DispatchState!.Revision, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                // An operator pre-clears the next print before the accepted start returns.
+                printer.DispatchState!.AutoDispatchState = AutoDispatchState.None;
+                printer.DispatchState.BedPreConfirmed = true;
+                _db.SaveChanges();
+            })
             .ReturnsAsync(new Farm.Infrastructure.Dtos.PrintQueue.QueuedPrintJobDto
             {
                 DispatchResult = new Farm.Infrastructure.Dtos.PrintQueue.DispatchAttemptResultDto
@@ -287,9 +294,9 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);
 
-        // Assert: DispatchJobAsync was called
+        (await _db.PrinterDispatchStates.AsNoTracking().SingleAsync()).BedPreConfirmed.Should().BeTrue();
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Once);
 
         // Assert: SignalR event was sent once (broadcast is now group-scoped only)
@@ -319,7 +326,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             .Setup(s => s.ScorePrinterForJobAsync(job.Id, printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(goodScore);
         _dispatchServiceMock
-            .Setup(d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Farm.Infrastructure.Dtos.PrintQueue.QueuedPrintJobDto
             {
                 DispatchResult = new Farm.Infrastructure.Dtos.PrintQueue.DispatchAttemptResultDto
@@ -337,7 +344,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             s => s.ScorePrinterForJobAsync(job.Id, printerId, It.IsAny<CancellationToken>()),
             Times.Never);
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _clientProxyMock.Verify(
             c => c.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()),
@@ -371,7 +378,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             .ReturnsAsync(goodScore);
 
         _dispatchServiceMock
-            .Setup(d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Farm.Infrastructure.Dtos.PrintQueue.QueuedPrintJobDto
             {
                 DispatchResult = new Farm.Infrastructure.Dtos.PrintQueue.DispatchAttemptResultDto
@@ -389,7 +396,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
         await svc.ProcessPrinterIdleAsync(triggerEvent.PrinterId, triggerEvent.SkipIdleThreshold, cts.Token);
 
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -524,7 +531,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -566,7 +573,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -600,7 +607,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         // Should NOT dispatch
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
         // Should send dispatchfailed SignalR event
@@ -638,7 +645,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);
 
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -670,9 +677,9 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
 
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);
 
-        // Should NOT call DispatchJobAsync
+        // Should NOT call DispatchAutoJobAsync
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
         // Should send dispatchsuggestion event once (broadcast is now group-scoped only)
@@ -752,7 +759,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -876,7 +883,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _dispatchServiceMock.Verify(
-            d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()),
+            d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -909,7 +916,7 @@ public class AutoDispatchBackgroundServiceTests : IDisposable
             .ReturnsAsync(goodScore);
 
         _dispatchServiceMock
-            .Setup(d => d.DispatchJobAsync(job.Id, printerId, "system:auto-dispatch", It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.DispatchAutoJobAsync(job.Id, printerId, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Printer connection failed"));
 
         await svc.ProcessPrinterIdleAsync(printerId, skipIdleThreshold: true, cts.Token);

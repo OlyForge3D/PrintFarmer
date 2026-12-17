@@ -267,8 +267,11 @@ fresh clearance, even if the job returns to the queue between two `Complete`
 polls. Abort and intermediate copies also clear pre-confirmation and reset
 `Ready` to `None` so idle auto-dispatch cannot reuse an earlier approval.
 Even an unleased copy creates the printer's clearance cutoff if needed,
-without releasing another job's lease. Ready rechecks the dispatch revision
-after preflight. Dispatch compares
+without releasing another job's lease. An Abort honored after Start is
+rejected or proven absent also retires the earlier approval. Ready rechecks
+the dispatch revision after preflight. Automatic selection carries the job
+and dispatch revisions across the capacity wait, checks both at assignment
+and passes the resulting revisions to claim. Dispatch compares
 the original acknowledgement time, not the time the camera sample was saved,
 to the printer's last clearance invalidation. Removing the requeued job does
 not restore clearance.
@@ -883,8 +886,10 @@ not an exact start; both new markers and migration backfills cover
 the interval through Abort. A skewed earlier provider timestamp
 is not proof. An absent start cannot establish a separate run of the same
 UID. While Abort is pending, both initial import and the locked write
-check defer a startless report rather than overwrite an older print
-with that UID. A known applied exclusion with a valid start counts toward the
+check defer a startless report or a start at or after the claim rather
+than overwrite an older print with that UID. A positive start before
+the claim can still update the older print. A known applied exclusion
+with a valid start counts toward the
 history watermark even on an otherwise empty page. Pending exclusions,
 including unresolved manual reviews, and
 concurrently released import keys keep the page eligible for another

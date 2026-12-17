@@ -253,7 +253,8 @@ or state/file change invalidates that clearance. An accepted dispatch recovery,
 an applied Abort or a completed copy with more copies queued requires fresh
 clearance before **Start**, even between two **Complete** polls. Abort and
 intermediate copies also retire earlier pre-clear and Ready permissions,
-even if the printer reports **Idle**. A delayed Ready check cannot
+even if the printer reports **Idle**. A job already waiting for a dispatch
+slot cannot start on the old approval. A delayed Ready check cannot
 confirm the bed for a later print. A clearance does not
 grant auto-start permission or bypass other dispatch checks.
 

@@ -15,8 +15,9 @@
   PrusaLink cancellation arrives before exact Abort history. Preserve that
   outcome across history sync without hiding later prints. Don't count an
   offline PrusaLink stop as success or reuse bed clearance or automatic
-  start approval after an Abort or a completed copy. Don't overwrite a
-  previous print with undated history while Abort is pending.
+  start approval after an Abort or a completed copy, even when a job
+  is waiting for a dispatch slot. Don't overwrite a previous print with
+  undated or new history under a reused ID while Abort is pending.
   Keep active prints leased after a rejected Abort,
   discard stale history after endpoint edits and retain PrusaLink stop
   and completion reports through nozzle or MMU updates (#4100).
