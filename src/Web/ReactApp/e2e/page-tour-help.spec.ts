@@ -43,6 +43,16 @@ test.describe('page-tour help with a fine pointer', () => {
       const heading = page.getByRole('heading', { name: title, level: 1, exact: true });
       await expect(heading, route).toBeInViewport({ ratio: 1 });
       expect(await heading.evaluate(el => el.scrollWidth <= el.clientWidth), route).toBe(true);
+      expect(await heading.evaluate(el => {
+        const text = el.firstChild;
+        if (!(text instanceof Text)) return false;
+        const range = document.createRange();
+        return [...text.data.matchAll(/\S+/g)].every(word => {
+          range.setStart(text, word.index);
+          range.setEnd(text, word.index + word[0].length);
+          return range.getClientRects().length === 1;
+        });
+      }), `${route}: the title wraps between words`).toBe(true);
       await expect(help.getByText('Take a tour', { exact: true }), route).toBeVisible();
       await expect(help, route).toBeInViewport({ ratio: 1 });
       const bounds = await help.boundingBox();
