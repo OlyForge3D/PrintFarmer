@@ -5146,8 +5146,11 @@ public class PrintersService(
 
             // Spool binding is operational state; topology changes (staged gates) still bump
             // ConfigurationRevision via AppDbContext, but a bind must not fence bed-clear acks.
-            // A same-ID central bind only refreshes metadata; it is not a new override decision.
-            stagedOverride = alreadyBoundToRequestedSpool
+            // Replaying an override to refresh same-spool metadata is not a new decision, but a
+            // same-ID bind that changes the material (e.g. after a server switch) still needs its audit.
+            bool sameIdMetadataRefresh = alreadyBoundToRequestedSpool
+                && string.Equals(previousToolheadMaterial, spool?.Material, StringComparison.Ordinal);
+            stagedOverride = sameIdMetadataRefresh
                 ? null
                 : StageOverrideAudit(
                     overrideAudit,
