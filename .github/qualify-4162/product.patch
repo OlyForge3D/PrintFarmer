@@ -1,0 +1,2128 @@
+diff --git a/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift b/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
+index 4bdb2f202ebd87cb83b75c0f7720ea10c43749f3..4c9a736a01638f828a3899d63357bf6359852505 100644
+--- a/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
++++ b/mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift
+@@ -486,7 +486,16 @@ struct ControlActionButton: UIViewRepresentable {
+     var matchesInputHeight = false
+     var textOnly = false
+     var isPending = false
++    /// Moves VoiceOver focus here once when this button is shown selected,
++    /// for a selector that is rebuilt elsewhere on selection (issue #4162).
++    var focusesWhenSelected = false
++    /// Called after focus moves here, so the owner can retire its request.
++    var onAccessibilityFocusMoved: (() -> Void)?
+     let action: () -> Void
++    /// Replaceable so tests can observe focus requests.
++    @MainActor static var moveAccessibilityFocus: (UIView) -> Void = {
++        UIAccessibility.post(notification: .layoutChanged, argument: $0)
++    }
+     @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 16
+     @Environment(\.isEnabled) private var isEnabled
+     @Environment(\.controlActionCornerRadius) private var cornerRadiusOverride
+@@ -531,13 +540,7 @@ struct ControlActionButton: UIViewRepresentable {
+         configuration.background.strokeWidth = segmented || prominent || textOnly ? 0 : 1
+         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak button] incoming in
+             var outgoing = incoming
+-            outgoing.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+-                for: UIFont.systemFont(
+-                    ofSize: textSize,
+-                    weight: prominent || selected || textOnly ? .semibold : .regular
+-                ),
+-                compatibleWith: button?.traitCollection
+-            )
++            outgoing.font = Self.titleFont(size: textSize, weight: titleWeight, traits: button?.traitCollection)
+             return outgoing
+         }
+         button.configuration = configuration
+@@ -566,29 +569,94 @@ struct ControlActionButton: UIViewRepresentable {
+         button.accessibilityHint = hint
+         button.accessibilityValue = value
+         button.accessibilityIdentifier = identifier
++        // Last, so focus lands on the button as VoiceOver will describe it.
++        let focusTarget = button as? NativeControlButton
++        focusTarget?.onAccessibilityFocusMoved = onAccessibilityFocusMoved
++        if focusesWhenSelected && selected {
++            if !context.coordinator.requestedFocus {
++                context.coordinator.requestedFocus = true
++                focusTarget?.wantsAccessibilityFocus = true
++            }
++        } else {
++            context.coordinator.requestedFocus = false
++            focusTarget?.wantsAccessibilityFocus = false
++        }
+     }
+ 
+     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+         let size = uiView.sizeThatFits(CGSize(
+             width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude
+         ))
++        let segmentTitle = segmentTitleSize(proposedWidth: proposal.width, context: context)
+         // A fractional parent origin can round a nominal 44pt child below 44.
+         let height = matchesInputHeight
+             ? EssentialControlsStyle.inputHeight(fontSize: fontScale)
+-            : max(minimumHeight, ceil(size.height))
+-        return CGSize(width: max(44, proposal.width ?? size.width), height: height)
++            : max(minimumHeight, ceil(size.height), segmentTitle?.height ?? 0)
++        return CGSize(width: max(44, proposal.width ?? max(size.width, segmentTitle?.width ?? 0)), height: height)
++    }
++
++    private var titleWeight: UIFont.Weight { prominent || selected || textOnly ? .semibold : .regular }
++
++    private static func titleFont(size: CGFloat, weight: UIFont.Weight, traits: UITraitCollection?) -> UIFont {
++        UIFontMetrics(forTextStyle: .body).scaledFont(
++            for: UIFont.systemFont(ofSize: size, weight: weight), compatibleWith: traits
++        )
++    }
++
++    /// An expanded segment title is laid out in the button bounds minus a fixed inset.
++    /// iOS 27 can report a configuration button's size before its title adopts the
++    /// hosting Dynamic Type size, so measure the font the title will draw with.
++    private func segmentTitleSize(proposedWidth: CGFloat?, context: Context) -> CGSize? {
++        guard segmented, systemImage == nil, menu == nil, !title.isEmpty else { return nil }
++        let traits = UITraitCollection { traits in
++            traits.preferredContentSizeCategory = UIContentSizeCategory(context.environment.dynamicTypeSize)
++            traits.legibilityWeight = context.environment.legibilityWeight == .bold ? .bold : .regular
++        }
++        let inset = NativeControlButton.segmentTitleInset
++        let font = Self.titleFont(size: textSize, weight: titleWeight, traits: traits)
++        let text = (title as NSString).boundingRect(
++            with: CGSize(
++                width: proposedWidth.map { max(1, $0 - inset * 2) } ?? .greatestFiniteMagnitude,
++                height: .greatestFiniteMagnitude
++            ),
++            options: [.usesLineFragmentOrigin, .usesFontLeading],
++            attributes: [.font: font],
++            context: nil
++        )
++        return CGSize(
++            width: ceil(text.width) + inset * 2,
++            height: ceil(max(text.height, font.lineHeight)) + inset * 2
++        )
+     }
+ 
+     func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+ 
+     final class Coordinator: NSObject {
+         var action: () -> Void
++        var requestedFocus = false
+         init(action: @escaping () -> Void) { self.action = action }
+         @objc func activate() { action() }
+     }
+ }
+ 
++/// Steps a button's pager-motion re-check; the display link retains this,
++/// never the button.
++@MainActor private final class PagerMotionTarget: NSObject {
++    private weak var button: NativeControlButton?
++
++    init(button: NativeControlButton) { self.button = button }
++
++    @objc func step(_ link: CADisplayLink) {
++        guard let button else {
++            link.invalidate()
++            return
++        }
++        button.pagerMotionStep()
++    }
++}
++
+ private final class NativeControlButton: UIButton {
++    static let segmentTitleInset: CGFloat = 8
+     let menuChevron = UIImageView()
+     let pendingIndicator = UIActivityIndicatorView(style: .medium)
+     var expandsSegmentTitle = false {
+@@ -596,6 +664,111 @@ private final class NativeControlButton: UIButton {
+             if expandsSegmentTitle != oldValue { setNeedsLayout() }
+         }
+     }
++    /// Takes VoiceOver focus once selected and shown: wholly on the page a
++    /// settled pager shows, never on a neighbour page still mounted beside
++    /// it, and not scrolled away in its own page. Cleared as soon as the
++    /// button is deselected.
++    var wantsAccessibilityFocus = false {
++        didSet {
++            if !wantsAccessibilityFocus { stopObservingScrolls() }
++            moveAccessibilityFocusIfReady()
++        }
++    }
++    var onAccessibilityFocusMoved: (() -> Void)?
++    private var scrollObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
++    /// Kept until the next stop, since a stop can run inside one's callback.
++    private var retiredObservations: [NSKeyValueObservation] = []
++    /// A pager can come to rest on its boundary without its offset changing
++    /// again, so re-check each frame while one is moving.
++    private var motionLink: CADisplayLink?
++    private lazy var motionTarget = PagerMotionTarget(button: self)
++
++    override func didMoveToWindow() {
++        super.didMoveToWindow()
++        stopObservingScrolls()
++        moveAccessibilityFocusIfReady()
++    }
++
++    private func moveAccessibilityFocusIfReady() {
++        guard wantsAccessibilityFocus, let window, isSelected,
++              sequence(first: self as UIView, next: \.superview).allSatisfy({ !$0.isHidden && $0.alpha > 0.01 })
++        else { return }
++        let scrolls = sequence(first: self as UIView, next: \.superview).compactMap { $0 as? UIScrollView }
++        guard isShown(in: window), scrolls.allSatisfy({ isShown(in: $0) }) else {
++            observe(scrolls)
++            if scrolls.contains(where: { Self.isMovingPager($0) }) { followPagerMotion() }
++            return
++        }
++        wantsAccessibilityFocus = false
++        ControlActionButton.moveAccessibilityFocus(self)
++        onAccessibilityFocusMoved?()
++    }
++
++    /// Within what `container` shows unobstructed: wholly across, and its
++    /// top with up to 44 pt below it down. A pager need only be at rest
++    /// with this button's page wholly in view.
++    private func isShown(in container: UIView) -> Bool {
++        let frame = convert(bounds, to: container)
++        var shown = container.bounds
++        let across = { frame.minX >= shown.minX - 0.5 && frame.maxX <= shown.maxX + 0.5 }
++        if let scroll = container as? UIScrollView {
++            if scroll.isPagingEnabled { return Self.isSettled(scroll) && across() }
++            shown = shown.inset(by: scroll.adjustedContentInset)
++        }
++        return across() && frame.minY >= shown.minY - 0.5 && frame.minY + min(frame.height, 44) <= shown.maxY + 0.5
++    }
++
++    /// At rest on a page boundary: not under the user's finger, and no
++    /// longer decelerating onto it.
++    private static func isSettled(_ pager: UIScrollView) -> Bool {
++        let width = pager.bounds.width
++        guard width > 0, !isMoving(pager) else { return false }
++        let page = pager.contentOffset.x / width
++        return abs(page - page.rounded()) * width <= 0.5
++    }
++
++    private static func isMoving(_ scroll: UIScrollView) -> Bool {
++        scroll.isTracking || scroll.isDragging || scroll.isDecelerating
++    }
++
++    private static func isMovingPager(_ scroll: UIScrollView) -> Bool {
++        scroll.isPagingEnabled && isMoving(scroll)
++    }
++
++    private func followPagerMotion() {
++        guard motionLink == nil else { return }
++        let link = CADisplayLink(target: motionTarget, selector: #selector(PagerMotionTarget.step(_:)))
++        link.add(to: .main, forMode: .common)
++        motionLink = link
++    }
++
++    fileprivate func pagerMotionStep() {
++        moveAccessibilityFocusIfReady()
++        let moving = sequence(first: self as UIView, next: \.superview).contains { view in
++            (view as? UIScrollView).map { Self.isMovingPager($0) } == true
++        }
++        if !wantsAccessibilityFocus || !moving { stopFollowingPagerMotion() }
++    }
++
++    private func stopFollowingPagerMotion() {
++        motionLink?.invalidate()
++        motionLink = nil
++    }
++
++    private func observe(_ scrolls: [UIScrollView]) {
++        for scroll in scrolls where scrollObservations[ObjectIdentifier(scroll)] == nil {
++            scrollObservations[ObjectIdentifier(scroll)] = scroll.observe(\.contentOffset) { [weak self] _, _ in
++                MainActor.assumeIsolated { self?.moveAccessibilityFocusIfReady() }
++            }
++        }
++    }
++
++    private func stopObservingScrolls() {
++        scrollObservations.values.forEach { $0.invalidate() }
++        retiredObservations = Array(scrollObservations.values)
++        scrollObservations = [:]
++        stopFollowingPagerMotion()
++    }
+ 
+     override init(frame: CGRect) {
+         super.init(frame: frame)
+@@ -625,7 +798,8 @@ private final class NativeControlButton: UIButton {
+         recentreContent()
+         if expandsSegmentTitle, let label = titleLabel, let parent = label.superview {
+             // Let scalable text use the available segment rather than its intrinsic-sized frame.
+-            label.frame = parent.convert(bounds.insetBy(dx: 8, dy: 8), from: self)
++            let inset = Self.segmentTitleInset
++            label.frame = parent.convert(bounds.insetBy(dx: inset, dy: inset), from: self)
+         }
+     }
+ 
+diff --git a/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift b/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
+index 8734134c37a632f9fb3af5deecea6bf43d340712..0071fed6c3a02fc9fad43dd100195704624bbbeb 100644
+--- a/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
++++ b/mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift
+@@ -41,11 +41,19 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+     @Binding var selection: PrinterDetailPanel
+     let controlsAvailable: Bool
+     var printer: Printer? = nil
++    /// The detail moves identity and selector into each page's scroll when
++    /// pinning them would leave too little page (issue #4162).
++    var headerScrollsWithContent = false
++    /// Placed after the selector while the header scrolls.
++    var scrollingHeaderAccessory: AnyView?
++    /// Height the pinned identity and selector need, including padding.
++    var onPinnedHeaderHeightChange: (CGFloat) -> Void = { _ in }
+     @ViewBuilder let status: () -> Status
+     @ViewBuilder let control: () -> Control
+     @ViewBuilder let filament: () -> Filament
+     @ViewBuilder let queue: () -> Queue
+     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
++    @State private var focusRequest: PrinterDetailPanel?
+ 
+     /// Discoverability is independent of command authorization. The Controls
+     /// page explains unavailable access instead of removing the destination.
+@@ -67,18 +75,9 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
+             ) ? 24 : 16
+             VStack(spacing: 0) {
+-                VStack(alignment: .leading, spacing: 8) {
+-                    if let printer {
+-                        PrinterDetailIdentityHeader(printer: printer)
+-                    }
+-                    PrinterDetailPanelPicker(selection: $selection)
+-                    .frame(maxWidth: .infinity)
++                if !headerScrollsWithContent {
++                    header(inset: inset, accessory: nil)
+                 }
+-                .frame(maxWidth: .infinity, alignment: .leading)
+-                .padding(.horizontal, inset)
+-                .padding(.top, 12)
+-                .padding(.bottom, 12)
+-                .background(Color.pfBackground)
+ 
+                 TabView(selection: $selection) {
+                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
+@@ -89,15 +88,65 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                 #if os(iOS)
+                 .tabViewStyle(.page(indexDisplayMode: .never))
+                 #endif
++                .environment(
++                    \.printerDetailScrollingHeader,
++                    headerScrollsWithContent
++                        ? PrinterDetailScrollingHeader(
++                            content: AnyView(header(inset: inset, accessory: scrollingHeaderAccessory)),
++                            selection: selection,
++                            focusRequest: focusRequest,
++                            // Later, so state never changes during a view update.
++                            consumeFocusRequest: { [request = $focusRequest] panel in
++                                Task { @MainActor in if request.wrappedValue == panel { request.wrappedValue = nil } }
++                            }
++                        )
++                        : nil
++                )
+             }
+         }
+         .onChange(of: controlsAvailable) { _, newValue in
+             selection = Self.resolvedSelection(current: selection, controlsAvailable: newValue)
+         }
++        // The selector the user activated leaves with its page, so focus
++        // follows the selection to the new page's copy (issue #4162).
++        .onChange(of: selection) { _, newValue in
++            focusRequest = headerScrollsWithContent ? newValue : nil
++        }
++        .onChange(of: headerScrollsWithContent) { _, _ in
++            focusRequest = nil
++        }
++    }
++
++    /// Identity and selector. Pinned above the pages unless accessibility text
++    /// on a short window would leave too little page, when the same header
++    /// becomes the first item of each page's scroll (issue #4162).
++    private func header(inset: CGFloat, accessory: AnyView?) -> some View {
++        // The accessory, the web link, arrives unspaced as in the navigation
++        // row it leaves, so a header mode change keeps page content in place.
++        VStack(alignment: .leading, spacing: 0) {
++            VStack(alignment: .leading, spacing: 8) {
++                if let printer {
++                    PrinterDetailIdentityHeader(printer: printer)
++                }
++                PrinterDetailPanelPicker(selection: $selection)
++                .frame(maxWidth: .infinity)
++            }
++            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
++                onPinnedHeaderHeightChange(height + 2 * PrinterDetailLayout.panelHeaderVerticalPadding)
++            }
++            if let accessory {
++                accessory
++            }
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .padding(.horizontal, inset)
++        .padding(.vertical, PrinterDetailLayout.panelHeaderVerticalPadding)
++        .background(Color.pfBackground)
+     }
+ 
+     private struct PrinterDetailPanelPicker: View {
+         @Binding var selection: PrinterDetailPanel
++        @Environment(\.printerDetailSelectorFocus) private var focus
+         @ScaledMetric(relativeTo: .subheadline) private var fontSize: CGFloat = 13
+ 
+         private var minimumWidth: CGFloat {
+@@ -118,7 +167,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                 )
+                 .frame(minWidth: minimumWidth)
+ 
+-                VStack(spacing: 3) {
++                selectorContainer(minWidth: minimumWidth / 2 + 3) {
+                     HStack(spacing: 3) {
+                         panelButton(.status)
+                         panelButton(.control)
+@@ -128,14 +177,27 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                         panelButton(.queue)
+                     }
+                 }
+-                .frame(minWidth: minimumWidth / 2 + 3)
++
++                // Narrow accessibility sizes can't fit two full titles in a row.
++                selectorContainer {
++                    panelButton(.status)
++                    panelButton(.control)
++                    panelButton(.filament)
++                    panelButton(.queue)
++                }
++            }
++        }
++
++        private func selectorContainer<Rows: View>(
++            minWidth: CGFloat? = nil, @ViewBuilder rows: () -> Rows
++        ) -> some View {
++            VStack(spacing: 3, content: rows)
++                .frame(minWidth: minWidth)
+                 .padding(3)
+                 .background(Color.pfBackgroundTertiary, in: RoundedRectangle(cornerRadius: 11))
+                 .accessibilityElement(children: .contain)
+                 .accessibilityIdentifier("printer.detail.panel.selector")
+                 .accessibilityLabel("Printer detail panel")
+-
+-            }
+         }
+ 
+         private func panelButton(_ panel: PrinterDetailPanel) -> some View {
+@@ -143,7 +205,9 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+                 title: panel.title,
+                 identifier: "printer.detail.panel.select.\(panel.rawValue)",
+                 selected: selection == panel,
+-                compact: true, textSize: 13, segmented: true
++                compact: true, textSize: 13, segmented: true,
++                focusesWhenSelected: focus != nil,
++                onAccessibilityFocusMoved: focus
+             ) { selection = panel }
+         }
+     }
+@@ -267,6 +331,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
+     /// exclusion has to be explicit rather than relied on from removal.
+     private func page<Content: View>(_ content: Content, panel: PrinterDetailPanel) -> some View {
+         content
++            .environment(\.printerDetailPagePanel, panel)
+             .accessibilityElement(children: .contain)
+             .accessibilityIdentifier(panel.accessibilityIdentifier)
+             .accessibilityLabel("\(panel.title) page")
+@@ -538,9 +603,154 @@ enum PrinterDetailLayout {
+     /// Bottom space that keeps scrolled content clear of the Emergency Stop bar.
+     static let emergencyStopClearance: CGFloat = 80
+ 
++    /// Smallest page left below a pinned identity header and selector.
++    static let minimumPinnedPageHeight: CGFloat = 100
++
++    /// Space above and below the identity header and selector.
++    static let panelHeaderVerticalPadding: CGFloat = 12
++
++    static let scrollingHeaderID = "printer.detail.scrollingHeader"
++
+     static func usesColumns(width: CGFloat, dynamicTypeSize: DynamicTypeSize) -> Bool {
+         width >= 760 && !dynamicTypeSize.isAccessibilitySize
+     }
++
++    /// Accessibility text on a short window: Farm and Emergency Stop stay
++    /// stationary while identity, selector and web link scroll with every page.
++    /// The worst panel decides, so the arrangement never changes with selection.
++    static func headerScrollsWithContent(
++        _ budget: PrinterDetailHeaderBudget,
++        dynamicTypeSize: DynamicTypeSize
++    ) -> Bool {
++        dynamicTypeSize.isAccessibilitySize
++            && budget.contentHeight > 0
++            && budget.pinnedHeaderHeight > 0
++            && budget.pinnedPageHeight < minimumPinnedPageHeight
++    }
++}
++
++/// Measured heights for the printer detail at its current width and text size.
++struct PrinterDetailHeaderBudget: Equatable {
++    /// Pages and bottom chrome: below the navigation row and any status banner.
++    var contentHeight: CGFloat = 0
++    /// Whether the navigation row, and not the header, holds the web link.
++    var navigationIncludesWebLink = true
++    /// The web link; zero when the printer has none.
++    var webLinkHeight: CGFloat = 0
++    /// Identity and selector, including their padding.
++    var pinnedHeaderHeight: CGFloat = 0
++    /// Emergency Stop button row without its feedback, measured on every panel.
++    var emergencyStopHeight: CGFloat = 0
++    /// One line of Emergency Stop feedback and its spacing, kept free so an
++    /// accepted stop never changes the arrangement or leaves too little page.
++    var emergencyStopFeedbackReserve: CGFloat = 0
++
++    /// Page left with everything pinned and the web link in the navigation row.
++    var pinnedPageHeight: CGFloat {
++        contentHeight
++            - (navigationIncludesWebLink ? 0 : webLinkHeight)
++            - pinnedHeaderHeight
++            - emergencyStopHeight
++            - emergencyStopFeedbackReserve
++    }
++}
++
++struct PrinterDetailScrollingHeader {
++    let content: AnyView
++    let selection: PrinterDetailPanel
++    /// The panel selected while the header scrolls, whose copy takes focus.
++    var focusRequest: PrinterDetailPanel?
++    /// Retires a request once its panel's copy has taken focus, so a copy
++    /// rebuilt later under the same selection does not take it again.
++    var consumeFocusRequest: (PrinterDetailPanel) -> Void = { _ in }
++}
++
++private struct PrinterDetailScrollingHeaderKey: EnvironmentKey {
++    static var defaultValue: PrinterDetailScrollingHeader? { nil }
++}
++
++private struct PrinterDetailPagePanelKey: EnvironmentKey {
++    static let defaultValue: PrinterDetailPanel? = nil
++}
++
++private struct PrinterDetailSelectorFocusKey: EnvironmentKey {
++    static var defaultValue: (() -> Void)? { nil }
++}
++
++extension EnvironmentValues {
++    /// The header a detail page places above its scroll content, when the
++    /// host cannot keep it pinned.
++    var printerDetailScrollingHeader: PrinterDetailScrollingHeader? {
++        get { self[PrinterDetailScrollingHeaderKey.self] }
++        set { self[PrinterDetailScrollingHeaderKey.self] = newValue }
++    }
++
++    /// The panel whose page this content belongs to.
++    var printerDetailPagePanel: PrinterDetailPanel? {
++        get { self[PrinterDetailPagePanelKey.self] }
++        set { self[PrinterDetailPagePanelKey.self] = newValue }
++    }
++
++    /// Set when this header copy's selected button takes accessibility
++    /// focus; called once it has.
++    var printerDetailSelectorFocus: (() -> Void)? {
++        get { self[PrinterDetailSelectorFocusKey.self] }
++        set { self[PrinterDetailSelectorFocusKey.self] = newValue }
++    }
++}
++
++/// Page content keeps one position whether or not the header is present, so
++/// its state survives the header moving between pinned and scrolling.
++private struct PrinterDetailScrollingHeaderSlot: ViewModifier {
++    @Environment(\.printerDetailScrollingHeader) private var header
++    @Environment(\.printerDetailPagePanel) private var panel
++
++    func body(content: Content) -> some View {
++        VStack(spacing: 0) {
++            if let header {
++                header.content
++                    .environment(
++                        \.printerDetailSelectorFocus,
++                        panel.flatMap { panel in
++                            header.focusRequest == panel && header.selection == panel
++                                ? { header.consumeFocusRequest(panel) } : nil
++                        }
++                    )
++                    .id(PrinterDetailLayout.scrollingHeaderID)
++            }
++            content
++        }
++    }
++}
++
++/// Wraps a detail page's own scroll view, so a newly selected page opens at
++/// its header. A reader inside the scroll view would not control it. The
++/// header arriving or leaving (text size, banners, the keyboard) is not a
++/// selection and leaves the page where it was.
++private struct PrinterDetailPageOpensAtHeader: ViewModifier {
++    @Environment(\.printerDetailScrollingHeader) private var header
++    @Environment(\.printerDetailPagePanel) private var panel
++
++    func body(content: Content) -> some View {
++        ScrollViewReader { proxy in
++            content.onChange(of: header?.selection) { previous, selection in
++                guard let previous, let selection, previous != selection, selection == panel else { return }
++                proxy.scrollTo(PrinterDetailLayout.scrollingHeaderID, anchor: .top)
++            }
++        }
++    }
++}
++
++extension View {
++    /// Apply to a detail page's scroll content.
++    func printerDetailScrollingHeader() -> some View {
++        modifier(PrinterDetailScrollingHeaderSlot())
++    }
++
++    /// Apply to the detail page's scroll view itself.
++    func printerDetailPageOpensAtHeader() -> some View {
++        modifier(PrinterDetailPageOpensAtHeader())
++    }
+ }
+ 
+ /// Camera media fills the card width; a quarter-turn swaps the image's aspect ratio.
+diff --git a/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift b/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
+index 60ab64e323c3022bd52925ce76f4e6e7c580c91d..819756a26f783b88cbaeaf0760d189ccdbe209ee 100644
+--- a/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
++++ b/mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift
+@@ -43,6 +43,27 @@ struct PrinterDetailSafetyRefreshCadence {
+     }
+ }
+ 
++extension PrinterDetailLayout {
++    /// Space between the Emergency Stop row and its feedback.
++    static let emergencyStopFeedbackSpacing: CGFloat = 4
++
++    /// Tallest Emergency Stop feedback that leaves the page its usable
++    /// minimum, and never under one line; a longer message scrolls in place.
++    /// Rounded down to a whole pixel, so drawing never takes the page under.
++    static func emergencyStopFeedbackHeightLimit(
++        _ budget: PrinterDetailHeaderBudget,
++        headerScrollsWithContent: Bool,
++        scale: CGFloat = 1
++    ) -> CGFloat {
++        let line = max(0, budget.emergencyStopFeedbackReserve - emergencyStopFeedbackSpacing)
++        let page = headerScrollsWithContent
++            ? budget.contentHeight - budget.emergencyStopHeight
++            : budget.pinnedPageHeight + budget.emergencyStopFeedbackReserve
++        let room = page - minimumPinnedPageHeight - emergencyStopFeedbackSpacing
++        return max(line, (room * max(scale, 1)).rounded(.down) / max(scale, 1))
++    }
++}
++
+ struct PrinterDetailView: View {
+     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "PrinterDetail")
+     @Environment(ServiceContainer.self) private var services
+@@ -50,6 +71,7 @@ struct PrinterDetailView: View {
+     @Environment(AuthViewModel.self) private var authViewModel
+     @Environment(ServerRegistry.self) private var serverRegistry
+     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
++    @Environment(\.displayScale) private var displayScale
+     @Environment(\.scenePhase) private var scenePhase
+     @State private var viewModel: PrinterDetailViewModel
+     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
+@@ -69,6 +91,10 @@ struct PrinterDetailView: View {
+     // `.status` whenever this view is (re)constructed for a printer/server,
+     // matching `viewModel`/`coverageViewModel`'s own per-identity lifetime.
+     @State private var selectedPanel: PrinterDetailPanel = .status
++    // Issue #4162: whether identity, selector and web link scroll with the pages.
++    @State private var headerBudget = PrinterDetailHeaderBudget()
++    @State private var detailHeaderScrolls = false
++    @State private var emergencyStopFeedbackHeight: CGFloat = 0
+     // The command owner outlives page visibility and access changes.
+     @State private var controlsViewModel: PrinterControlsViewModel?
+     @State private var controlsComposition: PrinterControlsComposition?
+@@ -109,21 +135,70 @@ struct PrinterDetailView: View {
+         )
+     }
+ 
+-    private func emergencyStopActionBar(for printer: Printer, fillsWidth: Bool = false) -> some View {
++    private func emergencyStopActionBar(
++        for printer: Printer, fillsWidth: Bool = false, showsFeedback: Bool = true
++    ) -> some View {
+         let presentation = runActionPresentation(for: printer)
+-        return VStack(alignment: fillsWidth ? .center : .trailing, spacing: 4) {
++        // Accessibility text puts feedback above the row, so a stop never
++        // moves the Emergency Stop button (issue #4162).
++        let feedbackLeads = dynamicTypeSize.isAccessibilitySize
++        return VStack(
++            alignment: fillsWidth ? .center : .trailing, spacing: PrinterDetailLayout.emergencyStopFeedbackSpacing
++        ) {
++            if showsFeedback && feedbackLeads {
++                emergencyStopFeedback
++            }
+             PrinterRunActionBar(
+                 presentation: presentation.emergencyAction,
+                 emergencyStopFillsAvailableWidth: fillsWidth,
+                 onSelect: { kind in handleRunAction(kind) }
+             )
+-            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
++            if showsFeedback && !feedbackLeads {
++                emergencyStopFeedback
++            }
+         }
+         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
+         .padding(.horizontal)
+         .padding(.vertical, 6)
+     }
+ 
++    /// An accepted stop's message, at most the height that leaves the page
++    /// its usable minimum. A longer message scrolls in place, opening at its
++    /// first line, and VoiceOver reads it whole.
++    @ViewBuilder
++    private var emergencyStopFeedback: some View {
++        let feedback = viewModel.printControls.feedback.filter { $0.kind == .emergencyStop }
++        if !feedback.isEmpty {
++            ScrollView {
++                PrintControlFeedbackView(feedback: feedback)
++                    .accessibilityIdentifier("printer.detail.emergencyStop.feedback")
++                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
++                        emergencyStopFeedbackHeight = $0
++                    }
++            }
++            .frame(height: min(
++                emergencyStopFeedbackHeight,
++                PrinterDetailLayout.emergencyStopFeedbackHeightLimit(
++                    arrangementBudget, headerScrollsWithContent: detailHeaderScrolls, scale: displayScale
++                )
++            ))
++            .scrollBounceBehavior(.basedOnSize)
++            .scrollIndicators(.visible)
++            .scrollIndicatorsFlash(onAppear: true)
++        }
++    }
++
++    private var emergencyStopFeedbackMessage: String? {
++        viewModel.printControls.feedback.last { $0.kind == .emergencyStop }?.message
++    }
++
++    /// Replaceable so tests can observe announcements.
++    @MainActor static var announceEmergencyStopFeedback: (String) -> Void = { message in
++        UIAccessibility.post(notification: .announcement, argument: NSAttributedString(
++            string: message, attributes: [.accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.high]
++        ))
++    }
++
+     /// Pager neighbors stay mounted; camera work requires visible Status
+     /// and an active application scene.
+     private var isStatusPageForeground: Bool {
+@@ -342,6 +417,38 @@ struct PrinterDetailView: View {
+             .safeAreaInset(edge: .top, spacing: 0) {
+                 detailHeader
+             }
++            .onChange(of: headerScrollDecision, initial: true) { _, scrolls in
++                detailHeaderScrolls = scrolls
++            }
++    }
++
++    /// Decided from the pinned arrangement with the Emergency Stop bar, so
++    /// every panel shares one arrangement.
++    private var headerScrollDecision: Bool {
++        PrinterDetailLayout.headerScrollsWithContent(arrangementBudget, dynamicTypeSize: dynamicTypeSize)
++    }
++
++    /// The measured budget as the current arrangement places the web link.
++    private var arrangementBudget: PrinterDetailHeaderBudget {
++        var budget = headerBudget
++        budget.navigationIncludesWebLink = !detailHeaderScrolls
++        if viewModel.nativeWebURL == nil { budget.webLinkHeight = 0 }
++        return budget
++    }
++
++    private func webLink(_ url: URL) -> some View {
++        Link(destination: url) {
++            Text("Open in web ↗")
++                .font(.subheadline.weight(.medium))
++                .foregroundStyle(Color.pfTextSecondary)
++                .fixedSize(horizontal: false, vertical: true)
++                .frame(minHeight: 44)
++                .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityIdentifier("printer.detail.web")
++        .accessibilityHint("Opens the printer's native web interface.")
++        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerBudget.webLinkHeight = $0 }
+     }
+ 
+     private var detailHeader: some View {
+@@ -379,20 +486,11 @@ struct PrinterDetailView: View {
+                 Spacer(minLength: 0)
+             }
+ 
+-            if let nativeWebURL = viewModel.nativeWebURL {
+-                Link(destination: nativeWebURL) {
+-                    Text("Open in web ↗")
+-                        .font(.subheadline.weight(.medium))
+-                        .foregroundStyle(Color.pfTextSecondary)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                        .frame(minHeight: 44)
+-                        .contentShape(Rectangle())
+-                }
+-                .buttonStyle(.plain)
+-                .accessibilityIdentifier("printer.detail.web")
+-                .accessibilityHint("Opens the printer's native web interface.")
++            if let nativeWebURL = viewModel.nativeWebURL, !detailHeaderScrolls {
++                webLink(nativeWebURL)
+             }
+         }
++        .frame(maxWidth: .infinity, alignment: .leading)
+         .padding(.horizontal, 16)
+         .frame(minHeight: 48)
+         .background(Color.pfBackground)
+@@ -805,12 +903,19 @@ struct PrinterDetailView: View {
+             selection: $selectedPanel,
+             controlsAvailable: controlsAvailable(for: printer),
+             printer: printer,
++            headerScrollsWithContent: detailHeaderScrolls,
++            scrollingHeaderAccessory: viewModel.nativeWebURL.map { AnyView(webLink($0)) },
++            onPinnedHeaderHeightChange: { headerBudget.pinnedHeaderHeight = $0 },
+             status: { statusPage(printer) },
+             control: { controlsPage(printer) },
+             filament: { filamentPage(printer) },
+             queue: {
+-                ScrollView { queueSection(printer).padding().padding(.bottom, 32) }
+-                    .background(Color.pfBackground)
++                ScrollView {
++                    queueSection(printer).padding().padding(.bottom, 32)
++                        .printerDetailScrollingHeader()
++                }
++                .printerDetailPageOpensAtHeader()
++                .background(Color.pfBackground)
+             }
+         )
+         // Construction remains authorization-gated even though both pages exist.
+@@ -839,11 +944,48 @@ struct PrinterDetailView: View {
+             controlsViewModel?.handlePrinterUpdate(printer)
+         }
+         .modifier(PrinterControlsAccessLifecycle(viewModel: controlsViewModel))
++        // Sizes the Emergency Stop row on every panel, without its transient
++        // feedback, so the header keeps one arrangement whichever panel is
++        // selected and after a stop (issue #4162). Never shown.
++        .background(alignment: .bottom) {
++            emergencyStopActionBar(for: printer, fillsWidth: true, showsFeedback: false)
++                .fixedSize(horizontal: false, vertical: true)
++                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
++                    headerBudget.emergencyStopHeight = $0
++                }
++                .opacity(0)
++                .disabled(true)
++                .allowsHitTesting(false)
++                .accessibilityHidden(true)
++        }
++        // One whole line of the same feedback, which the arrangement keeps
++        // free. Never shown.
++        .background(alignment: .bottom) {
++            PrintControlFeedbackView(feedback: [PrintControlFeedback(
++                PrinterRunActionKind.emergencyStop, printerName: printer.name,
++                result: .success(CommandResult(success: true, message: nil))
++            )])
++            .lineLimit(1)
++            .padding(.horizontal)
++            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
++                headerBudget.emergencyStopFeedbackReserve = $0 + PrinterDetailLayout.emergencyStopFeedbackSpacing
++            }
++            .opacity(0)
++            .allowsHitTesting(false)
++            .accessibilityHidden(true)
++        }
+         .safeAreaInset(edge: .bottom, spacing: 0) {
+             if selectedPanel == .control {
+                 emergencyStopActionBar(for: printer, fillsWidth: true)
+             }
+         }
++        // Announced once per accepted stop, without moving focus off the
++        // button; showing Control again or changing layout repeats nothing.
++        .onChange(of: emergencyStopFeedbackMessage) { _, message in
++            if let message { Self.announceEmergencyStopFeedback(message) }
++        }
++        // Below the navigation row and any status banner.
++        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerBudget.contentHeight = $0 }
+     }
+ 
+     @ViewBuilder
+@@ -936,8 +1078,10 @@ struct PrinterDetailView: View {
+                 .padding()
+                 .accessibilityElement(children: .contain)
+                 .accessibilityIdentifier("printer.detail.status.content")
++                .printerDetailScrollingHeader()
+             }
+             .accessibilityIdentifier("printer.detail.status.scroll")
++            .printerDetailPageOpensAtHeader()
+             .background(Color.pfBackground)
+         }
+     }
+@@ -960,7 +1104,9 @@ struct PrinterDetailView: View {
+             }
+             .padding()
+             .padding(.bottom, 32)
++            .printerDetailScrollingHeader()
+         }
++        .printerDetailPageOpensAtHeader()
+         .background(Color.pfBackground)
+     }
+ 
+@@ -993,7 +1139,9 @@ struct PrinterDetailView: View {
+                 .padding(.top, 16)
+                 // Keeps the last control above the Emergency Stop inset.
+                 .padding(.bottom, 22 + PrinterDetailLayout.emergencyStopClearance)
++                .printerDetailScrollingHeader()
+             }
++            .printerDetailPageOpensAtHeader()
+             .background(Color.pfBackground)
+         }
+     }
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+index 209b3008dbaad1969a05d84965eba6a08e1f293b..18c4f3acc835666f4c83604d06d01801b02feacc 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift
+@@ -693,6 +693,12 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
+                         let required = (try XCTUnwrap(label.text) as NSString).size(withAttributes: [.font: font])
+                         XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(required.width), label.text ?? "")
+                         XCTAssertGreaterThanOrEqual(label.bounds.height + 1, ceil(font.lineHeight), label.text ?? "")
++                        // A wide-enough title can still be drawn past the window edge.
++                        let frame = label.convert(label.bounds, to: window)
++                        XCTAssertTrue(
++                            window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
++                            "\(label.text ?? "") at \(frame) leaves the \(Int(width))pt window at \(textSize)"
++                        )
+                     }
+                     for control in nativeControls(in: controller.view) {
+                         XCTAssertGreaterThanOrEqual(control.bounds.height, 44)
+diff --git a/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift b/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
+index 41d26f92c0e245ef8dfebb4da7c6c4fa791abc9c..d010bd6884e62b3fc5cbebab072dc35c30eaaf6d 100644
+--- a/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
++++ b/mobile/PrintFarmerTests/Views/PrinterDetailPanelsTests.swift
+@@ -1269,7 +1269,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         hotendTarget: Double? = nil,
+         printerFailure: OSAllocatedUnfairLock<Bool>? = nil,
+         heatDuringPrint: Bool = false,
+-        isOnline: Bool = true
++        isOnline: Bool = true,
++        webInterface: Bool = true
+     ) throws -> (
+         services: ServiceContainer, registry: ServerRegistry, printer: Printer,
+         first: RegisteredServer, second: RegisteredServer, api: MockAPIClient,
+@@ -1286,7 +1287,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
+         let registry = ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false)
+         let first = try registry.add(displayName: "A", baseURL: URL(string: "https://detail-a.example.com")!)
+         let second = try registry.add(displayName: "B", baseURL: URL(string: "https://detail-b.example.com")!)
+-        var printer = try TestData.decodePrinter()
++        var printer = try TestData.decodePrinter(
++            from: webInterface ? TestJSON.printer : Self.printerJSONWithoutWebInterface()
++        )
+         printer.state = printerState
+         printer.isOnline = isOnline
+         printer.fanSpeedPercent = 25
+@@ -1433,8 +1436,17 @@ final class PrinterDetailPanelsTests: XCTestCase {
+             .transaction { $0.disablesAnimations = true }
+     }
+ 
+-    private func show<Content: View>(_ controller: UIHostingController<Content>) -> UIWindow {
+-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 1200))
++    private func show<Content: View>(
++        _ controller: UIHostingController<Content>,
++        size: CGSize = CGSize(width: 900, height: 1200),
++        safeArea: UIEdgeInsets = .zero,
++        contentSizeCategory: UIContentSizeCategory? = nil
++    ) -> UIWindow {
++        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
++        if let contentSizeCategory {
++            window.traitOverrides.preferredContentSizeCategory = contentSizeCategory
++        }
++        controller.additionalSafeAreaInsets = safeArea
+         window.rootViewController = controller
+         window.isHidden = false
+         controller.view.frame = window.bounds
+@@ -1503,20 +1515,1189 @@ final class PrinterDetailPanelsTests: XCTestCase {
+     }
+ 
+     private func waitForHost(_ message: String, in view: UIView, timeout: Duration = .seconds(5), condition: () -> Bool) async throws {
+-        func layout(_ view: UIView) {
+-            view.setNeedsLayout()
+-            view.layoutIfNeeded()
+-            view.subviews.forEach(layout)
+-        }
+         let deadline = ContinuousClock.now + timeout
+         repeat {
+-            layout(view)
++            layoutTree(view)
+             if condition() { return }
+             try await Task.sleep(for: .milliseconds(10))
+         } while ContinuousClock.now < deadline
+         _ = try XCTUnwrap(condition() ? true : nil, message)
+     }
+ 
++    private func layoutTree(_ view: UIView) {
++        view.setNeedsLayout()
++        view.layoutIfNeeded()
++        view.subviews.forEach(layoutTree)
++    }
++
++    // MARK: - #4162 short accessibility windows
++
++    /// The pinned arrangement on the worst panel decides, with exactly
++    /// 100 pt still pinned, and moving the web link never changes the answer.
++    func testDetailHeaderScrollsOnlyWhenPinnedAccessibilityLayoutLeavesUnder100Points() {
++        // 375x667 AX5 in run 49990064136: 542 pt below the 63 pt navigation
++        // row, 293 pt identity and selector, 157 pt Emergency Stop.
++        var budget = PrinterDetailHeaderBudget(
++            contentHeight: 542, navigationIncludesWebLink: true,
++            webLinkHeight: 0, pinnedHeaderHeight: 293, emergencyStopHeight: 157
++        )
++        XCTAssertEqual(budget.pinnedPageHeight, 92)
++        XCTAssertTrue(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++        XCTAssertTrue(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility1))
++        for size in [DynamicTypeSize.large, .xxxLarge] {
++            XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: size), "\(size)")
++        }
++        budget.contentHeight = 550
++        XCTAssertEqual(budget.pinnedPageHeight, 100)
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++        budget.contentHeight = 549
++        XCTAssertTrue(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++
++        // Moving the 59 pt web link out of the navigation row gives the
++        // content that much more height, and the answer stays the same.
++        let pinned = PrinterDetailHeaderBudget(
++            contentHeight: 545, navigationIncludesWebLink: true,
++            webLinkHeight: 59, pinnedHeaderHeight: 293, emergencyStopHeight: 157
++        )
++        var scrolling = pinned
++        scrolling.contentHeight = 604
++        scrolling.navigationIncludesWebLink = false
++        XCTAssertEqual(pinned.pinnedPageHeight, 95)
++        XCTAssertEqual(scrolling.pinnedPageHeight, pinned.pinnedPageHeight)
++
++        var unmeasured = budget
++        unmeasured.pinnedHeaderHeight = 0
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(unmeasured, dynamicTypeSize: .accessibility5))
++        unmeasured = budget
++        unmeasured.contentHeight = 0
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(unmeasured, dynamicTypeSize: .accessibility5))
++    }
++
++    /// The arrangement keeps one line of Emergency Stop feedback free, and
++    /// feedback is limited to what leaves exactly 100 pt of page, never less
++    /// than that one line.
++    func testEmergencyStopFeedbackLimitLeavesTheMinimumPage() {
++        // A 36 pt line and its 4 pt spacing.
++        var budget = PrinterDetailHeaderBudget(
++            contentHeight: 600, navigationIncludesWebLink: true,
++            webLinkHeight: 0, pinnedHeaderHeight: 293, emergencyStopHeight: 157,
++            emergencyStopFeedbackReserve: 40
++        )
++        XCTAssertEqual(budget.pinnedPageHeight, 110)
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++        // 150 pt of page without feedback: 4 pt spacing and 46 pt of feedback leave 100.
++        XCTAssertEqual(PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: false), 46)
++        budget.contentHeight = 589
++        XCTAssertEqual(budget.pinnedPageHeight, 99)
++        XCTAssertTrue(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5),
++                      "the reserved line alone moves the header into the page")
++        budget.emergencyStopFeedbackReserve = 0
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++        budget.emergencyStopFeedbackReserve = 40
++
++        // Exactly 100 pt stays pinned and 99.99 pt does not; at exactly 100
++        // the cap is the one line and the page keeps exactly 100 with it.
++        budget.contentHeight = 590
++        XCTAssertEqual(budget.pinnedPageHeight, 100)
++        XCTAssertFalse(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5))
++        let line = PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: false)
++        XCTAssertEqual(line, 36)
++        XCTAssertEqual(budget.pinnedPageHeight + budget.emergencyStopFeedbackReserve - line - 4, 100)
++        budget.contentHeight = 589.99
++        XCTAssertTrue(PrinterDetailLayout.headerScrollsWithContent(budget, dynamicTypeSize: .accessibility5),
++                      "99.99 pt pinned must move the header into the page")
++
++        // On a 3x screen a fractional room rounds down to a whole pixel, so
++        // the page never drops under 100 pt when the message is drawn.
++        budget.contentHeight = 600.2
++        let room = PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: false, scale: 3)
++        XCTAssertEqual(room, 46, accuracy: 0.0001)
++        XCTAssertGreaterThanOrEqual(budget.pinnedPageHeight + budget.emergencyStopFeedbackReserve - room - 4, 100)
++        XCTAssertLessThan(budget.pinnedPageHeight + budget.emergencyStopFeedbackReserve - (room + 1.0 / 3) - 4, 100,
++                          "one more pixel would leave under 100 pt")
++
++        // With the header scrolling, the page is everything above the bar.
++        budget.contentHeight = 484
++        XCTAssertEqual(PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: true), 223)
++        // A keyboard can leave less than the minimum; feedback still keeps one line.
++        budget.contentHeight = 200
++        XCTAssertEqual(PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: true), 36)
++        budget.emergencyStopFeedbackReserve = 0
++        XCTAssertEqual(PrinterDetailLayout.emergencyStopFeedbackHeightLimit(budget, headerScrollsWithContent: true), 0)
++    }
++
++    /// Mounted directly at AX5 in Parker's short phone windows, Farm and
++    /// Emergency Stop stay put while identity, every full-title selector button
++    /// and the web link scroll with each page, which keeps a usable viewport.
++    func testShortAccessibilityWindowScrollsDetailHeaderWithEveryPage() async throws {
++        executionTimeAllowance = 240
++        let hosts: [(CGSize, Bool)] = [
++            (CGSize(width: 320, height: 568), false),
++            (CGSize(width: 320, height: 568), true),
++            (CGSize(width: 375, height: 667), true),
++        ]
++        for (size, webInterface) in hosts {
++            try await assertScrollingDetailHeader(size: size, webInterface: webInterface)
++        }
++    }
++
++    /// The CI phone at AX5 and a short window at Large keep the pinned header.
++    func testRoomyOrStandardTextDetailKeepsHeaderPinned() async throws {
++        executionTimeAllowance = 120
++        try await assertPinnedDetailHeader(
++            size: CGSize(width: 393, height: 852), safeArea: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
++            category: .accessibilityExtraExtraExtraLarge
++        )
++        try await assertPinnedDetailHeader(
++            size: CGSize(width: 320, height: 568), safeArea: UIEdgeInsets(top: 62, left: 0, bottom: 0, right: 0),
++            category: .large
++        )
++    }
++
++    /// Entering and leaving scroll mode, as a keyboard or a banner does, keeps
++    /// the selected page where the user left it and moves no focus.
++    func testHeaderModeChangeKeepsSelectedPagePosition() async throws {
++        executionTimeAllowance = 120
++        let context = "393x852 AX5 web"
++        let fixture = try detailHostFixture()
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(printerId: fixture.printer.id), services: fixture.services, registry: fixture.registry
++        ))
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        prewarmAccessibilityTree()
++        let safeArea = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
++        let window = show(
++            controller, size: CGSize(width: 393, height: 852), safeArea: safeArea,
++            contentSizeCategory: .accessibilityExtraExtraExtraLarge
++        )
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        try await waitForHost("\(context): the pinned selector must mount", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && self.liveSelectorButton(.control, in: view) != nil
++        }
++        try XCTUnwrap(liveSelectorButton(.control, in: view)).sendActions(for: .touchUpInside)
++        let move = "printer.controls.segment.move"
++        try await waitForHost("\(context): Control must be shown with the header pinned", in: view) {
++            self.shownPage(in: view) == .control
++                && self.liveSelectorButton(.control, in: view).map { $0.isSelected && self.pageScrollView(containing: $0) == nil } == true
++                && self.liveViews(UIControl.self, in: view).contains { $0.accessibilityIdentifier == move }
++        }
++        let page = try XCTUnwrap(liveViews(UIControl.self, in: view).first { $0.accessibilityIdentifier == move }
++            .flatMap(pageScrollView(containing:)))
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: -page.adjustedContentInset.top + 40), animated: false)
++        view.layoutIfNeeded()
++        let left = page.contentOffset.y
++        XCTAssertGreaterThan(left, -page.adjustedContentInset.top, "\(context): Control must be left scrolled")
++        // Where the user sees the page body, not just the scroll offset.
++        let body = {
++            self.liveViews(UIControl.self, in: view).first { $0.accessibilityIdentifier == move }
++                .map { $0.convert($0.bounds, to: nil) }
++        }
++        let shown = try XCTUnwrap(body(), "\(context): Move control")
++        XCTAssertTrue(viewport(of: page).intersects(shown), "\(context): the Move control must be on screen")
++
++        // A keyboard-sized bottom inset leaves under 100 pt pinned.
++        controller.additionalSafeAreaInsets.bottom = safeArea.bottom + 150
++        try await waitForHost("\(context): the header must move into the Control page", in: view) {
++            self.liveSelectorButton(.control, in: view).flatMap(self.pageScrollView(containing:)) === page
++        }
++        XCTAssertEqual(shownPage(in: view), .control, "\(context): Control stays shown")
++        let entered = try XCTUnwrap(body(), "\(context): Move control in scroll mode")
++        XCTAssertEqual(entered.minY, shown.minY, accuracy: 1, "\(context): entering scroll mode must not move the page body")
++        XCTAssertEqual(entered.minX, shown.minX, accuracy: 1, "\(context): entering scroll mode must not move the page body")
++        let enteredOffset = page.contentOffset.y
++
++        controller.additionalSafeAreaInsets.bottom = safeArea.bottom
++        try await waitForHost("\(context): the header must pin again", in: view) {
++            self.liveSelectorButton(.control, in: view).map { self.pageScrollView(containing: $0) == nil } == true
++        }
++        XCTAssertEqual(shownPage(in: view), .control, "\(context): Control stays shown")
++        let pinnedAgain = try XCTUnwrap(body(), "\(context): Move control pinned again")
++        XCTAssertEqual(pinnedAgain.minY, shown.minY, accuracy: 1, "\(context): leaving scroll mode must not move the page body")
++        XCTAssertEqual(pinnedAgain.minX, shown.minX, accuracy: 1, "\(context): leaving scroll mode must not move the page body")
++        XCTAssertTrue(focus.views.isEmpty, "\(context): a mode change must not move VoiceOver focus")
++        let record = XCTAttachment(string: "\(context): Move control minY \(shown.minY) pinned, \(entered.minY) scrolling, "
++            + "\(pinnedAgain.minY) pinned again; offsets \(left), \(enteredOffset), \(page.contentOffset.y)")
++        record.name = "4162-mode-change-body-position"
++        record.lifetime = .keepAlways
++        add(record)
++    }
++
++    /// With Control pinned at the edge the arrangement itself decides, an
++    /// accepted Emergency Stop's message keeps the header pinned and Emergency
++    /// Stop in place, leaves at least 100 pt of unobstructed page, and scrolls
++    /// in place to show all of itself. The stop is answered by the fixture's
++    /// in-process canned response; no request leaves the test (DR-4162-08).
++    func testEmergencyStopFeedbackKeepsHeaderArrangement() async throws {
++        executionTimeAllowance = 180
++        let context = "393x852 AX5 web Emergency Stop feedback"
++        let fixture = try detailHostFixture()
++        let viewModel = PrinterDetailViewModel(printerId: fixture.printer.id)
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(viewModel: viewModel), services: fixture.services, registry: fixture.registry
++        ))
++        let announcements = Announcements()
++        defer { announcements.stop() }
++        prewarmAccessibilityTree()
++        let safeArea = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
++        let window = show(
++            controller, size: CGSize(width: 393, height: 852), safeArea: safeArea,
++            contentSizeCategory: .accessibilityExtraExtraExtraLarge
++        )
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        let emergencyStop = PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)
++        let pinned = { self.liveSelectorButton(.control, in: view).map { self.pageScrollView(containing: $0) == nil } == true }
++        try await waitForHost("\(context): the pinned selector must mount", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && self.liveSelectorButton(.control, in: view) != nil
++        }
++        try XCTUnwrap(liveSelectorButton(.control, in: view)).sendActions(for: .touchUpInside)
++        try await waitForHost("\(context): Control must be shown pinned with its Emergency Stop", in: view) {
++            self.shownPage(in: view) == .control && pinned() && self.controlPage(in: view) != nil
++                && self.exposedFrames(in: view)[emergencyStop]?.count == 1
++        }
++
++        // Calibrate against the arrangement itself: the largest extra bottom
++        // inset, to 1 pt, that still keeps the header pinned.
++        let minimum = PrinterDetailLayout.minimumPinnedPageHeight
++        let roomy = viewport(of: try XCTUnwrap(controlPage(in: view))).height
++        func pinnedWith(_ extra: CGFloat) async throws -> Bool {
++            controller.additionalSafeAreaInsets.bottom = safeArea.bottom + extra
++            return try await settled(in: view) {
++                "\(pinned()) \(self.controlPage(in: view).map { Int(self.viewport(of: $0).height.rounded()) } ?? -1)"
++            }.hasPrefix("true")
++        }
++        var low: CGFloat = 0
++        var high = (roomy - 1).rounded(.down)
++        let startsPinned = try await pinnedWith(low)
++        let endsPinned = try await pinnedWith(high)
++        XCTAssertTrue(startsPinned && !endsPinned, "\(context): the arrangement must change within the calibration range")
++        while high - low > 1 {
++            let middle = ((low + high) / 2).rounded()
++            if try await pinnedWith(middle) { low = middle } else { high = middle }
++        }
++        let edgePage = roomy - low
++        // The arrangement keeps one feedback line free beyond the minimum.
++        XCTAssertGreaterThanOrEqual(edgePage, minimum + 12,
++                                    "\(context): the header must move before feedback could leave under 100 pt")
++        let margin: CGFloat = 7
++        let stillPinned = try await pinnedWith(low - margin)
++        XCTAssertTrue(stillPinned, "\(context): Control must stay pinned \(margin) pt inside the edge")
++        let result = try await assertEmergencyStopFeedback(
++            viewModel, announcements: announcements, scrolls: false, in: view, context
++        )
++        XCTAssertTrue(result.overflowed, "\(context): at the edge the message must exceed its room and scroll")
++
++        try await reselectControl(viewModel, in: view, context)
++        XCTAssertEqual(announcements.messages.count, 1, "\(context): showing Control again must not repeat the announcement")
++        let record = XCTAttachment(string: "\(context): roomy page \(roomy) pt; header pinned up to \(low) pt extra inset "
++            + "(page \(edgePage) pt); tested at \(low - margin) pt: \(result.summary)")
++        record.name = "4162-emergency-stop-feedback"
++        record.lifetime = .keepAlways
++        add(record)
++    }
++
++    /// With the header scrolling in short windows, an accepted stop leaves
++    /// Farm, Emergency Stop and the arrangement in place and at least 100 pt
++    /// of unobstructed page above the whole, reachable message.
++    func testEmergencyStopFeedbackKeepsScrollingPageUsable() async throws {
++        executionTimeAllowance = 240
++        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
++            let context = "\(Int(size.width))x\(Int(size.height)) AX5 web Emergency Stop feedback"
++            let fixture = try detailHostFixture(webInterface: true)
++            let viewModel = PrinterDetailViewModel(printerId: fixture.printer.id)
++            let controller = DetailHostingController(rootView: try host(
++                PrinterDetailView(viewModel: viewModel), services: fixture.services, registry: fixture.registry
++            ))
++            let announcements = Announcements()
++            defer { announcements.stop() }
++            prewarmAccessibilityTree()
++            let window = show(
++                controller, size: size, safeArea: UIEdgeInsets(top: 62, left: 0, bottom: 0, right: 0),
++                contentSizeCategory: .accessibilityExtraExtraExtraLarge
++            )
++            defer { window.isHidden = true; window.rootViewController = nil }
++            let view: UIView = controller.view
++            try await waitForHost("\(context): the selector must mount inside the Status page scroll", in: view, timeout: .seconds(10)) {
++                controller.hasAppeared && self.shownPage(in: view) == .status
++                    && self.liveSelectorButton(.status, in: view).flatMap(self.pageScrollView(containing:)) != nil
++            }
++            try tapReachable(.control, in: view, context)
++            try await waitForHost("\(context): Control must be shown with its Emergency Stop", in: view) {
++                self.shownPage(in: view) == .control && self.controlPage(in: view) != nil
++                    && self.exposedFrames(in: view)[PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)]?.count == 1
++            }
++            let result = try await assertEmergencyStopFeedback(
++                viewModel, announcements: announcements, scrolls: true, in: view, context
++            )
++            try await reselectControl(viewModel, in: view, context)
++            XCTAssertEqual(announcements.messages.count, 1, "\(context): showing Control again must not repeat the announcement")
++            let record = XCTAttachment(string: "\(context): \(result.summary)")
++            record.name = "4162-emergency-stop-feedback-scrolling"
++            record.lifetime = .keepAlways
++            add(record)
++        }
++    }
++
++    /// Stops on the Control page now shown and checks what the message does.
++    private func assertEmergencyStopFeedback(
++        _ viewModel: PrinterDetailViewModel, announcements: Announcements, scrolls: Bool, in view: UIView, _ context: String
++    ) async throws -> (overflowed: Bool, summary: String) {
++        let emergencyStop = PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)
++        let feedbackID = "printer.detail.emergencyStop.feedback"
++        let window = try XCTUnwrap(view.window)
++        let inPage = { self.liveSelectorButton(.control, in: view).flatMap(self.pageScrollView(containing:)) != nil }
++        let before = exposedFrames(in: view)
++        let stop = try XCTUnwrap(before[emergencyStop]?.first, "\(context): Emergency Stop")
++        let farm = try XCTUnwrap(before["printer.detail.farm"]?.first, "\(context): Farm")
++        let page = try XCTUnwrap(controlPage(in: view), "\(context): Control page")
++        let body = try XCTUnwrap(controlBody(in: view), "\(context): Move control")
++        let pageBefore = viewport(of: page).height
++        XCTAssertEqual(inPage(), scrolls, "\(context): header arrangement before the stop")
++        XCTAssertNil(before[feedbackID], "\(context): no feedback before the stop")
++
++        viewModel.pendingAction = .emergencyStop
++        await viewModel.confirmAction()
++        let message = try XCTUnwrap(
++            viewModel.printControls.feedback.last { $0.kind == .emergencyStop && $0.accepted }?.message,
++            "\(context): the canned stop must be accepted with feedback"
++        )
++        try await waitForHost("\(context): the feedback must appear", in: view) {
++            self.exposedFrames(in: view)[feedbackID]?.first.flatMap { self.feedbackScrollView(around: $0, in: view) }
++                .map { $0.bounds.height > 0 } == true
++        }
++        _ = try await settled(in: view) {
++            self.exposedFrames(in: view)[feedbackID]?.first
++                .flatMap { self.feedbackScrollView(around: $0, in: view) }
++                .map { "\($0.convert($0.bounds, to: nil))" } ?? ""
++        }
++
++        let elements = exposedElements(in: view)
++        let after = elements.mapValues { $0.map(\.accessibilityFrame) }
++        XCTAssertEqual(inPage(), scrolls, "\(context): the stop must not change the header arrangement")
++        XCTAssertEqual(shownPage(in: view), .control, "\(context): Control stays shown")
++        XCTAssertEqual(liveSelectorButton(.control, in: view)?.isSelected, true, "\(context): Control stays selected")
++        XCTAssertTrue(controlPage(in: view) === page, "\(context): the same Control page stays")
++        XCTAssertEqual(after["printer.detail.farm"], [farm], "\(context): Farm stays put")
++        let stopAfter = try XCTUnwrap(after[emergencyStop]?.first, "\(context): Emergency Stop after the stop")
++        XCTAssertEqual(stopAfter.minY, stop.minY, accuracy: 0.5, "\(context): Emergency Stop stays put")
++        XCTAssertEqual(stopAfter.height, stop.height, accuracy: 0.5, "\(context): Emergency Stop keeps its size")
++        XCTAssertTrue(window.bounds.contains(stopAfter), "\(context): Emergency Stop stays whole on screen")
++        let stopElement = try XCTUnwrap(elements[emergencyStop]?.first)
++        XCTAssertFalse(stopElement.accessibilityTraits.contains(.notEnabled), "\(context): Emergency Stop stays available")
++        XCTAssertEqual(try XCTUnwrap(controlBody(in: view)).minY, body.minY, accuracy: 0.5,
++                       "\(context): feedback must not move the page body")
++
++        let element = try XCTUnwrap(elements[feedbackID]?.first, "\(context): one feedback element")
++        XCTAssertEqual(elements[feedbackID]?.count, 1, "\(context): VoiceOver reaches the message as one element")
++        XCTAssertEqual(element.accessibilityLabel, message, "\(context): VoiceOver reads the whole message")
++        let scroll = try XCTUnwrap(feedbackScrollView(around: element.accessibilityFrame, in: view))
++        let area = scroll.convert(scroll.bounds, to: nil)
++        XCTAssertLessThanOrEqual(area.maxY, stopAfter.minY + 0.5, "\(context): the message sits above Emergency Stop")
++        let visible = viewport(of: page)
++        XCTAssertLessThanOrEqual(visible.maxY, area.minY + 0.5, "\(context): nothing covers the page")
++        XCTAssertGreaterThanOrEqual(visible.height, PrinterDetailLayout.minimumPinnedPageHeight,
++                                    "\(context): the page keeps its usable minimum with the message shown")
++        let band = visible.intersection(CGRect(x: 0, y: farm.maxY, width: window.bounds.width,
++                                               height: max(0, area.minY - farm.maxY)))
++        XCTAssertGreaterThanOrEqual(band.height, PrinterDetailLayout.minimumPinnedPageHeight,
++                                    "\(context): the usable page lies between Farm and the message")
++
++        let top = -scroll.adjustedContentInset.top
++        XCTAssertEqual(scroll.contentOffset.y, top, accuracy: 0.5, "\(context): the message opens at its first line")
++        let overflowed = scroll.contentSize.height > scroll.bounds.height + 0.5
++        if overflowed {
++            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
++            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: end), animated: false)
++            view.layoutIfNeeded()
++            let last = try XCTUnwrap(exposedElements(in: view)[feedbackID]?.first).accessibilityFrame
++            XCTAssertLessThanOrEqual(last.maxY, area.maxY + 0.5, "\(context): scrolling reaches the message's last line")
++            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
++            view.layoutIfNeeded()
++        } else {
++            XCTAssertTrue(area.insetBy(dx: -0.5, dy: -0.5).contains(element.accessibilityFrame),
++                          "\(context): a message that fits is shown whole")
++        }
++        XCTAssertEqual(announcements.messages, [message], "\(context): the message is announced once")
++        let summary = "page \(pageBefore) pt before, \(visible.height) pt with the message; message area "
++            + "\(area.height) of \(scroll.contentSize.height) pt; Emergency Stop at \(stop.minY) then \(stopAfter.minY)"
++        return (overflowed, summary)
++    }
++
++    /// Leaves Control for Status and returns, which remounts the bar.
++    private func reselectControl(_ viewModel: PrinterDetailViewModel, in view: UIView, _ context: String) async throws {
++        let emergencyStop = PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)
++        let stop = try XCTUnwrap(exposedFrames(in: view)[emergencyStop]?.first)
++        for panel in [PrinterDetailPanel.status, .control] {
++            let button = try XCTUnwrap(liveSelectorButton(panel, in: view), "\(context): \(panel) button")
++            if pageScrollView(containing: button) != nil {
++                try tapReachable(panel, in: view, context)
++            } else {
++                button.sendActions(for: .touchUpInside)
++            }
++            try await waitForHost("\(context): \(panel) must be shown", in: view) {
++                self.shownPage(in: view) == panel && self.liveSelectorButton(panel, in: view)?.isSelected == true
++            }
++        }
++        try await waitForHost("\(context): the message must return with Control", in: view) {
++            self.exposedFrames(in: view)["printer.detail.emergencyStop.feedback"]?.count == 1
++                && self.exposedFrames(in: view)[emergencyStop]?.first.map { abs($0.minY - stop.minY) <= 0.5 } == true
++        }
++        XCTAssertTrue(viewModel.printControls.feedback.contains { $0.kind == .emergencyStop },
++                      "\(context): the message stays until the next stop")
++    }
++
++    private func controlBody(in view: UIView) -> CGRect? {
++        liveViews(UIControl.self, in: view).first { $0.accessibilityIdentifier == "printer.controls.segment.move" }
++            .map { $0.convert($0.bounds, to: nil) }
++    }
++
++    private func controlPage(in view: UIView) -> UIScrollView? {
++        liveViews(UIControl.self, in: view).first { $0.accessibilityIdentifier == "printer.controls.segment.move" }
++            .flatMap(pageScrollView(containing:))
++    }
++
++    /// The message's own scroll view, outside the pager.
++    private func feedbackScrollView(around frame: CGRect, in view: UIView) -> UIScrollView? {
++        views(UIScrollView.self, in: view)
++            .filter { !$0.isPagingEnabled && $0.window != nil && $0.convert($0.bounds, to: nil).intersects(frame) }
++            .min { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
++    }
++
++    /// Lays out until `value` reads the same for 10 passes in a row.
++    private func settled(
++        in view: UIView, timeout: Duration = .seconds(5), _ value: () -> String
++    ) async throws -> String {
++        let deadline = ContinuousClock.now + timeout
++        var last = value()
++        var unchanged = 0
++        while unchanged < 10 {
++            _ = try XCTUnwrap(ContinuousClock.now < deadline ? true : nil, "layout must settle; last read \(last)")
++            try await Task.sleep(for: .milliseconds(10))
++            layoutTree(view)
++            let next = value()
++            unchanged = next == last ? unchanged + 1 : 0
++            last = next
++        }
++        return last
++    }
++
++    private func assertPinnedDetailHeader(
++        size: CGSize, safeArea: UIEdgeInsets, category: UIContentSizeCategory
++    ) async throws {
++        let context = "\(Int(size.width))x\(Int(size.height)) \(category.rawValue)"
++        let fixture = try detailHostFixture()
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(printerId: fixture.printer.id), services: fixture.services, registry: fixture.registry
++        ))
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        prewarmAccessibilityTree()
++        let window = show(controller, size: size, safeArea: safeArea, contentSizeCategory: category)
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        try await waitForHost("\(context): the pinned selector must mount", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && !self.liveSelectorViews(in: view).isEmpty
++                && self.exposedFrames(in: view)["printer.detail.identity"]?.count == 1
++        }
++        for selector in liveSelectorViews(in: view) {
++            XCTAssertNil(pageScrollView(containing: selector),
++                         "\(context): \(selector.accessibilityIdentifier ?? "selector") must stay pinned")
++        }
++        let frames = exposedFrames(in: view)
++        XCTAssertEqual(frames["printer.detail.web", default: []].count, 1, context)
++        XCTAssertEqual(frames["printer.detail.farm", default: []].count, 1, context)
++        guard category.isAccessibilityCategory else { return }
++
++        // The pinned selector stays where VoiceOver focus already is.
++        assertOneExposedSelectorCopy(frames, context)
++        let control = try XCTUnwrap(liveSelectorButton(.control, in: view), "\(context): Control button")
++        control.sendActions(for: .touchUpInside)
++        try await waitForHost("\(context): Control must be shown", in: view) {
++            self.shownPage(in: view) == .control && self.liveSelectorButton(.control, in: view)?.isSelected == true
++        }
++        XCTAssertNil(liveSelectorButton(.control, in: view).flatMap(pageScrollView(containing:)),
++                     "\(context): the selector stays pinned on Control")
++        XCTAssertTrue(focus.views.isEmpty, "\(context): a pinned selection must not move VoiceOver focus")
++    }
++
++    private func assertScrollingDetailHeader(size: CGSize, webInterface: Bool) async throws {
++        let context = "\(Int(size.width))x\(Int(size.height)) AX5 web=\(webInterface)"
++        let fixture = try detailHostFixture(webInterface: webInterface)
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(printerId: fixture.printer.id), services: fixture.services, registry: fixture.registry
++        ))
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        prewarmAccessibilityTree()
++        let window = show(
++            controller, size: size, safeArea: UIEdgeInsets(top: 62, left: 0, bottom: 0, right: 0),
++            contentSizeCategory: .accessibilityExtraExtraExtraLarge
++        )
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        try await waitForHost("\(context): the selector must mount inside the Status page scroll", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && self.shownPage(in: view) == .status
++                && self.liveSelectorButton(.status, in: view).flatMap(self.pageScrollView(containing:)) != nil
++        }
++        XCTAssertTrue(focus.views.isEmpty, "\(context): opening the detail must leave VoiceOver focus alone")
++        let opened = exposedFrames(in: view)
++        XCTAssertEqual(opened["printer.detail.identity", default: []].count, 1, "\(context): one identity")
++        XCTAssertEqual(opened["printer.detail.farm", default: []].count, 1, "\(context): one Farm")
++        XCTAssertEqual(opened["printer.detail.web", default: []].count, webInterface ? 1 : 0, context)
++        assertOneExposedSelectorCopy(opened, context)
++
++        for panel in [PrinterDetailPanel.control, .filament, .queue, .status] {
++            let button = try XCTUnwrap(liveSelectorButton(panel, in: view), "\(context): \(panel) button")
++            let scroll = try XCTUnwrap(pageScrollView(containing: button), "\(context): \(panel) must scroll with the page")
++            XCTAssertGreaterThanOrEqual(viewport(of: scroll).height, PrinterDetailLayout.minimumPinnedPageHeight,
++                                        "\(context): page viewport")
++            XCTAssertGreaterThanOrEqual(button.bounds.width, 44, "\(context): \(panel) width")
++            XCTAssertGreaterThanOrEqual(button.bounds.height, 44, "\(context): \(panel) height")
++            reveal(button, in: scroll)
++            view.layoutIfNeeded()
++            let frame = button.convert(button.bounds, to: nil)
++            XCTAssertTrue(viewport(of: scroll).contains(frame), "\(context): \(panel) must scroll fully into view")
++            XCTAssertTrue(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: button) == true,
++                          "\(context): \(panel) must receive its tap")
++            let requested = focus.views.count
++            button.sendActions(for: .touchUpInside)
++            try await waitForHost("\(context): selecting \(panel) must centre its page and move focus there", in: view) {
++                self.shownPage(in: view) == panel
++                    && self.liveSelectorButton(panel, in: view)?.isSelected == true
++                    && focus.views.count > requested
++            }
++            let live = try XCTUnwrap(liveSelectorButton(panel, in: view))
++            XCTAssertTrue(focus.views[requested...].allSatisfy { $0 === live },
++                          "\(context): focus must move only to \(panel) on its own page")
++            XCTAssertEqual(
++                PrinterDetailPanel.allCases.filter { self.liveSelectorButton($0, in: view)?.isSelected == true },
++                [panel], "\(context): exactly the chosen panel is selected"
++            )
++            let frames = exposedFrames(in: view)
++            assertOneExposedSelectorCopy(frames, "\(context) \(panel)")
++            let page = try XCTUnwrap(pageScrollView(containing: live))
++            XCTAssertEqual(viewport(of: page).midX, window.bounds.midX, accuracy: 1,
++                           "\(context): \(panel) page must be centred")
++            XCTAssertEqual(page.contentOffset.y, -page.adjustedContentInset.top, accuracy: 0.5,
++                           "\(context): \(panel) must open at its header")
++            try assertUsablePage(page, for: panel, frames: frames, in: window, context)
++            try assertHeaderReachable(on: page, for: panel, webInterface: webInterface, in: view, context)
++        }
++        XCTAssertTrue(focus.requests.allSatisfy(\.valid),
++                      "\(context): every focus request must target a selected, labelled button wholly on the settled page: "
++                        + focus.requests.map(\.summary).joined(separator: "; "))
++        try await assertControlReachesEndAndReturns(context, in: view)
++    }
++
++    /// Identity is whole at rest and the web link scrolls fully into view;
++    /// records the page body visible at rest, which may be zero.
++    private func assertHeaderReachable(
++        on page: UIScrollView, for panel: PrinterDetailPanel, webInterface: Bool, in view: UIView, _ context: String
++    ) throws {
++        let frames = exposedFrames(in: view)
++        let identity = try XCTUnwrap(frames["printer.detail.identity"]?.first, "\(context): \(panel) identity")
++        XCTAssertTrue(viewport(of: page).contains(identity), "\(context): \(panel) identity must be whole at rest")
++        let header = (PrinterDetailPanel.allCases.map { "printer.detail.panel.select.\($0.rawValue)" } + ["printer.detail.web"])
++            .flatMap { frames[$0, default: []] }
++        let headerBottom = header.map(\.maxY).max() ?? identity.maxY
++        let window = try XCTUnwrap(view.window)
++        let bottom = frames[PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)]?.first?.minY ?? window.bounds.maxY
++        let visible = viewport(of: page)
++        let body = max(0, min(visible.maxY, bottom) - max(visible.minY, headerBottom))
++        let record = XCTAttachment(string: "\(context) \(panel): page body visible at rest \(body) pt")
++        record.name = "4162-at-rest-body"
++        record.lifetime = .keepAlways
++        add(record)
++
++        guard webInterface else { return }
++        let web = try XCTUnwrap(frames["printer.detail.web"]?.first, "\(context): \(panel) web link")
++        let target = page.convert(web, from: nil)
++        let inset = page.adjustedContentInset
++        let end = max(-inset.top, page.contentSize.height + inset.bottom - page.bounds.height)
++        let offset = min(max(target.maxY - page.bounds.height + inset.bottom, -inset.top), end)
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: offset), animated: false)
++        view.layoutIfNeeded()
++        let revealed = try XCTUnwrap(exposedFrames(in: view)["printer.detail.web"]?.first)
++        XCTAssertTrue(viewport(of: page).contains(revealed), "\(context): \(panel) web link must scroll fully into view")
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: -inset.top), animated: false)
++        view.layoutIfNeeded()
++    }
++
++    /// A second choice made before the first settles leaves focus on that
++    /// second choice, and no request reaches a deselected or hidden button.
++    func testRapidPanelSelectionMovesFocusOnlyToSelectedButtons() async throws {
++        executionTimeAllowance = 120
++        let context = "320x568 AX5 rapid"
++        let fixture = try detailHostFixture(webInterface: false)
++        let controller = DetailHostingController(rootView: try host(
++            PrinterDetailView(printerId: fixture.printer.id), services: fixture.services, registry: fixture.registry
++        ))
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        prewarmAccessibilityTree()
++        let window = show(
++            controller, size: CGSize(width: 320, height: 568), safeArea: UIEdgeInsets(top: 62, left: 0, bottom: 0, right: 0),
++            contentSizeCategory: .accessibilityExtraExtraExtraLarge
++        )
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let view: UIView = controller.view
++        try await waitForHost("\(context): the selector must mount inside the Status page scroll", in: view, timeout: .seconds(10)) {
++            controller.hasAppeared && self.shownPage(in: view) == .status
++                && self.liveSelectorButton(.status, in: view).flatMap(self.pageScrollView(containing:)) != nil
++        }
++        // Both choices land before the main actor yields, so no request may
++        // be posted for a choice that has already been replaced.
++        try tapReachable(.control, in: view, context)
++        try tapReachable(.filament, in: view, context)
++        try await waitForHost("\(context): Filament must be shown with focus on it", in: view) {
++            self.shownPage(in: view) == .filament
++                && self.liveSelectorButton(.filament, in: view).map { $0.isSelected && focus.views.last === $0 } == true
++        }
++        try await Task.sleep(for: .milliseconds(200))
++        let live = try XCTUnwrap(liveSelectorButton(.filament, in: view))
++        XCTAssertTrue(focus.views.last === live, "\(context): focus must end on the Filament page's Filament button")
++        XCTAssertTrue(focus.requests.allSatisfy(\.valid),
++                      "\(context): every focus request must target a selected, labelled button wholly on the settled page")
++        let record = XCTAttachment(string: "\(context): \(focus.requests.count) focus requests; "
++            + focus.requests.map(\.summary).joined(separator: ", "))
++        record.name = "4162-rapid-focus-requests"
++        record.lifetime = .keepAlways
++        add(record)
++    }
++
++    /// A selector button asks for focus only once it is selected and wholly
++    /// on the page a pager at rest shows; deselecting withdraws the request,
++    /// and once the owner retires it a rebuilt button asks for nothing.
++    /// Synchronous scroll offsets drive every step, so no timing decides it.
++    func testSelectorFocusWaitsForItsSettledPage() async throws {
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        let model = FocusHarness()
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
++        let root = UIViewController()
++        window.rootViewController = root
++        window.isHidden = false
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let pager = UIScrollView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
++        pager.isPagingEnabled = true
++        pager.contentSize = CGSize(width: 400, height: 100)
++        root.view.addSubview(pager)
++        let controller = UIHostingController(rootView: FocusHarnessView(model: model))
++        root.addChild(controller)
++        // The second page, beside the one shown.
++        controller.view.frame = CGRect(x: 200, y: 0, width: 200, height: 100)
++        pager.addSubview(controller.view)
++        controller.didMove(toParent: root)
++        let view: UIView = controller.view
++        let button = { self.views(UIButton.self, in: view).first { $0.accessibilityIdentifier == "focus.harness" } }
++        try await waitForHost("the button must mount", in: view) { button() != nil }
++
++        model.selected = true
++        try await waitForHost("the button must render selected", in: view) { button()?.isSelected == true }
++        try await Task.sleep(for: .milliseconds(50))
++        layoutTree(view)
++        XCTAssertTrue(focus.requests.isEmpty, "a selected button on a page not shown must not take focus")
++
++        model.selected = false
++        try await waitForHost("the button must render deselected", in: view) { button()?.isSelected == false }
++        pager.setContentOffset(CGPoint(x: 200, y: 0), animated: false)
++        XCTAssertTrue(focus.requests.isEmpty, "a button deselected before its page arrives must not take focus")
++
++        pager.setContentOffset(.zero, animated: false)
++        model.selected = true
++        try await waitForHost("the button must render selected again", in: view) { button()?.isSelected == true }
++        pager.setContentOffset(CGPoint(x: 100, y: 0), animated: false)
++        XCTAssertTrue(focus.requests.isEmpty, "a page part way into view must not take focus")
++        // The button is already wholly in view, but the pager is between pages.
++        pager.setContentOffset(CGPoint(x: 170, y: 0), animated: false)
++        XCTAssertTrue(focus.requests.isEmpty, "a page not yet at rest must not take focus")
++        pager.setContentOffset(CGPoint(x: 200, y: 0), animated: false)
++        let first = try XCTUnwrap(button())
++        XCTAssertEqual(focus.requests.count, 1, "the button takes focus once its page is shown at rest")
++        XCTAssertTrue(focus.requests.first?.view === first, "focus goes to the shown button")
++        XCTAssertTrue(focus.requests.allSatisfy(\.valid), focus.requests.map(\.summary).joined(separator: "; "))
++
++        try await waitForHost("the owner must retire the request", in: view) { !model.takesFocus }
++        model.generation += 1
++        try await waitForHost("the button must be rebuilt", in: view) {
++            button().map { $0 !== first && $0.isSelected } == true
++        }
++        try await Task.sleep(for: .milliseconds(50))
++        layoutTree(view)
++        XCTAssertEqual(focus.requests.count, 1, "a button rebuilt after the request was retired must not take focus again")
++    }
++
++    /// On a settled page, a selected button asks for focus only once its own
++    /// page scroll shows its top and 44 pt below it clear of any obstruction,
++    /// and asks as soon as that page scroll moves it there.
++    func testSelectorFocusWaitsUntilItsPageScrollShowsIt() async throws {
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        let model = FocusHarness()
++        // Taller than the page, so only the page scroll can hide the button.
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 400))
++        let root = UIViewController()
++        window.rootViewController = root
++        window.isHidden = false
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let pager = UIScrollView(frame: CGRect(x: 0, y: 100, width: 200, height: 100))
++        pager.isPagingEnabled = true
++        pager.contentSize = CGSize(width: 400, height: 100)
++        pager.contentOffset = CGPoint(x: 200, y: 0)
++        root.view.addSubview(pager)
++        let page = UIScrollView(frame: CGRect(x: 200, y: 0, width: 200, height: 100))
++        page.contentInsetAdjustmentBehavior = .never
++        // A fixed 20 pt band over the page's top, as a pinned bar would be.
++        page.contentInset = UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0)
++        page.contentSize = CGSize(width: 200, height: 400)
++        pager.addSubview(page)
++        let controller = UIHostingController(rootView: FocusHarnessView(model: model))
++        root.addChild(controller)
++        controller.view.frame = CGRect(x: 0, y: 150, width: 200, height: 100)
++        page.addSubview(controller.view)
++        controller.didMove(toParent: root)
++        let view: UIView = controller.view
++        let button = { self.views(UIButton.self, in: view).first { $0.accessibilityIdentifier == "focus.harness" } }
++        try await waitForHost("the button must mount", in: view) { button() != nil }
++        let mounted = try XCTUnwrap(button())
++        let top = mounted.convert(mounted.bounds, to: page).minY
++
++        // Left scrolled past its top, as a page awaiting its reset is.
++        page.setContentOffset(CGPoint(x: 0, y: top - 10), animated: false)
++        model.selected = true
++        try await waitForHost("the button must render selected", in: view) { button()?.isSelected == true }
++        try await Task.sleep(for: .milliseconds(50))
++        layoutTree(view)
++        XCTAssertTrue(focus.requests.isEmpty, "a button under its page's top obstruction must not take focus")
++        page.setContentOffset(CGPoint(x: 0, y: top + 10), animated: false)
++        XCTAssertTrue(focus.requests.isEmpty, "a button scrolled above its page's viewport must not take focus")
++        page.setContentOffset(CGPoint(x: 0, y: top - 66), animated: false)
++        XCTAssertTrue(focus.requests.isEmpty, "a button with only 34 pt in its page's viewport must not take focus")
++        page.setContentOffset(CGPoint(x: 0, y: top - 30), animated: false)
++        XCTAssertEqual(focus.requests.count, 1, "the button takes focus once its page scrolls it into view")
++        XCTAssertTrue(focus.requests.first?.view === button(), "focus goes to the shown button")
++        XCTAssertTrue(focus.requests.allSatisfy(\.valid), focus.requests.map(\.summary).joined(separator: "; "))
++    }
++
++    /// A pager on its boundary but still decelerating, dragged or tracked is
++    /// not at rest: a selected button asks for nothing until it stops, then
++    /// asks exactly once though the offset never changes again (H4162-S4-01).
++    func testSelectorFocusWaitsForItsPagerToStopMoving() async throws {
++        let focus = FocusRequests()
++        defer { focus.stop() }
++        let model = FocusHarness()
++        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
++        let root = UIViewController()
++        window.rootViewController = root
++        window.isHidden = false
++        defer { window.isHidden = true; window.rootViewController = nil }
++        let pager = MovingPager(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
++        pager.isPagingEnabled = true
++        pager.contentSize = CGSize(width: 400, height: 100)
++        root.view.addSubview(pager)
++        let controller = UIHostingController(rootView: FocusHarnessView(model: model))
++        root.addChild(controller)
++        // The second page, beside the one shown.
++        controller.view.frame = CGRect(x: 200, y: 0, width: 200, height: 100)
++        pager.addSubview(controller.view)
++        controller.didMove(toParent: root)
++        let view: UIView = controller.view
++        let button = { self.views(UIButton.self, in: view).first { $0.accessibilityIdentifier == "focus.harness" } }
++        try await waitForHost("the button must mount", in: view) { button() != nil }
++
++        // Selected afresh on the page not shown, then carried onto the
++        // boundary by a pager still in motion.
++        func arriveMoving(_ motion: PagerMotion) async throws -> Int {
++            model.selected = false
++            try await waitForHost("\(motion): the button must render deselected", in: view) { button()?.isSelected == false }
++            pager.motion = nil
++            pager.setContentOffset(.zero, animated: false)
++            model.takesFocus = true
++            model.selected = true
++            try await waitForHost("\(motion): the button must render selected", in: view) { button()?.isSelected == true }
++            let before = focus.requests.count
++            pager.motion = motion
++            pager.setContentOffset(CGPoint(x: 200, y: 0), animated: false)
++            // Frames pass with the pager still in motion on the boundary.
++            try await Task.sleep(for: .milliseconds(100))
++            layoutTree(view)
++            XCTAssertEqual(focus.requests.count, before, "\(motion): a pager on its boundary but still in motion must not give focus")
++            return before
++        }
++
++        for motion in PagerMotion.allCases {
++            let before = try await arriveMoving(motion)
++            let offsets = OffsetChanges()
++            let watch = pager.observe(\.contentOffset) { _, _ in
++                MainActor.assumeIsolated { offsets.count += 1 }
++            }
++            pager.motion = nil
++            try await waitForHost("\(motion): the button must take focus once the pager stops", in: view) {
++                focus.requests.count > before
++            }
++            watch.invalidate()
++            XCTAssertEqual(offsets.count, 0, "\(motion): the pager stopped with no further offset change")
++            XCTAssertTrue(focus.requests.last?.view === button(), "\(motion): focus goes to the shown button")
++            XCTAssertEqual(focus.requests.last?.valid, true, focus.requests.last?.summary ?? "\(motion)")
++            try await waitForHost("\(motion): the owner must retire the request", in: view) { !model.takesFocus }
++            try await Task.sleep(for: .milliseconds(100))
++            layoutTree(view)
++            XCTAssertEqual(focus.requests.count, before + 1, "\(motion): stopping gives focus exactly once")
++        }
++
++        // Deselected while still decelerating, the pager stopping gives nothing.
++        let before = try await arriveMoving(.decelerating)
++        model.selected = false
++        try await waitForHost("the button must render deselected while decelerating", in: view) { button()?.isSelected == false }
++        pager.motion = nil
++        try await Task.sleep(for: .milliseconds(100))
++        layoutTree(view)
++        XCTAssertEqual(focus.requests.count, before, "a button deselected while its pager decelerates must not take focus")
++    }
++
++    private enum PagerMotion: CaseIterable { case decelerating, dragging, tracking }
++
++    /// A pager whose finger and deceleration state the test sets directly.
++    private final class MovingPager: UIScrollView {
++        var motion: PagerMotion?
++        override var isTracking: Bool { motion == .tracking }
++        override var isDragging: Bool { motion == .dragging }
++        override var isDecelerating: Bool { motion == .decelerating }
++    }
++
++    @MainActor private final class OffsetChanges {
++        var count = 0
++    }
++
++    @MainActor private final class FocusHarness: ObservableObject {
++        @Published var selected = false
++        @Published var takesFocus = true
++        @Published var generation = 0
++    }
++
++    private struct FocusHarnessView: View {
++        @ObservedObject var model: FocusHarness
++
++        var body: some View {
++            ControlActionButton(
++                title: "Control", identifier: "focus.harness", selected: model.selected,
++                compact: true, textSize: 13, segmented: true,
++                focusesWhenSelected: model.takesFocus,
++                onAccessibilityFocusMoved: { [model] in
++                    // Retired after the update, as the detail host does.
++                    Task { @MainActor in model.takesFocus = false }
++                },
++                action: {}
++            )
++            .frame(width: 120, height: 44)
++            .id(model.generation)
++        }
++    }
++
++    /// Farm and Emergency Stop stay put while Control scrolls to its end and
++    /// back, and the same Control page, left scrolled, reopens at its header.
++    private func assertControlReachesEndAndReturns(_ context: String, in view: UIView) async throws {
++        let control = try XCTUnwrap(liveSelectorButton(.control, in: view))
++        reveal(control, in: try XCTUnwrap(pageScrollView(containing: control)))
++        control.sendActions(for: .touchUpInside)
++        let emergencyStop = PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop)
++        try await waitForHost("\(context): Control must mount with its Emergency Stop", in: view) {
++            self.shownPage(in: view) == .control
++                && self.liveSelectorButton(.control, in: view)?.isSelected == true
++                && self.liveViews(UIControl.self, in: view).contains {
++                    $0.accessibilityIdentifier == "printer.controls.segment.move"
++                }
++                && self.exposedFrames(in: view)[emergencyStop]?.count == 1
++        }
++        let page = try XCTUnwrap(liveSelectorButton(.control, in: view).flatMap(pageScrollView(containing:)))
++        let opened = exposedFrames(in: view)
++        let farm = try XCTUnwrap(opened["printer.detail.farm"]?.first)
++        let stop = try XCTUnwrap(opened[emergencyStop]?.first)
++        let inset = page.adjustedContentInset
++        let end = page.contentSize.height + inset.bottom - page.bounds.height
++        XCTAssertGreaterThan(end, -inset.top, "\(context): Control must scroll")
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: end), animated: false)
++        view.layoutIfNeeded()
++        for panel in PrinterDetailPanel.allCases {
++            let selector = try XCTUnwrap(liveSelectorButton(panel, in: view))
++            XCTAssertLessThanOrEqual(selector.convert(selector.bounds, to: nil).maxY, viewport(of: page).minY,
++                                     "\(context): reaching the end scrolls \(panel) away")
++        }
++        let scrolled = exposedFrames(in: view)
++        XCTAssertEqual(scrolled["printer.detail.farm"], [farm], "\(context): Farm stays put")
++        XCTAssertEqual(scrolled[emergencyStop], [stop], "\(context): Emergency Stop stays put")
++
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: -inset.top), animated: false)
++        view.layoutIfNeeded()
++        let status = try XCTUnwrap(liveSelectorButton(.status, in: view))
++        XCTAssertTrue(viewport(of: page).intersects(status.convert(status.bounds, to: nil)),
++                      "\(context): scrolling back returns to the selector")
++
++        // Leave Control scrolled with identity gone and Status still fully
++        // reachable just below the top; Control keeps that position while
++        // away and reopens, as the same page, at its header.
++        let window = try XCTUnwrap(view.window)
++        let statusTop = status.convert(status.bounds, to: page).minY
++        page.setContentOffset(CGPoint(x: page.contentOffset.x, y: min(end, statusTop - 4 - inset.top)), animated: false)
++        view.layoutIfNeeded()
++        let away = page.contentOffset.y
++        XCTAssertGreaterThan(away, -inset.top, "\(context): Control must be left scrolled")
++        let identity = try XCTUnwrap(exposedFrames(in: view)["printer.detail.identity"]?.first, "\(context): identity")
++        XCTAssertLessThanOrEqual(identity.maxY, viewport(of: page).minY, "\(context): identity must be scrolled away")
++        let statusFrame = status.convert(status.bounds, to: nil)
++        XCTAssertTrue(viewport(of: page).contains(statusFrame), "\(context): Status must stay fully in view")
++        XCTAssertTrue(window.hitTest(CGPoint(x: statusFrame.midX, y: statusFrame.midY), with: nil)?.isDescendant(of: status) == true,
++                      "\(context): Status must receive its tap")
++        status.sendActions(for: .touchUpInside)
++        try await waitForHost("\(context): Status must return", in: view) {
++            self.shownPage(in: view) == .status && self.liveSelectorButton(.status, in: view)?.isSelected == true
++        }
++        XCTAssertNotNil(page.window, "\(context): the Control page must stay mounted beside Status")
++        XCTAssertEqual(page.contentOffset.y, away, accuracy: 0.5, "\(context): Control must keep its position while away")
++        let back = try XCTUnwrap(liveSelectorButton(.control, in: view))
++        reveal(back, in: try XCTUnwrap(pageScrollView(containing: back)))
++        back.sendActions(for: .touchUpInside)
++        try await waitForHost("\(context): Control must return", in: view) {
++            self.shownPage(in: view) == .control && self.liveSelectorButton(.control, in: view)?.isSelected == true
++        }
++        let reopened = try XCTUnwrap(liveSelectorButton(.control, in: view).flatMap(pageScrollView(containing:)))
++        XCTAssertTrue(reopened === page, "\(context): Control must return to the page it left, not a new one")
++        XCTAssertEqual(reopened.contentOffset.y, -reopened.adjustedContentInset.top, accuracy: 0.5,
++                       "\(context): Control must reopen at its header")
++    }
++
++    /// The page keeps the usable minimum between Farm and the bottom chrome.
++    private func assertUsablePage(
++        _ page: UIScrollView, for panel: PrinterDetailPanel, frames: [String: [CGRect]], in window: UIWindow,
++        _ context: String, file: StaticString = #filePath, line: UInt = #line
++    ) throws {
++        let emergencyStop = frames[PrinterRunActionLabels.accessibilityIdentifier(for: .emergencyStop), default: []]
++        XCTAssertEqual(emergencyStop.count, panel == .control ? 1 : 0,
++                       "\(context): VoiceOver reaches Emergency Stop only on Control", file: file, line: line)
++        let farm = try XCTUnwrap(frames["printer.detail.farm"]?.first, "\(context): Farm", file: file, line: line)
++        let bottom = emergencyStop.first?.minY ?? window.bounds.maxY
++        let band = CGRect(x: window.bounds.minX, y: farm.maxY, width: window.bounds.width, height: max(0, bottom - farm.maxY))
++        XCTAssertGreaterThanOrEqual(
++            viewport(of: page).intersection(band).height, PrinterDetailLayout.minimumPinnedPageHeight,
++            "\(context): \(panel) must keep a usable page between Farm and the bottom chrome", file: file, line: line
++        )
++    }
++
++    private func assertOneExposedSelectorCopy(
++        _ frames: [String: [CGRect]], _ context: String, file: StaticString = #filePath, line: UInt = #line
++    ) {
++        for panel in PrinterDetailPanel.allCases {
++            XCTAssertEqual(frames["printer.detail.panel.select.\(panel.rawValue)", default: []].count, 1,
++                           "\(context): VoiceOver must reach exactly one \(panel) selector", file: file, line: line)
++        }
++    }
++
++    /// Records where selector buttons ask to move VoiceOver focus, and the
++    /// target's state at that moment. A focus request is not VoiceOver
++    /// moving; only a native run with VoiceOver shows that.
++    private struct FocusRequest {
++        let view: UIView
++        let identifier: String
++        let label: String
++        let selected: Bool
++        /// In a window, with no hidden or transparent ancestor.
++        let shown: Bool
++        /// Wholly on the page a pager at rest on a page boundary shows, with
++        /// its top and up to 44 pt below it in its own page's viewport.
++        let inView: Bool
++        var valid: Bool { selected && shown && inView && !identifier.isEmpty && !label.isEmpty }
++        var summary: String {
++            "\(identifier) selected=\(selected) shown=\(shown) inView=\(inView) label=\(label)"
++        }
++    }
++
++    /// The product rule, restated: a pager must rest on a page boundary, not
++    /// tracked, dragged or decelerating, with `view` wholly across it; any
++    /// other scroll view and the window must show `view` wholly across and
++    /// its top with up to 44 pt below it.
++    private static func isInView(_ view: UIView) -> Bool {
++        guard let window = view.window else { return false }
++        var containers: [UIView] = sequence(first: view, next: \.superview).filter { $0 is UIScrollView }
++        containers.append(window)
++        return containers.allSatisfy { container in
++            let frame = view.convert(view.bounds, to: container)
++            var shown = container.bounds
++            if let scroll = container as? UIScrollView {
++                if scroll.isPagingEnabled {
++                    let page = scroll.contentOffset.x / max(scroll.bounds.width, 1)
++                    return scroll.bounds.width > 0 && !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating
++                        && abs(page - page.rounded()) * scroll.bounds.width <= 0.5
++                        && frame.minX >= shown.minX - 0.5 && frame.maxX <= shown.maxX + 0.5
++                }
++                shown = shown.inset(by: scroll.adjustedContentInset)
++            }
++            return frame.minX >= shown.minX - 0.5 && frame.maxX <= shown.maxX + 0.5
++                && frame.minY >= shown.minY - 0.5 && frame.minY + min(frame.height, 44) <= shown.maxY + 0.5
++        }
++    }
++
++    @MainActor private final class FocusRequests {
++        private(set) var requests: [FocusRequest] = []
++        var views: [UIView] { requests.map(\.view) }
++        private let original: (UIView) -> Void
++
++        init() {
++            original = ControlActionButton.moveAccessibilityFocus
++            ControlActionButton.moveAccessibilityFocus = { [weak self] view in
++                let chain = Array(sequence(first: view, next: \.superview))
++                self?.requests.append(FocusRequest(
++                    view: view,
++                    identifier: view.accessibilityIdentifier ?? "",
++                    label: view.accessibilityLabel ?? "",
++                    selected: (view as? UIButton)?.isSelected == true,
++                    shown: view.window != nil && chain.allSatisfy { !$0.isHidden && $0.alpha > 0.01 },
++                    inView: PrinterDetailPanelsTests.isInView(view)
++                ))
++            }
++        }
++
++        func stop() {
++            ControlActionButton.moveAccessibilityFocus = original
++        }
++    }
++
++    /// Records Emergency Stop feedback announcements.
++    @MainActor private final class Announcements {
++        private(set) var messages: [String] = []
++        private let original: (String) -> Void
++
++        init() {
++            original = PrinterDetailView.announceEmergencyStopFeedback
++            PrinterDetailView.announceEmergencyStopFeedback = { [weak self] in self?.messages.append($0) }
++        }
++
++        func stop() {
++            PrinterDetailView.announceEmergencyStopFeedback = original
++        }
++    }
++
++    private static func printerJSONWithoutWebInterface() throws -> String {
++        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(TestJSON.printer.utf8)) as? [String: Any])
++        json.removeValue(forKey: "frontendUrl")
++        return try XCTUnwrap(String(bytes: try JSONSerialization.data(withJSONObject: json), encoding: .utf8))
++    }
++
++    /// Taps the selector button now in the window, once it is revealed and
++    /// receives the touch, then applies the resulting updates without yielding.
++    private func tapReachable(_ panel: PrinterDetailPanel, in view: UIView, _ context: String) throws {
++        let window = try XCTUnwrap(view.window)
++        let button = try XCTUnwrap(liveSelectorButton(panel, in: view), "\(context): \(panel) button")
++        let scroll = try XCTUnwrap(pageScrollView(containing: button), "\(context): \(panel) must scroll with the page")
++        reveal(button, in: scroll)
++        view.layoutIfNeeded()
++        let frame = button.convert(button.bounds, to: nil)
++        XCTAssertTrue(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil)?.isDescendant(of: button) == true,
++                      "\(context): \(panel) must receive its tap")
++        button.sendActions(for: .touchUpInside)
++        for _ in 0..<2 {
++            view.setNeedsLayout()
++            view.layoutIfNeeded()
++        }
++    }
++
++    /// Views on the page in the window; mounted neighbour pages sit beside it.
++    private func liveViews<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
++        guard let window = view.window else { return [] }
++        return views(type, in: view).filter { candidate in
++            let frame = candidate.convert(candidate.bounds, to: window)
++            return !candidate.isHidden && frame.width > 0 && (window.bounds.minX...window.bounds.maxX).contains(frame.midX)
++        }
++    }
++
++    private func liveSelectorButton(_ panel: PrinterDetailPanel, in view: UIView) -> UIButton? {
++        liveViews(UIButton.self, in: view).first {
++            $0.accessibilityIdentifier == "printer.detail.panel.select.\(panel.rawValue)"
++        }
++    }
++
++    /// The native segmented selector or the selector buttons; `views`
++    /// stops at the first match, so the type must be a control.
++    private func liveSelectorViews(in view: UIView) -> [UIView] {
++        liveViews(UIControl.self, in: view).filter {
++            $0.accessibilityIdentifier == "printer.detail.panel.selector"
++                || $0.accessibilityIdentifier?.hasPrefix("printer.detail.panel.select.") == true
++        }
++    }
++
++    /// The vertical page scroll around `view`, skipping the horizontal pager.
++    private func pageScrollView(containing view: UIView) -> UIScrollView? {
++        var ancestor = view.superview
++        while let current = ancestor {
++            if let scroll = current as? UIScrollView, !scroll.isPagingEnabled { return scroll }
++            ancestor = current.superview
++        }
++        return nil
++    }
++
++    /// The visible part of a scroll view, in window coordinates.
++    private func viewport(of scroll: UIScrollView) -> CGRect {
++        scroll.convert(scroll.bounds.inset(by: scroll.adjustedContentInset), to: nil)
++    }
++
++    private func reveal(_ target: UIView, in scroll: UIScrollView) {
++        let inset = scroll.adjustedContentInset
++        let top = target.convert(target.bounds, to: scroll).minY - inset.top
++        let end = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
++        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: min(max(top, -inset.top), end)), animated: false)
++    }
++
++    /// SwiftUI publishes identifiers only to an accessibility tree enabled before mount.
++    private func prewarmAccessibilityTree() {
++        _ = VisibleText.elements(in: UIView())
++    }
++
++    /// The one page VoiceOver reaches, once the pager has centred it.
++    private func shownPage(in view: UIView) -> PrinterDetailPanel? {
++        guard let window = view.window else { return nil }
++        let frames = exposedFrames(in: view)
++        let exposed = PrinterDetailPanel.allCases.filter { frames[$0.accessibilityIdentifier] != nil }
++        guard exposed.count == 1, let panel = exposed.first,
++              let page = frames[panel.accessibilityIdentifier], page.count == 1,
++              abs(page[0].midX - window.bounds.midX) <= 1 else { return nil }
++        return panel
++    }
++
++    /// Frames VoiceOver can reach, by identifier. An element's own children
++    /// stand in for its subviews, so UIKit views beside or under a hidden
++    /// SwiftUI page are not counted.
++    private func exposedFrames(in view: UIView) -> [String: [CGRect]] {
++        exposedElements(in: view).mapValues { $0.map(\.accessibilityFrame) }
++    }
++
++    /// The elements VoiceOver can reach, by identifier, in tree order.
++    private func exposedElements(in view: UIView) -> [String: [NSObject]] {
++        view.setNeedsLayout()
++        view.layoutIfNeeded()
++        let getter = NSSelectorFromString("accessibilityIdentifier")
++        var seen = Set<ObjectIdentifier>()
++        var frames: [String: [NSObject]] = [:]
++        func visit(_ object: NSObject) {
++            guard seen.insert(ObjectIdentifier(object)).inserted, !object.accessibilityElementsHidden else { return }
++            if let view = object as? UIView, view.isHidden || view.alpha == 0 { return }
++            if object.responds(to: getter), let identifier = object.value(forKey: "accessibilityIdentifier") as? String,
++               !identifier.isEmpty {
++                frames[identifier, default: []].append(object)
++            }
++            let count = object.accessibilityElementCount()
++            if let elements = object.accessibilityElements as? [NSObject] {
++                elements.forEach(visit)
++            } else if count != NSNotFound, count > 0 {
++                (0..<count).compactMap { object.accessibilityElement(at: $0) as? NSObject }.forEach(visit)
++            } else if !object.isAccessibilityElement, let view = object as? UIView {
++                view.subviews.forEach(visit)
++            }
++        }
++        visit(view)
++        return frames
++    }
++
+     func testDetailColumnsRequireUsableWidthAndNonAccessibilityText() {
+         XCTAssertTrue(PrinterDetailLayout.usesColumns(width: 1024, dynamicTypeSize: .large))
+         XCTAssertTrue(PrinterDetailLayout.usesColumns(width: 760, dynamicTypeSize: .xxxLarge))

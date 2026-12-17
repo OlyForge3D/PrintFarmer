@@ -1,0 +1,230 @@
+diff --git a/mobile/PrintFarmer/Utilities/UITestBootstrap.swift b/mobile/PrintFarmer/Utilities/UITestBootstrap.swift
+index 4d3b6658ad93f54f7597068a025d48157d615a71..790218f41a917c04a46bcdf42de2d8493aaaefce 100644
+--- a/mobile/PrintFarmer/Utilities/UITestBootstrap.swift
++++ b/mobile/PrintFarmer/Utilities/UITestBootstrap.swift
+@@ -1262,6 +1262,13 @@ enum UITestBootstrap {
+                     preconditionFailure("The visual-acceptance printer fixture must encode as an array of objects.")
+                 }
+                 for index in printerObjects.indices {
++                    if CommandLine.arguments.contains("--uitesting"),
++                       CommandLine.arguments.contains("--uitesting-issue3259-visual-acceptance"),
++                       CommandLine.arguments.contains("--uitesting-4162-long-header"),
++                       (printerObjects[index]["id"] as? String)?.lowercased() == printerID {
++                        printerObjects[index]["name"] = "Assembly Lab North Wing Production Bench Seven Prusa MK4 #1"
++                        printerObjects[index]["frontendUrl"] = "https://printer.example.invalid"
++                    }
+                     if let progress = printerObjects[index]["progress"] as? Double {
+                         printerObjects[index]["progress"] = progress * 100
+                     }
+diff --git a/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift b/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
+index 9f77f598dee68ecf7c8a11fe82d5d60dba5512c1..ee39a7f74bd0c5e50cfad5560c4c01d35072c8db 100644
+--- a/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
++++ b/mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift
+@@ -1086,6 +1086,207 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
+ }
+ 
+ #if DEBUG
++@MainActor
++final class LongHeaderPhoneUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
++    override var contentSizeCategory: String { "UICTContentSizeCategoryAccessibilityXXXL" }
++    override var additionalLaunchArguments: [String] {
++        super.additionalLaunchArguments + ["--uitesting-4162-long-header"]
++    }
++
++    func testStatusBarReturnsToScrollingHeader() throws {
++        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .phone)
++        XCUIDevice.shared.orientation = .portrait
++        let id = "10000000-0001-0000-0000-000000000001"
++        openFarmCard(id)
++        let window = app.windows.firstMatch
++        let farm = app.buttons["printer.detail.farm"]
++        let stop = app.buttons["printer.detail.control.emergencyStop"]
++        let title = app.staticTexts["printer.detail.destination." + id]
++        let identity = app.descendants(matching: .any)["printer.detail.identity"]
++        let picker = app.descendants(matching: .any)["printer.detail.panel.selector"]
++        let web = app.descendants(matching: .any)["printer.detail.web"]
++        let status = app.scrollViews["printer.detail.panel.status"]
++        let control = app.scrollViews["printer.detail.panel.control"]
++        var trace: [String] = []
++        defer {
++            let item = XCTAttachment(string: trace.joined(separator: "\n"))
++            item.name = "long-phone-trace"
++            item.lifetime = .keepAlways
++            add(item)
++        }
++        func capture(_ stage: String) {
++            let item = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
++            item.name = "long-phone-" + stage
++            item.lifetime = .keepAlways
++            add(item)
++        }
++        func nodes(_ root: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
++            var result: [any XCUIElementSnapshot] = [root]
++            for child in root.children { result.append(contentsOf: nodes(child)) }
++            return result
++        }
++        func check(_ active: String) throws {
++            let all = nodes(try app.snapshot())
++            func unique(_ suffix: String, in tree: [any XCUIElementSnapshot]) throws -> any XCUIElementSnapshot {
++                let matches = tree.filter { $0.identifier == "printer.detail." + suffix }
++                return try XCTUnwrap(matches.count == 1 ? matches.first : nil, "\(suffix): \(matches.count) copies")
++            }
++            let page = try unique("panel." + active, in: all)
++            XCTAssertEqual(page.elementType, .scrollView)
++            XCTAssertEqual(page.frame.midX, window.frame.midX, accuracy: 1)
++            let bottom = active == "control" ? stop.frame.minY : window.frame.maxY
++            XCTAssertGreaterThanOrEqual(min(page.frame.maxY, bottom) - max(page.frame.minY, farm.frame.maxY), 100)
++            let contents = nodes(page)
++            let choices = ["status", "control", "filament", "queue"]
++            let ids = ["identity", "destination." + id, "panel.selector", "web"]
++                + choices.map { "panel.select." + $0 }
++            for suffix in ids {
++                let match = try unique(suffix, in: all)
++                let descendant = try unique(suffix, in: contents)
++                XCTAssertEqual(match.frame, descendant.frame)
++            }
++            for choice in choices {
++                let button = try unique("panel.select." + choice, in: contents)
++                XCTAssertEqual(button.elementType, .button)
++                XCTAssertEqual(button.label, choice.capitalized)
++                XCTAssertEqual(button.isSelected, choice == active)
++                XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44)
++                if choice != active {
++                    XCTAssertFalse(all.contains { $0.identifier == "printer.detail.panel." + choice })
++                }
++            }
++            XCTAssertEqual(all.filter { $0.identifier.hasPrefix("printer.detail.destination.") }.count, 1)
++            XCTAssertEqual(title.label, "Assembly Lab North Wing Production Bench Seven Prusa MK4 #1, printer detail")
++            XCTAssertGreaterThan(title.frame.height, 32)
++            XCTAssertTrue(identity.frame.insetBy(dx: -1, dy: -1).contains(title.frame))
++            XCTAssertLessThan(identity.frame.maxY, picker.frame.minY)
++            XCTAssertLessThanOrEqual(picker.frame.maxY, web.frame.minY)
++            XCTAssertGreaterThanOrEqual(title.frame.minY, farm.frame.maxY)
++            XCTAssertTrue(farm.isHittable && title.isHittable)
++            XCTAssertGreaterThan(farm.frame.height, 44)
++            trace.append("unique \(active) title=\(title.frame) selector=\(picker.frame) web=\(web.frame) scroll=\(page.frame)")
++        }
++        XCTAssertTrue(web.waitForExistence(timeout: 8))
++        XCTAssertTrue(status.waitForExistence(timeout: 5))
++        capture("initial")
++        try check("status")
++        let anchor = farm.frame
++        // Traverse by the passive title only. Never activate the link or a printer operation.
++        title.swipeLeft()
++        XCTAssertTrue(control.waitForExistence(timeout: 5))
++        try check("control")
++        XCTAssertTrue(stop.isHittable)
++        XCTAssertGreaterThan(stop.frame.height, 44)
++        XCTAssertGreaterThanOrEqual(stop.frame.width, 44)
++        XCTAssertEqual(stop.label, "Emergency stop printer")
++        XCTAssertEqual(farm.frame, anchor)
++        capture("control")
++        let stopAnchor = stop.frame
++        let top = identity.frame
++        let originalPicker = picker.frame
++        let originalLink = web.frame
++        let dragFrom = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
++        let dragTo = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
++        guard control.frame.contains(dragFrom.screenPoint), control.frame.contains(dragTo.screenPoint),
++              dragFrom.screenPoint.y < stopAnchor.minY, dragTo.screenPoint.y > anchor.maxY,
++              dragFrom.screenPoint.y - dragTo.screenPoint.y > 44 else {
++            XCTFail("No safe Control name-only drag")
++            return
++        }
++        dragFrom.press(forDuration: 0.05, thenDragTo: dragTo, withVelocity: .slow, thenHoldForDuration: 0.1)
++        let moved = top.minY - identity.frame.minY
++        let passive = title.frame.intersection(control.frame)
++        guard !passive.isEmpty, passive.midY > anchor.maxY, passive.midY < stopAnchor.minY else {
++            XCTFail("Scrolled Control name not visible")
++            return
++        }
++        let startSwipe = app.coordinate(withNormalizedOffset: .zero).withOffset(
++            CGVector(dx: passive.minX + passive.width * 0.18, dy: passive.midY)
++        )
++        let endSwipe = app.coordinate(withNormalizedOffset: .zero).withOffset(
++            CGVector(dx: passive.minX + passive.width * 0.95, dy: passive.midY)
++        )
++        guard moved > 44, passive.contains(startSwipe.screenPoint), passive.contains(endSwipe.screenPoint),
++              endSwipe.screenPoint.x - startSwipe.screenPoint.x > window.frame.width / 2,
++              stop.frame == stopAnchor, farm.frame == anchor else {
++            XCTFail("No safe passive swipe away from a displaced Control header")
++            return
++        }
++        XCTAssertEqual(originalPicker.minY - picker.frame.minY, moved, accuracy: 1)
++        XCTAssertEqual(originalLink.minY - web.frame.minY, moved, accuracy: 1)
++        trace.append("control displaced by=\(moved) nameVisible=\(passive) stop=\(stopAnchor)")
++        capture("away")
++        startSwipe.press(forDuration: 0.05, thenDragTo: endSwipe, withVelocity: .fast, thenHoldForDuration: 0.1)
++        XCTAssertTrue(status.waitForExistence(timeout: 5))
++        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
++        try check("status")
++        title.swipeLeft()
++        XCTAssertTrue(control.waitForExistence(timeout: 5))
++        XCTAssertTrue(stop.waitForExistence(timeout: 5))
++        let atHeader = NSPredicate { _, _ in identity.exists && identity.frame == top }
++        wait(for: [XCTNSPredicateExpectation(predicate: atHeader, object: nil)], timeout: 5)
++        try check("control")
++        XCTAssertEqual(identity.frame, top)
++        XCTAssertEqual(picker.frame, originalPicker)
++        XCTAssertEqual(web.frame, originalLink)
++        XCTAssertEqual(stop.frame, stopAnchor)
++        XCTAssertEqual(farm.frame, anchor)
++        capture("reopened")
++        title.swipeRight()
++        XCTAssertTrue(status.waitForExistence(timeout: 5))
++        XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
++        try check("status")
++        let before = identity.frame
++        let selectorFrame = picker.frame
++        let webFrame = web.frame
++        let start = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
++        let end = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
++        guard status.frame.contains(start.screenPoint), status.frame.contains(end.screenPoint),
++              start.screenPoint.y < webFrame.minY, end.screenPoint.y > anchor.maxY else {
++            XCTFail("No safe name-only drag")
++            return
++        }
++        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
++        let displaced = identity.frame
++        let distance = before.minY - displaced.minY
++        XCTAssertGreaterThan(distance, 44)
++        XCTAssertEqual(selectorFrame.minY - picker.frame.minY, distance, accuracy: 1)
++        XCTAssertEqual(webFrame.minY - web.frame.minY, distance, accuracy: 1)
++        XCTAssertEqual(farm.frame, anchor)
++        trace.append("displaced by=\(distance) identity=\(displaced) farm=\(anchor)")
++        capture("scrolled")
++
++        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
++        let bars = app.statusBars.count == 0 ? springboard.statusBars : app.statusBars
++        guard bars.count == 1 else {
++            XCTFail("The actual system status bar must be uniquely identifiable")
++            return
++        }
++        let bar = bars.element(boundBy: 0)
++        let clockSide = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
++        let point = clockSide.screenPoint
++        guard !bar.frame.isEmpty, bar.frame.contains(point), window.frame.contains(point),
++              point.y < anchor.minY, bar.frame.minY == window.frame.minY,
++              bar.frame.maxY <= anchor.minY + 1, app.state == .runningForeground,
++              identity.frame == displaced else {
++            XCTFail("No stable, safe status-bar point: \(bar.frame), \(point), Farm \(anchor)")
++            return
++        }
++        trace.append("status bar=\(bar.frame) point=\(point)")
++        clockSide.tap()
++        let restored = NSPredicate { _, _ in identity.exists && identity.frame == before }
++        wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 5)
++        XCTAssertEqual(app.state, .runningForeground)
++        XCTAssertEqual(farm.frame, anchor)
++        XCTAssertEqual(identity.frame, before)
++        XCTAssertEqual(picker.frame, selectorFrame)
++        XCTAssertEqual(web.frame, webFrame)
++        try check("status")
++        trace.append("restored identity=\(identity.frame) farm=\(farm.frame)")
++        capture("restored")
++    }
++}
++
+ @MainActor
+ final class Issue3259MockupNormalUITests: PrinterDetailPanelsUITests.Issue3259MockupCaptureUITests {
+     func testCaptureApprovedScreensAtNormalTextSize() {

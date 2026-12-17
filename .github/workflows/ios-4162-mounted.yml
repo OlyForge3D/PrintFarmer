@@ -1,0 +1,98 @@
+name: iOS 4162 S6 hosted comparison (temporary)
+on:
+  push:
+    branches: [jpapiez-squad-3685-s6-hosted]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-4162-s6-hosted
+  cancel-in-progress: false
+
+jobs:
+  mounted:
+    if: github.repository == 'OlyForge3D/PrintFarmer' && github.event.created && github.run_attempt == 1
+    name: Calibrated mounted detail (${{ matrix.family }})
+    runs-on: xcode-27
+    timeout-minutes: 195
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - family: iPhone
+            model: iPhone 17
+            device: com.apple.CoreSimulator.SimDeviceType.iPhone-17
+          - family: iPad
+            model: iPad Pro 13-inch (M5)
+            device: com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
+      MODEL: ${{ matrix.model }}
+      DEVICE_TYPE: ${{ matrix.device }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      PROBE: .github/qualify-4162/proof.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require one creation event on the reviewed parent
+        id: admission
+        run: |
+          set -euo pipefail
+          python3 -B "$PROBE" admit
+          mkdir evidence
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4162/* .github/workflows/ios-4162-mounted.yml > evidence/sources.txt
+
+      - name: Verify image and create an isolated device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          (cd mobile && sw_vers > ../evidence/host.txt &&
+            xcodebuild -version > ../evidence/xcode.txt &&
+            ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain)
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          xcrun swiftc -version > evidence/swift.txt
+          xcrun --sdk iphonesimulator --show-sdk-path > evidence/sdk-path.txt
+          xcrun --sdk iphonesimulator --show-sdk-version > evidence/sdk-version.txt
+          xcrun --sdk iphonesimulator --show-sdk-build-version > evidence/sdk-build.txt
+          [[ "$(cat evidence/sdk-version.txt)" == 27.2 && "$(cat evidence/sdk-build.txt)" == 24B8118 ]]
+          python3 -B "$PROBE" create
+
+      - name: Boot only the isolated destination
+        id: boot
+        timeout-minutes: 20
+        run: python3 -B "$PROBE" boot
+
+      # Independent legs use the same new destination. XCTest may leave it shut down.
+      - name: B - S6 mounted and feedback
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" B
+      - name: C - S6 strict snapshot and real interactions
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" C
+      - name: A - integrated control
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" A
+
+      - name: Delete only this run's isolated device
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python3 -B "$PROBE" cleanup
+
+      - name: Preserve unmodified results and any incomplete evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-4162-s6-${{ matrix.family }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
