@@ -21,6 +21,24 @@ function tone(series: ChartSeries) {
   return toneByTool[(series.toolIndex ?? 0) % toneByTool.length];
 }
 
+// Each series also has its own line pattern, so it never depends on colour alone (WCAG 1.4.1): several theme
+// palettes put Bed and Chamber, or tools, within a hue a colour-blind reader cannot tell apart.
+const dashByTool = [undefined, '12 4 2 4', '4 4', '12 4 2 4 2 4'];
+
+function seriesDash(series: ChartSeries) {
+  if (series.kind === 'Bed') return '9 5';
+  if (series.kind === 'Chamber') return '0.1 5.5';
+  return dashByTool[(series.toolIndex ?? 0) % dashByTool.length];
+}
+
+function Swatch({ series, width }: { series: ChartSeries; width: number }) {
+  return (
+    <svg aria-hidden="true" data-swatch={series.id} viewBox={`0 0 ${width} 10`} width={width} height="10" className={`${tone(series)} shrink-0`}>
+      <path d={`M1 5H${width - 1}`} stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeDasharray={seriesDash(series)} fill="none" />
+    </svg>
+  );
+}
+
 function degreesCelsius(value: number) {
   return `${Number(value.toFixed(1))} degrees Celsius`;
 }
@@ -137,9 +155,7 @@ function Legend({ series, first }: { series: readonly ChartSeries[]; first: bool
       className={`m-0 mt-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-pf-text-secondary ${first ? 'justify-center' : ''}`}>
       {series.map(item => (
         <li key={item.id} className="inline-flex items-center gap-1.5">
-          <svg aria-hidden="true" viewBox="0 0 22 10" width="22" height="10" className={tone(item)}>
-            <path d="M1 5H21" stroke="currentColor" strokeWidth="2" fill="none" /><circle cx="11" cy="5" r="3" fill="currentColor" />
-          </svg>
+          <Swatch series={item} width={32} />
           {item.label}
         </li>
       ))}
@@ -296,7 +312,8 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         {model.series.map(series => (
           <g key={series.id} data-series={series.id} className={tone(series)}>
             {series.measured.map(run => run.length > 1
-              ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round" />
+              ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
+                strokeLinecap="round" strokeDasharray={seriesDash(series)} />
               : <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
           </g>
         ))}
@@ -362,7 +379,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           <div className="mb-1 font-mono text-pf-text-secondary">{clockSeconds.format(at)}</div>
           {model.series.map(series => (
             <div key={series.id} className="flex items-center gap-2 whitespace-nowrap">
-              <span className={`${tone(series)} size-2 shrink-0 rounded-full bg-current`} />
+              <Swatch series={series} width={24} />
               <span className="min-w-0 truncate text-pf-text-secondary">{series.label}</span>
               <span className="ml-auto pl-3 font-semibold tabular-nums text-pf-text-primary">{shortReading(readingAt(series, at))}</span>
             </div>

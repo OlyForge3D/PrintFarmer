@@ -80,13 +80,25 @@ describe('FocusTemperatureChart', () => {
     // No targets, end labels or measured/target key: only the measured traces, which now reach the right edge.
     expect(container.querySelectorAll('[data-series] path')).toHaveLength(3);
     expect(container.querySelectorAll('[data-series] path:not([stroke-width="2.8"])')).toHaveLength(0);
-    expect(container.querySelectorAll('svg[role="img"] path[stroke-dasharray]')).toHaveLength(0);
+    // Each measured trace has its own line pattern, never colour alone; the legend matches it.
+    const dashes = ['extruder', 'heater_bed', 'chamber'].map(id => container.querySelector(`[data-series="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null);
+    expect(dashes).toEqual([null, '9 5', '0.1 5.5']);
+    expect(['extruder', 'heater_bed', 'chamber'].map(id => legend.querySelector(`[data-swatch="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null)).toEqual(dashes);
     expect(within(plot).queryByText(/Hotend|Bed|Chamber|\d\.\d°/)).not.toBeInTheDocument();
     expect(screen.queryByText('Measured')).not.toBeInTheDocument();
     expect(screen.queryByText('Target')).not.toBeInTheDocument();
     expect(container.querySelector('[data-series-end="extruder"]')).toHaveAttribute('cx', '468');
     expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
   });
+  it('gives every toolhead, the bed and the chamber a distinct line pattern', () => {
+    const tools: ChartSensor[] = [0, 1, 2, 3].map(i => ({ id: `extruder${i || ''}`, label: `T${i}`, kind: 'Nozzle', toolIndex: i, active: i === 0 }));
+    const sensors = [...tools, bed, chamber];
+    const values = Object.fromEntries(sensors.map(({ id }) => [id, [200, 210] as [number, number]]));
+    const { container } = chart(buildFocusChart({ sensors, live: run(sensors, values) }));
+    const dashes = sensors.map(({ id }) => container.querySelector(`[data-series="${id}"] path`)?.getAttribute('stroke-dasharray') ?? 'solid');
+    expect(new Set(dashes).size).toBe(sensors.length);
+  });
+
   it('marks a known disconnect as Offline and an unexplained one as No data, never bridging either', () => {
     const live = [
       ...run([hotend], { extruder: [250, 250] }, 36),
@@ -178,6 +190,9 @@ describe('FocusTemperatureChart', () => {
 
     fireEvent.focus(slider);
     expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 119 * 5_000), 'Hotend248.0 / 250°C', 'Bed—']);
+    const tooltip = screen.getByTestId('chart-tooltip');
+    expect(tooltip.querySelector('[data-swatch="extruder"] path')).not.toHaveAttribute('stroke-dasharray');
+    expect(tooltip.querySelector('[data-swatch="heater_bed"] path')).toHaveAttribute('stroke-dasharray', '9 5');
     expect(slider).toHaveAttribute('aria-valuetext', `${clockSeconds.format(t0 + 119 * 5_000)}. Hotend: 248.0 degrees Celsius, target 250 degrees Celsius. Bed: no reading.`);
     expect(container.querySelectorAll('[data-testid="chart-guide"]')).toHaveLength(1);
     expect(screen.getByTestId('chart-guide')).toHaveAttribute('x1', '468');

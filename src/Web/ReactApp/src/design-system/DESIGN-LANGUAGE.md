@@ -1293,6 +1293,11 @@ surfaces, and series in one theme stay clearly apart (about ΔE2000 15 or more i
 colour a series borrows is too close to another series, give the chart its own token rather than changing the
 status colour.
 
+Colour alone does not keep series apart for colour-blind readers: under deuteranopia, Bed and Chamber, and
+several toolheads, become almost the same hue in every theme. Each series therefore also has its own line
+pattern, drawn on the trace and repeated in its legend and tooltip swatch: T0 solid, T1 dash-dot, T2 short
+dash, T3 dash-dot-dot, Bed long dash, Chamber dotted. Keep the patterns distinct when adding a series.
+
 ```text
 --pf-series-t1, --pf-series-t2, --pf-series-t3, --pf-series-chamber, --pf-series-bed
 ```
