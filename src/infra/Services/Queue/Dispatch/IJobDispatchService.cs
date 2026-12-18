@@ -79,10 +79,19 @@ public interface IJobDispatchService
         FilamentOverrideAuthorization filamentOverride,
         CancellationToken ct = default);
 
+    /// <summary>Dispatches a scored Ready selection only if both observed revisions still match.</summary>
+    /// <exception cref="StaleAutoDispatchSelectionException">The job or Ready revision demonstrably changed before claim.</exception>
+    Task<QueuedPrintJobDto> DispatchAutoJobAsync(
+        Guid jobId,
+        Guid printerId,
+        DispatchScore score,
+        long jobRevision,
+        long dispatchStateRevision,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Assigns a job to the specified printer using a pre-computed dispatch score,
-    /// skipping the redundant scoring pass. Use this overload when the caller
-    /// (e.g. auto-dispatch) already has a valid score.
+    /// skipping the redundant scoring pass for a batch dispatch.
     /// </summary>
     /// <param name="jobId">The print job to dispatch.</param>
     /// <param name="printerId">The target printer.</param>
@@ -91,4 +100,21 @@ public interface IJobDispatchService
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The updated job DTO.</returns>
     Task<QueuedPrintJobDto> DispatchJobAsync(Guid jobId, Guid printerId, string userId, DispatchScore preComputedScore, CancellationToken ct = default);
+}
+
+internal sealed class StaleAutoDispatchSelectionException : InvalidOperationException
+{
+    public StaleAutoDispatchSelectionException()
+    {
+    }
+
+    public StaleAutoDispatchSelectionException(string message)
+        : base(message)
+    {
+    }
+
+    public StaleAutoDispatchSelectionException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }

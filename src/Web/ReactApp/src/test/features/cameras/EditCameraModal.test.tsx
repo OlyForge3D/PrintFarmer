@@ -321,6 +321,37 @@ describe('EditCameraModal configuration', () => {
     ));
   });
 
+  it.each([
+    ['name', /Camera Name/, camera.name],
+    ['description', 'Description', 'Existing description'],
+  ] as const)('does not enable saving for whitespace-only %s changes', async (_field, label, value) => {
+    await loadModal({ ...camera, description: 'Existing description' });
+    fireEvent.change(screen.getByLabelText(label), { target: { value: ` ${value} ` } });
+
+    expect(screen.getByRole('button', { name: 'Save Camera' })).toBeDisabled();
+    expect(service.updateCamera).not.toHaveBeenCalled();
+  });
+
+  it('compares the normalized original and submitted description', async () => {
+    await loadModal({ ...camera, description: '   ' });
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: '' } });
+
+    expect(screen.getByRole('button', { name: 'Save Camera' })).toBeDisabled();
+    expect(service.updateCamera).not.toHaveBeenCalled();
+  });
+
+  it('omits normalized no-op text when another field changes', async () => {
+    await loadModal({ ...camera, description: 'Existing description' });
+    fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: ` ${camera.name} ` } });
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: ' Existing description ' } });
+    fireEvent.change(screen.getByLabelText('Sort Order'), { target: { value: String(camera.sortOrder + 1) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(camera.id, {
+      sortOrder: camera.sortOrder + 1,
+    }));
+  });
+
   it('blocks editing and saving while configuration loads, never using display proxy URLs', () => {
     service.getCameraConfig.mockReturnValue(new Promise(() => {}));
     renderModal();
@@ -417,6 +448,64 @@ describe('EditCameraModal printer links and location', () => {
     printersState.data = printers;
   });
 
+  const accessGuidance = 'Keep at least one printer you can access linked to this camera, then try again.';
+  const invalidDetails = 'The camera could not be saved because some of its details are not valid. Check the printers and location, then try again.';
+  const accessProblem = { type: 'https://printfarmer.dev/problems/camera_printer_access_required', code: 'camera_printer_access_required' };
+  it.each([
+    ['the printer-access code', 400, accessProblem, accessGuidance, invalidDetails],
+    ['no code', 400, { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1' }, invalidDetails, accessGuidance],
+    ['the printer-access code on HTTP 422', 422, accessProblem, invalidDetails, accessGuidance],
+  ])('gives static guidance when unlinking the last visible printer is rejected with %s', async (_label, statusCode, problemType, expected, other) => {
+    const serverMessage = 'Keep at least one printer you can access linked to this camera.';
+    // Shape produced by httpClient for the API's ValidationProblemDetails.
+    service.updateCamera.mockRejectedValue({
+      message: serverMessage,
+      statusCode,
+      details: serverMessage,
+      data: { ...problemType, title: 'One or more validation errors occurred.', status: statusCode, errors: { PrinterIds: [serverMessage] }, traceId: '00-trace-p-hidden' },
+      isAxiosError: true,
+      isTimeout: false,
+    });
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Voron'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(service.updateCamera).toHaveBeenCalledWith('camera-1', { originalPrinterIds: ['p1'], printerIds: [] });
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).not.toHaveTextContent(other);
+    for (const serverText of [serverMessage, 'validation errors', 'printfarmer.dev', 'rfc9110', 'p-hidden']) {
+      expect(document.body.textContent).not.toContain(serverText);
+    }
+    expect(screen.getByLabelText('Voron')).not.toBeChecked();
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 422])('shows static printer-order guidance only for the coded 400 (HTTP %i)', async (statusCode) => {
+    const serverText = 'Private printer details';
+    const guidance = 'This printer order cannot be saved. Change the linked printers or ask a farm admin for help.';
+    service.updateCamera.mockRejectedValue({
+      message: serverText,
+      statusCode,
+      data: {
+        type: 'https://printfarmer.dev/problems/camera_printer_order_conflict',
+        code: 'camera_printer_order_conflict',
+        status: statusCode,
+        title: serverText,
+      },
+      isAxiosError: true,
+      isTimeout: false,
+    });
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    const alert = (await screen.findByText('Could not save camera')).closest('[role="alert"]');
+    expect(alert).toHaveTextContent(statusCode === 400 ? guidance : invalidDetails);
+    expect(alert).not.toHaveTextContent(statusCode === 400 ? invalidDetails : guidance);
+    expect(document.body.textContent).not.toContain(serverText);
+    expect(screen.getByLabelText('Bambu')).toBeChecked();
+  });
+
   it('derives and disables the location when exactly one printer is linked', async () => {
     await loadModal(singlePrinterCamera);
     const location = screen.getByLabelText('Location');
@@ -500,7 +589,7 @@ describe('EditCameraModal printer links and location', () => {
     isLocationDerived: false,
   };
 
-  it('keeps every linked printer and the primary when saving unrelated edits', async () => {
+  it('sends only the rename, not stale scalar, location or link values', async () => {
     await loadModal(multiPrinterCamera);
     expect(screen.getByLabelText('Voron')).toBeChecked();
     expect(screen.getByLabelText('Bambu')).toBeChecked();
@@ -509,18 +598,173 @@ describe('EditCameraModal printer links and location', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
     const request = service.updateCamera.mock.calls[0][1];
-    expect(request).not.toHaveProperty('printerIds');
-    expect(request).not.toHaveProperty('printerId');
-    expect(request).not.toHaveProperty('clearLocationId');
+    expect(request).toEqual({ name: 'Renamed' });
   });
 
-  it('sends the full printer set when another printer is linked', async () => {
+  it('sends explicit representative intent when the selected printer is kept and the old one is removed', async () => {
+    await loadModal(multiPrinterCamera);
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
+    expect(service.updateCamera.mock.calls[0][1]).toMatchObject({
+      printerIds: ['p1'],
+      representativePrinterId: 'p1',
+    });
+  });
+
+  it.each([
+    { remove: null, expected: { printerIds: ['p2', 'p1'], representativePrinterId: 'p2' } },
+    { remove: 'Voron', expected: { printerIds: ['p2'], representativePrinterId: 'p2' } },
+    { remove: 'Bambu', expected: { printerIds: ['p1'] } },
+  ])('saves a reselected original representative unless unlinked (remove: $remove)', async ({ remove, expected }) => {
+    await loadModal(multiPrinterCamera);
+    const primary = screen.getByLabelText('Primary Printer');
+    const save = screen.getByRole('button', { name: 'Save Camera' });
+    expect(save).toBeDisabled();
+    fireEvent.change(primary, { target: { value: 'p1' } });
+    fireEvent.change(primary, { target: { value: 'p2' } });
+    if (remove) fireEvent.click(screen.getByLabelText(remove));
+
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, {
+      originalPrinterIds: ['p2', 'p1'],
+      ...expected,
+    }));
+  });
+
+  it('omits the untouched name without dropping it from the success message', async () => {
+    await loadModal(multiPrinterCamera);
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Bench' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(`Camera "${multiPrinterCamera.name}" updated`));
+    expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, { description: 'Bench' });
+  });
+
+  it('sends the opening printer list separately from newly selected printers', async () => {
     printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
     await loadModal(multiPrinterCamera);
     fireEvent.click(screen.getByLabelText('Prusa'));
     fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
     await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
-    expect(service.updateCamera.mock.calls[0][1].printerIds).toEqual(['p2', 'p1', 'p3']);
+    expect(service.updateCamera.mock.calls[0][1]).toEqual({
+      originalPrinterIds: ['p2', 'p1'],
+      printerIds: ['p2', 'p1', 'p3'],
+    });
+  });
+
+  it('sends an empty opening list when linking a standalone camera', async () => {
+    await loadModal();
+    fireEvent.click(screen.getByLabelText('Voron'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(camera.id, {
+      originalPrinterIds: [],
+      printerIds: ['p1'],
+    }));
+  });
+
+  function loadThreePrinterCamera() {
+    printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
+    return loadModal({
+      ...multiPrinterCamera,
+      printerIds: ['p2', 'p1', 'p3'],
+      printers: [...multiPrinterCamera.printers!, { id: 'p3', name: 'Prusa', isPrimary: false }],
+    });
+  }
+
+  it.each([
+    { edit: 'rename', expected: { name: 'Renamed' } },
+    { edit: 'reselect primary', expected: {
+      originalPrinterIds: ['p2', 'p1', 'p3'],
+      printerIds: ['p2', 'p1', 'p3'],
+      representativePrinterId: 'p2',
+    } },
+  ])('treats a non-primary relink as unchanged until a real edit: $edit', async ({ edit, expected }) => {
+    await loadThreePrinterCamera();
+    const save = screen.getByRole('button', { name: 'Save Camera' });
+    const primary = screen.getByLabelText('Primary Printer');
+    const voron = screen.getByLabelText('Voron');
+    expect(save).toBeDisabled();
+    fireEvent.click(voron);
+    expect(save).toBeEnabled();
+    fireEvent.click(voron);
+    expect(primary).toHaveValue('p2');
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(service.updateCamera).not.toHaveBeenCalled();
+
+    if (edit === 'rename') {
+      fireEvent.change(screen.getByLabelText(/Camera Name/), { target: { value: 'Renamed' } });
+    } else {
+      fireEvent.change(primary, { target: { value: 'p1' } });
+      fireEvent.change(primary, { target: { value: 'p2' } });
+    }
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, expected));
+  });
+
+  it.each([
+    { edit: 'choosing a second primary', relink: null, expected: { printerIds: ['p1', 'p2', 'p3'], representativePrinterId: 'p1' } },
+    // A relinked printer is listed last, so relinking the primary shows and saves the next printer as primary.
+    { edit: 'unlinking and relinking the primary printer', relink: 'Bambu', expected: { printerIds: ['p1', 'p2', 'p3'] } },
+  ])('keeps the opening order of links the user did not move after $edit', async ({ relink, expected }) => {
+    await loadThreePrinterCamera();
+    if (relink) {
+      fireEvent.click(screen.getByLabelText(relink));
+      fireEvent.click(screen.getByLabelText(relink));
+    } else {
+      fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p3' } });
+      fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
+    }
+
+    expect(screen.getByLabelText('Primary Printer')).toHaveValue(expected.printerIds[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(multiPrinterCamera.id, {
+      originalPrinterIds: ['p2', 'p1', 'p3'],
+      ...expected,
+    }));
+  });
+
+  it('keeps the check order of added printers after temporary primary choices', async () => {
+    printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByLabelText('Prusa'));
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p3' } });
+    fireEvent.change(screen.getByLabelText('Primary Printer'), { target: { value: 'p1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalled());
+    const request = service.updateCamera.mock.calls[0][1];
+    expect(request.printerIds).toEqual(['p1', 'p2', 'p3']);
+    expect(request.representativePrinterId).toBe('p1');
+    expect(request.originalPrinterIds).toEqual(['p1']);
+  });
+
+  it.each([
+    { uncheck: 'Prusa', shown: 'p1', expected: { printerIds: ['p1', 'p2'] } },
+    { uncheck: null, shown: 'p2', expected: { printerIds: ['p2', 'p1', 'p3'], representativePrinterId: 'p2' } },
+  ])('drops earlier primary choices when the chosen primary is unchecked (uncheck: $uncheck)', async ({ uncheck, shown, expected }) => {
+    printersState.data = [...printers, { id: 'p3', name: 'Prusa' }];
+    await loadModal(singlePrinterCamera);
+    fireEvent.click(screen.getByLabelText('Bambu'));
+    fireEvent.click(screen.getByLabelText('Prusa'));
+    const primary = screen.getByLabelText('Primary Printer');
+    fireEvent.change(primary, { target: { value: 'p2' } });
+    if (uncheck) {
+      fireEvent.change(primary, { target: { value: 'p3' } });
+      fireEvent.click(screen.getByLabelText(uncheck));
+    }
+
+    expect(primary).toHaveValue(shown);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Camera' }));
+    await waitFor(() => expect(service.updateCamera).toHaveBeenCalledWith(singlePrinterCamera.id, {
+      originalPrinterIds: ['p1'],
+      ...expected,
+    }));
   });
 
   it('shows the derived location read-only whenever the server reports it as derived', async () => {

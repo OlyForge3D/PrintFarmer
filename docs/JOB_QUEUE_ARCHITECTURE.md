@@ -119,6 +119,26 @@ confirmation. A temporarily offline printer can still receive a queued job.
 Rerun never picks a replacement printer automatically. Calibration jobs require
 a new calibration attempt, even if the printer is also unavailable.
 
+Printer history can link a record to an existing local job only when the job has
+a recorded start and is the sole plausible match. Queue time is not evidence
+that a rerun printed, and a matching clock second cannot break a tie between
+competing runs. Replaying a record does not move an established link between
+local jobs or apply an old completion to a requeued job. OctoPrint reuses
+filename-based IDs, so a later run of the same file is stored under an ID
+qualified with its start second instead of overwriting or discarding the stored
+occurrence. When competing local runs make a record ambiguous, sync keeps the
+provider record as its own history row instead of linking or dropping it.
+
+History sync logs and skips records with unrepresentable timestamps without
+dropping valid neighbors. When the start is valid but the end is not, full sync
+keeps its watermark before that start so a corrected record can be picked up;
+during recovery it keeps the recovery checkpoint until the record imports.
+Future starts do not advance the watermark. Full sync conditionally replaces a
+future watermark with a recovery checkpoint before fetching, so an empty page
+does not end recovery. Linking during recovery or replacing a seeded record
+requires a matching start second as well as a unique candidate. An unverified
+delayed completion can remain separate from the local dispatch row.
+
 When the original printer is missing or unassigned, nothing is queued. The alert
 reads: “Original printer unavailable. Choose a file in the G-code library to queue a new print.”
 For an accessible printer marked **Out of Service**, the alert names the printer:
@@ -216,7 +236,9 @@ timeout alone doesn't mean a print started or failed. Abort and Cancel
 remain available for active jobs.
 
 On reload the queue uses the latest `job.dispatchResult` and the
-`hasPendingBedClear` hint on each queue entry. `GET /api/job-queue/{id}`
+`hasPendingBedClear` hint on each queue entry. The hint is tied to the
+acknowledged job revision: a requeue after Abort or an intermediate copy
+does not inherit a pending start from the previous run. `GET /api/job-queue/{id}`
 checks the exact job, current command validity and latest dispatch attempt.
 An in-progress attempt stays pending. Only an unknown start requiring
 reconciliation offers **Resolve**. Check the printer in person before
@@ -296,15 +318,29 @@ recorded it; telemetry is online, reports `Complete`, and its uninterrupted
 state epoch (`StateEpochStartedAtUtc`) began at or before the confirmation; and
 it names the printer's current latest terminal print (or none, when the printer
 has no terminal print) and post-dates that print's end. Going offline, a
-state/file change, or a newer terminal print invalidates it.
+state/file change, or a newer terminal print invalidates it. Accepted dispatch
+recovery, an applied Abort and a completed intermediate copy also require
+fresh clearance, even if the job returns to the queue between two `Complete`
+polls. Abort and intermediate copies also clear pre-confirmation and reset
+`Ready` to `None` so idle auto-dispatch cannot reuse an earlier approval.
+Even an unleased copy creates the printer's clearance cutoff if needed,
+without releasing another job's lease. An Abort honored after Start is
+rejected or proven absent also retires the earlier approval. Ready rechecks
+the dispatch revision after preflight. Automatic selection carries the job
+and dispatch revisions across the capacity wait, checks both at assignment
+and passes the resulting revisions to claim. Dispatch compares
+the original acknowledgement time, not the time the camera sample was saved,
+to the printer's last clearance invalidation. Removing the requeued job does
+not restore clearance.
 
 When printer auto-dispatch is off, the print-complete overlay's confirm action
 uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
 the confirmation, dismisses any leftover ready prompt, and starts no job; a
 later manual Start can use that confirmation. Skip and Cancel auto-dispatch
 are hidden while auto-dispatch is off. If the displayed status is stale, a
-typed `auto_dispatch_disabled` response redirects confirmation to the same
-printer-level action. With auto-dispatch on, the ready workflow is unchanged.
+typed `auto_dispatch_disabled` response redirects an ordinary confirmation to
+the same printer-level action. With auto-dispatch on, the ready workflow is
+unchanged.
 Calibration confirmations set `requireAutoDispatchEnabled: true` on the
 exact-job acknowledgement request. The server checks the current flag and
 fences its revision in the same transaction as the start command. Explicit
@@ -649,6 +685,27 @@ The safety invariants for this boundary are:
 The implementation (`DispatchRecoveryService`, `DispatchRecoveryController`)
 resolves the open points of the contract above as follows:
 
+- **Disconnected print.** The same recovery API also accepts a matching
+  `Accepted` owner of a `Printing` or `Paused` job when its stored printer
+  source no longer matches. It leaves the recorded outcome visible as
+  `Accepted` on the reconciliation read, with `hasIndeterminateClaim: false`
+  and `requiresOriginalPrinterCheck: true`. The displayed printer name may
+  identify a replacement. Check the **original device** and isolate it from
+  all senders. In addition to `physicalCheckConfirmed`, submit both
+  `originalPrinterCheckConfirmed: true` and `senderIsolationConfirmed: true`.
+  A generic confirmation returns `409 rejected_original_printer_check_required`.
+  There must be no physical command barrier or live sender. The service
+  rechecks the printer under lock and journals the prior state and assertions.
+  Use the API above: read requires `queue:read` and printer View access;
+  recovery requires `queue:reconcile` and printer Manage access. The web
+  printer card probes `Starting` only, not `Printing` or `Paused`.
+  Recovery releases the old import link and invalidates bed clearance. Unless
+  the operator confirms a finished final copy, the job is queued and blocked
+  exactly as for an indeterminate start. A confirmed final copy retains its
+  timestamps but cannot link to replacement history by filename and time.
+  Retirement uses the original claim fingerprint, never the replacement's.
+  Without that fingerprint, returning to an old endpoint can import an
+  old occurrence as a separate record. A connected owner is not eligible.
 - **Distinct disposition.** An accepted recovery sets the attempt to the
   terminal, non-retryable `DispatchAttemptOutcome.OperatorRecovered`
   (`errorCode: "operator_recovery"`). It never records backend rejection,
@@ -673,6 +730,29 @@ resolves the open points of the contract above as follows:
   (the operator attests the printer is isolated from the backend), otherwise it
   returns `409 rejected_sender_isolation_required`. Unknown cessation never
   releases.
+- **Disconnected direct controls.** A disconnected owner also retains its
+  claim during a direct Pause, Resume, Cancel, Abort or emergency stop.
+  A timeout or disconnected caller can end the request before the provider
+  task returns. The sending host tracks that task through completion. Other
+  hosts can see recent in-flight observations for five minutes, including
+  when Start becomes accepted during the control request. Superseding a
+  Starting receipt or advancing an interrupted Abort to manual review does
+  not end this short warning. Failure-card Pause, Resume and Cancel share
+  the sender checks, but recheck the original incident job and printer after
+  lookup and before resolving the incident. They require the incident
+  coordinator and a detection time at or after the current claim (the
+  actual start for an unleased print). The feed hides older incidents
+  without marking them resolved. A history sync can move the
+  displayed start without moving the claim. If a callback records `Failed`
+  before a Cancel reply, only explicit cancellation evidence for that
+  job revision, printer and attempt can resolve the card. An ordinary
+  error cannot. An uncertain response is not a refusal. The incident
+  stays unresolved and HTTP 409 includes the same guidance in `error`
+  and `detail`: check the printer before retrying a disputed delivery.
+  Emergency stop starts without waiting for registration. A missing,
+  failed or expired registration is not proof of cessation: explicit sender
+  isolation is required even if the original Start sender settled. A neutral
+  marker never triggers delivery or supplies a terminal outcome.
 - **Request body.** Beyond the fields above, the body accepts optional
   `senderIsolationConfirmed` and `clientReportedAtUtc`. Actor identity and
   `actorRecordedAtUtc`/`serverRecordedAtUtc` are always server-derived; the
@@ -684,8 +764,9 @@ resolves the open points of the contract above as follows:
   has no cascading relationships, is excluded from retention pruning, and
   `AppDbContext` rejects any update or delete. Accepted and denied decisions
   (`rejected_not_indeterminate` 409, `rejected_stale` 412, sender-live and
-  isolation 409) are journaled with their exact response for replay; key reuse
-  with a different fingerprint returns `409 idempotency_key_reused`.
+  isolation or original-device check 409) are journaled with their exact
+  response for replay; changing an assertion requires a new key or returns
+  `409 idempotency_key_reused`.
 - **Revision churn.** The ETag is the printer dispatch-state revision. The
   reconciliation scanner advances it on every pass, so clients must refetch
   the resource and send a new `Idempotency-Key` after a `412`.
@@ -761,6 +842,8 @@ SignalR queue events require explicit authorized printer/project/job
 subscriptions. Clients proactively drain the change feed on initial connection
 and reconnect, detect later sequence gaps, and refetch
 `GET /api/job-queue/changes?afterSequence={n}` as REST authority.
+An empty page can advance `nextSequence` past internal control observations.
+Continue from that cursor while `hasMore` is true.
 `GET /api/job-queue/subscription-resources` returns the complete, unpaginated
 authorized current job/printer/project snapshot used to restore groups. Queue
 events invalidate both the production `queue-jobs` list and `queue-stats`.
@@ -778,9 +861,323 @@ history without replay. An accepted Cancel or Abort overlapping Start returns
 An active print keeps its ownership; only matching cancellation evidence can
 apply the requested cancellation or requeue. If recovery or a newer attempt ends ownership, the
 observation closes as `observation_superseded`, not a printer rejection.
+While Abort delivery is pending, the Start reconciler defers cancellation
+and absence for the same attempt, not a proven completion or failure.
+It checks the receipt under the printer lock after the provider probe.
+For a pending Abort it rejects a changed endpoint before probing and
+discards all results (including provisional list UIDs) if the printer
+revision changed during the probe. The original Start lease stays
+available for reconciliation rather than crediting another printer.
+If delivery loses its endpoint, the superseded receipt still protects
+the uncertain Start from replacement probes and history import. Retention
+keeps it while that attempt owns the printer. A fresh probe of the original
+endpoint can settle Start, but the retired Abort cannot request a requeue.
+An abandoned registration stops deferring after five minutes and is not
+evidence of delivery. Known Start rejection ignores unconfirmed and
+rejected registrations. While the provider UID is unknown, file/time
+matching by history import cannot overwrite the pending owner.
+Once an uncertain Start sender has settled, the Start reconciler also
+honors direct Abort on proven cancellation. The provider must return the
+claimed UID or, if none was known, a unique matching history entry with
+a UID that started more than 30 seconds after claim. A mismatched detail
+or ambiguous list retains ownership. Cancel still ends in Cancelled.
+
 Legacy commands already queued retain their original fences; the public job
 management service no longer exposes those enqueue methods. Unleased active
-jobs can receive synthetic ownership after delivery.
+jobs can receive synthetic ownership after delivery. An overlapping Abort
+can follow that ownership only when the synthetic claim captured the same
+job revision, printer configuration, backend endpoint and print identity
+as the original snapshot. Read the job and owner together. Dispatched
+and synthetic job claims store an endpoint fingerprint, not the URL. A replacement attempt
+is not eligible. A fresh operator action may pin an already-owned
+pre-upgrade attempt to the endpoint verified for that request. Recovery
+alone never pins an endpoint; a missing or changed Abort endpoint
+requires manual review. Endpoint continuity before upgrade is unknown.
+Direct Abort settlement and recovery discard evidence if the printer row
+revision changes during delivery or between the start of the Abort
+provider probe and the final check under the printer lock, even
+when a temporary URL or port edit was reverted. An unrelated printer
+edit can also prevent automatic attribution.
+If an orphan check
+already completed the job, uncertain delivery cannot reclaim it.
+
+For a Starting attempt or a confirmed attempt with a history UID, Abort first tries to register
+a non-sendable observation so it can retain a matching Moonraker cancellation
+or PrusaLink `STOPPED` notification
+even before the reply. Registration failure does not veto delivery. Neither
+the observation nor its recovery acquires a physical control barrier.
+On SQL Server the transaction holds an update lock on the printer row.
+This serializes competing receipts and edits while allowing a queue
+assignment that holds the outbox sequence to check printer availability.
+Registration alone never authorizes requeue, including after a disconnect
+before delivery. An interrupted printer lookup ends the request without
+invoking the provider, even if the lookup later finishes. Only a lost
+reply after provider invocation counts as uncertain delivery.
+If an overlapping Abort is rejected, interrupted during lookup, or exits
+without recording a result, a matching cancellation stays with another
+request awaiting its reply or reconciling uncertain delivery. Without
+one, an abandoned registration restores the
+ordinary cancellation failure only for an idle or offline printer with a
+retained callback; otherwise it goes to manual review.
+Without a UID, ordinary callback handling applies; the Start reconciler
+can still learn a UID from attributable history.
+
+After a lost response, requeue requires an inactive printer and explicit
+cancellation for the exact history UID. Each stale control's status and
+history reads share one backend status-poll timeout. A timeout leaves
+ownership intact for another observation or manual review, never another
+send. A late reply cannot settle the receipt. All stale controls, including
+legacy Cancel commands, check the printer source between reads and under
+the settlement lock. This prevents mixing status and history from different
+printers in one pass. A stored claim fingerprint also detects a replacement
+before the next pass. Legacy claims without a fingerprint cannot establish
+the original endpoint across passes. For Abort, a missing start time is
+allowed on this lookup, but a timestamp before the claim second rules
+out the entry. Moonraker's online `error` state permits that lookup but is
+not evidence of cancellation or of an absent Start. For a seeded print,
+a supplied start must match its original UTC second. A filename-based
+ID such as OctoPrint's requires that positive match, not just a name.
+Cached idle states and background history imports must not decide the
+pending Abort. Explicit completion and failure still use normal terminal
+processing. A retained cancellation falls back to ordinary failure after
+rejection or 24 hours of inconclusive history only if the printer is idle,
+terminal or offline. A rejected Abort while printing or paused keeps the
+lease and retries the status check, not the command. Time alone never
+requeues or fails a print; the receipt expires
+for manual review. While it still identifies the active attempt, cached
+orphan checks and history imports cannot override that decision. Retention
+keeps the manual receipt and its dispatch attempt until ownership ends,
+even when dispatch acceptance predates the retention window. Explicit terminal callbacks
+and new operator controls remain available.
+
+Idle notifications (`standby`, `idle`, `ready`, `operational`, regardless
+of case) cannot credit a copy while Abort is unresolved. Moonraker and PrusaLink can
+report failure or cancellation from paused, but paused to idle is not
+completion. PrusaLink uses the configured backend port for status and
+printer information. Both observations must share the endpoint and row
+revision, even after an edit is reverted. Only the poller's own committed
+nozzle or MMU update carries the active state or a pending `STOPPED`
+retry to the new revision. The terminal writer rechecks
+that source and the poll generation under the printer lock. A rolled-back
+STOPPED receipt can retry only on another matching STOPPED poll from
+that revision. The poller does not interpret a subsequent READY or IDLE
+as completion. If the failed transaction staged an Abort cancellation
+marker, the poller remembers the exact attempt even when invalidation
+prevents publication. Its cached STOPPED and idle updates cannot give
+that attempt orphan completion credit after a rejected or unsent Abort.
+This in-memory evidence does not survive poller teardown, authorize a
+requeue, or block explicit terminal results or a replacement attempt.
+An offline poll cannot prove completion. If PrusaLink reports `STOPPED`
+while offline, the poller retains the latest such poll's start time. Cached
+`STOPPED` and subsequent idle readings cannot credit work already claimed
+then. Idle readings do not advance that time or block a later claim.
+An online `PRINTING` restores the active baseline. A fresh online `FINISHED`
+can still settle an aged print through orphan recovery after an offline gap.
+Without an Abort marker, a lost online failure write can be recovered as
+`Failed` from the raw terminal state retained after observed print activity
+(#4140). A later READY/IDLE does not turn that stop into a completed copy.
+The PrusaLink cache carries activity and failure only across the same
+endpoint and row revision, including the poller's own metadata update.
+The orphan sweep rechecks that source under the printer lock. A raw
+`STOPPED` without attributable activity cannot itself credit a copy.
+An operator edit, even a rename, breaks that chain. If a stop was
+retained, or an active print lost its next observation during the edit,
+the cache keeps the original endpoint, observation time and known file
+name only to prevent a later READY/IDLE from crediting that print.
+This guard cannot fail a job or release a lease. It applies to dispatches
+and external prints already active at that time, not a later claim or a
+known different file. Repointing the same printer row from A to B and
+editing B cannot replace A's guard. For work without an endpoint pin,
+the first interruption that fits the start time and file rules out
+other endpoints in both poll callbacks and orphan recovery. B cannot
+complete or fail A's external print, even with the same file name.
+The completion service checks the shared cache even for filename-only
+callbacks from another backend, including before its first cache update.
+A named BUSY for another file can establish new activity while the
+previous stop remains cached. An edit before or after the next STOPPED
+preserves each applicable observation with its own file and original
+time. Editing the row alone does not refresh a guard's time.
+A fresh raw active state or FINISHED/COMPLETE on A clears A's idle veto;
+BUSY, offline and idle polls do not. If B also has an outstanding guard,
+the cache remembers the earlier source boundary so B cannot block A's
+recovery or take over its print. Resolved boundaries are discarded when
+no later guards need them. Even a change of address for the same device
+can require restoring the original endpoint or operator resolution.
+A cold cache with no such evidence retains
+the existing idle recovery behavior.
+Both callbacks and orphan recovery use the original poll start, not the
+later publication or retry time, to exclude a replacement claim. They
+also check the current owner and print identity when comparable.
+Cache evidence alone never authorizes a requeue.
+A committed receipt cannot replay. If a broadcast
+is invalidated in flight, the next current status
+is sent even if it matches the last confirmed frame.
+After provider and filament I/O, terminal writers check the
+original job and attempt against fresh ownership before releasing a lease.
+Cancellation fallback checks for another live Abort in the same transaction,
+transferring the observation instead of failing that peer's print.
+Filament measurements and spool lookups precede this check. Only the
+terminal writer that saved the transition sends the best-effort Spoolman
+debit, after commit. A crash after commit can leave a debit unapplied.
+Completion allocates the outbox sequence before auto-tagging can save
+the job, matching the lock order used by Pause and Resume.
+
+Registration, terminal fallback and the final history-import check serialize
+on the printer row, not a farm-wide sequence lock for a history batch.
+The import transaction holds that lock through the skipped-ID recheck
+and watermark write, including pages with no new rows.
+SQLite still serializes writers. The outbox indexes observations by attempt
+and event type. A committed Abort stores the printer, endpoint fingerprint,
+provider ID and print start in job state history, separately from expiring
+receipts and audits. An exclusion does not follow the printer row to a new
+backend. A printer edit during import discards the page and its watermark,
+even if reverted before commit. Where only the claim and Abort times are known,
+they bound the start in UTC seconds. A seeded Unix epoch means unknown,
+not an exact start; both new markers and migration backfills cover
+the interval through Abort. A skewed earlier provider timestamp
+is not proof. An absent or nonpositive start cannot establish a separate run of the same
+UID. While Abort is pending, both initial import and the locked write
+check defer a startless report or a start at or after the claim rather
+than overwrite an older print with that UID. A positive start before
+the claim can still update the older print. A known applied exclusion
+with a valid start counts toward the
+history watermark even on an otherwise empty page. Pending exclusions,
+including unresolved manual reviews, and
+concurrently released import keys keep the page eligible for another
+sync. The shared watermark can stall until manual review is resolved.
+If history already linked an active job whose Start returned no UID, both
+guards protect that link against duplicate repair. A committed Abort retires
+the linked occurrence without treating the link or a synthetic tracking key
+as a provider lookup ID. Without a UID the queued job is not linked by
+filename and queue time.
+Publishing a receipt alone does not
+exclude genuine completed or failed history. The aborted print releases
+its external import key so a later run, including an OctoPrint filename
+reuse, can be imported without changing the queued job.
+OctoPrint can report the same filename for multiple runs. Both import
+checks consider the provider ID and the local `providerId@startSecond`
+key, even if the earlier row using the bare name was removed. A distinct
+positive start can distinguish an older OctoPrint run; an unknown start
+cannot. For a missing or nonpositive start, both checks compare the
+incoming name against the qualified link using its stored start second.
+This protects only that name, not neighboring rows or a later dated run.
+The qualified key is never decoded into a provider lookup ID.
+An uncertain control on a seeded row with only that key still needs
+independent evidence or operator review.
+
+#### History after redispatch
+
+Retirement clears both import fields for a native job so a later dispatch
+can link to its own history. While that dispatch owns the printer, the
+importer checks its accepted provider ID and claim time before relinking,
+including when repairing duplicates. If Start returned no provider ID,
+only an active report can link by filename and time. Matching reports
+before acceptance and terminal reports before that first link keep the
+page eligible for another sync instead of creating a second job.
+Only printing or paused reports during Start can supply active import
+evidence. Ready and standby reports neither supply nor invalidate it.
+The hidden observation is not a command or a Start UID.
+If Start returns no UID and Abort succeeds before linking, only a
+single unambiguous observation from that attempt and endpoint, within
+the claim-to-Abort interval, can retire the exact import occurrence.
+A completed report deferred before the first link is recorded separately.
+The importer reads the owner and saves the bounded completion evidence
+under the same printer lock before staging job changes or advancing the
+watermark. It does not hold that lock while fetching printer history.
+If a callback credits the copy before the page write, another host can
+already see the retired occurrence and will not seed it as another job.
+After a genuine completion callback, a single matching report can identify
+the credited copy by printer, endpoint, key and start second, even when
+the uploaded filename was shortened. Completion allows up to two seconds
+of forward clock skew; Abort does not. The retired key is not a writable
+external link. Replaying that page after requeue or final credit cannot
+count the copy again. A native final copy linked while active also releases
+its writable link when credited. If the callback commits before the importer
+can save a deferred report, the importer can attach the exact occurrence
+only to that attempt's confirmed completion transition on the same endpoint.
+The transition immediately protects the credited final job from being
+relinked to another same-name print. It does not itself exclude a history
+row, and adding the report does not change the job, its credit or the
+current lease.
+
+If Start returned a provider UID but the callback won before any
+observation, the credit stores that UID without start bounds. This
+alone excludes nothing. While the accepted attempt is retained, the
+locked import can fill both bounds with one exact provider second.
+The UID, printer, endpoint and confirmed credit must match uniquely.
+The start must be between claim and completion (including the two-second
+skew allowance) and before the current claim or any later retained
+accepted claim. This includes ad-hoc starts without a queue job, even
+after reconciliation releases the lease. Ambiguous matches and later
+reuse stay separate; the importer never grants completion credit.
+The locked check includes completed reports skipped by start-time
+deduplication, even if the callback releases the observed attempt
+during the page's retirement lookup. A uniquely matching printing or
+paused report after credit is ignored for that page only, so it cannot create a phantom
+occupant. Only a completed report can set the stored start bounds.
+
+Without a Start UID, active link or qualified observation before the
+callback, a delayed provider start remains a separate history row, even
+if it is only two seconds after the claim. A fetched page alone is not
+an observation of the owner. A filename plus the server's claim time
+cannot distinguish the credited copy from another run of the same file.
+This can increase completed-job statistics but never adds copy credit
+or restores a writable link to the completed job.
+
+Duplicate repair cannot reassign an already linked
+job within a page. A later print can reuse its ID.
+A positive provider start before the
+claim's UTC second is treated as an
+earlier occurrence, even if the printer clock runs slow. Even with the exact
+ID, history import leaves terminal settlement to the completion path so
+copy credit and lease release stay atomic. External jobs retain their source printer.
+If another waiting job now occupies the old queue position, Abort,
+disconnected recovery and intermediate completion with history evidence reserve
+a free position in the same transaction without moving the waiting job.
+The `PreserveAbortedPrintIdentity` migration backfills older transitions
+when the matching attempt, terminal timestamp and success audit remain.
+`ScopeAbortedHistoryToEndpoint` copies the matching claim fingerprint.
+For older claims without one, a matching configuration at upgrade protects
+only that printer row revision. For outstanding durable controls without a
+fingerprint, the migration pins the active printer/job/attempt owner unless
+its backend phase is terminal. A dispatch acceptance timestamp does not
+end the physical print. A durable Abort requires matching configuration
+and the pinned upgrade or legacy claim revision, even without a provider
+ID. A fresh direct action cannot renew a queued command's revision.
+The sender checks the resolved printer against preflight before delivery.
+A changed or unverifiable revision prevents a pending send; after
+possible delivery it requires manual review instead of replay. With a
+known ID, settlement copies the revision to the history exclusion.
+Any printer row save can retire a legacy revision pin. A successfully
+settled queued Pause or Resume with a still-valid pin captures the endpoint
+fingerprint, so subsequent firmware refreshes do not block completion.
+Clearing an unsent command does not let a replacement printer's callbacks,
+cached status or history close the retained job. While that owner is
+disconnected, its linked key can stall the watermark until operator recovery.
+A fresh direct Abort can settle exact history against its own verified
+endpoint without reviving the older queued send.
+Endpoint changes before upgrade cannot be reconstructed from a legacy
+claim without a fingerprint.
+
+Pending, processing and manual-review Aborts protect the active owner
+during both history reads and the final import write. Online `error`
+permits an exact history lookup but does not prove cancellation. After a
+lost response, only matching cancellation history requeues the job.
+Exact failure or completion instead rejects the durable Abort and records
+the actual outcome in one transaction. An intermediate copy completed
+through this check retires that occurrence for import without recording
+an Abort. It earns one copy credit, and a later distinct run is eligible
+for import. A filename-based history ID without a matching seeded print
+start cannot settle a lost response; unresolved queued delivery needs
+manual review, not another send. Retrying after a failed write rechecks
+the evidence without sending another command.
+`RetainAppliedAbortForBedClearance` seeds the dispatch state's clearance
+cutoff from each printer's latest recorded Abort, independently of job
+retention. It retires unversioned pre-clear and Ready permissions on
+those printers without resetting pending or dismissed prompts.
+New intermediate-copy completions also advance the cutoff.
+Already-pruned evidence and prior copy boundaries are not reconstructed.
+
 Provider history UIDs and provider file identities are stored separately; file
 paths are matched through current state or history lists and are never sent to
 UID-only history endpoints.
@@ -863,9 +1260,35 @@ source. With no applicable alerts, that source still skips idle evaluation.
 
 #### History rerun
 
-Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
-of `POST /api/job-queue/{id}/rerun-from-history`, for example
-`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
+Send the selected terminal entry's `rerunIdentity`, a client-generated UUID and the
+confirming account's user ID as the JSON body of
+`POST /api/job-queue/{id}/rerun-from-history`, for example
+`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>","intentId":"1ad6970d-0370-4b6a-9b41-4f7097199cd2","actorId":"6f1c1f4e-3a52-4c1e-9a43-0d6c3bb0e8a1"}`.
+Persist the intent and original selection until the outcome is known. A retry
+with the same actor, source job, intent and selection returns the existing copy
+with `replayedExistingCopy: true`; the web client then tells the operator that no
+new copy was added, so an intent that could not be cleared never passes silently
+for a new rerun.
+Each intent has exactly one outcome: a `400` or `412` is recorded under the intent,
+so a retry replays it and an earlier attempt still in flight cannot queue a copy
+afterwards. Clear the intent only after `200`, `400` or `412`; any other result may
+still have queued a copy. If the copy was removed or the operator can no longer
+access it, replay returns `400` without the copy's details instead of re-creating
+it. Reusing an intent with different selection data also returns `400`.
+A separate confirmation uses a new UUID. If `actorId` does not match the
+authenticated account (for example, after another tab switched accounts), the server
+returns `409` before doing any work and records nothing; the confirming operator can
+finish the same intent later. The web client stores unresolved confirmations in
+IndexedDB so a reload or another tab can resend the same intent, and refuses to send
+if that storage is unavailable. A settled intent is kept and marked rather than
+deleted. Each tab keeps its IndexedDB connection open so a confirmation creates its
+readwrite transaction as it starts; IndexedDB runs those transactions in creation order
+across tabs, so a confirmation that started before the answer reuses the intent, however
+long it waited, and a later one creates a new intent. Neither clocks nor counters are
+involved. If the connection is still opening, the order is unknown: a settled intent is
+then resent, the server replays it as `replayedExistingCopy`, and the next confirmation
+is new. History's compact receipts are
+retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer
 selection uses ASP.NET Core Data Protection so History does not expose a
@@ -875,17 +1298,41 @@ from chunked uploads.
 
 The server requires `queue:write` and submit access to the job, file and assigned
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
-against the original job's `GcodeContentSha256`, rechecks the selection before
-insertion, then reopens and hashes the file before allocating the shared outbox
-sequence. The job and event commit together. The library and database are not
-one atomic store. Dispatch
-still checks the pinned digest and byte count to catch later replacements.
+against the original job's `GcodeContentSha256` and rechecks the selection.
+History reserves a position and inserts the copy and receipt, then reopens
+and hashes the file, keeping the verified handle through commit. PostgreSQL
+and SQL Server leave the printer and outbox sequence free during verification
+so a direct Abort can register before sending. SQLite allows only one writer
+from transaction start; it cannot offer the same concurrency.
+
+Abort and completion may need a queue position while holding the printer.
+To avoid a cycle, History requests the server printer update lock with
+`NOWAIT` after hashing, before taking the sequence. On refusal it rolls back
+the entire write, waits 100 ms without locks, and retries once from the
+same intent lookup, repeating verification for a new write. After a second
+refusal it rolls back, checks once more for a settled receipt, and otherwise
+returns `409` without consuming the intent. Only the History write retries,
+never a printer command. An automatic bed-clear confirmation that writes
+the enabled-state fence also locks the printer before taking the shared
+outbox sequence. Like accepted controls, History acquires the sequence before
+accessing printer dispatch state. The copy, receipt, event and any dispatch
+revision advance commit together under read-committed isolation. Serializable range
+locks from the queue-position scan would deadlock with an accepted control on SQL
+Server; the receipt's unique key, not isolation, gives each intent one outcome. After
+taking the sequence, History also locks the source job and its file until
+commit and rechecks the selection, so a job or printer edit committed after the earlier
+check returns `412` and a file change returns `400`. A retry of a settled intent is
+answered from its receipt before source access is checked, so revoking access to the
+History job cannot leave the intent unresolved; the copy itself must still be accessible. The library and database are not one atomic store.
+Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns
 `400` without a stale-selection prompt. An unresolved actor returns `403`; a
-missing job or inaccessible resource returns `404`. A changed in-service printer,
-a job that is no longer terminal, or a serialization conflict that aborts the write
-returns `412` and requires fresh review. Unexpected server failures return `500`.
+missing job or inaccessible resource returns `404`. A changed in-service printer or
+a job that is no longer terminal returns `412` and requires fresh review. If a
+transaction conflict aborts the write and a concurrent result is not yet available,
+the server returns `409`; retry with the same intent. Unexpected server failures
+return `500`.
 
 #### Authoritative Job Read
 
@@ -947,7 +1394,7 @@ revalidates every fence authoritatively.
 | GET | `/printer/{printerId}` | Jobs for specific printer with full details |
 | GET | `/stats` | Overall queue statistics (pending, printing, completed counts) |
 | GET | `/stats/models` | Stats grouped by printer model |
-| GET | `/history` | Historical jobs with pagination and sorting; `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise |
+| GET | `/history` | Jobs the caller can view, with visibility applied before pagination and statistics. `rerunIdentity` identifies the reviewed file and printer for terminal jobs (Completed, Failed, Cancelled), `null` otherwise. |
 | GET | `/jobs/{jobId}` | Full job details with metadata, notes, tags |
 | GET | `/timeline` | Timeline events for visualization |
 | GET | `/jobs/{jobId}/state-history` | Complete state transition history |

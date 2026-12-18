@@ -115,41 +115,36 @@ describe('autoDispatchApi', () => {
     expect(result).toEqual(mockResponse.data);
   });
 
-  it('should make filament override confirmation explicit in the ready request', async () => {
-    const mockResponse = {
-      data: {
-        status: {
-          printerId: 'printer-1',
-          enabled: true,
-          state: 'Ready',
-          queueDepth: 1,
-        },
-        dispatchInitiated: true,
-        filamentOverrideApplied: true,
-      },
-    };
-    axiosTestState.post.mockResolvedValue(mockResponse);
+  it('should send only the dispatch revision with the ready request', async () => {
+    axiosTestState.post.mockResolvedValue({
+      data: { status: { printerId: 'printer-1', enabled: true, state: 'Ready', queueDepth: 1 }, dispatchInitiated: true },
+    });
     const { confirmAutoDispatchReady } = await import('../api/autoDispatchApi');
 
-    await confirmAutoDispatchReady(
-      'printer-1',
-      'dispatch-etag',
-      true,
-      'job-etag',
-      'filament-check-etag'
-    );
+    await confirmAutoDispatchReady('printer-1', 'dispatch-etag');
 
     expect(axiosTestState.post).toHaveBeenCalledWith(
-      '/auto-dispatch/printer-1/ready?confirmFilamentOverride=true',
+      '/auto-dispatch/printer-1/ready',
       undefined,
-      expect.objectContaining({
-        headers: {
-          'If-Match': '"dispatch-etag"',
-          'X-Job-If-Match': '"job-etag"',
-          'X-Filament-Check-If-Match': '"filament-check-etag"',
-        },
-      })
+      expect.objectContaining({ headers: { 'If-Match': '"dispatch-etag"' } })
     );
+  });
+
+  it('should reject a legacy filament override challenge instead of resolving it as an answer', async () => {
+    axiosTestState.post.mockResolvedValue({
+      status: 409,
+      data: {
+        status: { printerId: 'printer-1', enabled: true, state: 'PendingReady', queueDepth: 1 },
+        dispatchInitiated: false,
+        requiresFilamentOverride: true,
+        filamentCheckChanged: false,
+      },
+    });
+    const { confirmAutoDispatchReady } = await import('../api/autoDispatchApi');
+
+    await expect(
+      confirmAutoDispatchReady('printer-1', 'dispatch-etag')
+    ).rejects.toMatchObject({ statusCode: 409 });
   });
 
   it('should reject non-filament 409 responses as real conflicts', async () => {
@@ -163,13 +158,7 @@ describe('autoDispatchApi', () => {
     const { confirmAutoDispatchReady } = await import('../api/autoDispatchApi');
 
     await expect(
-      confirmAutoDispatchReady(
-        'printer-1',
-        'dispatch-etag',
-        true,
-        'job-etag',
-        'filament-check-etag'
-      )
+      confirmAutoDispatchReady('printer-1', 'dispatch-etag')
     ).rejects.toMatchObject({
       statusCode: 409,
       message: 'The reviewed queue head no longer exists.',

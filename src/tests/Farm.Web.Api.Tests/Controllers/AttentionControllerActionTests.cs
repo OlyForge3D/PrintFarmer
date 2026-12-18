@@ -128,6 +128,7 @@ public sealed class AttentionControllerActionTests
         ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result);
         using JsonDocument json = JsonDocument.Parse(JsonSerializer.Serialize(conflict.Value));
         Assert.Equal("printer busy", json.RootElement.GetProperty("error").GetString());
+        Assert.Equal("printer busy", json.RootElement.GetProperty("detail").GetString());
         service.VerifyAll();
         broadcaster.VerifyNoOtherCalls();
     }

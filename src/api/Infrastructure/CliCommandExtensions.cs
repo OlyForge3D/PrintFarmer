@@ -45,6 +45,10 @@ public static class CliCommandExtensions
         try
         {
             AppDbContext cliDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await DatabaseInitializationExtensions.PrepareLegacySqliteSchemaAsync(
+                cliDb,
+                logger ?? NullLogger.Instance,
+                CancellationToken.None);
             _ = await ProviderAwareMigrationRunner.MigrateAsync(
                 cliDb,
                 DatabaseMigrationTarget.Core,

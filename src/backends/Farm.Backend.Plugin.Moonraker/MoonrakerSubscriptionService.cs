@@ -1646,16 +1646,9 @@ public sealed class MoonrakerSubscriptionService(
             await EmitPrintObjectsIfChangedAsync(printerId, state, revision, state.JobName, state.ThumbnailJobStartTime, ct);
         }
 
-        if (resolvedReady == false ||
-            (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady))
-        {
-            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc);
-            _ = state.Sensors.MarkAllUnavailable();
-        }
-        else
-        {
-            _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot);
-        }
+        bool klippyUnavailable = resolvedReady == false ||
+            (_klippyReadyState.TryGetValue(printerId, out bool currentReady) && !currentReady);
+        _ = state.Sensors.Apply(statusObj, temperatureObservedAtUtc, eventTime, subscriptionSnapshot, klippyUnavailable);
 
         SyncPrimaryHeaterReadings(state);
 
@@ -3227,7 +3220,7 @@ public sealed class MoonrakerSubscriptionService(
         }
 
         // Detect state transitions for job completion synchronization
-        string? previousState = state.PreviousState;
+        string? previousState = state.State;
         string? previousJobName = state.JobName;
         bool stateChanged = stateValue != null && stateValue != previousState;
 #pragma warning disable S1244 // Explicit tolerance is appropriate for progress telemetry.
@@ -3236,10 +3229,8 @@ public sealed class MoonrakerSubscriptionService(
             : Math.Abs(state.Progress.Value - progress.Value) > 0.01;
 #pragma warning restore S1244
 
-        // Update persistent state (including PreviousState tracking)
         if (stateValue != null)
         {
-            state.PreviousState = state.State;
             state.State = stateValue;
         }
 
@@ -3731,8 +3722,9 @@ public sealed class MoonrakerSubscriptionService(
     {
         try
         {
-            // Only act on transitions FROM "printing" state
-            if (!PrintJobCompletionService.IsPrintingState(previousState))
+            bool pausedFailure = string.Equals(previousState, "paused", StringComparison.OrdinalIgnoreCase) &&
+                PrintJobCompletionService.IsFailureState(newState);
+            if (!PrintJobCompletionService.IsPrintingState(previousState) && !pausedFailure)
             {
                 return;
             }
@@ -3762,7 +3754,10 @@ public sealed class MoonrakerSubscriptionService(
                 bool marked = await completionService.MarkCurrentJobAsFailedAsync(
                     printerId,
                     $"Printer state changed to {newState}",
-                    new PrinterTerminalObservation(previousJobName),
+                    new PrinterTerminalObservation(previousJobName)
+                    {
+                        IsCancellation = string.Equals(newState, "cancelled", StringComparison.OrdinalIgnoreCase),
+                    },
                     ct);
                 if (marked)
                 {

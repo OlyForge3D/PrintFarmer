@@ -387,6 +387,7 @@ public sealed class DispatchClaimService(
             PrintJobId = request.JobId,
             PrinterId = request.PrinterId,
             PrinterConfigRevision = job.PinnedPrinterConfigRevision ?? printer.ConfigurationRevision,
+            PrinterEndpointHashAtClaim = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl),
             AttemptNumber = attemptNumber,
             ActorSubject = request.ActorSubject,
             StartPathKind = request.StartPathKind,
@@ -1007,6 +1008,10 @@ public sealed class DispatchClaimService(
             {
                 dispatchState.QueueRevision++;
                 ClearAcknowledgement(dispatchState);
+                if (pendingIntent.Operation == "abort")
+                {
+                    dispatchState.InvalidateBedClearance(nowUtc);
+                }
             }
         }
 
@@ -1835,7 +1840,7 @@ public sealed class DispatchClaimService(
                 command.AggregateId == attempt.PrintJobId.Value)
             .OrderByDescending(command => command.Sequence)
             .ToListAsync(ct);
-        foreach (QueueDispatchOutbox command in commands)
+        foreach (QueueDispatchOutbox command in commands.Where(BackendControlCommandConsumerService.CanSupplyTerminalIntent))
         {
             try
             {

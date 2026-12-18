@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Farm.Modules.PrintQueue.Controllers;
 
 /// <summary>
-/// Operator escape hatch for indeterminate pre-start dispatch claims (issue #2859). See
+/// Operator recovery for indeterminate starts and disconnected active print owners. See
 /// docs/JOB_QUEUE_ARCHITECTURE.md § "Indeterminate pre-start claim escape hatch".
 /// Out-of-scope printers and jobs return 404 so existence is not disclosed.
 /// </summary>

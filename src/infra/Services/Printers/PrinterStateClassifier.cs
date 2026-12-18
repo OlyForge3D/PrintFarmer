@@ -30,4 +30,20 @@ public static class PrinterStateClassifier
     /// </remarks>
     public static bool IsActivePrintingJob(string? state)
         => !string.IsNullOrWhiteSpace(state) && ActivePrintingJobStates.Contains(state.Trim());
+
+    private static readonly HashSet<string> PrintTerminatedStates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Stopped",
+        "Cancelled",
+        "Canceled",
+        "Error",
+    };
+
+    /// <summary>
+    /// True when a raw backend state reports that a print ended without finishing (for
+    /// example PrusaLink <c>STOPPED</c>). Normalized display states can map such states to
+    /// <c>Complete</c>, so callers must pass the raw backend state when one is available.
+    /// </summary>
+    public static bool IsPrintTerminatedState(string? state)
+        => !string.IsNullOrWhiteSpace(state) && PrintTerminatedStates.Contains(state.Trim());
 }

@@ -211,6 +211,13 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
     /// <summary>Printer configuration revision current at claim time.</summary>
     public long PrinterConfigRevision { get; set; }
 
+    /// <summary>Endpoint fingerprint for Abort attribution; never persist the printer URL on an attempt.</summary>
+    [MaxLength(64)]
+    public string? PrinterEndpointHashAtClaim { get; set; }
+
+    /// <summary>Printer row revision pinned at upgrade or legacy claim when no endpoint fingerprint is available.</summary>
+    public long? LegacyControlPrinterRevision { get; set; }
+
     /// <summary>
     /// Monotonic sequence number scoped to the print job (1-based).
     /// Used to distinguish multiple dispatch attempts on the same job.
