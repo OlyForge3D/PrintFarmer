@@ -157,7 +157,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
           <h2 className="pf-focus-label pf-focus-controls-label">Controls</h2>
           <div className="pf-focus-primary" role="group" aria-label="Primary printer controls">
             <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} />
-            <BedClearBanner printerId={printer.id} printerName={printer.name} printerState={printer.state} focusPrinter={printer}
+            <BedClearBanner printerId={printer.id} printerName={printer.name} printerState={printer.state}
               autoDispatchStatus={bedClearStatus} canCancelDispatch={canCancelDispatch}
               canConfirmBedClear={canStart && hasPermission('queue', 'acknowledge-bed-clear')} />
             {!claim && !bedClearStatus && (

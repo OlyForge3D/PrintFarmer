@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { notifyManager, QueryClient, replaceEqualDeep, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, replaceEqualDeep, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { stableBedClearIdempotencyKey } from '@/features/printers/utils/bedClearIdempotencyKey';
 import {
@@ -197,11 +197,6 @@ function watchPrinter(queryClient: QueryClient, printerId: string) {
     !listPredatesPrinterRun(printerSignalRService.getLastStatus(printerId), runRevision);
 }
 
-/** The queued job a status offers; consent for one occurrence never answers a replacement, revision or requeue. */
-function jobOccurrence(status: AutoDispatchStatus) {
-  return JSON.stringify([status.nextJobId ?? null, status.nextJobETag ?? null]);
-}
-
 function requireStatusEtag(
   value: string | null | undefined,
   label: string
@@ -211,7 +206,6 @@ function requireStatusEtag(
 }
 
 export type ConfirmBedClearResult =
-  | { kind: 'retired' }
   | { kind: 'standard'; result: AutoDispatchReadyResult; superseded: boolean }
   | {
       kind: 'calibration';
@@ -220,20 +214,6 @@ export type ConfirmBedClearResult =
         { kind: 'accepted' | 'replayed' }
       >;
     };
-
-export type ConfirmBedClearVariables =
-  | AutoDispatchStatus
-  | {
-      status: AutoDispatchStatus;
-      confirmFilamentOverride: true;
-      canSubmit: (client: QueryClient) => boolean;
-      overrideJobETag: string;
-      filamentCheckETag: string;
-    };
-
-function getReviewedStatus(variables: ConfirmBedClearVariables): AutoDispatchStatus {
-  return 'status' in variables ? variables.status : variables;
-}
 
 function reviewedMutationError(
   statusCode: number,
@@ -744,20 +724,14 @@ type ShowDispatchFeedback = (jobName: string) => void;
 
 export function useConfirmBedClear(
   visible?: readonly AutoDispatchStatus[], permitted = true, showStarting?: ShowDispatchFeedback,
-  acceptsChallenge?: (status: AutoDispatchStatus) => boolean,
 ) {
   const qc = useQueryClient();
   const { checks, handOff } = useBedClearChecks(false, visible, permitted);
   const mutation = useMutation({
     networkMode: 'always',
     retry: false,
-    mutationFn: async (variables: ConfirmBedClearVariables): Promise<ConfirmBedClearResult> => {
+    mutationFn: async (status: AutoDispatchStatus): Promise<ConfirmBedClearResult> => {
       const wait = manualStartDeadline();
-      const status = getReviewedStatus(variables);
-      const confirmFilamentOverride =
-        'status' in variables && variables.confirmFilamentOverride;
-      // TanStack can defer the mutation after the click. Recheck here, with no await before transport.
-      if (confirmFilamentOverride && !variables.canSubmit(qc)) return { kind: 'retired' };
       const dispatchStateETag = requireStatusEtag(
         status.dispatchStateETag,
         'Dispatch-state ETag'
@@ -765,21 +739,12 @@ export function useConfirmBedClear(
       if (status.nextJobKind !== 'FilamentCalibration') {
         const sent = cachedRow(qc, status.printerId);
         const printerUnchanged = watchPrinter(qc, status.printerId);
-        const result = await wait(() => confirmFilamentOverride
-          ? confirmAutoDispatchReady(
-              status.printerId,
-              dispatchStateETag,
-              true,
-              variables.overrideJobETag,
-              variables.filamentCheckETag
-            )
-          : confirmAutoDispatchReady(status.printerId, dispatchStateETag));
+        const result = await wait(() => confirmAutoDispatchReady(status.printerId, dispatchStateETag));
         // Apply the answer only over the status it answers and the printer it was sent to, before the
         // post-request refresh; a newer row, record or job report on that printer keeps it out of every cache.
         const current = cachedRow(qc, status.printerId);
         const superseded = current === null || sent === null ||
-          (current !== sent && !carriesAnswer(current, result.status)) || !printerUnchanged() ||
-          (result.requiresFilamentOverride === true && acceptsChallenge?.(result.status) === false);
+          (current !== sent && !carriesAnswer(current, result.status)) || !printerUnchanged();
         if (!superseded) {
           syncAutoDispatchCaches(qc, result.status);
           if (showStarting && result.dispatchInitiated === true && result.nextJob &&
@@ -813,9 +778,7 @@ export function useConfirmBedClear(
         result,
       };
     },
-    onSuccess: (response, variables) => {
-      if (response.kind === 'retired') return;
-      const status = getReviewedStatus(variables);
+    onSuccess: (_response, status) => {
       resetAutoDispatchGlobalStatusInFlight();
       qc.invalidateQueries({ queryKey: KEYS.status(status.printerId) });
       qc.invalidateQueries({ queryKey: KEYS.globalStatus });
@@ -824,8 +787,7 @@ export function useConfirmBedClear(
       // printer's (and potentially others') "X of Y" queue-summary label.
       qc.invalidateQueries({ queryKey: queueSummariesFleetQueryKey });
     },
-    onError: (error, variables) => {
-      const reviewed = getReviewedStatus(variables);
+    onError: (error, reviewed) => {
       const printerId = reviewed.printerId;
       if (unconfirmedBedClear(error)) {
         handOff(printerId, reviewed);
@@ -834,14 +796,8 @@ export function useConfirmBedClear(
       // Any rejection leaves the reviewed state unknown; refresh it so the
       // banner reflects why dispatch did not start.
       qc.invalidateQueries({ queryKey: KEYS.status(printerId) });
-      if (hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) {
-        // The ready flow records a printer-level bed clear instead (issue #4027).
-        if (!('status' in variables && variables.confirmFilamentOverride)) return;
-        // A filament override has no such fallback, so nothing was recorded and its refusal is reported.
-        // Every view still shows auto-dispatch on; read it afresh, not from a refresh begun before the refusal.
-        resetAutoDispatchGlobalStatusInFlight();
-        qc.invalidateQueries({ queryKey: KEYS.globalStatus });
-      }
+      // The ready flow records a printer-level bed clear instead (issue #4027).
+      if (hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) return;
       void handleMutationError(
         qc,
         error,
@@ -853,74 +809,17 @@ export function useConfirmBedClear(
   return { ...mutation, checks, handOff };
 }
 
-interface FilamentOverrideChallenge {
-  status: AutoDispatchStatus;
-  printerName: string;
-  result: AutoDispatchReadyResult;
-  /** The queued job occurrence offered when the request was sent. */
-  job: string;
-  /** The dispatch-state revision the request was sent at. */
-  sent: string | null;
-}
-
-function readyOffer(status: AutoDispatchStatus) {
-  return { job: jobOccurrence(status), revision: status.dispatchStateETag ?? null };
-}
-
-function cachedOffer(client: QueryClient, id: string, visible: readonly AutoDispatchStatus[] | undefined) {
-  const snapshot = client.getQueryState<AutoDispatchGlobalStatus>(KEYS.globalStatus);
-  if (snapshot) return snapshot.status === 'success' ? snapshot.data?.printers.find(p => p.printerId === id) : undefined;
-  // A standalone banner may only have props and an individual record with partial fields.
-  const row = visible?.find(p => p.printerId === id);
-  const individual = client.getQueryData<AutoDispatchStatus>(KEYS.status(id));
-  return individual ? mergeStatusSnapshot(row, individual) : row;
-}
-
-// Two dispatch updates can land in one render. Only listen while a request or consent is outstanding.
-function watchOffer(client: QueryClient, id: string, observe: () => void) {
-  return client.getQueryCache().subscribe(event => {
-    if (event.type !== 'updated' || (event.action.type !== 'success' && event.action.type !== 'error')) return;
-    const [prefix, key, printerId] = event.query.queryKey;
-    if (prefix === KEYS.all[0] && (key === KEYS.globalStatus[1] || (key === 'status' && printerId === id))) observe();
-  });
-}
-
-interface PendingOffer {
-  job: string;
-  sent: string | null;
-  revisions: Set<string | null>;
-  unsubscribe: () => void;
-}
-
-// A challenge may push its own revision before the reply. No other intervening revision belongs
-// to this request, even if a stale read has already restored the original offer.
-function acceptsRevision(scope: PendingOffer, status: AutoDispatchStatus) {
-  return [...scope.revisions].every(revision => revision === scope.sent || revision === (status.dispatchStateETag ?? null));
-}
-
-// The view can still show the request revision until the challenge's own status arrives.
-function answerable({ status, job, sent }: FilamentOverrideChallenge, offer: ReturnType<typeof readyOffer> | undefined) {
-  return offer?.job === job && (offer.revision === (status.dispatchStateETag ?? null) || offer.revision === sent);
-}
-
 /**
  * @param showStarting Optimistic feedback for a dispatch whose answer still applies.
  * @param visible Rows whose ready action is offered right now.
  * @param permitted Whether the operator holds bed-clear acknowledgement and start permissions.
- * @param offersReady Reapply this view's ready action rules to a cached row not yet rendered.
  */
 export function useAutoDispatchReadyFlow(
   showStarting: ShowDispatchFeedback | undefined,
   visible: readonly AutoDispatchStatus[] | undefined,
   permitted: boolean,
-  offersReady: (status: AutoDispatchStatus) => boolean,
 ) {
-  const client = useQueryClient();
-  const scopes = useRef(new Map<string, PendingOffer>());
-  const confirmation = useConfirmBedClear(visible, permitted, showStarting, status => {
-    const scope = scopes.current.get(status.printerId);
-    return !!scope && acceptsRevision(scope, status);
-  });
+  const confirmation = useConfirmBedClear(visible, permitted, showStarting);
   const markBedClear = useMarkPrinterBedClear();
   const locks = useRef(new Set<string>());
   const checkFor = (status: AutoDispatchStatus): StartCheckState | undefined => {
@@ -941,118 +840,17 @@ export function useAutoDispatchReadyFlow(
           (check === confirmed && reviewed.nextJobKind === 'FilamentCalibration'));
     });
   };
-  const [challenge, setChallenge] = useState<FilamentOverrideChallenge | null>(null);
-  // Consent belongs to the ready action that asked for it, for the queued job it offered. Only a request
-  // sent while that printer's action is offered, with auto-dispatch on, to an operator who may answer can
-  // install a challenge. Each offer has its own identity and denial has none, so neither an answer to a
-  // request sent while denied nor one sent before the action went away (revoke, occupancy, filter,
-  // removal, auto-dispatch switched off) or its job changed (replacement, revision, requeue) can open
-  // consent, even when the same row returns. Retiring at commit keeps it out of every later render and handler.
-  const offered = new Map(permitted && visible
-    ? visible.filter(status => status.enabled).map(status => [status.printerId, readyOffer(status)] as const)
-    : []);
-  const offeredKey = JSON.stringify([...offered]);
-  const live = challenge && answerable(challenge, offered.get(challenge.status.printerId)) ? challenge : null;
-  const shown = useRef({ live, offersReady, visible });
-  useLayoutEffect(() => { shown.current = { live, offersReady, visible }; });
-  const currentOffer = (id: string) => {
-    const row = cachedOffer(client, id, shown.current.visible);
-    return row?.enabled ? readyOffer(row) : undefined;
-  };
-  const retireScope = (id: string) => {
-    scopes.current.get(id)?.unsubscribe();
-    scopes.current.delete(id);
-  };
-  const observeOffer = (id: string, offer: ReturnType<typeof readyOffer> | undefined) => {
-    const scope = scopes.current.get(id);
-    if (!scope) return;
-    if (offer?.job !== scope.job) retireScope(id);
-    else scope.revisions.add(offer.revision);
-  };
-  const beginOffer = (status: AutoDispatchStatus, job: string) => {
-    if (!permitted || status.nextJobKind === 'FilamentCalibration') return;
-    const id = status.printerId;
-    const observe = () => observeOffer(id, currentOffer(id));
-    const scope: PendingOffer = {
-      job, sent: status.dispatchStateETag ?? null, revisions: new Set(),
-      unsubscribe: watchOffer(client, id, observe),
-    };
-    scopes.current.set(id, scope);
-    observeOffer(id, offered.get(id));
-    observe();
-    return scope;
-  };
-  const consent = useRef<{ reviewed: FilamentOverrideChallenge; unsubscribe: () => void } | null>(null);
-  const closeChallenge = (reviewed = consent.current?.reviewed, fromCache = false) => {
-    if (!reviewed || consent.current?.reviewed !== reviewed) return;
-    consent.current.unsubscribe();
-    consent.current = null;
-    const dismiss = () => setChallenge(previous => previous === reviewed ? null : previous);
-    // A visible dialog closes with the query observers so focus follows the updated row.
-    // Withdraw queued consent immediately, before its first render.
-    if (fromCache && shown.current.live === reviewed) notifyManager.schedule(dismiss);
-    else dismiss();
-  };
-  const openChallenge = (reviewed: FilamentOverrideChallenge) => {
-    const id = reviewed.status.printerId;
-    const observe = () => {
-      if (!answerable(reviewed, currentOffer(id))) closeChallenge(reviewed, true);
-    };
-    // Subscribe before releasing the request's observer, not after React commits the dialog.
-    consent.current?.unsubscribe();
-    consent.current = { reviewed, unsubscribe: watchOffer(client, id, observe) };
-    setChallenge(reviewed);
-    observe();
-  };
-  const retireScopes = useEffectEvent(() => {
-    for (const id of scopes.current.keys()) observeOffer(id, offered.get(id));
-    const reviewed = consent.current?.reviewed;
-    if (reviewed && !answerable(reviewed, offered.get(reviewed.status.printerId))) closeChallenge(reviewed);
-  });
-  useLayoutEffect(() => { retireScopes(); }, [offeredKey, challenge]);
-  // Signing out or switching account unmounts this page; a late answer must not warn the next session.
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    const pending = scopes.current;
-    return () => {
-      mounted.current = false;
-      consent.current?.unsubscribe();
-      consent.current = null;
-      for (const scope of pending.values()) scope.unsubscribe();
-      pending.clear();
-    };
-  }, []);
 
   const handleStandardResult = (
     { result, superseded }: Extract<ConfirmBedClearResult, { kind: 'standard' }>,
     printerName: string,
-    printerId: string,
-    scope: PendingOffer | undefined,
   ) => {
     if (!result.nextJob) {
       toast.success(`Bed clear confirmed for ${printerName} — no jobs queued`);
       return;
     }
 
-    const dispatchInitiated = result.dispatchInitiated === true;
-    if (result.requiresFilamentOverride && !dispatchInitiated) {
-      if (scope && scope === scopes.current.get(printerId) && acceptsRevision(scope, result.status)) {
-        openChallenge({ status: result.status, printerName, result, job: scope.job, sent: scope.sent });
-      } else if (scope) {
-        if (consent.current?.reviewed.status.printerId === printerId) closeChallenge();
-      } else if (mounted.current) {
-        // Accurate before or after a regrant: this request was sent while denied and can't be confirmed.
-        toast.warning(
-          `${printerName} needs a filament override, but this request was sent without both bed-clear acknowledgement and start permissions, so it can't be confirmed. With both permissions, use Mark Ready again to review it.`,
-          { duration: 10000 }
-        );
-      }
-      return;
-    }
-
     if (result.filamentCheckChanged) {
-      closeChallenge();
       toast.warning(
         'Filament conditions changed after review. Check the current details and confirm again.',
         { duration: 8000 }
@@ -1060,7 +858,7 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    if (!dispatchInitiated) {
+    if (result.dispatchInitiated !== true) {
       toast.warning(
         `Job was not dispatched: ${
           result.filamentCheck?.message ?? 'the server did not initiate dispatch'
@@ -1070,7 +868,6 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    closeChallenge();
     if (result.dispatchReconciliationPending) {
       toast.warning(
         printerName
@@ -1082,32 +879,10 @@ export function useAutoDispatchReadyFlow(
     }
 
     if (superseded) {
-      const override = result.filamentOverrideApplied ? ' (filament override confirmed)' : '';
-      toast.info(`Dispatch was requested for "${result.nextJob.name}"${override}. ${printerName} has a newer status.`);
+      toast.info(`Dispatch was requested for "${result.nextJob.name}". ${printerName} has a newer status.`);
       return;
     }
-    toast.success(
-      result.filamentOverrideApplied
-        ? `Dispatching "${result.nextJob.name}" to ${printerName} (filament override confirmed)`
-        : `Dispatching "${result.nextJob.name}" to ${printerName}`
-    );
-  };
-
-  const submit = async (variables: ConfirmBedClearVariables, printerName: string, job: string) => {
-    const status = getReviewedStatus(variables);
-    const pending = beginOffer(status, job);
-    try {
-      const response = await confirmation.mutateAsync(variables);
-      if (response.kind === 'calibration') {
-        // Accepted and replayed acknowledge an outbox command, not a print.
-        confirmation.handOff(status.printerId, status);
-      } else if (response.kind === 'standard') {
-        handleStandardResult(response, printerName, status.printerId, pending);
-      }
-      return response;
-    } finally {
-      retireScope(status.printerId);
-    }
+    toast.success(`Dispatching "${result.nextJob.name}" to ${printerName}`);
   };
 
   const confirmReady = async (status: AutoDispatchStatus, printerName: string) => {
@@ -1118,7 +893,13 @@ export function useAutoDispatchReadyFlow(
       const wait = manualStartDeadline();
       if (status.enabled) {
         try {
-          await submit(status, printerName, jobOccurrence(status));
+          const response = await confirmation.mutateAsync(status);
+          if (response.kind === 'calibration') {
+            // Accepted and replayed acknowledge an outbox command, not a print.
+            confirmation.handOff(id, status);
+          } else {
+            handleStandardResult(response, printerName);
+          }
           return;
         } catch (error) {
           if (!hasDispatchErrorCode(error, AUTO_DISPATCH_DISABLED_ERROR_CODE)) throw error;
@@ -1131,47 +912,11 @@ export function useAutoDispatchReadyFlow(
     }
   };
 
-  const confirmFilamentOverride = async () => {
-    const reviewed = live;
-    if (!reviewed || !mounted.current || shown.current.live !== reviewed) return;
-    const id = reviewed.status.printerId;
-    if (checkFor(reviewed.status) || locks.current.has(id)) return;
-    locks.current.add(id);
-    try {
-      const response = await submit({
-        status: reviewed.status,
-        confirmFilamentOverride: true,
-        canSubmit: currentClient => {
-          const view = shown.current;
-          if (!mounted.current || view.live !== reviewed || consent.current?.reviewed !== reviewed) return false;
-          const row = cachedOffer(currentClient, id, view.visible);
-          return !!row?.enabled && view.offersReady(row) && answerable(reviewed, readyOffer(row));
-        },
-        overrideJobETag:
-          reviewed.result.nextJob?.jobETag ??
-          reviewed.status.nextJobETag ??
-          '',
-        filamentCheckETag: reviewed.result.filamentCheckETag ?? '',
-      }, reviewed.printerName, reviewed.job);
-      if (response.kind === 'retired') closeChallenge(reviewed);
-    } catch (error) {
-      // A rejected dispatch invalidates this consent; the operator must review
-      // the refreshed printer state and confirm bed clear again.
-      closeChallenge(reviewed);
-      throw error;
-    } finally {
-      locks.current.delete(id);
-    }
-  };
-
   return {
     checkFor,
-    challenge: live,
     confirmation,
     markBedClear,
     confirmReady,
-    confirmFilamentOverride,
-    cancelFilamentOverride: () => closeChallenge(),
   };
 }
 
