@@ -47,7 +47,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @ViewBuilder let queue: () -> Queue
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var compactIdentityHeight: CGFloat = 0
-    @State private var selectedRowHeight: CGFloat = 0
+    @State private var selectorRowHeight: CGFloat = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -140,20 +140,20 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     }
 
     /// Keeps the compact identity pinned only while the selector viewport can
-    /// still show one full row. Shorter hosts (e.g. landscape iPhone at AX5 with
+    /// still show its tallest row. Shorter hosts (e.g. landscape iPhone at AX5 with
     /// the Control E-Stop bar) scroll the identity with the selector instead, so
     /// the selected panel stays visible and the identity stays reachable.
     static func pinsCompactIdentity(
-        headerHeight: CGFloat, identityHeight: CGFloat, selectedRowHeight: CGFloat
+        headerHeight: CGFloat, identityHeight: CGFloat, selectorRowHeight: CGFloat
     ) -> Bool {
-        identityHeight + selectedRowHeight + 6 <= headerHeight
+        identityHeight + selectorRowHeight + 6 <= headerHeight
     }
 
     private func scrollableHeader(inset: CGFloat, height: CGFloat) -> some View {
         let pinsIdentity = Self.pinsCompactIdentity(
             headerHeight: height,
             identityHeight: compactIdentityHeight,
-            selectedRowHeight: selectedRowHeight
+            selectorRowHeight: selectorRowHeight
         )
         return ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
@@ -165,7 +165,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         if !pinsIdentity {
                             compactIdentity(inset: inset)
                         }
-                        PrinterDetailPanelPicker(selection: $selection) { selectedRowHeight = $0 }
+                        PrinterDetailPanelPicker(selection: $selection) { selectorRowHeight = $0 }
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, inset)
                     }
@@ -176,20 +176,27 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
                     guard previous != selected else {
-                        proxy.scrollTo(selected, anchor: .bottom)
+                        Self.scrollToSelection(selected, proxy: proxy)
                         return
                     }
                     withAnimation {
-                        proxy.scrollTo(selected, anchor: .bottom)
+                        Self.scrollToSelection(selected, proxy: proxy)
                     }
                 }
                 .onChange(of: pinsIdentity) { _, _ in
-                    proxy.scrollTo(selection, anchor: .bottom)
+                    Self.scrollToSelection(selection, proxy: proxy)
                 }
             }
             .frame(height: height, alignment: .top)
             .background(Color.pfBackground)
         }
+    }
+
+    /// The segmented picker is one row, so its container is the target; the
+    /// button layouts override that with the selected button when present.
+    private static func scrollToSelection(_ selected: PrinterDetailPanel, proxy: ScrollViewProxy) {
+        proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
+        proxy.scrollTo(selected, anchor: .bottom)
     }
 
     @ViewBuilder
@@ -206,7 +213,10 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     private struct PrinterDetailPanelPicker: View {
         @Binding var selection: PrinterDetailPanel
-        var onSelectedRowHeight: (CGFloat) -> Void = { _ in }
+        /// Reports the tallest rendered selector row, whichever layout fits.
+        var onRowHeight: (CGFloat) -> Void = { _ in }
+        static var scrollID: String { "printer.detail.panel.selector" }
+        @State private var buttonRowHeights: [PrinterDetailPanel: CGFloat] = [:]
         @ScaledMetric(relativeTo: .subheadline) private var fontSize: CGFloat = 13
 
         private var minimumWidth: CGFloat {
@@ -226,6 +236,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     selection: $selection, minimumWidth: minimumWidth, fontSize: fontSize
                 )
                 .frame(minWidth: minimumWidth)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRowHeight($0) }
 
                 selectorContainer(minWidth: minimumWidth / 2 + 3) {
                     HStack(spacing: 3) {
@@ -246,7 +257,10 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     panelButton(.queue)
                 }
             }
-            .id("printer.detail.panel.selector")
+            .id(Self.scrollID)
+            .onChange(of: buttonRowHeights) { _, heights in
+                if let tallest = heights.values.max() { onRowHeight(tallest) }
+            }
         }
 
         private func selectorContainer<Rows: View>(
@@ -270,7 +284,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             ) { selection = panel }
             .id(panel)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                if selection == panel { onSelectedRowHeight(height) }
+                buttonRowHeights[panel] = height
             }
         }
     }

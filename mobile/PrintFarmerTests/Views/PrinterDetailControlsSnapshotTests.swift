@@ -1517,6 +1517,74 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         }
     }
 
+    func test_shortAccessibilityHostKeepsNativeSelectorVisible() async throws {
+        let printerName = "North Farm Printer Station Distinct Unit 02"
+        let printer = try makePrinter(backend: .moonraker, name: printerName)
+        let page = ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Printer detail page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+        // Wide enough at AX5 for the one-row segmented picker, at the 184pt
+        // landscape production minimum used by the button-layout fixture.
+        let size = CGSize(width: 1000, height: 184)
+        for selection in [PrinterDetailPanel.status, .queue] {
+            let content = PrinterDetailPanelsHost(
+                selection: .constant(selection), controlsAvailable: true, printer: printer,
+                status: { page }, control: { page }, filament: { page }, queue: { page }
+            )
+            .environment(\.dynamicTypeSize, .accessibility5)
+            .frame(width: size.width, height: size.height)
+            let (window, controller) = install(content)
+            defer { window.isHidden = true }
+            controller.safeAreaRegions = []
+            window.frame.size = size
+            controller.view.frame = window.bounds
+            try await settle(controller)
+            try await settle(controller)
+
+            func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
+                ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
+            }
+            let segmented = try XCTUnwrap(
+                views(UISegmentedControl.self, in: controller.view).first,
+                "AX5 at \(Int(size.width))pt must use the native segmented picker"
+            )
+            XCTAssertEqual(segmented.selectedSegmentIndex, PrinterDetailPanel.allCases.firstIndex(of: selection))
+            let headerScroll = try XCTUnwrap(
+                enclosingScrollView(of: segmented), "The short host must scroll the native selector"
+            )
+            let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+            let segmentedFrame = segmented.convert(segmented.bounds, to: window)
+            XCTAssertTrue(
+                headerFrame.contains(segmentedFrame),
+                "The native selector must be fully visible for \(selection.title)"
+            )
+            let nameLabel = try XCTUnwrap(views(UILabel.self, in: controller.view).first { $0.text == printerName })
+            let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
+            XCTAssertTrue(
+                nameLabel.isDescendant(of: headerScroll) || identityFrame.maxY <= headerFrame.minY + 1,
+                "The identity must be pinned above the selector or scroll with it"
+            )
+            XCTAssertTrue(
+                VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
+                "The full printer name must remain available to assistive technology"
+            )
+            let pageScroll = try XCTUnwrap(
+                views(UIScrollView.self, in: controller.view)
+                    .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
+                    .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                    .max { $0.contentSize.height < $1.contentSize.height }
+            )
+            let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+            XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The page must keep its minimum viewport")
+        }
+    }
+
     func test_accessibilitySelectorAndPageFitAcrossCompactHosts() async throws {
         let printer = try makePrinter(backend: .moonraker)
         let hosts: [(CGFloat, CGFloat)] = [(320, 568), (375, 667), (390, 844)]
