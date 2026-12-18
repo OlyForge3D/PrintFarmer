@@ -16,10 +16,12 @@
   refused because auto-dispatch is off now says so and shows it off instead
   of closing silently. After an observed print, missing dispatch evidence
   keeps the calibration read-only. Late dispatch replies no longer reset
-  newer printer progress to zero or show an older auto-dispatch status, and
-  a filament warning closes when its queued job is replaced, revised or
-  requeued, or its dispatch state changes. The dashboard now distinguishes
-  **Dispatch off** from printer connectivity and keeps the pending status,
+  newer printer progress to zero, show an older auto-dispatch status or
+  bring back a removed printer. A filament warning closes when its queued
+  job is replaced, revised or requeued, or its dispatch state changes.
+  Returning to an earlier revision cannot revive a pending warning.
+  The dashboard now distinguishes **Dispatch off** from printer
+  connectivity and keeps the pending status,
   diagnostics and disabled **Mark Ready** legible (#4163).
 
 - Require authentication by default for OctoPrint-compatible slicer uploads

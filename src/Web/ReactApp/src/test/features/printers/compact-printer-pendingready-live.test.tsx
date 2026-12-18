@@ -327,7 +327,7 @@ describe('compact dispatch safety', () => {
   // with every temperature reading. Neither is newer than the request; another job, revision or run is,
   // even one sharing the answer's revision tags or a run that has already returned to idle. A newer printer
   // row or job report keeps the answer out of both dispatch caches too, not just the card's feedback.
-  it.each(['own push', 'temperature', 'live job', 'live run ended', 'list row', 'detail row', 'other job push', 'later push'] as const)('judges a held reply against same-printer updates: %s', async change => {
+  it.each(['own push', 'temperature', 'live job', 'live run ended', 'list row', 'detail row', 'removed', 'other job push', 'later push'] as const)('judges a held reply against same-printer updates: %s', async change => {
     const reviewed = status();
     const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const };
     const answered = status({ state: 'Printing', queueDepth: 1, dispatchStateETag: 'dispatch-2', currentJobName: 'gear.gcode' });
@@ -348,8 +348,13 @@ describe('compact dispatch safety', () => {
     client.setQueryData(['printers', p.id], p);
     await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
     await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
-    const printerChanged = ['live job', 'live run ended', 'list row', 'detail row'].includes(change);
+    const printerChanged = ['live job', 'live run ended', 'list row', 'detail row', 'removed'].includes(change);
     const answerWrites = writes(client, p.id, row => row.dispatchStateETag === 'dispatch-2');
+    if (change === 'removed') {
+      client.setQueryData(['auto-dispatch', 'status', p.id], reviewed);
+      bulk();
+      await client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] });
+    }
     if (change === 'own push' || change === 'later push') { bulk(answered); emit(answered); }
     if (change === 'later push') { bulk(later); emit(later); }
     if (change === 'other job push') { bulk(otherJob); emit(otherJob); }

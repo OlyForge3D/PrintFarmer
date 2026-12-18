@@ -1073,6 +1073,73 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(readyPost).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['the sent revision', false, false],
+    ['the challenge revision', true, false],
+    ['the sent revision before the next render', false, true],
+  ] as const)('rejects a held challenge after another dispatch revision returns to %s', async (_, own, batched) => {
+    const challenged = { ...cedar, dispatchStateETag: 'AQAAAAAAAAAZ' };
+    const withdrawn = { ...cedar, dispatchStateETag: 'AQAAAAAAAAAY' };
+    const restored = own ? challenged : cedar;
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    if (batched) {
+      for (const row of [withdrawn, restored]) {
+        client.setQueryData(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [row, birch] });
+      }
+    } else {
+      await show([withdrawn, birch]);
+      await show([restored, birch]);
+    }
+    await act(async () => answer(challengeFor(challenged)));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(consent()).toBeNull();
+    expect(readyPost).toHaveBeenCalledOnce();
+
+    readyPost.mockResolvedValueOnce(challengeFor(restored));
+    fireEvent.click(markReady('Cedar'));
+    expect(await screen.findByText('Material mismatch on Cedar')).toBeVisible();
+    expect(readyPost).toHaveBeenLastCalledWith('p', restored.dispatchStateETag);
+  });
+
+  it('accepts a held challenge after its own revision and the sent revision alternate', async () => {
+    const challenged = { ...cedar, dispatchStateETag: 'AQAAAAAAAAAZ' };
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }))
+      .mockResolvedValueOnce({ status: challenged, nextJob: challengeFor(cedar).nextJob, dispatchInitiated: true });
+    const show = await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    await show([challenged, { ...birch, dispatchStateETag: 'AQAAAAAAAAAY' }]);
+    await show([{ ...cedar, queueDepth: 2 }, birch]);
+    await act(async () => answer(challengeFor(challenged)));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(readyPost).toHaveBeenNthCalledWith(
+      2, 'p', challenged.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ',
+    ));
+  });
+
+  it.each(['before click', 'after click'])('retires consent across a batched dispatch revision round trip %s', async when => {
+    readyPost.mockResolvedValueOnce(challengeFor(cedar));
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    const button = await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' });
+    await act(async () => {
+      if (when === 'after click') fireEvent.click(button);
+      for (const row of [{ ...cedar, dispatchStateETag: 'AQAAAAAAAAAY' }, cedar]) {
+        client.setQueryData(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [row, birch] });
+      }
+      if (when === 'before click') fireEvent.click(button);
+    });
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(readyPost).toHaveBeenCalledOnce();
+    expect(consent()).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   // Query observers hear about a newer status a task after it is cached, so a click can still reach the
   // consent rendered for the older one.
   const clickBeforeRender = async (next: Refresh) => {
@@ -1183,7 +1250,7 @@ describe('mounted dashboard filament consent follows its printer row', () => {
 
   // The dashboard's own request is held to the same printer snapshot as the cards: a newer live job
   // report keeps its answer out of both dispatch caches, not only out of optimistic feedback.
-  it.each([false, true])('applies a held dispatch answer only while Cedar reports no newer job (newer: %s)', async newer => {
+  it.each(['unchanged', 'live job', 'removed', 'removed before send'])('applies a held dispatch answer only to a current Cedar row: %s', async change => {
     const idle: PrinterStatusUpdate = { id: 'p', isOnline: true, state: 'Idle' };
     const report = (next: PrinterStatusUpdate) => {
       recordPrinterJobFrame(next, lastStatus('p'));
@@ -1192,8 +1259,13 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     report(idle);
     let answer!: (result: AutoDispatchReadyResult) => void;
     readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
-    await mount();
+    const show = await mount();
+    // Layout's useAllAutoDispatchStatuses seeds individual entries but does not evict removed rows.
+    client.setQueryData(['auto-dispatch', 'status', 'p'], cedar);
     fireEvent.click(markReady('Cedar'));
+    if (change === 'removed before send') {
+      client.setQueryData(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [birch] });
+    }
     await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
     const answered = { ...printing(cedar), dispatchStateETag: 'AQAAAAAAAAAM' };
     // Logs every cache update carrying the answer, including one the post-request refresh would overwrite.
@@ -1204,13 +1276,18 @@ describe('mounted dashboard filament consent follows its printer row', () => {
       const row = data?.printers?.find(status => status.printerId === 'p') ?? (data?.printerId === 'p' ? data : undefined);
       if (row?.dispatchStateETag === answered.dispatchStateETag) written.push(event.query.queryKey);
     });
-    if (newer) report({ ...idle, state: 'Printing', jobName: 'other.gcode', progress: 12 });
+    if (change === 'live job') report({ ...idle, state: 'Printing', jobName: 'other.gcode', progress: 12 });
+    if (change === 'removed') await show([birch]);
     vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
     vi.mocked(getPrinterDispatchStatus).mockReturnValue(new Promise(() => {}));
     await act(async () => answer({ status: answered, nextJob: challengeFor(cedar).nextJob, dispatchInitiated: true }));
     await act(() => new Promise(resolve => setTimeout(resolve, 0)));
-    if (newer) {
+    if (change !== 'unchanged') {
       expect(written).toEqual([]);
+      if (change !== 'live job') {
+        expect(screen.queryByRole('heading', { name: 'Cedar' })).toBeNull();
+        expect(client.getQueryData(['auto-dispatch', 'status', 'p'])).toEqual(cedar);
+      }
       expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "PETG part". Cedar has a newer status.');
       expect(toast.success).not.toHaveBeenCalled();
     } else {
