@@ -66,19 +66,14 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             let inset: CGFloat = PrinterDetailLayout.usesColumns(
                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
             ) ? 24 : 16
-            VStack(spacing: 0) {
+            HeaderPageLayout(minimumPageHeight: Self.minimumPageHeight) {
                 ViewThatFits(in: .vertical) {
                     header(inset: inset)
                     scrollableHeader(
                         inset: inset,
-                        height: max(0, geometry.size.height - 100)
+                        height: max(0, geometry.size.height - Self.minimumPageHeight)
                     )
                 }
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: max(0, geometry.size.height - 100),
-                    alignment: .top
-                )
 
                 TabView(selection: $selection) {
                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
@@ -86,7 +81,6 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     page(filament(), panel: .filament).tag(PrinterDetailPanel.filament)
                     page(queue(), panel: .queue).tag(PrinterDetailPanel.queue)
                 }
-                .frame(minHeight: 100)
                 #if os(iOS)
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 #endif
@@ -94,6 +88,36 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         }
         .onChange(of: controlsAvailable) { _, newValue in
             selection = Self.resolvedSelection(current: selection, controlsAvailable: newValue)
+        }
+    }
+
+    static var minimumPageHeight: CGFloat { 100 }
+
+    /// Gives the header its ideal height, capped so the page keeps
+    /// `minimumPageHeight`, and gives the page all remaining height. A plain
+    /// VStack would split spare height between a flexible header frame and the page.
+    private struct HeaderPageLayout: Layout {
+        let minimumPageHeight: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            guard subviews.count == 2 else { return }
+            let headerLimit = max(0, bounds.height - minimumPageHeight)
+            let headerHeight = min(
+                headerLimit,
+                subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: headerLimit)).height
+            )
+            subviews[0].place(
+                at: bounds.origin, anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: headerHeight)
+            )
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + headerHeight), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height - headerHeight)
+            )
         }
     }
 

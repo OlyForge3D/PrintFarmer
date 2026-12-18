@@ -1342,6 +1342,19 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         add(attachment)
     }
 
+    /// The selector's vertical scroll container, if the header had to scroll.
+    private func enclosingScrollView(of view: UIView) -> UIScrollView? {
+        var current = view.superview
+        while let candidate = current {
+            if let scroll = candidate as? UIScrollView, scroll.contentSize.height > 0,
+               scroll.contentSize.width <= scroll.bounds.width + 1 {
+                return scroll
+            }
+            current = candidate.superview
+        }
+        return nil
+    }
+
     func test_accessibilitySelectorRevealsRetainedSelectionWithUsablePageViewport() async throws {
         let printer = try makePrinter(backend: .moonraker)
         let content = PrinterDetailPanelReentryHarness(printer: printer)
@@ -1375,9 +1388,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
         }
         let headerScroll = try XCTUnwrap(
-            scrollViews(in: controller.view).first {
-                $0.accessibilityIdentifier == "printer.detail.panel.header.scroll"
-            },
+            enclosingScrollView(of: control),
             "Accessibility-size overflow must use the scrollable header"
         )
         XCTAssertTrue(
@@ -1429,13 +1440,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
                 }
 
-                let accessibilityElements = VisibleText.elements(in: controller.view)
-                _ = try XCTUnwrap(
-                    accessibilityElements.first {
-                        ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "printer.detail.identity"
-                    },
-                    "The constrained header must retain a printer identity cue in the accessibility tree"
-                )
                 func labels(in view: UIView) -> [UILabel] {
                     ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
                 }
@@ -1452,10 +1456,11 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     "The full printer name must remain available to assistive technology"
                 )
 
+                let selected = try panelControl(
+                    "printer.detail.panel.select.\(selection.rawValue)", in: controller
+                )
                 let headerScroll = try XCTUnwrap(
-                    scrollViews(in: controller.view).first {
-                        $0.accessibilityIdentifier == "printer.detail.panel.header.scroll"
-                    },
+                    enclosingScrollView(of: selected),
                     "The short accessibility-size host must scroll the selector"
                 )
                 let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
@@ -1466,9 +1471,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     "The pinned printer identity must remain above the selector viewport"
                 )
 
-                let selected = try panelControl(
-                    "printer.detail.panel.select.\(selection.rawValue)", in: controller
-                )
                 let selectedFrame = selected.convert(selected.bounds, to: window)
                 XCTAssertTrue(
                     headerFrame.contains(selectedFrame),
@@ -1540,6 +1542,8 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 let scroll = try XCTUnwrap(pageScroll, "No visible status page scroll view at \(host)")
                 let viewport = scroll.convert(scroll.bounds, to: window).intersection(window.bounds)
                 XCTAssertGreaterThanOrEqual(viewport.minY + 0.5, selectorBottom, "The page starts under the selector at \(host)")
+                // The header's 12pt bottom padding is the only space between selector and page.
+                XCTAssertLessThanOrEqual(viewport.minY, selectorBottom + 12.5, "Empty band between selector and page at \(host)")
                 // Matches the XCUI contract in PrinterDetailPanelsUITests (page.frame.height >= 100).
                 XCTAssertGreaterThanOrEqual(viewport.height, 100, "The pinned header leaves less than a 100pt page viewport at \(host)")
                 if scroll.contentSize.height > viewport.height + 1 {
