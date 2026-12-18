@@ -3017,14 +3017,30 @@ public class PrintJobManagementService(
         // access to the copy itself, so revoking the source cannot strand an intent on 404.
         try
         {
-            return await RerunOnceAsync();
+            if (await RerunOnceAsync() is { } result)
+            {
+                return result;
+            }
+
+            // Only a refused printer lock retries. Both the verified stream and the
+            // transaction (including the position and receipt) have been disposed.
+            db.ChangeTracker.Clear();
+            await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, cancellationToken);
+            if (await RerunOnceAsync() is { } retry)
+            {
+                return retry;
+            }
+
+            db.ChangeTracker.Clear();
+            return await FindCommittedCopyAsync() ?? throw new QueueSemanticConflictException(
+                "The printer is busy. Confirm again to retry the same request.");
         }
         catch (Exception ex) when (!replayed && ex is ValidationException or QueueRevisionConflictException)
         {
             return await RecordRejectionAsync(ex);
         }
 
-        async Task<QueuedPrintJobDto> RerunOnceAsync()
+        async Task<QueuedPrintJobDto?> RerunOnceAsync()
         {
             if (await FindCommittedCopyAsync() is { } replay)
             {
@@ -3052,7 +3068,6 @@ public class PrintJobManagementService(
                 var (current, currentFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(currentFile);
                 Guid printerId = current.AssignedPrinterId!.Value;
-                await HistoryRerunCommitGuard.LockPrinterAsync(db, printerId, cancellationToken);
 
                 // Store the receipt with the copy before taking the shared outbox sequence.
                 Guid copyId = Guid.NewGuid();
@@ -3075,6 +3090,13 @@ public class PrintJobManagementService(
                 // after insertion and retain the verified handle through the outer commit.
                 await using FileStream stream = OpenCurrentFile(currentFile);
                 await VerifyBytesAsync(stream);
+
+                // Keep slow verification out of Abort's registration window. Never
+                // wait for a printer while holding the position its owner may need.
+                if (!await HistoryRerunCommitGuard.TryLockPrinterAsync(db, printerId, cancellationToken))
+                {
+                    return null;
+                }
 
                 // Allocate after hashing, but before accessing dispatch state, to match accepted controls.
                 await AddRerunOutboxEventAsync(copy, cancellationToken);

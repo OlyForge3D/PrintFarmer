@@ -130,15 +130,17 @@ public sealed class OperatorPrintControlService(
         try
         {
             // Start can settle and release its barrier before Cancel/Abort returns.
+            PrinterDispatchState? startSnapshot = null;
             if (operation is BackendControlOperation.Cancel or BackendControlOperation.Abort)
             {
-                startInProgress = IsStarting(await db.PrinterDispatchStates.AsNoTracking()
-                    .SingleOrDefaultAsync(s => s.PrinterId == printerId, ct));
+                startSnapshot = await db.PrinterDispatchStates.AsNoTracking()
+                    .SingleOrDefaultAsync(s => s.PrinterId == printerId, ct);
+                startInProgress = IsStarting(startSnapshot);
             }
 
             // Pause can claim an external print and advance its revision in one commit.
             // Never pair the earlier start-barrier read with that newer job revision.
-            target = await ReadTargetAsync(db, printerId, ct);
+            target = await ReadTargetAsync(db, printerId, ct, startSnapshot);
         }
         catch (System.Data.Common.DbException ex)
         {
@@ -317,17 +319,34 @@ public sealed class OperatorPrintControlService(
         return job;
     }
 
-    private static async Task<Target?> ReadTargetAsync(AppDbContext db, Guid printerId, CancellationToken ct)
+    private static async Task<Target?> ReadTargetAsync(
+        AppDbContext db, Guid printerId, CancellationToken ct, PrinterDispatchState? hint = null)
     {
-        List<Target> candidates = await (
+        var targets =
             from job in db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
             join owner in db.PrinterDispatchStates on job.AssignedPrinterId equals owner.PrinterId into owners
             from state in owners.DefaultIfEmpty()
             where job.AssignedPrinterId == printerId &&
                 (state == null || state.ActiveJobId == null || state.ActiveJobId == job.Id)
-            select new Target(job.Id, job.Revision, state == null ? null : state.ActiveDispatchAttemptId,
-                job.Status == PrintJobStatus.Starting, job.ActualStartTime, job.ExternalJobId))
-            .Take(2).ToListAsync(ct);
+            select new
+            {
+                job.Id,
+                Owner = state,
+                Target = new Target(job.Id, job.Revision, state == null ? null : state.ActiveDispatchAttemptId,
+                    job.Status == PrintJobStatus.Starting, job.ActualStartTime, job.ExternalJobId),
+            };
+
+        // A locking SQL Server scan can wait on the uncommitted History copy before
+        // Abort even registers. Seek the current owner, falling back on any change.
+        if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.SqlServer" &&
+            hint is { ActiveJobId: Guid jobId, ActiveDispatchAttemptId: Guid attemptId } &&
+            await targets.Where(t => t.Id == jobId && t.Owner != null && t.Owner.ActiveJobId == jobId &&
+                t.Owner.ActiveDispatchAttemptId == attemptId).Select(t => t.Target).SingleOrDefaultAsync(ct) is { } leased)
+        {
+            return leased;
+        }
+
+        List<Target> candidates = await targets.Select(t => t.Target).Take(2).ToListAsync(ct);
         return candidates.Count == 1 ? candidates[0] : null;
     }
 

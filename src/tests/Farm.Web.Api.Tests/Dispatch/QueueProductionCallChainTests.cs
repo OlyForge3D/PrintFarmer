@@ -12148,6 +12148,48 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await AssertHistoryRerunAndTerminalAsync(db, options, abort);
     }
 
+    public enum RerunOrder
+    {
+        TerminalFirst,
+        SlowVerification,
+        BusyPrinter,
+        IntentWinner,
+    }
+
+    [Theory]
+    [Trait("Category", "Docker")]
+    [InlineData("PFARM_TEST_POSTGRES_CONN", RerunOrder.SlowVerification)]
+    [InlineData("PFARM_TEST_SQLSERVER_CONN", RerunOrder.SlowVerification)]
+    [InlineData("PFARM_TEST_POSTGRES_CONN", RerunOrder.BusyPrinter)]
+    [InlineData("PFARM_TEST_SQLSERVER_CONN", RerunOrder.BusyPrinter)]
+    [InlineData("PFARM_TEST_POSTGRES_CONN", RerunOrder.IntentWinner)]
+    [InlineData("PFARM_TEST_SQLSERVER_CONN", RerunOrder.IntentWinner)]
+    public async Task HistoryRerun_ContendedPrinter_PreservesAbortAndIntent(string variable, RerunOrder order)
+    {
+        var options = IsolatedServerOptions(variable);
+        await using var db = new AppDbContext(options);
+        try
+        {
+            await AssertHistoryRerunAndTerminalAsync(db, options, true, order);
+        }
+        finally
+        {
+            await db.Database.EnsureDeletedAsync();
+        }
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(RerunOrder.BusyPrinter)]
+    [InlineData(RerunOrder.IntentWinner)]
+    public async Task HistoryRerun_InjectedLockRefusal_UnwindsBeforeRetry(RerunOrder order)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connectionString, sql => sql.MigrationsAssembly("Farm.Migrations.Sqlite")).Options;
+        await using var db = new AppDbContext(options);
+        await AssertHistoryRerunAndTerminalAsync(db, options, true, order);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -12185,6 +12227,22 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     private sealed class PrinterWriteFence : DbCommandInterceptor
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool InjectRefusal { get; set; }
+        public int Requests { get; private set; }
+        public Func<Task>? BeforeIntentRecheck { get; set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (Requests > 0 && command.Transaction is null && BeforeIntentRecheck is { } recheck &&
+                command.CommandText.Contains("IdempotencyRecords", StringComparison.Ordinal))
+            {
+                BeforeIntentRecheck = null;
+                await recheck();
+            }
+
+            return result;
+        }
 
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -12192,15 +12250,37 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             if (command.Transaction is not null && command.CommandText.Contains("Printers", StringComparison.Ordinal) &&
                 (command.CommandText.Contains("UPDATE", StringComparison.Ordinal) || command.CommandText.Contains("UPDLOCK", StringComparison.Ordinal)))
             {
+                Requests++;
                 Entered.TrySetResult();
+                if (InjectRefusal)
+                {
+                    throw new PostgresException("Simulated printer contention", "ERROR", "ERROR", PostgresErrorCodes.LockNotAvailable);
+                }
             }
 
             return ValueTask.FromResult(result);
         }
     }
 
+    private sealed class RerunInsertBarrier : SaveChangesInterceptor
+    {
+        public Func<Task>? AfterInsert { get; set; }
+
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (AfterInsert is { } wait)
+            {
+                AfterInsert = null;
+                await wait();
+            }
+
+            return result;
+        }
+    }
+
     private static async Task AssertHistoryRerunAndTerminalAsync(
-        AppDbContext db, DbContextOptions<AppDbContext> options, bool abort)
+        AppDbContext db, DbContextOptions<AppDbContext> options, bool abort, RerunOrder order = RerunOrder.TerminalFirst)
     {
         await db.Database.MigrateAsync();
         var maker = new Manufacturer { Id = Guid.NewGuid(), Name = "History maker" };
@@ -12270,20 +12350,40 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             access.Setup(a => a.CanActorAccessGcodeFileAsync(actor, file.Id, PrinterGroupAccessLevel.Submit, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             access.Setup(a => a.CanAccessPrinterAsync(It.IsAny<ClaimsPrincipal>(), id, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>())).ReturnsAsync(true);
             var fence = new PrinterWriteFence();
-            await using var rerunDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(options).AddInterceptors(fence).Options);
+            var barrier = new RerunInsertBarrier();
+            await using var rerunDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>(options).AddInterceptors(fence, barrier).Options);
+            bool? lockedAtReopen = null;
+            Mock.Get(storage).Setup(s => s.GetGcodeStorageDirectory()).Returns(() =>
+            {
+                if (rerunDb.Database.CurrentTransaction is not null && rerunDb.IdempotencyRecords.Local.Any())
+                {
+                    lockedAtReopen ??= fence.Entered.Task.IsCompletedSuccessfully;
+                }
+
+                return library.FullName;
+            });
             var positions = new Mock<IQueuePositionAllocator>(MockBehavior.Strict);
-            bool printerFirst = false;
             positions.Setup(p => p.AllocateAsync(id, It.IsAny<CancellationToken>())).Returns(async (Guid? printerId, CancellationToken ct) =>
             {
-                printerFirst = fence.Entered.Task.IsCompletedSuccessfully;
+                if (db.Database.IsSqlite() && order == RerunOrder.TerminalFirst)
+                {
+                    // BEGIN IMMEDIATE already excludes any independent writer before the insert.
+                    await using var peer = new AppDbContext(options);
+                    ((SqliteConnection)peer.Database.GetDbConnection()).DefaultTimeout = 1;
+                    var busy = await Assert.ThrowsAsync<SqliteException>(() => peer.Database.BeginTransactionAsync(ct));
+                    busy.SqliteErrorCode.Should().Be(6, "the fixture uses a shared SQLite cache (SQLITE_LOCKED)");
+                }
+
                 return await new QueuePositionAllocator(rerunDb).AllocateAsync(printerId, ct);
             });
-            var service = new PrintJobManagementService(
-                new EfPrintJobManagementRepository(rerunDb), NullLogger<PrintJobManagementService>.Instance,
+            var protector = new EphemeralDataProtectionProvider();
+            PrintJobManagementService RerunService(AppDbContext context, IQueuePositionAllocator positionAllocator) => new(
+                new EfPrintJobManagementRepository(context), NullLogger<PrintJobManagementService>.Instance,
                 Mock.Of<IPrintersService>(), storage, CreateHubContext(), Mock.Of<IStoredFileOperationsService>(),
-                Mock.Of<IPrinterStatusCacheReader>(), appDbContext: rerunDb, outboxSequenceAllocator: new DbOutboxSequenceAllocator(),
-                queuePositionAllocator: positions.Object, resourceAuthorization: access.Object,
-                integrityVerifier: new StoredGcodeIntegrityVerifier(storage), dataProtectionProvider: new EphemeralDataProtectionProvider());
+                Mock.Of<IPrinterStatusCacheReader>(), appDbContext: context, outboxSequenceAllocator: new DbOutboxSequenceAllocator(),
+                queuePositionAllocator: positionAllocator, resourceAuthorization: access.Object,
+                integrityVerifier: new StoredGcodeIntegrityVerifier(storage), dataProtectionProvider: protector);
+            var service = RerunService(rerunDb, positions.Object);
             var identity = Assert.IsType<HistoryRerunIdentity>((await service.GetQueueHistoryAsync()).Entries.Single().RerunIdentity)
                 with
             { IntentId = Guid.NewGuid(), ActorId = CalibrationOwnerId };
@@ -12293,10 +12393,22 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             CancellationToken token = deadline.Token;
             var beforeSequence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            bool concurrent = !db.Database.IsSqlite();
+            var terminalCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool concurrent = !db.Database.IsSqlite() && order == RerunOrder.TerminalFirst;
+            var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var backend = new Mock<IPrintersService>(MockBehavior.Strict);
             backend.Setup(p => p.ExecuteControlAsync(id, BackendControlOperation.Abort, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(BackendControlOutcome.Accepted());
+                .Returns(async () =>
+                {
+                    sent.TrySetResult();
+                    if (order == RerunOrder.SlowVerification)
+                    {
+                        await reply.Task.WaitAsync(token);
+                    }
+
+                    return BackendControlOutcome.Accepted();
+                });
             var allocator = new Mock<IDbOutboxSequenceAllocator>(MockBehavior.Strict);
             allocator.Setup(a => a.AllocateAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>()))
                 .Returns(async (AppDbContext context, CancellationToken ct) =>
@@ -12331,20 +12443,124 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                         NullLogger<PrintJobCompletionService>.Instance, sequenceAllocator: allocator.Object);
                     (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(current.Name), token)).Should().BeTrue();
                 }
+
+                terminalCommitted.TrySetResult();
             }
 
-            Task terminal = SettleAsync();
-            if (!concurrent || await Task.WhenAny(terminal, beforeSequence.Task) == terminal)
+            async Task<QueuedPrintJobDto> RerunAsync() => await service.RerunFromHistoryAsync(original.Id, actor, identity, token);
+            QueuedPrintJobDto copy;
+            if (order == RerunOrder.SlowVerification)
             {
-                await terminal;
+                // Stop after insertion at the second verification boundary until the direct send.
+                var inserted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                barrier.AfterInsert = async () =>
+                {
+                    inserted.TrySetResult();
+                    await sent.Task.WaitAsync(token);
+                };
+                var rerun = RerunAsync();
+                if (await Task.WhenAny(rerun, inserted.Task).WaitAsync(token) == rerun)
+                {
+                    await rerun;
+                    Assert.Fail("The rerun did not reach post-insert verification.");
+                }
+
+                var terminal = SettleAsync();
+                try
+                {
+                    copy = await rerun;
+                    sent.Task.IsCompletedSuccessfully.Should().BeTrue();
+                    await using var observer = new AppDbContext(options);
+                    var completion = new PrintJobCompletionService(observer, CreateHubContext(),
+                        NullLogger<PrintJobCompletionService>.Instance, sequenceAllocator: new DbOutboxSequenceAllocator());
+                    (await completion.MarkCurrentJobAsCompletedAsync(id, "standby", new(current.Name), token)).Should().BeFalse();
+                    (await observer.QueueDispatchOutbox.CountAsync(e => e.AttemptId == attempt.Id && e.FailureCode == "abort_in_flight", token))
+                        .Should().Be(1);
+                }
+                finally
+                {
+                    reply.TrySetResult();
+                    await terminal;
+                }
+            }
+            else if (order == RerunOrder.TerminalFirst)
+            {
+                Task terminal = SettleAsync();
+                if (!concurrent || await Task.WhenAny(terminal, beforeSequence.Task) == terminal)
+                {
+                    await terminal;
+                }
+
+                beforeSequence.Task.IsCompletedSuccessfully.Should().BeTrue();
+                fence.BeforeIntentRecheck = async () => await terminalCommitted.Task.WaitAsync(token);
+                var rerun = RerunAsync();
+                await Task.WhenAll(terminal, rerun);
+                copy = await rerun;
+            }
+            else
+            {
+                await SettleAsync();
+                var initialSequence = await db.OutboxSequenceStates.Select(s => s.NextSequence).SingleAsync(token);
+                var initialRevision = await db.PrinterDispatchStates.AsNoTracking().Select(s => s.QueueRevision).SingleAsync(token);
+                var initialPosition = await db.QueuePositionStates.Select(s => (int?)s.NextPosition).SingleOrDefaultAsync(token);
+                // SQLite exercises the rollback policy with an injected SQLSTATE. On each server,
+                // a real printer owner holds the row throughout all refused attempts.
+                await using var holder = new AppDbContext(options);
+                fence.InjectRefusal = db.Database.IsSqlite();
+                await using var held = fence.InjectRefusal ? null : await holder.Database.BeginTransactionAsync(token);
+                if (held is not null)
+                {
+                    await BackendControlCommandConsumerService.LockPrinterAsync(holder, id, token);
+                }
+
+                async Task VerifyRollbackAndReleaseAsync()
+                {
+                    rerunDb.Database.CurrentTransaction.Should().BeNull();
+                    rerunDb.ChangeTracker.Entries().Should().BeEmpty();
+                    (await db.IdempotencyRecords.AnyAsync(token)).Should().BeFalse();
+                    (await db.PrintJobs.CountAsync(token)).Should().Be(2);
+                    (await db.OutboxSequenceStates.Select(s => s.NextSequence).SingleAsync(token)).Should().Be(initialSequence);
+                    (await db.PrinterDispatchStates.AsNoTracking().Select(s => s.QueueRevision).SingleAsync(token)).Should().Be(initialRevision);
+                    (await db.QueuePositionStates.Select(s => (int?)s.NextPosition).SingleOrDefaultAsync(token)).Should().Be(initialPosition);
+                    if (held is not null)
+                    {
+                        await held.RollbackAsync(token);
+                    }
+
+                    fence.InjectRefusal = false;
+                }
+
+                if (order == RerunOrder.IntentWinner)
+                {
+                    string? winner = null;
+                    fence.BeforeIntentRecheck = async () =>
+                    {
+                        await VerifyRollbackAndReleaseAsync();
+                        await using var peer = new AppDbContext(options);
+                        winner = (await RerunService(peer, new QueuePositionAllocator(peer))
+                            .RerunFromHistoryAsync(original.Id, actor, identity, token)).Id;
+                        File.Delete(Path.Join(library.FullName, "gcode", file.FileName));
+                    };
+                    copy = await RerunAsync();
+                    copy.ReplayedExistingCopy.Should().BeTrue();
+                    copy.Id.Should().Be(winner);
+                    fence.Requests.Should().Be(1);
+                    positions.Verify(p => p.AllocateAsync(id, It.IsAny<CancellationToken>()), Times.Once);
+                }
+                else
+                {
+                    await Assert.ThrowsAsync<QueueSemanticConflictException>(RerunAsync);
+                    fence.Requests.Should().Be(2);
+                    positions.Verify(p => p.AllocateAsync(id, It.IsAny<CancellationToken>()), Times.Exactly(2));
+                    await VerifyRollbackAndReleaseAsync();
+                    copy = await RerunAsync();
+                    copy.ReplayedExistingCopy.Should().BeFalse();
+                }
             }
 
-            beforeSequence.Task.IsCompletedSuccessfully.Should().BeTrue();
-            var rerun = service.RerunFromHistoryAsync(original.Id, actor, identity, token);
-            await Task.WhenAll(terminal, rerun);
             positions.VerifyAll();
-            printerFirst.Should().BeTrue("Abort can allocate a position while holding the printer");
-            var copy = await rerun;
+            lockedAtReopen.Should().BeFalse("History must not take the printer row across the second hash");
+            fence.Entered.Task.IsCompletedSuccessfully.Should().BeTrue();
             var replay = await service.RerunFromHistoryAsync(original.Id, actor, identity, token);
             replay.Id.Should().Be(copy.Id);
             replay.ReplayedExistingCopy.Should().BeTrue();
@@ -12361,6 +12577,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             (await db.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
             string expected = abort ? QueueLifecycleEventWriter.EventTypeJobAborted : DispatchClaimService.EventTypeJobCompleted;
             (await db.QueueDispatchOutbox.CountAsync(e => e.AggregateId == current.Id && e.EventType == expected)).Should().Be(1);
+            string unexpected = abort ? DispatchClaimService.EventTypeJobCompleted : QueueLifecycleEventWriter.EventTypeJobAborted;
+            (await db.QueueDispatchOutbox.AnyAsync(e => e.AggregateId == current.Id && e.EventType == unexpected)).Should().BeFalse();
         }
         finally
         {

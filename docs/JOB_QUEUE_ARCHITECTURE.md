@@ -1266,12 +1266,22 @@ from chunked uploads.
 The server requires `queue:write` and submit access to the job, file and assigned
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
 against the original job's `GcodeContentSha256` and rechecks the selection.
-History locks the printer before reserving a queue position and inserting the
-copy. Abort and completion can also reserve a position while holding that
-printer. An automatic bed-clear confirmation that writes the enabled-state
-fence likewise locks the printer before taking the shared outbox sequence.
-With the printer still locked, History reopens and hashes the file before
-allocating that sequence. Like accepted controls, it acquires the sequence before
+History reserves a position and inserts the copy and receipt, then reopens
+and hashes the file, keeping the verified handle through commit. PostgreSQL
+and SQL Server leave the printer and outbox sequence free during verification
+so a direct Abort can register before sending. SQLite allows only one writer
+from transaction start; it cannot offer the same concurrency.
+
+Abort and completion may need a queue position while holding the printer.
+To avoid a cycle, History requests the server printer update lock with
+`NOWAIT` after hashing, before taking the sequence. On refusal it rolls back
+the entire write, waits 100 ms without locks, and retries once from the
+same intent lookup, repeating verification for a new write. After a second
+refusal it rolls back, checks once more for a settled receipt, and otherwise
+returns `409` without consuming the intent. Only the History write retries,
+never a printer command. An automatic bed-clear confirmation that writes
+the enabled-state fence also locks the printer before taking the shared
+outbox sequence. Like accepted controls, History acquires the sequence before
 accessing printer dispatch state. The copy, receipt, event and any dispatch
 revision advance commit together under read-committed isolation. Serializable range
 locks from the queue-position scan would deadlock with an accepted control on SQL

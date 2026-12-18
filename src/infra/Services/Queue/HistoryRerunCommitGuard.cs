@@ -3,7 +3,9 @@
 // </copyright>
 
 using Farm.Infrastructure.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Farm.Infrastructure.Services.Queue;
 
@@ -13,10 +15,39 @@ namespace Farm.Infrastructure.Services.Queue;
 public static class HistoryRerunCommitGuard
 {
     /// <summary>
-    /// Lock before allocating a queue position or outbox sequence, as in Abort and completion.
+    /// Try after the final file hash, before taking the outbox sequence. A printer owner
+    /// may need our position row: on refusal the caller must unwind the entire transaction.
     /// </summary>
-    public static Task LockPrinterAsync(AppDbContext db, Guid printerId, CancellationToken cancellationToken = default) =>
-        BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, cancellationToken);
+    public static async Task<bool> TryLockPrinterAsync(AppDbContext db, Guid printerId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        try
+        {
+            // Match the terminal writer's update lock without excluding FK or assignment reads.
+            switch (db.Database.ProviderName)
+            {
+                case "Microsoft.EntityFrameworkCore.SqlServer":
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT [Id] FROM [Printers] WITH (UPDLOCK, ROWLOCK, INDEX(1), NOWAIT) WHERE [Id] = {printerId}", cancellationToken);
+                    break;
+                case "Npgsql.EntityFrameworkCore.PostgreSQL":
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT \"Id\" FROM \"Printers\" WHERE \"Id\" = {printerId} FOR NO KEY UPDATE NOWAIT", cancellationToken);
+                    break;
+                default:
+                    // SQLite already owns the database writer.
+                    await BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, cancellationToken);
+                    break;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when ((ex is InvalidOperationException ? ex.InnerException : ex) is
+            SqlException { Number: 1222 } or PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// After sequence allocation, hold the remaining reviewed rows through the final recheck.

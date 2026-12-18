@@ -146,7 +146,7 @@ public sealed class HistoryRerunLockOrderProviderTests
             await using var rerun = new AppDbContext(options);
             await using var editor = new AppDbContext(options);
             await using var rerunTransaction = await rerun.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
-            await HistoryRerunCommitGuard.LockPrinterAsync(rerun, printerId);
+            Assert.True(await HistoryRerunCommitGuard.TryLockPrinterAsync(rerun, printerId));
             _ = await new DbOutboxSequenceAllocator().AllocateAsync(rerun);
             await HistoryRerunCommitGuard.LockSourceAsync(rerun, sourceJobId, fileId);
 
