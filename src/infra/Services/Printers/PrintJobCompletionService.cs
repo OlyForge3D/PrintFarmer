@@ -938,7 +938,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         // Key = printerId; Value = (list of terminal jobs, outcome to record)
         var terminalJobsByPrinter = new Dictionary<Guid, (List<PrintJob> jobs, DispatchAttemptOutcome outcome)>();
         var candidates = new List<(PrintJob Job, Guid PrinterId, QueueDispatchAttempt? Attempt, bool External,
-            string CachedState, string? TerminalFailure)>();
+            string CachedState, string? TerminalFailure, ControlPrinterSnapshot? PollSource)>();
 
         foreach (PrintJob job in orphanedJobs)
         {
@@ -1005,10 +1005,17 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             PrinterStatusCacheSnapshot? currentPrinterSnapshot = printerStateLookup(printerId);
             string? currentPrinterState = currentPrinterSnapshot?.Status.State;
+            DateTime activeSince = activeAttempt?.ClaimedAtUtc ?? jobActiveTime;
+            if (currentPrinterSnapshot?.Status.PollSource is { } poll &&
+                (poll.StartedAtUtc is not DateTime started || started < activeSince || started > currentPrinterSnapshot.UpdatedAtUtc))
+            {
+                continue;
+            }
+
             string? terminalFailureState = TerminalFailureStateDuringJob(
                 currentPrinterSnapshot,
                 currentPrinterState,
-                activeAttempt?.ClaimedAtUtc ?? jobActiveTime,
+                activeSince,
                 activeAttempt?.BackendFileName,
                 activeAttempt?.BackendFileIdentity,
                 activeAttempt?.BackendJobId,
@@ -1046,8 +1053,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 continue;
             }
 
+            // A STOPPED poll without attributable preceding activity is not a successful finish.
             if (IsCompletionState(currentPrinterState) &&
-                !CanCreditCachedCompletion(currentPrinterSnapshot.Status, activeAttempt, jobActiveTime))
+                (!CanCreditCachedCompletion(currentPrinterSnapshot.Status, activeAttempt, jobActiveTime) ||
+                 (terminalFailureState is null && currentPrinterSnapshot.Status.PollSource is not null &&
+                  PrinterStateClassifier.IsPrintTerminatedState(currentPrinterSnapshot.Status.RawActivityState))))
             {
                 _logger.LogDebug(
                     "Ignoring offline or ambiguous cached completion for job {JobId} on printer {PrinterId}",
@@ -1057,7 +1067,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             if (terminalFailureState is not null || IsCompletionState(currentPrinterState) || IsFailureState(currentPrinterState))
             {
-                candidates.Add((job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState, terminalFailureState));
+                candidates.Add((job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState, terminalFailureState,
+                    currentPrinterSnapshot.Status.PollSource?.Printer));
             }
         }
 
@@ -1075,7 +1086,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         }
 
         await BackendControlCommandConsumerService.LockObservationWritesAsync(_db, ct);
-        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, cachedPrinterState, terminalFailureState) in candidates)
+        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, cachedPrinterState, terminalFailureState, pollSource) in candidates)
         {
             // An external row may have acquired synthetic ownership without a job revision change.
             var owner = await _db.PrinterDispatchStates.AsNoTracking()
@@ -1083,6 +1094,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 .Select(s => new { s.ActiveDispatchAttemptId, s.PhysicalControlCommandId })
                 .SingleOrDefaultAsync(ct);
             if (owner?.PhysicalControlCommandId is not null || owner?.ActiveDispatchAttemptId != activeAttempt?.Id ||
+                (pollSource is not null && pollSource != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct)) ||
                 (activeAttempt is null && job.AssignedPrinter is { } original &&
                  !await _db.Printers.AnyAsync(p => p.Id == printerId && p.Revision == original.Revision, ct)) ||
                 (activeAttempt is not null &&
@@ -1480,6 +1492,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 .SingleOrDefaultAsync(candidate => candidate.Id == activeAttemptId, ct);
             if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
+                observation.PollStartedAtUtc < attempt.ClaimedAtUtc ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
                 !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
@@ -1583,7 +1596,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.FileName,
                 job.Name,
                 job.ExternalJobId));
-        return new(exactLegacy is null ? [] : [exactLegacy], null);
+        if (exactLegacy is null || observation.PollStartedAtUtc < (exactLegacy.ActualStartTime ?? exactLegacy.QueuedAt))
+        {
+            return new([], null);
+        }
+
+        return new([exactLegacy], null);
     }
 
     private static bool MatchesAttemptIdentity(

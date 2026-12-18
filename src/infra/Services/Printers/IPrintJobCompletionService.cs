@@ -21,12 +21,14 @@ public sealed record PrinterTerminalObservation(
     public static PrinterTerminalObservation FromPoll(Printer printer, string? identity, Func<bool> isCurrent) =>
         new(identity)
         {
-            PollSource = new ControlPrinterSnapshot(printer.Name, printer.ConfigurationRevision,
-                ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision),
+            PollSource = ControlPrinterSnapshot.FromPrinter(printer),
             IsCurrentPoll = isCurrent,
         };
 
     internal ControlPrinterSnapshot? PollSource { get; private init; }
+
+    /// <summary>Start of the original terminal read, including when retrying a lost stop write.</summary>
+    public DateTime? PollStartedAtUtc { get; init; }
 
     internal ControlPrinterSnapshot? ProbeSource { get; init; }
 

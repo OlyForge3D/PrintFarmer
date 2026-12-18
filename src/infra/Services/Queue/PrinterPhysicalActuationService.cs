@@ -16,6 +16,9 @@ namespace Farm.Infrastructure.Services.Queue;
 
 internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRevision, string EndpointHash, long Revision)
 {
+    internal static ControlPrinterSnapshot FromPrinter(Printer printer) =>
+        new(printer.Name, printer.ConfigurationRevision, Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision);
+
     internal static Task<ControlPrinterSnapshot?> ReadAsync(AppDbContext db, Guid printerId, CancellationToken ct) =>
         db.Printers.AsNoTracking().Where(p => p.Id == printerId)
             .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl), p.Revision))

@@ -978,8 +978,14 @@ can still settle an aged print through orphan recovery after an offline gap.
 Without an Abort marker, a lost online failure write can be recovered as
 `Failed` from the raw terminal state retained after observed print activity
 (#4140). A later READY/IDLE does not turn that stop into a completed copy.
-The orphan sweep checks the claim time, print identity when comparable,
-current owner and endpoint. Cache evidence alone never authorizes a requeue.
+The PrusaLink cache carries activity and failure only across the same
+endpoint and row revision, including the poller's own metadata update.
+The orphan sweep rechecks that source under the printer lock. A raw
+`STOPPED` without attributable activity cannot itself credit a copy.
+Both callbacks and orphan recovery use the original poll start, not the
+later publication or retry time, to exclude a replacement claim. They
+also check the current owner and print identity when comparable.
+Cache evidence alone never authorizes a requeue.
 A committed receipt cannot replay. If a broadcast
 is invalidated in flight, the next current status
 is sent even if it matches the last confirmed frame.

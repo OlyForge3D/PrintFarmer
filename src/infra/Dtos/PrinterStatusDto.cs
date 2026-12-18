@@ -1,5 +1,7 @@
 ﻿using System.Text.Json.Serialization;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Queue;
 
 namespace Farm.Infrastructure;
 
@@ -47,6 +49,18 @@ public record PrinterStatusDto(
     /// <summary>Unnormalized backend activity evidence for metadata-scan gating.</summary>
     [JsonIgnore]
     public string? RawActivityState { get; init; }
+
+    [JsonIgnore]
+    internal PollEvidence? PollSource { get; private init; }
+
+    internal sealed record PollEvidence(ControlPrinterSnapshot Printer, long StartRevision, DateTime? StartedAtUtc);
+
+    /// <summary>Keep terminal attribution separate from the freshness of a live retry poll.</summary>
+    public PrinterStatusDto WithPollSource(Printer printer, long startRevision, DateTime? retryStartedAtUtc) =>
+        this with
+        {
+            PollSource = new PollEvidence(ControlPrinterSnapshot.FromPrinter(printer), startRevision, retryStartedAtUtc ?? ObservationStartedAtUtc),
+        };
 
     /// <summary>Cached idle or STOPPED cannot prove completion of this dispatch attempt.</summary>
     [JsonIgnore]

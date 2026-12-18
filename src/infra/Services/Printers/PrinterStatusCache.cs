@@ -420,6 +420,13 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
+        // The poller's own metadata save can bridge revisions, not an edit or an A-B-A repoint.
+        if (previous?.Status.PollSource?.Printer.EndpointHash != status.PollSource?.Printer.EndpointHash ||
+            previous?.Status.PollSource?.Printer.Revision != status.PollSource?.StartRevision)
+        {
+            previous = null;
+        }
+
         (bool activePrintObserved, string? activePrintJobName) = ActivePrintTracking(status, previous);
 
         if (status.IsOnline && IsNewActivePrint(status))
@@ -438,9 +445,19 @@ public class PrinterStatusCache :
             string? jobName = string.IsNullOrWhiteSpace(previous.ActivePrintJobName)
                 ? status.JobName
                 : previous.ActivePrintJobName;
+
+            // The previous lease may have been released and reacquired before publication.
+            DateTime? started = status.PollSource is { } poll
+                ? poll.StartedAtUtc
+                : status.ObservationStartedAtUtc ?? observedAtUtc;
+            if (started is null || started <= DateTime.MinValue || started > observedAtUtc)
+            {
+                return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+            }
+
             return new TerminalEvidence(
                 status.RawActivityState!.Trim(),
-                observedAtUtc,
+                started,
                 jobName,
                 activePrintObserved,
                 activePrintJobName);

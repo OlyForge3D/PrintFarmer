@@ -74,7 +74,8 @@ public sealed class PrusaLinkPollingService(
 
     private Task? _mainLoop;
 
-    private sealed record StoppedRetry((string Url, int Port, long Revision) Source, string ActiveState, string? JobName);
+    private sealed record StoppedRetry(
+        (string Url, int Port, long Revision) Source, string ActiveState, string? JobName, DateTime StartedAtUtc);
 
     /// <summary>
     /// Persistent state for each PrusaLink printer to track changes and avoid redundant updates.
@@ -363,6 +364,8 @@ public sealed class PrusaLinkPollingService(
 
                 object gate = _cacheGates.GetOrAdd(printerId, static _ => new object());
                 var source = (printer.ServerUrl, printer.BackendPort, printer.Revision);
+                long pollStartRevision = source.Revision;
+                DateTime? retryStartedAtUtc = null;
                 bool OwnsCache() =>
                     _invalidationGenerations[printerId] == capturedGeneration &&
                     _printerStates.TryGetValue(printerId, out var active) && active == state;
@@ -391,7 +394,7 @@ public sealed class PrusaLinkPollingService(
 
                         accept();
                         state.LastPollTime = DateTime.UtcNow;
-                        _statusCacheWriter.UpdateStatus(cached, watermark);
+                        _statusCacheWriter.UpdateStatus(cached.WithPollSource(printer, pollStartRevision, retryStartedAtUtc), watermark);
                         if (!IsCurrentPoll() || (!state.BroadcastUnconfirmed &&
                             !PrinterStatusBroadcastGate.ShouldBroadcast(state.LastBroadcastUpdate, update)))
                         {
@@ -522,6 +525,7 @@ public sealed class PrusaLinkPollingService(
                         {
                             previousState = retry.ActiveState;
                             previousJobName = retry.JobName;
+                            retryStartedAtUtc = retry.StartedAtUtc;
                         }
                         else
                         {
@@ -529,12 +533,14 @@ public sealed class PrusaLinkPollingService(
                         }
                     }
 
+                    DateTime terminalStartedAtUtc = retryStartedAtUtc ?? observationStartedAtUtc;
                     if (status.IsOnline && status.State is not null && previousState is not null &&
                         status.State != previousState && IsCurrentPoll())
                     {
                         var observation = PrinterTerminalObservation.FromPoll(printer, previousJobName, IsCurrentPoll) with
                         {
                             IsCancellation = stopped,
+                            PollStartedAtUtc = terminalStartedAtUtc,
                         };
                         bool? marked = await CheckAndSyncJobCompletionAsync(printerId, previousState, status.State, observation, ct);
                         lock (gate)
@@ -558,7 +564,7 @@ public sealed class PrusaLinkPollingService(
                                 // A failed STOPPED write is never evidence for READY/IDLE completion.
                                 state.LastPollSource = null;
                                 state.PendingStop = !committed && (marked is null || observation.PollSourceChanged)
-                                    ? new StoppedRetry(source, previousState, previousJobName)
+                                    ? new StoppedRetry(source, previousState, previousJobName, terminalStartedAtUtc)
                                     : null;
                             }
 
