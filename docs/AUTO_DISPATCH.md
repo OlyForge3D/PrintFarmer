@@ -1474,6 +1474,35 @@ Fired when a printer's `AutoDispatchState` changes (e.g., `None` → `PendingRea
 
 A shutdown can therefore neither lose a dispatch nor send it twice: the retained printer lease blocks a second claim until backend evidence resolves the first attempt.
 
+**Printers without a history endpoint (#4208):** Some PrusaLink firmware, such as the
+Prusa Core One, answers `GET /api/history` with HTTP 404. Reconciliation classifies that
+as history *unsupported*, not as a transport failure. Absence then needs an uninterrupted
+idle window instead of a history lookup. Every reconciliation pass must observe the
+printer online, in a strictly idle state (`IDLE`, `READY` or `OPERATIONAL`), with
+`/api/v1/job` returning HTTP 204. A `200` response with an empty body does not count.
+Each observation must also start after the start sender durably settled. Coverage starts
+when the sender settles (or at the claim, if that is later). The first qualifying
+observation must come within 5 minutes of that point, and each later one within
+5 minutes of the previous one. The lease is released only after at least 3 such
+observations spanning 10 minutes from settlement. Only a 404 on the first history page
+counts as unsupported; a 404 on a later page is a failed scan.
+
+After the sender settles, any other observation permanently blocks idle-absence proof
+for that attempt: an active or finished print, a reported job, an offline or unknown
+state, a coverage gap (including an API outage), an outstanding physical control, or an
+endpoint or configuration change. The window and the block are stored on the dispatch
+attempt, so they survive restarts. A blocked attempt keeps its lease until the operator
+resolves it through operator recovery (#4012). A proven absence takes the existing absent
+path: the job returns to `Assigned` for an explicit Start, with no automatic redispatch.
+Ad-hoc starts never use idle-absence proof.
+
+This is time-bounded evidence, not provider proof. A print that both starts and ends
+between two samples would go unseen. The 5-minute maximum gap keeps that interval short.
+Excluding finished and stopped states also catches a recent print for as long as the
+printer keeps reporting it. The window is measured with the reconciling host's clock and
+assumes clocks between hosts stay roughly in sync. A sample that appears to precede
+settlement blocks proof rather than counting.
+
 **Rationale:**
 - **Fits the container stop window:** Docker's default stop grace period is 10 seconds and the compose templates do not raise it. A longer drain would be killed mid-upload with no cleanup at all. The 5-second bound covers only the runner's own wait, which starts after later-registered hosted services stop. Dispatches are cancelled at `ApplicationStopping`, so cleanup starts earlier. If slow shutdown elsewhere uses up the grace period, reconciliation remains the backstop.
 - **Faster recovery:** Waiting for the cleanup (bounded by its own 4-second deadline) moves an interrupted dispatch from the 10-minute stale scan to the next reconciliation pass.

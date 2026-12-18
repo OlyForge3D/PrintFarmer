@@ -39,6 +39,74 @@ public sealed class PrusaLinkHistoryAuthorityTests
     }
 
     [Fact]
+    public async Task GetHistoryListAsync_NotFound_ClassifiesEndpointAsUnsupported()
+    {
+        // Core One firmware answers GET /api/history with 404 (issue #4208).
+        using var handler = new InlineHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        Func<Task> action = async () =>
+            await client.GetHistoryListAsync("http://prusalink/");
+
+        (await action.Should().ThrowAsync<HistoryUnsupportedException>())
+            .Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task GetHistoryListAsync_NotFoundOnLaterPage_IsNotClassifiedAsUnsupported()
+    {
+        // Page 0 proves the endpoint exists; a missing later page is a broken scan, not firmware.
+        using var handler = new InlineHandler(request =>
+            request.RequestUri!.Query.Contains("start=0", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"count\":2,\"jobs\":[{\"id\":\"1\",\"file\":{\"name\":\"a.gcode\"},\"state\":\"FINISHED\",\"time_started\":1700000000}]}",
+                        Encoding.UTF8,
+                        "application/json"),
+                }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        Func<Task> action = async () =>
+            await client.GetHistoryListAsync("http://prusalink/");
+
+        (await action.Should().ThrowAsync<Exception>())
+            .Which.Should().NotBeOfType<HistoryUnsupportedException>();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent, null, true)]
+    [InlineData(HttpStatusCode.OK, "null", false)]
+    public async Task GetJobObservationAsync_OnlyExplicitNoContentConfirmsNoCurrentJob(
+        HttpStatusCode statusCode,
+        string? body,
+        bool expectedConfirmed)
+    {
+        using var handler = new InlineHandler(_ => new HttpResponseMessage(statusCode)
+        {
+            Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        PrusaLinkJobObservation observation =
+            await client.GetJobObservationAsync("http://prusalink/");
+
+        observation.Job.Should().BeNull();
+        observation.NoCurrentJobConfirmed.Should().Be(expectedConfirmed);
+    }
+
+    [Fact]
     public async Task GetHistoryListAsync_TransportException_PropagatesHttpRequestException()
     {
         using var handler = new InlineHandler(_ =>

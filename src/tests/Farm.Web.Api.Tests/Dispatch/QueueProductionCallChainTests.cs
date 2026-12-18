@@ -2902,7 +2902,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 : "20261210060127_PersistCatalogUpdateKeptValues");
             if (order == "upgrade-applied")
             {
-                (await upgrade.Database.GetPendingMigrationsAsync()).Should().Equal(
+                // Later migrations may follow; the abort-identity upgrade must come first.
+                (await upgrade.Database.GetPendingMigrationsAsync()).Take(3).Should().Equal(
                     "20261218003900_PreserveAbortedPrintIdentity",
                     "20261218003930_RetainAppliedAbortForBedClearance",
                     "20261218004000_ScopeAbortedHistoryToEndpoint");

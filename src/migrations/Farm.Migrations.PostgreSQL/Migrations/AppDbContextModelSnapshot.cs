@@ -3178,26 +3178,6 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<string>("AbortedBackendJobId")
-                        .HasMaxLength(512)
-                        .HasColumnType("character varying(512)");
-
-                    b.Property<string>("AbortedEndpointHash")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<long?>("AbortedLegacyPrinterRevision")
-                        .HasColumnType("bigint");
-
-                    b.Property<Guid?>("AbortedPrinterId")
-                        .HasColumnType("uuid");
-
-                    b.Property<long?>("AbortedStartMax")
-                        .HasColumnType("bigint");
-
-                    b.Property<long?>("AbortedStartMin")
-                        .HasColumnType("bigint");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3216,6 +3196,32 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("RetiredBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("AbortedBackendJobId");
+
+                    b.Property<string>("RetiredEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("AbortedEndpointHash");
+
+                    b.Property<long?>("RetiredLegacyPrinterRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedLegacyPrinterRevision");
+
+                    b.Property<Guid?>("RetiredPrinterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("AbortedPrinterId");
+
+                    b.Property<long?>("RetiredStartMax")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedStartMax");
+
+                    b.Property<long?>("RetiredStartMin")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedStartMin");
+
                     b.Property<string>("ToState")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -3231,7 +3237,7 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
 
-                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
+                    b.HasIndex("RetiredPrinterId", "RetiredBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7530,6 +7536,18 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<string>("ErrorDetail")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
+
+                    b.Property<DateTime?>("IdleAbsenceLastObservedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("IdleAbsenceObservationCount")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("IsRetryable")
                         .HasColumnType("boolean");

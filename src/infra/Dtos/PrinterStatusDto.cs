@@ -85,6 +85,15 @@ public record PrinterStatusDto(
     public double? ActiveJobElapsedSeconds { get; init; }
 
     /// <summary>
+    /// True only when a live provider read in this same observation explicitly reported that no
+    /// job is current (PrusaLink: <c>/api/v1/job</c> returned HTTP 204). Never set from cache.
+    /// Queue reconciliation uses it as one sample of an idle-absence window when the firmware
+    /// has no history endpoint.
+    /// </summary>
+    [JsonIgnore]
+    public bool ProviderConfirmedNoCurrentJob { get; init; }
+
+    /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
     /// <see cref="PrinterSensorNormalizer"/> on assignment. Empty for backends without sensor telemetry.
     /// </summary>
