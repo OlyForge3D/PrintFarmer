@@ -1398,9 +1398,9 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     }
 
     func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
-        let printer = try makePrinter(
-            backend: .moonraker, name: "North Farm Printer Station Distinct Unit 02"
-        )
+        let printerName = "North Farm Printer Station Distinct Unit 02"
+        let printer = try makePrinter(backend: .moonraker, name: printerName)
+        XCTAssertEqual(printer.name, printerName)
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(1...12, id: \.self) { row in
@@ -1430,24 +1430,23 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 }
 
                 let accessibilityElements = VisibleText.elements(in: controller.view)
-                let identity = try XCTUnwrap(
+                _ = try XCTUnwrap(
                     accessibilityElements.first {
                         ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "printer.detail.identity"
                     },
                     "The constrained header must retain a printer identity cue in the accessibility tree"
                 )
-                let identityFrame: CGRect
-                if let identityView = identity as? UIView {
-                    identityFrame = identityView.accessibilityFrame
-                } else if let identityElement = identity as? UIAccessibilityElement {
-                    identityFrame = identityElement.accessibilityFrame
-                } else {
-                    XCTFail("The printer identity must expose a rendered accessibility frame")
-                    continue
+                func labels(in view: UIView) -> [UILabel] {
+                    ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
                 }
-                XCTAssertFalse(identityFrame.isEmpty, "The printer identity must remain visible")
+                let nameLabel = try XCTUnwrap(
+                    labels(in: controller.view).first { $0.text == printerName },
+                    "The visible printer name must be backed by a rendered label"
+                )
+                XCTAssertEqual(nameLabel.numberOfLines, 1)
+                XCTAssertEqual(nameLabel.lineBreakMode, .byTruncatingMiddle)
                 XCTAssertTrue(
-                    VisibleText.collect(in: controller.view).contains { $0.contains(printer.name) },
+                    VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
                     "The full printer name must remain available to assistive technology"
                 )
 
@@ -1458,7 +1457,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     "The short accessibility-size host must scroll the selector"
                 )
                 let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
-                let identityWindowFrame = window.convert(identityFrame, from: nil)
+                let identityWindowFrame = nameLabel.convert(nameLabel.bounds, to: window)
                 XCTAssertTrue(window.bounds.contains(identityWindowFrame), "The printer identity must stay visible")
                 XCTAssertLessThanOrEqual(
                     identityWindowFrame.maxY, headerFrame.minY + 1,
