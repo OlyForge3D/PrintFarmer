@@ -519,6 +519,68 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Reconciliation_OutstandingControlBlock_SurvivesLaterAttemptFailingTheScan()
+    {
+        Guid blockedAttemptId;
+        Guid blockedPrinterId;
+        Guid blockedJobId;
+        Guid failingPrinterId;
+        await using (AppDbContext seed = CreateContext())
+        {
+            ControlFixture blocked = await SeedControlFixtureAsync(seed, includeControlCommand: false);
+
+            // The fixture's G-code has a fixed hash; make room for a second fixture.
+            PrintJob blockedJob = await seed.PrintJobs.SingleAsync(candidate => candidate.Id == blocked.JobAId);
+            GcodeFile blockedGcode = await seed.GcodeFiles.SingleAsync(candidate => candidate.Id == blockedJob.GcodeFileId);
+            blockedGcode.FileHash = Guid.NewGuid().ToString("N");
+            await seed.SaveChangesAsync();
+            ControlFixture failing = await SeedControlFixtureAsync(seed, includeControlCommand: false);
+            foreach ((ControlFixture fixture, int claimedMinutesAgo) in new[] { (blocked, 40), (failing, 30) })
+            {
+                PrinterDispatchState state = await seed.PrinterDispatchStates
+                    .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId);
+                state.ActiveDispatchAttemptId = fixture.AttemptAId;
+                QueueDispatchAttempt attempt = await seed.QueueDispatchAttempts
+                    .SingleAsync(candidate => candidate.Id == fixture.AttemptAId);
+                attempt.ClaimedAtUtc = DateTime.UtcNow.AddMinutes(-claimedMinutesAgo);
+                attempt.BackendSenderSettledAtUtc = DateTime.UtcNow.AddMinutes(-claimedMinutesAgo + 1);
+            }
+
+            await seed.SaveChangesAsync();
+            blockedAttemptId = blocked.AttemptAId;
+            blockedPrinterId = blocked.PrinterId;
+            blockedJobId = blocked.JobAId;
+            failingPrinterId = failing.PrinterId;
+        }
+
+        await PrepareInterruptionAsync(IdleSample.OutstandingControl, blockedPrinterId, blockedJobId, blockedAttemptId);
+
+        // The second attempt's probe is interrupted by scan cancellation, skipping the final save.
+        using var scan = new CancellationTokenSource();
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(service => service.GetStatusDtoAsync(failingPrinterId, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await scan.CancelAsync();
+                scan.Token.ThrowIfCancellationRequested();
+                return new PrinterStatusDto(failingPrinterId, IsOnline: true, State: "IDLE");
+            });
+        using ServiceProvider provider = CreateQueueProvider(printers.Object);
+        var reconciler = new QueueReconciliationService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<QueueReconciliationService>.Instance,
+            TimeProvider.System);
+
+        Func<Task> act = async () => await reconciler.ReconcileStaleAttemptsAsync(scan.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await using AppDbContext verify = CreateContext();
+        QueueDispatchAttempt persisted = await verify.QueueDispatchAttempts
+            .SingleAsync(candidate => candidate.Id == blockedAttemptId);
+        persisted.IdleAbsenceProofBlocked.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task Reconciliation_HistoryUnsupported_UnsettledSender_RecordsNothing()
     {
         IdleAbsenceRun run = await RunIdleAbsencePassesAsync(

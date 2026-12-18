@@ -346,8 +346,13 @@ public sealed class QueueReconciliationService(
                     ct);
         if (hasOutstandingControl)
         {
-            // Persisted by the scan's final SaveChanges.
-            BlockIdleAbsenceProof(attempt);
+            if (attempt.BackendSenderSettledAtUtc is not null && !attempt.IdleAbsenceProofBlocked)
+            {
+                // Save now: a later attempt in this scan can fail before the final save.
+                BlockIdleAbsenceProof(attempt);
+                await db.SaveChangesAsync(ct);
+            }
+
             logger.LogDebug(
                 "[Reconciliation] Attempt {AttemptId} has an outstanding physical control; lease retained",
                 attempt.Id);
