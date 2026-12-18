@@ -54,6 +54,22 @@ public sealed class QueueReconciliationService(
     /// </summary>
     internal static readonly TimeSpan UncertainStartCreditMargin = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Minimum span of the uninterrupted idle-absence window that proves a start absent on a
+    /// provider without history (issue #4208). Measured between the first and last qualifying
+    /// observations, all taken after the start sender settled.
+    /// </summary>
+    internal static readonly TimeSpan IdleAbsenceMinimumWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Largest permitted gap between consecutive qualifying observations. A longer gap (missed
+    /// scans, restarts, batching) is a coverage hole, so the window restarts.
+    /// </summary>
+    internal static readonly TimeSpan IdleAbsenceMaximumSampleGap = TimeSpan.FromMinutes(5);
+
+    /// <summary>Minimum number of qualifying observations in the window.</summary>
+    internal const int IdleAbsenceMinimumObservations = 3;
+
     /// <summary>Outbox command statuses that are still awaiting completion and can be finalized.</summary>
     private static readonly QueueOutboxEventStatus[] PendingOutboxStatuses =
         [QueueOutboxEventStatus.Pending, QueueOutboxEventStatus.Processing];
@@ -330,6 +346,7 @@ public sealed class QueueReconciliationService(
                     ct);
         if (hasOutstandingControl)
         {
+            ResetIdleAbsenceWindow(attempt);
             logger.LogDebug(
                 "[Reconciliation] Attempt {AttemptId} has an outstanding physical control; lease retained",
                 attempt.Id);
@@ -357,13 +374,14 @@ public sealed class QueueReconciliationService(
         // scan token, never the expired probe token.
         BackendReconciliationOutcome outcome = BackendReconciliationOutcome.BackendIndeterminate;
         double? historyStart = null;
+        DateTime? idleSampleAtUtc = null;
         if (!abortFence || matchesClaim)
         {
             using var timeout = new CancellationTokenSource(_probeTimeout, _timeProvider);
             using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
             try
             {
-                (outcome, historyStart) = await QueryBackendOutcomeAsync(printersSvc, attempt, probe.Token);
+                (outcome, historyStart, idleSampleAtUtc) = await QueryBackendOutcomeAsync(printersSvc, attempt, probe.Token);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
             {
@@ -390,6 +408,8 @@ public sealed class QueueReconciliationService(
             outcome = BackendReconciliationOutcome.BackendIndeterminate;
         }
 
+        outcome = ApplyIdleAbsenceWindow(attempt, outcome, idleSampleAtUtc);
+
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         if (attempt.PrintJobId.HasValue)
@@ -406,6 +426,7 @@ public sealed class QueueReconciliationService(
                     attempt.Id);
                 attempt.BackendJobId = db.Entry(attempt).Property(a => a.BackendJobId).OriginalValue;
                 attempt.BackendFileIdentity = db.Entry(attempt).Property(a => a.BackendFileIdentity).OriginalValue;
+                ResetIdleAbsenceWindow(attempt);
                 outcome = BackendReconciliationOutcome.BackendIndeterminate;
             }
 
@@ -904,6 +925,83 @@ public sealed class QueueReconciliationService(
         await transaction.CommitAsync(ct);
     }
 
+    /// <summary>
+    /// Folds one reconciliation pass into the persisted idle-absence window. A qualifying sample
+    /// extends (or starts) the window and yields <see cref="BackendReconciliationOutcome.AbsentFromBackend"/>
+    /// only once the window is long and dense enough; every other observation resets it.
+    /// </summary>
+    internal static BackendReconciliationOutcome ApplyIdleAbsenceWindow(
+        QueueDispatchAttempt attempt,
+        BackendReconciliationOutcome outcome,
+        DateTime? sampleAtUtc)
+    {
+        if (outcome != BackendReconciliationOutcome.IdleAbsenceObserved || sampleAtUtc is not DateTime sample)
+        {
+            ResetIdleAbsenceWindow(attempt);
+            return outcome == BackendReconciliationOutcome.IdleAbsenceObserved
+                ? BackendReconciliationOutcome.BackendIndeterminate
+                : outcome;
+        }
+
+        sample = NormalizeUtc(sample);
+        DateTime? last = attempt.IdleAbsenceLastObservedAtUtc is DateTime l ? NormalizeUtc(l) : null;
+        DateTime? started = attempt.IdleAbsenceWindowStartedAtUtc is DateTime s ? NormalizeUtc(s) : null;
+        bool continues = started is not null && last is not null &&
+            sample > last.Value &&
+            sample - last.Value <= IdleAbsenceMaximumSampleGap &&
+            attempt.IdleAbsenceObservationCount > 0;
+        if (continues)
+        {
+            attempt.IdleAbsenceObservationCount++;
+        }
+        else
+        {
+            attempt.IdleAbsenceWindowStartedAtUtc = sample;
+            attempt.IdleAbsenceObservationCount = 1;
+            started = sample;
+        }
+
+        attempt.IdleAbsenceLastObservedAtUtc = sample;
+        return attempt.IdleAbsenceObservationCount >= IdleAbsenceMinimumObservations &&
+            sample - started!.Value >= IdleAbsenceMinimumWindow
+                ? BackendReconciliationOutcome.AbsentFromBackend
+                : BackendReconciliationOutcome.BackendIndeterminate;
+    }
+
+    private static void ResetIdleAbsenceWindow(QueueDispatchAttempt attempt)
+    {
+        attempt.IdleAbsenceWindowStartedAtUtc = null;
+        attempt.IdleAbsenceLastObservedAtUtc = null;
+        attempt.IdleAbsenceObservationCount = 0;
+    }
+
+    /// <summary>
+    /// A sample counts only when the live provider explicitly reports idle with no current job,
+    /// and the observation began after the start sender durably settled, so no in-flight
+    /// submission from this attempt can land after it.
+    /// </summary>
+    private static bool QualifiesAsIdleAbsenceSample(
+        QueueDispatchAttempt attempt,
+        PrinterStatusDto status,
+        DateTime observationStartedAtUtc) =>
+        status.IsOnline &&
+        status.ProviderConfirmedNoCurrentJob &&
+        IsStrictlyIdleState(status.State) &&
+        attempt.BackendSenderSettledAtUtc is DateTime settled &&
+        NormalizeUtc(observationStartedAtUtc) > NormalizeUtc(settled) &&
+        NormalizeUtc(observationStartedAtUtc) > NormalizeUtc(attempt.ClaimedAtUtc);
+
+    /// <summary>
+    /// Idle states that cannot follow a just-run print. Finished/stopped/failed are excluded:
+    /// they may be the residue of the very start being reconciled.
+    /// </summary>
+    internal static bool IsStrictlyIdleState(string? state) =>
+        !string.IsNullOrWhiteSpace(state) &&
+        state.Trim() is var normalized &&
+        (normalized.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
+         normalized.Equals("ready", StringComparison.OrdinalIgnoreCase) ||
+         normalized.Equals("operational", StringComparison.OrdinalIgnoreCase));
+
     private void MarkRequiresReconciliation(QueueDispatchAttempt attempt, string reason)
     {
         attempt.Outcome = DispatchAttemptOutcome.Unknown;
@@ -1073,13 +1171,15 @@ public sealed class QueueReconciliationService(
         return intent;
     }
 
-    private async Task<(BackendReconciliationOutcome Outcome, double? HistoryStart)> QueryBackendOutcomeAsync(
+    private async Task<(BackendReconciliationOutcome Outcome, double? HistoryStart, DateTime? IdleSampleAtUtc)> QueryBackendOutcomeAsync(
         IPrintersService printersSvc,
         QueueDispatchAttempt attempt,
         CancellationToken ct)
     {
         try
         {
+            DateTime observationStartedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+
             // Some adapters translate cancellation into a normal response.
             PrinterStatusDto status = await printersSvc.GetStatusDtoAsync(attempt.PrinterId, ct);
             ct.ThrowIfCancellationRequested();
@@ -1089,7 +1189,7 @@ public sealed class QueueReconciliationService(
                 logger.LogDebug(
                     "[Reconciliation] Printer {PrinterId} is offline — cannot reconcile attempt {AttemptId}",
                     attempt.PrinterId, attempt.Id);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             string? currentFile = status.FileName ?? status.JobName;
@@ -1105,7 +1205,7 @@ public sealed class QueueReconciliationService(
                 {
                     if (ActiveJobProvablyStartedAfterClaim(attempt, status, out DateTime? estimatedStartUtc))
                     {
-                        return (BackendReconciliationOutcome.ActiveOnBackend, null);
+                        return (BackendReconciliationOutcome.ActiveOnBackend, null, null);
                     }
 
                     logger.LogWarning(
@@ -1118,7 +1218,7 @@ public sealed class QueueReconciliationService(
                         estimatedStartUtc,
                         NormalizeUtc(attempt.ClaimedAtUtc),
                         UncertainStartCreditMargin.TotalSeconds);
-                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
                 }
 
                 // CRITICAL: a physically printing backend that we cannot positively match
@@ -1135,7 +1235,7 @@ public sealed class QueueReconciliationService(
                     attempt.BackendCommandId ?? "(none)",
                     attempt.BackendFileName ?? "(none)");
 
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             if (!IsExplicitlyIdleOrTerminalState(status.State))
@@ -1146,7 +1246,7 @@ public sealed class QueueReconciliationService(
                     attempt.PrinterId,
                     status.State ?? "(null)",
                     attempt.Id);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             // The backend is explicitly idle/terminal. Both the exact provider-id probe and
@@ -1178,7 +1278,7 @@ public sealed class QueueReconciliationService(
                             "[Reconciliation] Provider history id '{Identity}' mismatched, predates attempt {AttemptId} or has an unknown terminal status; retaining every fence",
                             authoritativeBackendJobId,
                             attempt.Id);
-                        return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                        return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
                     }
 
                     attempt.BackendFileIdentity = detailProbe.Job.Filename;
@@ -1186,7 +1286,7 @@ public sealed class QueueReconciliationService(
                         "[Reconciliation] Attempt {AttemptId} found by provider history id '{Identity}'",
                         attempt.Id,
                         authoritativeBackendJobId);
-                    return (historyOutcome, detailProbe.Job.StartTime);
+                    return (historyOutcome, detailProbe.Job.StartTime, null);
                 }
 
                 if (detailProbe?.Status != HistoryDetailProbeStatus.NotFound)
@@ -1197,7 +1297,7 @@ public sealed class QueueReconciliationService(
                         authoritativeBackendJobId,
                         attempt.PrinterId,
                         detailProbe?.Status.ToString() ?? "null");
-                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
                 }
 
                 logger.LogDebug(
@@ -1216,6 +1316,19 @@ public sealed class QueueReconciliationService(
                     order: "desc",
                     ct);
             ct.ThrowIfCancellationRequested();
+            if (historyProbe?.Status == HistoryProbeStatus.Unsupported &&
+                QualifiesAsIdleAbsenceSample(attempt, status, observationStartedAtUtc))
+            {
+                // No history endpoint exists, so absence can only be established by an
+                // uninterrupted, persisted run of live idle + no-current-job observations taken
+                // after the start sender settled (issue #4208). One sample proves nothing.
+                logger.LogInformation(
+                    "[Reconciliation] History is unsupported for printer {PrinterId}; recorded an idle-absence sample for attempt {AttemptId}",
+                    attempt.PrinterId,
+                    attempt.Id);
+                return (BackendReconciliationOutcome.IdleAbsenceObserved, null, observationStartedAtUtc);
+            }
+
             if (historyProbe?.Status != HistoryProbeStatus.Authoritative ||
                 historyProbe.History is null)
             {
@@ -1224,7 +1337,7 @@ public sealed class QueueReconciliationService(
                     "absence cannot be proven and every dispatch fence is retained",
                     attempt.Id,
                     historyProbe?.Status.ToString() ?? "null");
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             if (!TrySelectHistoryMatch(attempt, historyProbe.History.Jobs, out HistoryJob? exactFileMatch))
@@ -1234,7 +1347,7 @@ public sealed class QueueReconciliationService(
                     "to it (started within {MarginSeconds}s of the claim, without a start time, or more than one after it); retaining every fence",
                     attempt.Id,
                     UncertainStartCreditMargin.TotalSeconds);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             if (exactFileMatch is not null &&
@@ -1250,7 +1363,7 @@ public sealed class QueueReconciliationService(
                     attempt.Id,
                     ambiguousExcluded.Filename ?? "(none)",
                     ambiguousExcluded.Reason);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             if (exactFileMatch is not null)
@@ -1262,7 +1375,7 @@ public sealed class QueueReconciliationService(
                     logger.LogWarning(
                         "[Reconciliation] History identity for attempt {AttemptId} predates its claim or has an unknown terminal status; retaining every fence",
                         attempt.Id);
-                    return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                    return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
                 }
 
                 if (!string.IsNullOrWhiteSpace(exactFileMatch.JobId))
@@ -1276,7 +1389,7 @@ public sealed class QueueReconciliationService(
                     attempt.Id,
                     exactFileMatch.Filename,
                     exactFileMatch.JobId);
-                return (historyOutcome, exactFileMatch.StartTime);
+                return (historyOutcome, exactFileMatch.StartTime, null);
             }
 
             HistoryExcludedEntryEvidence? excludedMatch =
@@ -1291,7 +1404,7 @@ public sealed class QueueReconciliationService(
                     excludedMatch.BackendJobId ?? "(none)",
                     excludedMatch.Filename ?? "(none)",
                     excludedMatch.Reason);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             if (!hasBackendJobId)
@@ -1300,11 +1413,11 @@ public sealed class QueueReconciliationService(
                     "[Reconciliation] Attempt {AttemptId} has no authoritative backend job id and no exact history match; " +
                     "absence cannot be proven and every dispatch fence is retained",
                     attempt.Id);
-                return (BackendReconciliationOutcome.BackendIndeterminate, null);
+                return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
             }
 
             // Idle backend, every exact identity was authoritatively absent.
-            return (BackendReconciliationOutcome.AbsentFromBackend, null);
+            return (BackendReconciliationOutcome.AbsentFromBackend, null, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1317,7 +1430,7 @@ public sealed class QueueReconciliationService(
                 ex,
                 "[Reconciliation] Backend query failed for printer {PrinterId} during reconciliation of attempt {AttemptId}",
                 attempt.PrinterId, attempt.Id);
-            return (BackendReconciliationOutcome.BackendIndeterminate, null);
+            return (BackendReconciliationOutcome.BackendIndeterminate, null, null);
         }
     }
 
@@ -1584,6 +1697,12 @@ public sealed class QueueReconciliationService(
 
         /// <summary>The backend is idle and has no record of the job across all known identities.</summary>
         AbsentFromBackend,
+
+        /// <summary>
+        /// One qualifying idle + no-current-job observation on a provider without history.
+        /// Never acted on directly; folded into the persisted idle-absence window.
+        /// </summary>
+        IdleAbsenceObserved,
 
         /// <summary>
         /// The backend is unreachable, errored, or is printing something that cannot be

@@ -1474,6 +1474,28 @@ Fired when a printer's `AutoDispatchState` changes (e.g., `None` → `PendingRea
 
 A shutdown can therefore neither lose a dispatch nor send it twice: the retained printer lease blocks a second claim until backend evidence resolves the first attempt.
 
+**Printers without a history endpoint (#4208):** Some PrusaLink firmware, such as the
+Prusa Core One, answers `GET /api/history` with HTTP 404. Reconciliation classifies that
+as history *unsupported*, not as a transport failure. Absence then needs an uninterrupted
+idle window instead of a history lookup. Every reconciliation pass must observe the
+printer online, in a strictly idle state (`IDLE`, `READY` or `OPERATIONAL`), with
+`/api/v1/job` returning HTTP 204. A `200` response with an empty body does not count.
+Each observation must also start after the start sender durably settled. The window
+releases the lease only after at least 3 such observations spanning 10 minutes with no
+gap over 5 minutes.
+
+Any other observation restarts the window: an active or finished print, a reported job,
+an offline or unknown state, an outstanding physical control, or a changed endpoint.
+The window is stored on the dispatch attempt, so it survives restarts; a restart longer
+than the gap limit restarts it. A proven absence takes the existing absent path: the job
+returns to `Assigned` for an explicit Start, with no automatic redispatch. Operator
+recovery (#4012) stays available throughout.
+
+This is time-bounded evidence, not provider proof. A print that both starts and ends
+between two samples would go unseen. The 10-minute window and 5-minute maximum gap
+keep that interval short. Excluding finished and stopped states also catches a recent print
+for as long as the printer keeps reporting it.
+
 **Rationale:**
 - **Fits the container stop window:** Docker's default stop grace period is 10 seconds and the compose templates do not raise it. A longer drain would be killed mid-upload with no cleanup at all. The 5-second bound covers only the runner's own wait, which starts after later-registered hosted services stop. Dispatches are cancelled at `ApplicationStopping`, so cleanup starts earlier. If slow shutdown elsewhere uses up the grace period, reconciliation remains the backstop.
 - **Faster recovery:** Waiting for the cleanup (bounded by its own 4-second deadline) moves an interrupted dispatch from the 10-minute stale scan to the next reconciliation pass.

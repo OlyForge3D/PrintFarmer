@@ -323,6 +323,12 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
     // Job Management
     public async Task<Job?> GetJobAsync(string baseUrl, PrinterCredential? credentials = null, CancellationToken ct = default)
+        => (await GetJobObservationAsync(baseUrl, credentials, ct)).Job;
+
+    public async Task<PrusaLinkJobObservation> GetJobObservationAsync(
+        string baseUrl,
+        PrinterCredential? credentials = null,
+        CancellationToken ct = default)
     {
         BackendHttpTransport client = GetClientForCredentials(credentials);
         using HttpRequestMessage request = CreateRequest(HttpMethod.Get, new Uri(EnsureBaseUri(baseUrl), "api/v1/job").ToString(), credentials);
@@ -330,12 +336,14 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
-            return null;
+            return new PrusaLinkJobObservation(null, NoCurrentJobConfirmed: true);
         }
 
         _ = response.EnsureSuccessStatusCode();
         string json = await response.Content.ReadAsStringAsync(ct);
-        return JsonSerializer.Deserialize<Job>(json, _jsonOptions);
+        return new PrusaLinkJobObservation(
+            JsonSerializer.Deserialize<Job>(json, _jsonOptions),
+            NoCurrentJobConfirmed: false);
     }
 
     public async Task<bool> StopJobAsync(string baseUrl, int jobId, PrinterCredential? credentials = null, CancellationToken ct = default)
@@ -983,6 +991,13 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
         using HttpRequestMessage request =
             CreateRequest(HttpMethod.Get, requestUrl, credentials);
         using HttpResponseMessage response = await client.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Firmware without the history endpoint (e.g. Prusa Core One) answers 404.
+            throw new HistoryUnsupportedException(
+                "PrusaLink firmware does not expose /api/history.");
+        }
+
         response.EnsureSuccessStatusCode();
         string content = await ReadBoundedStringAsync(
             response.Content,

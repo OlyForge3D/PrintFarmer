@@ -142,7 +142,8 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         {
             StatusInfo? status = await _apiClient.GetStatusAsync(baseUrl, credential, poll.Token);
             IReadOnlyList<PrinterSensorDto>? sensors = status is null ? null : PrusaLinkSensorMapper.Map(status.Printer);
-            Job? job = await _apiClient.GetJobAsync(baseUrl, credential, poll.Token);
+            PrusaLinkJobObservation jobObservation = await _apiClient.GetJobObservationAsync(baseUrl, credential, poll.Token);
+            Job? job = jobObservation.Job;
 
             // Determine if printer is online:
             // - Check StatusPrinter/StatusConnect if available (newer firmware versions that include these fields)
@@ -177,6 +178,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
                 ThumbnailCacheIdentity: CreateThumbnailCacheIdentity(job))
             {
                 Sensors = sensors,
+                NoCurrentJobConfirmed = status is not null && jobObservation.NoCurrentJobConfirmed,
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

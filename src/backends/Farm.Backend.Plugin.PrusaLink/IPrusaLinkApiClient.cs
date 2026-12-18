@@ -43,6 +43,11 @@ public sealed class PrusaLinkCommandRejectedException : Exception
     public System.Net.HttpStatusCode StatusCode { get; }
 }
 
+/// <summary>One <c>/api/v1/job</c> read.</summary>
+/// <param name="Job">The current job, when one was returned.</param>
+/// <param name="NoCurrentJobConfirmed">True only for an explicit HTTP 204 response.</param>
+public sealed record PrusaLinkJobObservation(Job? Job, bool NoCurrentJobConfirmed);
+
 /// <summary>
 /// Internal abstraction for PrusaLinkApiClient to enable testability.
 /// This interface encapsulates HTTP communication with PrusaLink API,
@@ -97,6 +102,14 @@ public interface IPrusaLinkApiClient
 
     /// <summary>Gets the current job/print status.</summary>
     Task<Job?> GetJobAsync(string baseUrl, PrinterCredential? credentials = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Reads the current job and reports whether PrusaLink answered with an explicit HTTP 204
+    /// (no current job). Custom clients without this evidence fail closed.
+    /// </summary>
+    async Task<PrusaLinkJobObservation> GetJobObservationAsync(
+        string baseUrl, PrinterCredential? credentials = null, CancellationToken ct = default) =>
+        new(await GetJobAsync(baseUrl, credentials, ct).ConfigureAwait(false), NoCurrentJobConfirmed: false);
 
     /// <summary>Stops the current job (requires digest auth for write access).</summary>
     Task<bool> StopJobAsync(string baseUrl, int jobId, PrinterCredential? credentials = null, CancellationToken ct = default);

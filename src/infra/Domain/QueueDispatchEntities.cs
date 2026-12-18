@@ -311,6 +311,19 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
 
     public DateTime? LastReconciledAtUtc { get; set; }
 
+    /// <summary>
+    /// Start of the current uninterrupted run of live idle-absence observations (issue #4208).
+    /// Used only when the provider has no history endpoint; any non-qualifying observation or a
+    /// gap longer than the allowed sampling interval resets it.
+    /// </summary>
+    public DateTime? IdleAbsenceWindowStartedAtUtc { get; set; }
+
+    /// <summary>Most recent qualifying idle-absence observation in the current window.</summary>
+    public DateTime? IdleAbsenceLastObservedAtUtc { get; set; }
+
+    /// <summary>Number of qualifying idle-absence observations in the current window.</summary>
+    public int IdleAbsenceObservationCount { get; set; }
+
     public DateTime? TerminalAtUtc { get; set; }
 
     /// <summary>PrintJob.RowVersion at the time the claim was committed.</summary>
