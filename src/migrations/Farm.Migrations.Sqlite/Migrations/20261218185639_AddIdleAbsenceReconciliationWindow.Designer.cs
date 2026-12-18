@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Farm.Migrations.Sqlite.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261218180740_AddIdleAbsenceReconciliationWindow")]
+    [Migration("20261218185639_AddIdleAbsenceReconciliationWindow")]
     partial class AddIdleAbsenceReconciliationWindow
     {
         /// <inheritdoc />
@@ -7523,6 +7523,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<int>("IdleAbsenceObservationCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IdleAbsenceProofBlocked")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")

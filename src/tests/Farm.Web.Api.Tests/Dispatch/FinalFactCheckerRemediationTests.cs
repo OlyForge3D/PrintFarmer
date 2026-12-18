@@ -432,16 +432,17 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Reconciliation_HistoryUnsupported_UninterruptedIdleWindowAfterSettle_ReleasesToExplicitStart()
+    public async Task Reconciliation_HistoryUnsupported_GapFreeIdleWindowFromSettle_ReleasesToExplicitStart()
     {
         IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
-            senderSettled: true,
+            settledOffsetMinutes: -1,
             (0, IdleSample.Qualifying),
             (5, IdleSample.Qualifying),
             (10, IdleSample.Qualifying));
 
         run.Passes[0].AssertLeaseRetainedForManualReconciliation();
         run.Passes[0].IdleObservationCount.Should().Be(1);
+        run.Passes[0].IdleWindowStartedAtUtc.Should().Be(run.StartedAtUtc.AddMinutes(-1));
         run.Passes[1].AssertLeaseRetainedForManualReconciliation();
         run.Passes[1].IdleObservationCount.Should().Be(2);
         run.Passes[2].JobStatus.Should().Be(PrintJobStatus.Assigned);
@@ -450,49 +451,11 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Reconciliation_HistoryUnsupported_CoverageGapRestartsWindow()
+    public async Task Reconciliation_HistoryUnsupported_FirstSampleLongAfterSettle_NeverProvesAbsence()
     {
-        TimeSpan tooLong = QueueReconciliationService.IdleAbsenceMaximumSampleGap + TimeSpan.FromMinutes(1);
-        int gap = (int)tooLong.TotalMinutes;
+        // The uncovered time between settlement and the first sample could hide a whole print.
         IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
-            senderSettled: true,
-            (0, IdleSample.Qualifying),
-            (5, IdleSample.Qualifying),
-            (5 + gap, IdleSample.Qualifying),
-            (10 + gap, IdleSample.Qualifying));
-
-        run.Passes[2].IdleObservationCount.Should().Be(1);
-        run.Passes[2].IdleWindowStartedAtUtc.Should().Be(run.StartedAtUtc.AddMinutes(5 + gap));
-        run.Passes[3].AssertLeaseRetainedForManualReconciliation();
-        run.Passes[3].IdleObservationCount.Should().Be(2);
-    }
-
-    [Theory]
-    [InlineData(IdleSample.CurrentJobNotConfirmedAbsent)]
-    [InlineData(IdleSample.FinishedState)]
-    [InlineData(IdleSample.Printing)]
-    [InlineData(IdleSample.Offline)]
-    public async Task Reconciliation_HistoryUnsupported_NonQualifyingObservationResetsWindow(IdleSample interruption)
-    {
-        IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
-            senderSettled: true,
-            (0, IdleSample.Qualifying),
-            (4, IdleSample.Qualifying),
-            (5, interruption),
-            (8, IdleSample.Qualifying),
-            (10, IdleSample.Qualifying));
-
-        run.Passes[2].IdleObservationCount.Should().Be(0);
-        run.Passes[2].IdleWindowStartedAtUtc.Should().BeNull();
-        run.Passes[4].AssertLeaseRetainedForManualReconciliation();
-        run.Passes[4].IdleObservationCount.Should().Be(2);
-    }
-
-    [Fact]
-    public async Task Reconciliation_HistoryUnsupported_UnsettledSender_NeverAccumulatesAbsence()
-    {
-        IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
-            senderSettled: false,
+            settledOffsetMinutes: -20,
             (0, IdleSample.Qualifying),
             (5, IdleSample.Qualifying),
             (10, IdleSample.Qualifying),
@@ -501,7 +464,75 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         foreach (ReconciliationPass pass in run.Passes)
         {
             pass.AssertLeaseRetainedForManualReconciliation();
+            pass.IdleProofBlocked.Should().BeTrue();
             pass.IdleObservationCount.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task Reconciliation_HistoryUnsupported_CoverageGap_PermanentlyBlocksProof()
+    {
+        int gap = (int)QueueReconciliationService.IdleAbsenceMaximumSampleGap.TotalMinutes + 1;
+        IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
+            settledOffsetMinutes: -1,
+            (0, IdleSample.Qualifying),
+            (4, IdleSample.Qualifying),
+            (4 + gap, IdleSample.Qualifying),
+            (8 + gap, IdleSample.Qualifying),
+            (12 + gap, IdleSample.Qualifying),
+            (16 + gap, IdleSample.Qualifying));
+
+        run.Passes[1].IdleProofBlocked.Should().BeFalse();
+        foreach (ReconciliationPass pass in run.Passes.Skip(2))
+        {
+            pass.AssertLeaseRetainedForManualReconciliation();
+            pass.IdleProofBlocked.Should().BeTrue();
+        }
+    }
+
+    [Theory]
+    [InlineData(IdleSample.CurrentJobNotConfirmedAbsent)]
+    [InlineData(IdleSample.FinishedState)]
+    [InlineData(IdleSample.Printing)]
+    [InlineData(IdleSample.Offline)]
+    [InlineData(IdleSample.OutstandingControl)]
+    [InlineData(IdleSample.EndpointChanged)]
+    public async Task Reconciliation_HistoryUnsupported_NonQualifyingObservation_PermanentlyBlocksProof(IdleSample interruption)
+    {
+        IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
+            settledOffsetMinutes: -1,
+            (0, IdleSample.Qualifying),
+            (3, interruption),
+            (5, IdleSample.Qualifying),
+            (8, IdleSample.Qualifying),
+            (11, IdleSample.Qualifying),
+            (14, IdleSample.Qualifying));
+
+        run.Passes[0].IdleProofBlocked.Should().BeFalse();
+        foreach (ReconciliationPass pass in run.Passes.Skip(1))
+        {
+            pass.AssertLeaseRetainedForManualReconciliation();
+            pass.IdleProofBlocked.Should().BeTrue();
+            pass.IdleObservationCount.Should().Be(0);
+            pass.IdleWindowStartedAtUtc.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task Reconciliation_HistoryUnsupported_UnsettledSender_RecordsNothing()
+    {
+        IdleAbsenceRun run = await RunIdleAbsencePassesAsync(
+            settledOffsetMinutes: null,
+            (0, IdleSample.Qualifying),
+            (5, IdleSample.Printing),
+            (10, IdleSample.Qualifying),
+            (15, IdleSample.Qualifying));
+
+        foreach (ReconciliationPass pass in run.Passes)
+        {
+            pass.AssertLeaseRetainedForManualReconciliation();
+            pass.IdleObservationCount.Should().Be(0);
+            pass.IdleProofBlocked.Should().BeFalse();
         }
     }
 
@@ -512,13 +543,19 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         FinishedState,
         Printing,
         Offline,
+        OutstandingControl,
+        EndpointChanged,
     }
 
     private async Task<IdleAbsenceRun> RunIdleAbsencePassesAsync(
-        bool senderSettled,
+        int? settledOffsetMinutes,
         params (int Minutes, IdleSample Sample)[] passes)
     {
+        var clock = new ManualClock(DateTime.UtcNow);
+        DateTime startedAt = clock.GetUtcNow().UtcDateTime;
         Guid attemptId;
+        Guid jobId;
+        Guid printerId;
         await using (AppDbContext seed = CreateContext())
         {
             ControlFixture fixture = await SeedControlFixtureAsync(seed, includeControlCommand: false);
@@ -527,36 +564,35 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
             state.ActiveDispatchAttemptId = fixture.AttemptAId;
             QueueDispatchAttempt seeded = await seed.QueueDispatchAttempts
                 .SingleAsync(candidate => candidate.Id == fixture.AttemptAId);
-            seeded.BackendSenderSettledAtUtc = senderSettled ? DateTime.UtcNow.AddMinutes(-20) : null;
+            ControlPrinterSnapshot endpoint =
+                (await ControlPrinterSnapshot.ReadAsync(seed, fixture.PrinterId, CancellationToken.None))!;
+            seeded.PrinterConfigRevision = endpoint.ConfigurationRevision;
+            seeded.PrinterEndpointHashAtClaim = endpoint.EndpointHash;
+            seeded.BackendSenderSettledAtUtc = settledOffsetMinutes is int offset
+                ? startedAt.AddMinutes(offset)
+                : null;
             await seed.SaveChangesAsync();
             attemptId = fixture.AttemptAId;
+            jobId = fixture.JobAId;
+            printerId = fixture.PrinterId;
         }
 
-        QueueDispatchAttempt seededAttempt;
-        await using (AppDbContext ids = CreateContext())
-        {
-            seededAttempt = await ids.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
-        }
-
-        Guid printerId = seededAttempt.PrinterId;
-        var clock = new ManualClock(DateTime.UtcNow);
-        DateTime startedAt = clock.GetUtcNow().UtcDateTime;
         IdleSample current = IdleSample.Qualifying;
         var printers = new Mock<IPrintersService>();
         printers.Setup(service => service.GetStatusDtoAsync(printerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => current switch
             {
-                IdleSample.Qualifying => new PrinterStatusDto(printerId, IsOnline: true, State: "IDLE")
-                {
-                    ProviderConfirmedNoCurrentJob = true,
-                },
                 IdleSample.CurrentJobNotConfirmedAbsent => new PrinterStatusDto(printerId, IsOnline: true, State: "IDLE"),
                 IdleSample.FinishedState => new PrinterStatusDto(printerId, IsOnline: true, State: "FINISHED")
                 {
                     ProviderConfirmedNoCurrentJob = true,
                 },
                 IdleSample.Printing => new PrinterStatusDto(printerId, IsOnline: true, State: "PRINTING", FileName: "a.gcode"),
-                _ => new PrinterStatusDto(printerId, IsOnline: false, State: null),
+                IdleSample.Offline => new PrinterStatusDto(printerId, IsOnline: false, State: null),
+                _ => new PrinterStatusDto(printerId, IsOnline: true, State: "IDLE")
+                {
+                    ProviderConfirmedNoCurrentJob = true,
+                },
             });
         printers.Setup(service => service.ProbeHistoryListAsync(
                 printerId,
@@ -578,11 +614,17 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         {
             clock.Set(startedAt.AddMinutes(minutes));
             current = sample;
+            if (sample is IdleSample.OutstandingControl or IdleSample.EndpointChanged)
+            {
+                await PrepareInterruptionAsync(sample, printerId, jobId, attemptId);
+            }
+
             await reconciler.ReconcileStaleAttemptsAsync(CancellationToken.None);
 
+            // A fresh context per pass proves the window is read back from the database.
             await using AppDbContext verify = CreateContext();
             QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync(candidate => candidate.Id == attemptId);
-            PrintJob job = (await verify.PrintJobs.FindAsync(seededAttempt.PrintJobId!.Value))!;
+            PrintJob job = (await verify.PrintJobs.FindAsync(jobId))!;
             PrinterDispatchState dispatchState = await verify.PrinterDispatchStates
                 .SingleAsync(candidate => candidate.PrinterId == printerId);
             results.Add(new ReconciliationPass(
@@ -593,10 +635,41 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
                 attempt.IdleAbsenceObservationCount,
                 attempt.IdleAbsenceWindowStartedAtUtc is DateTime windowStart
                     ? DateTime.SpecifyKind(windowStart, DateTimeKind.Utc)
-                    : null));
+                    : null,
+                attempt.IdleAbsenceProofBlocked));
         }
 
         return new IdleAbsenceRun(startedAt, results);
+    }
+
+    private async Task PrepareInterruptionAsync(IdleSample sample, Guid printerId, Guid jobId, Guid attemptId)
+    {
+        await using AppDbContext db = CreateContext();
+        if (sample == IdleSample.EndpointChanged)
+        {
+            Printer printer = await db.Printers.SingleAsync(candidate => candidate.Id == printerId);
+            printer.ServerUrl = $"http://replacement-{Guid.NewGuid():N}";
+            await db.SaveChangesAsync();
+            return;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
+        {
+            Id = Guid.NewGuid(),
+            Sequence = await new DbOutboxSequenceAllocator().AllocateAsync(db),
+            AggregateType = nameof(PrintJob),
+            AggregateId = jobId,
+            PrinterId = printerId,
+            AttemptId = attemptId,
+            EventType = BackendControlCommandConsumerService.EventType,
+            SchemaVersion = "1",
+            PayloadJson = "{}",
+            Status = QueueOutboxEventStatus.Processing,
+            CreatedAtUtc = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     private sealed record IdleAbsenceRun(DateTime StartedAtUtc, IReadOnlyList<ReconciliationPass> Passes);
@@ -607,7 +680,8 @@ public sealed class FinalFactCheckerRemediationTests : IAsyncDisposable
         Guid? ActiveDispatchAttemptId,
         Guid AttemptId,
         int IdleObservationCount,
-        DateTime? IdleWindowStartedAtUtc)
+        DateTime? IdleWindowStartedAtUtc,
+        bool IdleProofBlocked)
     {
         public void AssertLeaseRetainedForManualReconciliation()
         {

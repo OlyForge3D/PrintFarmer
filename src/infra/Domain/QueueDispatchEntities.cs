@@ -312,9 +312,8 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
     public DateTime? LastReconciledAtUtc { get; set; }
 
     /// <summary>
-    /// Start of the current uninterrupted run of live idle-absence observations (issue #4208).
-    /// Used only when the provider has no history endpoint; any non-qualifying observation or a
-    /// gap longer than the allowed sampling interval resets it.
+    /// Start of the idle-absence coverage window (issue #4208): the later of the claim and the
+    /// moment the start sender settled. Set by the first qualifying observation.
     /// </summary>
     public DateTime? IdleAbsenceWindowStartedAtUtc { get; set; }
 
@@ -323,6 +322,13 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
 
     /// <summary>Number of qualifying idle-absence observations in the current window.</summary>
     public int IdleAbsenceObservationCount { get; set; }
+
+    /// <summary>
+    /// Set permanently once any post-settle observation could not prove idle absence (activity,
+    /// finished state, a current job, offline, a coverage gap, an outstanding control or an
+    /// endpoint change). Absence must then be resolved by the operator.
+    /// </summary>
+    public bool IdleAbsenceProofBlocked { get; set; }
 
     public DateTime? TerminalAtUtc { get; set; }
 

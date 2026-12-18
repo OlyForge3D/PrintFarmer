@@ -993,9 +993,11 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
         using HttpResponseMessage response = await client.SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            // Firmware without the history endpoint (e.g. Prusa Core One) answers 404.
-            throw new HistoryUnsupportedException(
-                "PrusaLink firmware does not expose /api/history.");
+            // Firmware without the history endpoint (e.g. Prusa Core One) answers 404 on the
+            // first page. A 404 for a later page of a working endpoint is non-contiguous data.
+            throw start == 0
+                ? new HistoryUnsupportedException("PrusaLink firmware does not expose /api/history.")
+                : new InvalidDataException("PrusaLink history page disappeared during an authoritative scan.");
         }
 
         response.EnsureSuccessStatusCode();

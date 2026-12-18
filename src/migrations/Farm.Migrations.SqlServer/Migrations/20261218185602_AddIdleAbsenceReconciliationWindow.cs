@@ -23,6 +23,13 @@ namespace Farm.Migrations.SqlServer.Migrations
                 nullable: false,
                 defaultValue: 0);
 
+            migrationBuilder.AddColumn<bool>(
+                name: "IdleAbsenceProofBlocked",
+                table: "QueueDispatchAttempts",
+                type: "bit",
+                nullable: false,
+                defaultValue: false);
+
             migrationBuilder.AddColumn<DateTime>(
                 name: "IdleAbsenceWindowStartedAtUtc",
                 table: "QueueDispatchAttempts",
@@ -39,6 +46,10 @@ namespace Farm.Migrations.SqlServer.Migrations
 
             migrationBuilder.DropColumn(
                 name: "IdleAbsenceObservationCount",
+                table: "QueueDispatchAttempts");
+
+            migrationBuilder.DropColumn(
+                name: "IdleAbsenceProofBlocked",
                 table: "QueueDispatchAttempts");
 
             migrationBuilder.DropColumn(

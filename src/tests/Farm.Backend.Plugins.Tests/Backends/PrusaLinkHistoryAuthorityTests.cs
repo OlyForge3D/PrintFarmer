@@ -56,6 +56,32 @@ public sealed class PrusaLinkHistoryAuthorityTests
             .Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
+    public async Task GetHistoryListAsync_NotFoundOnLaterPage_IsNotClassifiedAsUnsupported()
+    {
+        // Page 0 proves the endpoint exists; a missing later page is a broken scan, not firmware.
+        using var handler = new InlineHandler(request =>
+            request.RequestUri!.Query.Contains("start=0", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"count\":2,\"jobs\":[{\"id\":\"1\",\"file\":{\"name\":\"a.gcode\"},\"state\":\"FINISHED\",\"time_started\":1700000000}]}",
+                        Encoding.UTF8,
+                        "application/json"),
+                }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        Func<Task> action = async () =>
+            await client.GetHistoryListAsync("http://prusalink/");
+
+        (await action.Should().ThrowAsync<Exception>())
+            .Which.Should().NotBeOfType<HistoryUnsupportedException>();
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NoContent, null, true)]
     [InlineData(HttpStatusCode.OK, "null", false)]

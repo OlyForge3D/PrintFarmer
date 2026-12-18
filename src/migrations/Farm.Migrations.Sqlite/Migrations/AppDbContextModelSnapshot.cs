@@ -7522,6 +7522,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<int>("IdleAbsenceObservationCount")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
                         .HasColumnType("TEXT");
 

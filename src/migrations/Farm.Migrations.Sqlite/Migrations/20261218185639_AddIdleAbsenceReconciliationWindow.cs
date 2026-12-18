@@ -2,7 +2,7 @@
 
 #nullable disable
 
-namespace Farm.Migrations.PostgreSQL.Migrations
+namespace Farm.Migrations.Sqlite.Migrations
 {
     /// <inheritdoc />
     public partial class AddIdleAbsenceReconciliationWindow : Migration
@@ -13,20 +13,27 @@ namespace Farm.Migrations.PostgreSQL.Migrations
             migrationBuilder.AddColumn<DateTime>(
                 name: "IdleAbsenceLastObservedAtUtc",
                 table: "QueueDispatchAttempts",
-                type: "timestamp with time zone",
+                type: "TEXT",
                 nullable: true);
 
             migrationBuilder.AddColumn<int>(
                 name: "IdleAbsenceObservationCount",
                 table: "QueueDispatchAttempts",
-                type: "integer",
+                type: "INTEGER",
                 nullable: false,
                 defaultValue: 0);
+
+            migrationBuilder.AddColumn<bool>(
+                name: "IdleAbsenceProofBlocked",
+                table: "QueueDispatchAttempts",
+                type: "INTEGER",
+                nullable: false,
+                defaultValue: false);
 
             migrationBuilder.AddColumn<DateTime>(
                 name: "IdleAbsenceWindowStartedAtUtc",
                 table: "QueueDispatchAttempts",
-                type: "timestamp with time zone",
+                type: "TEXT",
                 nullable: true);
         }
 
@@ -39,6 +46,10 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
             migrationBuilder.DropColumn(
                 name: "IdleAbsenceObservationCount",
+                table: "QueueDispatchAttempts");
+
+            migrationBuilder.DropColumn(
+                name: "IdleAbsenceProofBlocked",
                 table: "QueueDispatchAttempts");
 
             migrationBuilder.DropColumn(

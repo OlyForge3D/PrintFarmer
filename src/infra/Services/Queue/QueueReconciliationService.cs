@@ -346,7 +346,8 @@ public sealed class QueueReconciliationService(
                     ct);
         if (hasOutstandingControl)
         {
-            ResetIdleAbsenceWindow(attempt);
+            // Persisted by the scan's final SaveChanges.
+            BlockIdleAbsenceProof(attempt);
             logger.LogDebug(
                 "[Reconciliation] Attempt {AttemptId} has an outstanding physical control; lease retained",
                 attempt.Id);
@@ -408,8 +409,6 @@ public sealed class QueueReconciliationService(
             outcome = BackendReconciliationOutcome.BackendIndeterminate;
         }
 
-        outcome = ApplyIdleAbsenceWindow(attempt, outcome, idleSampleAtUtc);
-
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         if (attempt.PrintJobId.HasValue)
@@ -426,9 +425,16 @@ public sealed class QueueReconciliationService(
                     attempt.Id);
                 attempt.BackendJobId = db.Entry(attempt).Property(a => a.BackendJobId).OriginalValue;
                 attempt.BackendFileIdentity = db.Entry(attempt).Property(a => a.BackendFileIdentity).OriginalValue;
-                ResetIdleAbsenceWindow(attempt);
                 outcome = BackendReconciliationOutcome.BackendIndeterminate;
             }
+
+            // Idle samples count only while the printer still matches the claimed endpoint
+            // and configuration, both before the probe and under the printer lock.
+            BackendReconciliationOutcome boundOutcome =
+                changed && outcome == BackendReconciliationOutcome.IdleAbsenceObserved
+                    ? BackendReconciliationOutcome.BackendIndeterminate
+                    : outcome;
+            outcome = ApplyIdleAbsenceWindow(attempt, boundOutcome, idleSampleAtUtc);
 
             // Serialize with registration and settlement after the probe. An in-flight
             // request can defer cancellation, but cannot authorize a requeue.
@@ -439,6 +445,15 @@ public sealed class QueueReconciliationService(
                 await db.Entry(attempt).ReloadAsync(ct);
                 return;
             }
+        }
+        else
+        {
+            // Ad-hoc attempts have no claimed endpoint snapshot, so idle samples never count.
+            BackendReconciliationOutcome boundOutcome =
+                outcome == BackendReconciliationOutcome.IdleAbsenceObserved
+                    ? BackendReconciliationOutcome.BackendIndeterminate
+                    : outcome;
+            outcome = ApplyIdleAbsenceWindow(attempt, boundOutcome, idleSampleAtUtc);
         }
 
         activeState.Revision = Math.Max(1, activeState.Revision) + 1;
@@ -926,50 +941,65 @@ public sealed class QueueReconciliationService(
     }
 
     /// <summary>
-    /// Folds one reconciliation pass into the persisted idle-absence window. A qualifying sample
-    /// extends (or starts) the window and yields <see cref="BackendReconciliationOutcome.AbsentFromBackend"/>
-    /// only once the window is long and dense enough; every other observation resets it.
+    /// Folds one reconciliation pass into the persisted idle-absence window. Coverage is anchored
+    /// at the later of the claim and the moment the start sender settled: the first qualifying
+    /// sample must arrive within <see cref="IdleAbsenceMaximumSampleGap"/> of that anchor, and
+    /// every later sample within the same gap of the previous one. Any post-settle observation
+    /// that is not a qualifying sample, or any gap, blocks idle-absence proof for good.
+    /// Before the sender settles nothing is recorded.
     /// </summary>
     internal static BackendReconciliationOutcome ApplyIdleAbsenceWindow(
         QueueDispatchAttempt attempt,
         BackendReconciliationOutcome outcome,
         DateTime? sampleAtUtc)
     {
-        if (outcome != BackendReconciliationOutcome.IdleAbsenceObserved || sampleAtUtc is not DateTime sample)
+        BackendReconciliationOutcome notProven = outcome == BackendReconciliationOutcome.IdleAbsenceObserved
+            ? BackendReconciliationOutcome.BackendIndeterminate
+            : outcome;
+        if (attempt.BackendSenderSettledAtUtc is not DateTime settled)
         {
-            ResetIdleAbsenceWindow(attempt);
-            return outcome == BackendReconciliationOutcome.IdleAbsenceObserved
-                ? BackendReconciliationOutcome.BackendIndeterminate
-                : outcome;
+            return notProven;
         }
 
-        sample = NormalizeUtc(sample);
-        DateTime? last = attempt.IdleAbsenceLastObservedAtUtc is DateTime l ? NormalizeUtc(l) : null;
-        DateTime? started = attempt.IdleAbsenceWindowStartedAtUtc is DateTime s ? NormalizeUtc(s) : null;
-        bool continues = started is not null && last is not null &&
-            sample > last.Value &&
-            sample - last.Value <= IdleAbsenceMaximumSampleGap &&
-            attempt.IdleAbsenceObservationCount > 0;
-        if (continues)
+        if (outcome != BackendReconciliationOutcome.IdleAbsenceObserved ||
+            sampleAtUtc is not DateTime sampleRaw ||
+            attempt.IdleAbsenceProofBlocked)
         {
-            attempt.IdleAbsenceObservationCount++;
-        }
-        else
-        {
-            attempt.IdleAbsenceWindowStartedAtUtc = sample;
-            attempt.IdleAbsenceObservationCount = 1;
-            started = sample;
+            BlockIdleAbsenceProof(attempt);
+            return notProven;
         }
 
+        DateTime sample = NormalizeUtc(sampleRaw);
+        DateTime anchor = NormalizeUtc(settled) > NormalizeUtc(attempt.ClaimedAtUtc)
+            ? NormalizeUtc(settled)
+            : NormalizeUtc(attempt.ClaimedAtUtc);
+        DateTime previous = attempt.IdleAbsenceLastObservedAtUtc is DateTime last
+            ? NormalizeUtc(last)
+            : anchor;
+        if (sample <= previous || sample - previous > IdleAbsenceMaximumSampleGap)
+        {
+            BlockIdleAbsenceProof(attempt);
+            return BackendReconciliationOutcome.BackendIndeterminate;
+        }
+
+        attempt.IdleAbsenceWindowStartedAtUtc ??= anchor;
+        attempt.IdleAbsenceObservationCount++;
         attempt.IdleAbsenceLastObservedAtUtc = sample;
         return attempt.IdleAbsenceObservationCount >= IdleAbsenceMinimumObservations &&
-            sample - started!.Value >= IdleAbsenceMinimumWindow
+            sample - anchor >= IdleAbsenceMinimumWindow
                 ? BackendReconciliationOutcome.AbsentFromBackend
                 : BackendReconciliationOutcome.BackendIndeterminate;
     }
 
-    private static void ResetIdleAbsenceWindow(QueueDispatchAttempt attempt)
+    /// <summary>Permanently disqualifies idle-absence proof once the sender has settled.</summary>
+    private static void BlockIdleAbsenceProof(QueueDispatchAttempt attempt)
     {
+        if (attempt.BackendSenderSettledAtUtc is null)
+        {
+            return;
+        }
+
+        attempt.IdleAbsenceProofBlocked = true;
         attempt.IdleAbsenceWindowStartedAtUtc = null;
         attempt.IdleAbsenceLastObservedAtUtc = null;
         attempt.IdleAbsenceObservationCount = 0;

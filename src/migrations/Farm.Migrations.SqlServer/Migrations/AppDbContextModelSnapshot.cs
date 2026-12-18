@@ -7568,6 +7568,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<int>("IdleAbsenceObservationCount")
                         .HasColumnType("int");
 
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("bit");
+
                     b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
                         .HasColumnType("datetime2");
 

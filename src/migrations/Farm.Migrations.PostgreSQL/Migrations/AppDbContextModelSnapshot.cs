@@ -7543,6 +7543,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<int>("IdleAbsenceObservationCount")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
