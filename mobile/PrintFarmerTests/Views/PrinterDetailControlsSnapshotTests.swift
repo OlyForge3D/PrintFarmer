@@ -1423,75 +1423,96 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             .padding(16)
         }
 
-        // Shortest realistic detail host: an iPhone in landscape (375-402pt) minus the
-        // compact navigation bar and the scan footer. At AX5 the pinned identity (~63pt)
-        // plus one selector button (~63pt) and the 100pt page cannot fit in less.
-        let shortHostHeight: CGFloat = 280
-        for width: CGFloat in [320, 667] {
-            for selection in [PrinterDetailPanel.status, .control] {
-                let content = PrinterDetailPanelsHost(
-                    selection: .constant(selection), controlsAvailable: true, printer: printer,
-                    status: { page }, control: { page }, filament: { page }, queue: { page }
-                )
-                .environment(\.dynamicTypeSize, .accessibility5)
-                .frame(width: width, height: shortHostHeight)
-                let (window, controller) = install(content)
-                defer { window.isHidden = true }
-                controller.safeAreaRegions = []
-                window.frame.size = CGSize(width: width, height: shortHostHeight)
-                controller.view.frame = window.bounds
-                try await settle(controller)
+        enum Contract { case pinnedIdentity, selectedVisible, degraded }
+        // PrinterDetailView hides the navigation bar and insets the host by its
+        // detailHeader (~116pt at AX5: "Farm" stacked over "Open in web") and, on
+        // Control, the E-Stop bar (~75pt). Landscape iPhone SE (375pt) therefore
+        // leaves ~184pt. With a 100pt page, the ~63pt compact identity and a ~63pt
+        // selector row cannot both fit there, so the identity scrolls with the
+        // selector. Below one row the page still keeps 100pt.
+        let hosts: [(height: CGFloat, contract: Contract)] = [
+            (280, .pinnedIdentity), (184, .selectedVisible), (150, .degraded)
+        ]
+        for (hostHeight, contract) in hosts {
+            for width: CGFloat in [320, 667] {
+                for selection in [PrinterDetailPanel.status, .control] {
+                    let host = "\(Int(width))x\(Int(hostHeight)) \(selection.title)"
+                    let content = PrinterDetailPanelsHost(
+                        selection: .constant(selection), controlsAvailable: true, printer: printer,
+                        status: { page }, control: { page }, filament: { page }, queue: { page }
+                    )
+                    .environment(\.dynamicTypeSize, .accessibility5)
+                    .frame(width: width, height: hostHeight)
+                    let (window, controller) = install(content)
+                    defer { window.isHidden = true }
+                    controller.safeAreaRegions = []
+                    window.frame.size = CGSize(width: width, height: hostHeight)
+                    controller.view.frame = window.bounds
+                    // The pinning decision depends on measured heights from the first pass.
+                    try await settle(controller)
+                    try await settle(controller)
 
-                func scrollViews(in view: UIView) -> [UIScrollView] {
-                    ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+                    func scrollViews(in view: UIView) -> [UIScrollView] {
+                        ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+                    }
+                    func labels(in view: UIView) -> [UILabel] {
+                        ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
+                    }
+                    let nameLabel = try XCTUnwrap(
+                        labels(in: controller.view).first { $0.text == printerName },
+                        "The printer name must be backed by a rendered label at \(host)"
+                    )
+                    XCTAssertEqual(nameLabel.numberOfLines, 1)
+                    XCTAssertEqual(nameLabel.lineBreakMode, .byTruncatingMiddle)
+                    XCTAssertGreaterThan(nameLabel.bounds.width, 0)
+                    XCTAssertLessThanOrEqual(nameLabel.bounds.width, width - 32 + 1)
+                    XCTAssertTrue(
+                        VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
+                        "The full printer name must remain available to assistive technology at \(host)"
+                    )
+
+                    let selected = try panelControl(
+                        "printer.detail.panel.select.\(selection.rawValue)", in: controller
+                    )
+                    let headerScroll = try XCTUnwrap(
+                        enclosingScrollView(of: selected),
+                        "The short accessibility-size host must scroll the selector at \(host)"
+                    )
+                    let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+                    let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
+                    let selectedFrame = selected.convert(selected.bounds, to: window)
+
+                    switch contract {
+                    case .pinnedIdentity:
+                        XCTAssertTrue(window.bounds.contains(identityFrame), "Identity must stay visible at \(host)")
+                        XCTAssertLessThanOrEqual(
+                            identityFrame.maxY, headerFrame.minY + 1,
+                            "The pinned identity must remain above the selector viewport at \(host)"
+                        )
+                        XCTAssertTrue(headerFrame.contains(selectedFrame), "Selected button must be fully visible at \(host)")
+                    case .selectedVisible:
+                        XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
+                        XCTAssertTrue(headerFrame.contains(selectedFrame), "Selected button must be fully visible at \(host)")
+                    case .degraded:
+                        XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
+                        XCTAssertTrue(headerFrame.intersects(selectedFrame), "Selected button must be scrolled into view at \(host)")
+                        XCTAssertGreaterThan(
+                            headerScroll.contentSize.height, headerScroll.bounds.height,
+                            "Clipped selector content must remain scrollable at \(host)"
+                        )
+                    }
+
+                    let pageScroll = try XCTUnwrap(
+                        scrollViews(in: controller.view)
+                            .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
+                            .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                            .max { $0.contentSize.height < $1.contentSize.height },
+                        "The active detail page must remain scrollable at \(host)"
+                    )
+                    let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+                    XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The page must keep its minimum viewport at \(host)")
+                    XCTAssertTrue(pageScroll.isScrollEnabled, "Overflowing page content must remain scrollable at \(host)")
                 }
-
-                func labels(in view: UIView) -> [UILabel] {
-                    ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
-                }
-                let nameLabel = try XCTUnwrap(
-                    labels(in: controller.view).first { $0.text == printerName },
-                    "The visible printer name must be backed by a rendered label"
-                )
-                XCTAssertEqual(nameLabel.numberOfLines, 1)
-                XCTAssertEqual(nameLabel.lineBreakMode, .byTruncatingMiddle)
-                XCTAssertGreaterThan(nameLabel.bounds.width, 0)
-                XCTAssertLessThanOrEqual(nameLabel.bounds.width, width - 32 + 1)
-                XCTAssertTrue(
-                    VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
-                    "The full printer name must remain available to assistive technology"
-                )
-
-                let selected = try panelControl(
-                    "printer.detail.panel.select.\(selection.rawValue)", in: controller
-                )
-                let headerScroll = try XCTUnwrap(
-                    enclosingScrollView(of: selected),
-                    "The short accessibility-size host must scroll the selector"
-                )
-                let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
-                let identityWindowFrame = nameLabel.convert(nameLabel.bounds, to: window)
-                XCTAssertTrue(window.bounds.contains(identityWindowFrame), "The printer identity must stay visible")
-                XCTAssertLessThanOrEqual(
-                    identityWindowFrame.maxY, headerFrame.minY + 1,
-                    "The pinned printer identity must remain above the selector viewport"
-                )
-
-                let selectedFrame = selected.convert(selected.bounds, to: window)
-                XCTAssertTrue(
-                    headerFrame.contains(selectedFrame),
-                    "The selected \(selection.title) button must be fully visible in the selector viewport"
-                )
-
-                let pageScroll = try XCTUnwrap(
-                    scrollViews(in: controller.view)
-                        .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
-                        .max { $0.contentSize.height < $1.contentSize.height },
-                    "The active detail page must remain scrollable"
-                )
-                let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
-                XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The active page must keep its minimum viewport")
-                XCTAssertTrue(pageScroll.isScrollEnabled, "The active page's overflowing content must remain scrollable")
             }
         }
     }

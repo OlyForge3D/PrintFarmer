@@ -46,6 +46,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @ViewBuilder let filament: () -> Filament
     @ViewBuilder let queue: () -> Queue
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var compactIdentityHeight: CGFloat = 0
+    @State private var selectedRowHeight: CGFloat = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -137,18 +139,36 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Keeps the compact identity pinned only while the selector viewport can
+    /// still show one full row. Shorter hosts (e.g. landscape iPhone at AX5 with
+    /// the Control E-Stop bar) scroll the identity with the selector instead, so
+    /// the selected panel stays visible and the identity stays reachable.
+    static func pinsCompactIdentity(
+        headerHeight: CGFloat, identityHeight: CGFloat, selectedRowHeight: CGFloat
+    ) -> Bool {
+        identityHeight + selectedRowHeight + 6 <= headerHeight
+    }
+
     private func scrollableHeader(inset: CGFloat, height: CGFloat) -> some View {
-        ScrollViewReader { proxy in
+        let pinsIdentity = Self.pinsCompactIdentity(
+            headerHeight: height,
+            identityHeight: compactIdentityHeight,
+            selectedRowHeight: selectedRowHeight
+        )
+        return ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
-                if let printer {
-                    PrinterDetailIdentityHeader(printer: printer, compact: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, inset)
+                if pinsIdentity {
+                    compactIdentity(inset: inset)
                 }
                 ScrollView(.vertical) {
-                    PrinterDetailPanelPicker(selection: $selection)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, inset)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !pinsIdentity {
+                            compactIdentity(inset: inset)
+                        }
+                        PrinterDetailPanelPicker(selection: $selection) { selectedRowHeight = $0 }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, inset)
+                    }
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
@@ -163,14 +183,30 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         proxy.scrollTo(selected, anchor: .bottom)
                     }
                 }
+                .onChange(of: pinsIdentity) { _, _ in
+                    proxy.scrollTo(selection, anchor: .bottom)
+                }
             }
             .frame(height: height, alignment: .top)
             .background(Color.pfBackground)
         }
     }
 
+    @ViewBuilder
+    private func compactIdentity(inset: CGFloat) -> some View {
+        if let printer {
+            PrinterDetailIdentityHeader(printer: printer, compact: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, inset)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    compactIdentityHeight = $0
+                }
+        }
+    }
+
     private struct PrinterDetailPanelPicker: View {
         @Binding var selection: PrinterDetailPanel
+        var onSelectedRowHeight: (CGFloat) -> Void = { _ in }
         @ScaledMetric(relativeTo: .subheadline) private var fontSize: CGFloat = 13
 
         private var minimumWidth: CGFloat {
@@ -233,6 +269,9 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 compact: true, textSize: 13, segmented: true
             ) { selection = panel }
             .id(panel)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if selection == panel { onSelectedRowHeight(height) }
+            }
         }
     }
 
