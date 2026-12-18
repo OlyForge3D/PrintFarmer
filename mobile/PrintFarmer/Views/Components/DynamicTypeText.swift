@@ -40,6 +40,7 @@ struct DynamicTypeText: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         uiView.preferredMaxLayoutWidth = width
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let fittingSize = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: min(fittingSize.width, width), height: fittingSize.height)
     }
 }

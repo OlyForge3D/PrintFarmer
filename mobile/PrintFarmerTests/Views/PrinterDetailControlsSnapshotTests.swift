@@ -1445,6 +1445,8 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 )
                 XCTAssertEqual(nameLabel.numberOfLines, 1)
                 XCTAssertEqual(nameLabel.lineBreakMode, .byTruncatingMiddle)
+                XCTAssertGreaterThan(nameLabel.bounds.width, 0)
+                XCTAssertLessThanOrEqual(nameLabel.bounds.width, width - 32 + 1)
                 XCTAssertTrue(
                     VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
                     "The full printer name must remain available to assistive technology"
