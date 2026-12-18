@@ -5374,6 +5374,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("STOPPED", null, 2, true)]
     [InlineData("STOPPED", "READY", 2, true)]
     [InlineData("STOPPED", "BUSY,READY", 1, true)]
+    [InlineData("Canceled", null, 1, false)]
     [InlineData("Canceled", "IDLE", 1, false)]
     public async Task OrphanSync_PrusaLinkStopWriteRolledBack_FailsJobInsteadOfCreditingCopy(
         string stopState,

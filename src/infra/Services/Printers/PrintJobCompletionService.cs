@@ -149,9 +149,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     /// <summary>
     /// Returns the cached terminal failure state (for example PrusaLink <c>STOPPED</c>) that the
     /// printer reported after this job became active, when the current cached state would
-    /// otherwise be read as a completion. Evidence from before the job started, or naming a
-    /// different print than this job's known identities, is ignored so an earlier stopped print
-    /// cannot fail a later job.
+    /// otherwise be read as a completion or is itself a terminated state the legacy failure set
+    /// does not recognise (PrusaLink <c>Canceled</c>). Evidence from before the job started, or
+    /// naming a different print than this job's known identities, is ignored so an earlier
+    /// stopped print cannot fail a later job.
     /// </summary>
     internal static string? TerminalFailureStateDuringJob(
         PrinterStatusCacheSnapshot? snapshot,
@@ -162,7 +163,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         if (snapshot?.TerminalFailureState is not string failureState
             || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
             || observedAtUtc < jobActiveTimeUtc
-            || !IsCompletionState(currentPrinterState)
+            || !CanApplyTerminalEvidence(currentPrinterState)
             || !PrinterStateClassifier.IsPrintTerminatedState(failureState))
         {
             return null;
@@ -180,6 +181,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         return failureState;
     }
+
+    private static bool CanApplyTerminalEvidence(string? currentPrinterState) =>
+        IsCompletionState(currentPrinterState)
+        || PrinterStateClassifier.IsPrintTerminatedState(currentPrinterState);
 
     private static bool IsShortFileNameAlias(string jobName) =>
         System.Text.RegularExpressions.Regex.IsMatch(
