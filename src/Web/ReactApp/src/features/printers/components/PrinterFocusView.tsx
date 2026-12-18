@@ -107,6 +107,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
     : actions.emergencyStopPending ? 'An Emergency Stop request is pending.' : undefined;
   const showMove = !claim && !starting && (ready || isActive);
   const canTroubleshoot = !claim && !outOfService && (offline || state.isFault);
+  const bedClearStatus = !claim && !outOfService && !canTroubleshoot && state.kind === 'pending-ready' ? dispatch : undefined;
   if (troubleshoot && !canTroubleshoot) setTroubleshoot(false);
   const jobKey = JSON.stringify([printer.id, printer.fileName, printer.jobName]);
   // The shared hook already invalidates consent on printer/job/capability changes.
@@ -156,7 +157,10 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
           <h2 className="pf-focus-label pf-focus-controls-label">Controls</h2>
           <div className="pf-focus-primary" role="group" aria-label="Primary printer controls">
             <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} />
-            {!claim && (
+            <BedClearBanner printerId={printer.id} printerName={printer.name} printerState={printer.state} focusPrinter={printer}
+              autoDispatchStatus={bedClearStatus} canCancelDispatch={canCancelDispatch}
+              canConfirmBedClear={canStart && hasPermission('queue', 'acknowledge-bed-clear')} />
+            {!claim && !bedClearStatus && (
               outOfService ? (
                 <Button type="button" variant="secondary" disabled={!menu.toggleService || menu.servicePending} explainedDisabled
                   className={showPrintControls ? 'pf-focus-service' : undefined}
@@ -165,10 +169,6 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
               ) : canTroubleshoot ? (
                 <Button type="button" variant="secondary" aria-haspopup="dialog" aria-expanded={troubleshoot}
                   onClick={() => setTroubleshoot(true)}>Troubleshoot</Button>
-              ) : state.kind === 'pending-ready' && dispatch ? (
-                <BedClearBanner printerId={printer.id} printerName={printer.name} printerState={printer.state}
-                  autoDispatchStatus={dispatch} canCancelDispatch={canCancelDispatch}
-                  canConfirmBedClear={canStart && hasPermission('queue', 'acknowledge-bed-clear')} />
               ) : ready ? (
                 <Button type="button" variant="primary" aria-haspopup="dialog" disabled={!!fileReason} title={fileReason}
                   explainedDisabled onClick={files?.onSelect}>Print a file…</Button>

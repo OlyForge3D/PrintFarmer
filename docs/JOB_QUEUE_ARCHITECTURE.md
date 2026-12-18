@@ -323,8 +323,11 @@ uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
 the confirmation, dismisses any leftover ready prompt, and starts no job; a
 later manual Start can use that confirmation. Skip and Cancel auto-dispatch
 are hidden while auto-dispatch is off. If the displayed status is stale, a
-typed `auto_dispatch_disabled` response redirects confirmation to the same
-printer-level action. With auto-dispatch on, the ready workflow is unchanged.
+typed `auto_dispatch_disabled` response redirects an ordinary confirmation to
+the same printer-level action. A filament override is not redirected: the
+client shows the server's reason, records nothing and reads auto-dispatch
+status again, so recording the clear bed takes a new confirmation. With
+auto-dispatch on, the ready workflow is unchanged.
 Calibration confirmations set `requireAutoDispatchEnabled: true` on the
 exact-job acknowledgement request. The server checks the current flag and
 fences its revision in the same transaction as the start command. Explicit
