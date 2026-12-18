@@ -13,15 +13,19 @@ namespace Farm.Infrastructure.Services.Queue;
 public static class HistoryRerunCommitGuard
 {
     /// <summary>
-    /// Takes no-op row locks on the source job, its G-code file and its printer, in that order.
-    /// Call after allocating the outbox sequence so the order matches accepted controls; read
-    /// committed alone does not hold rows that were only read.
+    /// Lock before allocating a queue position or outbox sequence, as in Abort and completion.
     /// </summary>
-    public static async Task LockReviewedRowsAsync(
+    public static Task LockPrinterAsync(AppDbContext db, Guid printerId, CancellationToken cancellationToken = default) =>
+        BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, cancellationToken);
+
+    /// <summary>
+    /// After sequence allocation, hold the remaining reviewed rows through the final recheck.
+    /// Read committed alone does not hold rows that were only read.
+    /// </summary>
+    public static async Task LockSourceAsync(
         AppDbContext db,
         Guid jobId,
         Guid gcodeFileId,
-        Guid printerId,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -29,7 +33,5 @@ public static class HistoryRerunCommitGuard
             .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
         _ = await db.GcodeFiles.Where(gcode => gcode.Id == gcodeFileId)
             .ExecuteUpdateAsync(gcode => gcode.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
-        _ = await db.Printers.Where(printer => printer.Id == printerId)
-            .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
     }
 }

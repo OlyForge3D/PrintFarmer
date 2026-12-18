@@ -1078,8 +1078,9 @@ accepted claim. This includes ad-hoc starts without a queue job, even
 after reconciliation releases the lease. Ambiguous matches and later
 reuse stay separate; the importer never grants completion credit.
 The locked check includes completed reports skipped by start-time
-deduplication. A uniquely matching printing or paused report after
-credit is ignored for that page only, so it cannot create a phantom
+deduplication, even if the callback releases the observed attempt
+during the page's retirement lookup. A uniquely matching printing or
+paused report after credit is ignored for that page only, so it cannot create a phantom
 occupant. Only a completed report can set the stored start bounds.
 
 Without a Start UID, active link or qualified observation before the
@@ -1264,14 +1265,18 @@ from chunked uploads.
 
 The server requires `queue:write` and submit access to the job, file and assigned
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
-against the original job's `GcodeContentSha256`, rechecks the selection before
-insertion, then reopens and hashes the file before allocating the shared outbox
-sequence. Like accepted printer controls, History acquires the sequence before
+against the original job's `GcodeContentSha256` and rechecks the selection.
+History locks the printer before reserving a queue position and inserting the
+copy. Abort and completion can also reserve a position while holding that
+printer. An automatic bed-clear confirmation that writes the enabled-state
+fence likewise locks the printer before taking the shared outbox sequence.
+With the printer still locked, History reopens and hashes the file before
+allocating that sequence. Like accepted controls, it acquires the sequence before
 accessing printer dispatch state. The copy, receipt, event and any dispatch
 revision advance commit together under read-committed isolation. Serializable range
 locks from the queue-position scan would deadlock with an accepted control on SQL
 Server; the receipt's unique key, not isolation, gives each intent one outcome. After
-taking the sequence, History locks the source job, its file and printer rows until
+taking the sequence, History also locks the source job and its file until
 commit and rechecks the selection, so a job or printer edit committed after the earlier
 check returns `412` and a file change returns `400`. A retry of a settled intent is
 answered from its receipt before source access is checked, so revoking access to the

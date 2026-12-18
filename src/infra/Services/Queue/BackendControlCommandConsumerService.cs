@@ -81,22 +81,18 @@ public sealed class BackendControlCommandConsumerService(
             return await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
         }
 
-        // This is only a fast path, not an attempt identity. If a redispatch
-        // appeared in the meantime, take the same locked snapshot below.
-        if (!await db.PrinterDispatchStates.AnyAsync(
-                s => s.PrinterId == printer.Id && s.ActiveDispatchAttemptId != null &&
-                    db.JobStateHistories.Any(h => h.JobId == s.ActiveJobId && h.RetiredPrinterId != null), ct))
+        bool fileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint;
+        var initial = new AbortHistoryProtection { UsesFileOccurrences = fileOccurrences };
+        await LoadOwnersAsync(db, printer, initial, ct);
+        if (initial.UnlinkedRedispatchId is not Guid attemptId)
         {
-            var ordinary = await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
-            if (!ordinary.HasUnlinkedRedispatch)
-            {
-                return ordinary;
-            }
+            await LoadRetirementsAsync(db, printer, initial, keys, ct);
+            return initial;
         }
 
         // Filter retired occurrences before bounding the candidates: two
         // remaining keys are ambiguous even if an earlier row was retired.
-        var page = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
+        var page = new AbortHistoryProtection { UsesFileOccurrences = fileOccurrences };
         await LoadRetirementsAsync(db, printer, page, keys, ct);
 
         // Serialize the first owner observation and its witnesses. Neither
@@ -104,7 +100,21 @@ public sealed class BackendControlCommandConsumerService(
         await using var transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
         await LockPrinterAsync(db, printer.Id, ct);
         await LoadOwnersAsync(db, printer, page, ct);
-        if (page.HasUnlinkedRedispatch &&
+        if (page.UnlinkedRedispatchId != attemptId)
+        {
+            // A callback may have committed during the backfill read. Include its
+            // UID in the final locked check even when timestamp dedupe stages no job.
+            string? hint = await db.JobStateHistories.AsNoTracking()
+                .Where(h => h.Id == attemptId && h.RetiredPrinterId == printer.Id &&
+                    h.RetiredStartMin == null && h.RetiredStartMax == null)
+                .Select(h => h.RetiredBackendJobId).SingleOrDefaultAsync(ct);
+            if (hint is not null)
+            {
+                page.CreditsAwaitingStart.Add(hint);
+            }
+        }
+
+        if (page.UnlinkedRedispatchId is not null &&
             await ControlPrinterSnapshot.ReadAsync(db, printer.Id, ct) is { } current &&
             current.Revision == printer.Revision &&
             current.EndpointHash == ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl))

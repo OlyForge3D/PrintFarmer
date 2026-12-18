@@ -18,7 +18,7 @@ public sealed class AbortHistoryProtection
 
     public bool HasEarlyReports => _earlyReports.Count > 0;
 
-    internal bool HasUnlinkedRedispatch => _redispatch is not null && string.IsNullOrWhiteSpace(_linkedId);
+    internal Guid? UnlinkedRedispatchId => string.IsNullOrWhiteSpace(_linkedId) ? _redispatch?.Id : null;
 
     internal HashSet<string> CreditsAwaitingStart { get; } = new(StringComparer.Ordinal);
 

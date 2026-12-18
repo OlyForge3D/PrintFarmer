@@ -3051,6 +3051,8 @@ public class PrintJobManagementService(
                 // Recheck against the same selection, not a new job revision, after file I/O.
                 var (current, currentFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(currentFile);
+                Guid printerId = current.AssignedPrinterId!.Value;
+                await HistoryRerunCommitGuard.LockPrinterAsync(db, printerId, cancellationToken);
 
                 // Store the receipt with the copy before taking the shared outbox sequence.
                 Guid copyId = Guid.NewGuid();
@@ -3077,11 +3079,9 @@ public class PrintJobManagementService(
                 // Allocate after hashing, but before accessing dispatch state, to match accepted controls.
                 await AddRerunOutboxEventAsync(copy, cancellationToken);
 
-                // Read committed does not hold the reviewed rows. After the shared sequence, in the
-                // same order as accepted controls, lock the source job, its file and printer until
-                // commit and recheck them so an edit committed since the earlier read cannot be queued.
-                Guid printerId = current.AssignedPrinterId!.Value;
-                await HistoryRerunCommitGuard.LockReviewedRowsAsync(db, jobId, currentFile.Id, printerId, cancellationToken);
+                // The printer is already held. Lock the source job and file after the
+                // sequence, then recheck the entire selection, including the printer.
+                await HistoryRerunCommitGuard.LockSourceAsync(db, jobId, currentFile.Id, cancellationToken);
                 var (_, lockedFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(lockedFile);
 
