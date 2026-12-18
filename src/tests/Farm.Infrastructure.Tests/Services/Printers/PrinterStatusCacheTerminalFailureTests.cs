@@ -200,6 +200,19 @@ public sealed class PrinterStatusCacheTerminalFailureTests
     }
 
     [Fact]
+    public void NormalizedPrintingWithoutRawStateAfterStop_KeepsEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+        _cache.ClearRawActivityState(_printerId);
+
+        Observe(raw: null, state: "Printing", jobName: "part.gcode");
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
     public void BusyBeforeStop_CountsAsPrecedingPrint()
     {
         Observe("BUSY", "Printing", "part.gcode");

@@ -497,8 +497,10 @@ public class PrinterStatusCache :
 
     // Only a raw active state proves a new print started: a non-printing BUSY (filament unload,
     // homing) after a stop also normalizes to Printing and must not erase the stop evidence.
+    // A missing raw state (for example after ClearRawActivityState) leaves the evidence intact;
+    // orphan recovery ignores evidence observed before a later job became active.
     private static bool IsNewActivePrint(PrinterStatusDto status) =>
-        PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State);
+        PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState);
 
     private static DateTime? SensorsObservedAt(
         PrinterStatusDto status,
