@@ -69,6 +69,7 @@ public class PrusaLinkSyncPrinterInfoTests : IDisposable
         Id = Guid.NewGuid(),
         Name = "Test Printer",
         ServerUrl = "http://prusa.local",
+        BackendPort = 80,
         NozzleDiameter = nozzleDiameter,
         HasMmu = hasMmu,
     };

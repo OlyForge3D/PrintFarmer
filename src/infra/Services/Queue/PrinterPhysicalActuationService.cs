@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // </copyright>
 
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -10,6 +13,61 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Queue;
+
+internal sealed record ControlPrinterSnapshot(string Name, long ConfigurationRevision, string EndpointHash, long Revision)
+{
+    internal static ControlPrinterSnapshot FromPrinter(Printer printer) =>
+        new(printer.Name, printer.ConfigurationRevision, Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision);
+
+    internal static Task<ControlPrinterSnapshot?> ReadAsync(AppDbContext db, Guid printerId, CancellationToken ct) =>
+        db.Printers.AsNoTracking().Where(p => p.Id == printerId)
+            .Select(p => new ControlPrinterSnapshot(p.Name, p.ConfigurationRevision, Fingerprint(p.Backend, p.BackendPort, p.ServerUrl), p.Revision))
+            .SingleOrDefaultAsync(ct);
+
+    internal static string Fingerprint(int backend, int port, string url) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{backend}:{port}:{url}"))));
+
+    internal bool Matches(ControlPrinterSnapshot? current) =>
+        current is not null && ConfigurationRevision == current.ConfigurationRevision && EndpointHash == current.EndpointHash;
+
+    internal bool MatchesClaim(QueueDispatchAttempt attempt) =>
+        ConfigurationRevision == attempt.PrinterConfigRevision && EndpointHash == attempt.PrinterEndpointHashAtClaim;
+
+    // A fresh action can bind a hash, but cannot renew an older queued command.
+    internal bool MatchesDurableClaim(QueueDispatchAttempt attempt) =>
+        Revision > 0 && ConfigurationRevision == attempt.PrinterConfigRevision &&
+        (attempt.LegacyControlPrinterRevision is { } revision
+            ? revision == Revision && (attempt.PrinterEndpointHashAtClaim is null || EndpointHash == attempt.PrinterEndpointHashAtClaim)
+            : EndpointHash == attempt.PrinterEndpointHashAtClaim);
+
+    internal bool MatchesTerminalSource(QueueDispatchAttempt attempt) =>
+        attempt.LegacyControlPrinterRevision is not null
+            ? MatchesDurableClaim(attempt)
+            : attempt.PrinterEndpointHashAtClaim is null || EndpointHash == attempt.PrinterEndpointHashAtClaim;
+
+    internal static async Task<bool> MatchesTerminalSourceAsync(
+        AppDbContext db, QueueDispatchAttempt attempt, PrinterTerminalObservation? observation, CancellationToken ct)
+    {
+        // A fresh direct probe has its own fingerprint. It cannot renew the pin for a queued send.
+        if (observation is { IsHistoryJobId: true, ProbeSource: { } probe, DurableAbort: null, CancellationFallback: null })
+        {
+            return probe.MatchesClaim(attempt);
+        }
+
+        bool exactHistory = observation?.IsHistoryJobId == true;
+
+        // Unpinned pre-upgrade owners can still receive ordinary callbacks, not history credit.
+        if (attempt.LegacyControlPrinterRevision is null && attempt.PrinterEndpointHashAtClaim is null)
+        {
+            return !exactHistory;
+        }
+
+        var source = await ReadAsync(db, attempt.PrinterId, ct);
+        return source is not null && (exactHistory
+            ? source.MatchesDurableClaim(attempt)
+            : source.MatchesTerminalSource(attempt));
+    }
+}
 
 /// <summary>Result codes shared by all safety-sensitive printer actuation routes.</summary>
 public enum PrinterActuationResultCode
@@ -534,27 +592,41 @@ public sealed class PrinterPhysicalActuationService(
         PrinterDispatchState state,
         string actorSubject,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        ControlPrinterSnapshot? expectedPrinter = null)
     {
         int attemptNumber = await db.QueueDispatchAttempts
             .CountAsync(candidate => candidate.PrintJobId == job.Id, ct) + 1;
+        ControlPrinterSnapshot? printer = await ControlPrinterSnapshot.ReadAsync(db, state.PrinterId, ct);
+        if (printer is null || (expectedPrinter is not null && !expectedPrinter.Matches(printer)))
+        {
+            throw new DbUpdateConcurrencyException("Printer changed during external control claim.");
+        }
+
+        string? providerId = job.WasSeededFromHistory ? job.ExternalJobId : null;
+        if (providerId is not null && job.ActualStartTime is DateTime start && start > DateTime.UnixEpoch &&
+            providerId.EndsWith($"@{AbortHistoryProtection.UnixSecond(start)}", StringComparison.Ordinal) &&
+            await db.Printers.AnyAsync(p => p.Id == state.PrinterId && p.Backend == (int)PrinterBackend.OctoPrint, ct))
+        {
+            // A local occurrence key is not a provider UID. Don't guess a filename from the suffix.
+            providerId = null;
+        }
+
         Guid attemptId = Guid.NewGuid();
         var attempt = new QueueDispatchAttempt
         {
             Id = attemptId,
             PrintJobId = job.Id,
             PrinterId = state.PrinterId,
-            PrinterConfigRevision = await db.Printers
-                .Where(printer => printer.Id == state.PrinterId)
-                .Select(printer => printer.ConfigurationRevision)
-                .SingleAsync(ct),
+            PrinterConfigRevision = printer.ConfigurationRevision,
+            PrinterEndpointHashAtClaim = printer.EndpointHash,
             AttemptNumber = attemptNumber,
             ActorSubject = actorSubject,
             StartPathKind = "ExternalControlOwnership",
             ClaimedAtUtc = job.ActualStartTime ?? now,
             BackendAcceptedAtUtc = job.ActualStartTime ?? now,
             Outcome = DispatchAttemptOutcome.Accepted,
-            BackendJobId = job.WasSeededFromHistory ? job.ExternalJobId : null,
+            BackendJobId = providerId,
             BackendFileIdentity = job.Name,
             BackendCommandId = $"legacy-{attemptId:N}",
             BackendCorrelationId = $"legacy-{attemptId:N}",
