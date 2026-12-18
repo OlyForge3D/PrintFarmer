@@ -492,12 +492,22 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
     public async Task<bool> StartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
     {
+        HttpStatusCode status = await SendStartPrintAsync(baseUrl, storagePath, filePath, credentials, ct);
+        return (int)status is >= 200 and < 300;
+    }
+
+    /// <summary>
+    /// Sends the start-print request and returns the printer's status code so callers can tell an
+    /// explicit rejection from an ambiguous failure. Transport failures propagate.
+    /// </summary>
+    public async Task<HttpStatusCode> SendStartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
+    {
         BackendHttpTransport client = GetClientForCredentials(credentials);
         using HttpRequestMessage request = CreateRequest(HttpMethod.Post, new Uri(EnsureBaseUri(baseUrl), $"api/v1/files{storagePath}{filePath}").ToString(), credentials);
         request.Content = new StringContent(string.Empty);
 
         using HttpResponseMessage response = await client.SendAsync(request, ct);
-        return response.IsSuccessStatusCode;
+        return response.StatusCode;
     }
 
     public async Task<FileStatus> CheckFileStatusAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
