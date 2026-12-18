@@ -294,15 +294,27 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
             layout {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(printer.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.pfTextPrimary)
-                        .lineLimit(compact ? 1 : nil)
-                        .truncationMode(compact ? .middle : .tail)
-                        .fixedSize(horizontal: false, vertical: !compact)
+                    if compact {
+                        DynamicTypeText(
+                            text: printer.name,
+                            weight: .semibold,
+                            textColor: UIColor(Color.pfTextPrimary),
+                            textStyle: .subheadline,
+                            numberOfLines: 1,
+                            lineBreakMode: .byTruncatingMiddle
+                        )
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityLabel("\(printer.name), printer detail")
                         .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
+                    } else {
+                        Text(printer.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.pfTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityLabel("\(printer.name), printer detail")
+                            .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if compact {
