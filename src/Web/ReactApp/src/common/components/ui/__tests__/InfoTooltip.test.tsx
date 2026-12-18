@@ -73,6 +73,62 @@ describe('InfoTooltip', () => {
     }
   });
 
+  it('pins open on click or tap so the emulated mouseleave after a tap does not close it', () => {
+    render(
+      <div>
+        <InfoTooltip content="Helpful guidance text" />
+        <button type="button">Outside</button>
+      </div>
+    );
+    const button = screen.getByRole('button', { name: 'More information' });
+    const wrapper = button.parentElement!;
+
+    // iOS Safari sequence: emulated hover, click without focus, then emulated mouseleave.
+    fireEvent.mouseEnter(wrapper);
+    fireEvent.click(button);
+    fireEvent.mouseLeave(wrapper);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(button);
+    fireEvent.pointerDown(screen.getByRole('tooltip'));
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside' }));
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.mouseEnter(wrapper);
+    fireEvent.mouseLeave(wrapper);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('consumes Escape for a pinned tooltip and then lets the next Escape reach the enclosing surface', () => {
+    render(
+      <div onKeyDown={(e) => { if (e.key === 'Escape') outerHandlerCalls++; }}>
+        <InfoTooltip content="Helpful guidance text" />
+      </div>
+    );
+    const button = screen.getByRole('button', { name: 'More information' });
+    act(() => button.focus());
+    fireEvent.click(button);
+    fireEvent.mouseLeave(button.parentElement!);
+
+    fireEvent.keyDown(button, { key: 'Escape' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(outerHandlerCalls).toBe(0);
+    fireEvent.mouseLeave(button.parentElement!);
+    fireEvent.keyDown(button, { key: 'Escape' });
+    expect(outerHandlerCalls).toBe(1);
+  });
+
+  it('keeps the default trigger a 20px circle with an invisible enlarged hit area', () => {
+    render(<InfoTooltip content="Helpful guidance text" />);
+    const button = screen.getByRole('button', { name: 'More information' });
+    expect(button).toHaveClass('w-5', 'h-5', 'rounded-full', 'p-0!', 'relative',
+      'before:absolute', 'before:-inset-0.5', 'any-pointer-coarse:before:-inset-3');
+  });
+
   it('wires the trigger to the tooltip content via aria-describedby', () => {
     render(<InfoTooltip content="Helpful guidance text" />);
 
