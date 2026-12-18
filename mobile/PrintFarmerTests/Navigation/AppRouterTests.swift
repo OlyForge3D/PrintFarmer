@@ -927,6 +927,34 @@ final class AppRouterTests: XCTestCase {
         XCTAssertNil(router.pendingSpoolHighlightId, "A dismissal resumes its route only once")
     }
 
+    func testQueuedScanRetryKeepsLinkWaitingUntilItsOwnDismissal() {
+        let router = AppRouter()
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        // Done closes Scan without a scanner-owned result; a Scan request and
+        // then a newer link arrive while it closes.
+        router.navigate(to: .scan, capabilities: capabilities)
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        XCTAssertTrue(router.hasDeferredRoute)
+
+        // ContentView's onDismiss presents the retry under the same sheet ID.
+        router.completeScanFlowDismissal(capabilities: capabilities)
+        XCTAssertTrue(router.hasDeferredRoute, "The retry is not a newer destination")
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertTrue(router.consumeExternalScanRequest())
+        router.scanSheetPresented(scan)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertNil(router.pendingSpoolHighlightId, "Nothing loads behind the retried scanner")
+
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.selectedTab, .filament)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+        XCTAssertFalse(router.hasDeferredRoute)
+        router.pendingSpoolHighlightId = nil
+        router.scanSheetDismissed(scan)
+        XCTAssertNil(router.pendingSpoolHighlightId, "The link is revealed once")
+    }
+
     func testScanRequestsAndScannerOwnedResultsProceedWhileScanSheetIsOpen() {
         let router = AppRouter()
         let scan = UUID()
@@ -945,6 +973,68 @@ final class AppRouterTests: XCTestCase {
         router.scanSheetDismissed(scan)
         XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
         XCTAssertNil(router.pendingNFCReadyPrinterId)
+    }
+
+    func testScannerResultYieldsOnlyToRoutesRequestedAfterItsRead() {
+        let scan = UUID()
+        let editor = UUID()
+        let scanned = spoolId + 1
+
+        // A link requested during the lookup is newer, even through a queued retry.
+        let router = AppRouter()
+        router.scanSheetPresented(scan)
+        let lookupRead = router.navigationIntent
+        router.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+        router.beginScanFlowDismissal(queuedExternalRequestID: UUID())
+        router.routeScannerResult(.spoolDetail(id: scanned), readIntent: lookupRead, capabilities: capabilities)
+        XCTAssertTrue(router.hasDeferredRoute, "The newer link keeps waiting for the sheet")
+        XCTAssertNil(router.pendingSpoolHighlightId, "The older scan never opens")
+        router.completeScanFlowDismissal(capabilities: capabilities)
+        XCTAssertTrue(router.consumeExternalScanRequest())
+        router.scanSheetPresented(scan)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
+
+        // Parking that link again when another sheet closes keeps its order:
+        // a read before it still yields, and a read after it still wins.
+        for readAfterLink in [false, true] {
+            let reparked = AppRouter()
+            reparked.scanSheetPresented(scan)
+            reparked.tabSheetPresented(editor)
+            var read = reparked.navigationIntent
+            reparked.navigate(to: .spoolDetail(id: spoolId), capabilities: capabilities)
+            if readAfterLink { read = reparked.navigationIntent }
+            let epoch = reparked.navigationEpoch
+            reparked.tabSheetDismissed(editor)
+            XCTAssertNotEqual(reparked.navigationEpoch, epoch, "The link was parked again behind Scan")
+            XCTAssertTrue(reparked.hasDeferredRoute)
+
+            reparked.beginScanFlowDismissal(queuedExternalRequestID: nil)
+            reparked.routeScannerResult(.spoolDetail(id: scanned), readIntent: read, capabilities: capabilities)
+            reparked.completeScanFlowDismissal(capabilities: capabilities)
+            reparked.scanSheetDismissed(scan)
+            XCTAssertEqual(reparked.pendingSpoolHighlightId, readAfterLink ? scanned : spoolId)
+            XCTAssertFalse(reparked.hasDeferredRoute)
+        }
+    }
+
+    func testScannerResultReadBeforeNavigationResetCannotOpen() {
+        let router = AppRouter()
+        let scan = UUID()
+        router.selectedTab = .queue
+        router.scanSheetPresented(scan)
+        let read = router.navigationIntent
+        // A server or account change while the lookup runs.
+        router.invalidatePendingNavigation()
+        router.beginScanFlowDismissal(queuedExternalRequestID: nil)
+        router.routeScannerResult(.spoolDetail(id: spoolId), readIntent: read, capabilities: capabilities)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+
+        router.routeScannerResult(.spoolDetail(id: spoolId), readIntent: router.navigationIntent, capabilities: capabilities)
+        XCTAssertEqual(router.selectedTab, .filament, "A code read after the reset opens normally")
+        XCTAssertEqual(router.pendingSpoolHighlightId, spoolId)
     }
 
     func testReplacedScanHostOrIdentityResetCannotStrandOrReplayRoutes() {

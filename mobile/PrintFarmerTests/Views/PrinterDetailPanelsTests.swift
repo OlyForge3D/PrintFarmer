@@ -976,55 +976,170 @@ final class PrinterDetailPanelsTests: XCTestCase {
 
     func testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory() async throws {
         executionTimeAllowance = 60
-        let fixture = try detailHostFixture()
-        await fixture.services.awaitActiveServerSettled()
-        let spoolsPath = "/api/spoolman/spools"
-        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
-        fixture.api.asyncRequestHandler = { request in
-            guard request.url?.path == spoolsPath else { return try await existing(request) }
-            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.spoolmanPagedResult.utf8))
+        let host = try await mountScanHost()
+        defer { host.restore() }
+        let router = host.router
+        let scanner = try await presentScan(host)
+
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertEqual(router.selectedTab, .farm, "The link must not switch tabs behind the scanner")
+        XCTAssertTrue(router.hasDeferredRoute)
+        // Outlast the expiry a highlight revealed behind the scanner would use.
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the scanner")
+        XCTAssertEqual(host.spoolReads().lookups, 0, "No spool lookup may run behind the scanner")
+        XCTAssertTrue(host.controller.presentedViewController === scanner)
+        attachRouteState(host.window, name: "Scan-spool-link-waiting")
+
+        host.activate(try XCTUnwrap(host.button("Done", in: scanner.view)))
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: "Scan-spool-link-revealed")
+        try await assertSpoolHighlight(host, revealing: "spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        // Spool 2 is on the first inventory page, so revealing it needs no lookup.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 0", "The link is revealed once and nothing else is read")
+    }
+
+    func testQueuedScanRetryKeepsSpoolLinkCoveredUntilItsDismissal() async throws {
+        executionTimeAllowance = 60
+        let scanner = MockScannerService()
+        let host = try await mountScanHost(scanner: scanner)
+        defer { host.restore() }
+        let router = host.router
+        let first = try await presentScan(host)
+
+        // Done closes Scan without a scanner-owned result. A Scan request then
+        // queues a retry behind the closing sheet, and a newer link waits too.
+        host.activate(try XCTUnwrap(host.button("Done", in: first.view)))
+        router.navigate(to: .scan, capabilities: .defaults)
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertTrue(router.isScanSheetCovering, "The first sheet is still closing")
+        XCTAssertNotNil(router.pendingExternalScanRequestID, "The retry waits for the first sheet")
+        XCTAssertTrue(router.hasDeferredRoute)
+        try await waitForHost("Queued Scan is presented again", in: host.controller.view) {
+            router.pendingExternalScanRequestID == nil && scanner.barcodeScanCallCount == 1
+                && host.controller.presentedViewController.map { $0 !== first && host.button("Done", in: $0.view) != nil } ?? false
         }
-        let router = AppRouter()
-        let auth = AuthViewModel(services: fixture.services)
-        auth.isAuthenticated = true
-        auth.currentUser = try TestData.decodeUser(from: TestJSON.userDTO)
-        let controller = DetailHostingController(rootView: ContentView()
-            .environment(fixture.services)
-            .environment(fixture.registry)
-            .environment(auth)
-            .environment(router)
-            .transaction { $0.disablesAnimations = true })
-        let (window, restore) = try showRouteState(controller)
-        defer { restore() }
-        @MainActor func button(_ label: String, in view: UIView) -> NSObject? {
+        let retry = try XCTUnwrap(host.controller.presentedViewController)
+        XCTAssertTrue(router.hasDeferredRoute, "The retry must keep the newer link waiting")
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the retried scanner")
+        XCTAssertEqual(host.spoolReads().lookups, 0, "No spool lookup may run behind the retried scanner")
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertTrue(host.controller.presentedViewController === retry)
+        attachRouteState(host.window, name: "Scan-retry-link-waiting")
+
+        host.activate(try XCTUnwrap(host.button("Done", in: retry.view)))
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: "Scan-retry-link-revealed")
+        try await assertSpoolHighlight(host, revealing: "spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        // Spool 2 is on the first inventory page, so revealing it needs no lookup.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 0", "The link is revealed once and nothing else is read")
+    }
+
+    func testScannerLookupCannotReplaceNewerSpoolLink() async throws {
+        try await checkHeldScannerLookup(linkArrivesFirst: false)
+    }
+
+    func testNewerScanStillReplacesWaitingSpoolLink() async throws {
+        try await checkHeldScannerLookup(linkArrivesFirst: true)
+    }
+
+    /// Scans spool 1 and holds its existence lookup while spool 2 is linked
+    /// externally. Whichever the operator or link asked for last opens, once,
+    /// after the sheet closes.
+    private func checkHeldScannerLookup(linkArrivesFirst: Bool) async throws {
+        executionTimeAllowance = 60
+        let lookup = AsyncBarrier()
+        defer { lookup.close() }
+        let scanner = MockScannerService()
+        scanner.barcodeScanResultToReturn = .barcode("printfarmer://spool/1")
+        let host = try await mountScanHost(holdingLookups: lookup, scanner: scanner)
+        defer { host.restore() }
+        let router = host.router
+        let sheet = try await presentScan(host)
+        if linkArrivesFirst { router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults) }
+
+        try await waitForHost("Scanner is configured", in: sheet.view) {
+            host.button("Scan", in: sheet.view).map { !$0.accessibilityTraits.contains(.notEnabled) } ?? false
+        }
+        host.activate(try XCTUnwrap(host.button("Scan", in: sheet.view)))
+        try await waitForHost("Spool 1 lookup is in flight", in: host.controller.view) { host.spoolReads().lookups == 1 }
+        if !linkArrivesFirst { router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults) }
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertEqual(router.selectedTab, .farm, "Nothing opens behind the scanner")
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the scanner")
+        attachRouteState(host.window, name: linkArrivesFirst ? "Scan-newer-scan-waiting" : "Scan-lookup-link-waiting")
+
+        lookup.release()
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: linkArrivesFirst ? "Scan-newer-scan-revealed" : "Scan-lookup-link-revealed")
+        if linkArrivesFirst {
+            try await assertSpoolHighlight(host, revealing: "scanned spool 1", target: "Prusament PLA", card: "eSUN PETG")
+        } else {
+            try await assertSpoolHighlight(host, revealing: "linked spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        }
+        // Both spools are on the first inventory page; only the scanned code's existence is looked up.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 1", "One destination is revealed once and nothing else is read")
+    }
+
+    /// The farm shell with every spool request classified and spool rows sampled
+    /// from the rendered window.
+    @MainActor
+    private final class ScanHost {
+        static let spoolsPath = "/api/spoolman/spools"
+        let api: MockAPIClient
+        let router: AppRouter
+        let controller: UIViewController
+        let window: UIWindow
+        let restore: @MainActor () -> Void
+
+        init(api: MockAPIClient, router: AppRouter, controller: UIViewController, window: UIWindow,
+             restore: @escaping @MainActor () -> Void) {
+            self.api = api
+            self.router = router
+            self.controller = controller
+            self.window = window
+            self.restore = restore
+        }
+
+        func button(_ label: String, in view: UIView) -> NSObject? {
             VisibleText.elements(in: view).first {
                 $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button)
             }
         }
-        @MainActor func activate(_ element: NSObject) {
+
+        func activate(_ element: NSObject) {
             if let control = element as? UIControl {
                 control.sendActions(for: .touchUpInside)
             } else {
                 XCTAssertTrue(element.accessibilityActivate())
             }
         }
+
         // Inventory pages 200, ID lookups 500; the iPad badge and probe count 1. Others fail.
-        @MainActor func spoolReads() -> (inventory: Int, lookups: Int) {
+        func spoolReads() -> (inventory: Int, lookups: Int) {
             var reads = (inventory: 0, lookups: 0)
-            for request in fixture.api.capturedRequests where request.url?.path.hasPrefix(spoolsPath) == true {
+            for request in api.capturedRequests where request.url?.path.hasPrefix(Self.spoolsPath) == true {
                 let query = request.url?.query ?? ""
                 switch (request.httpMethod ?? "", request.url?.path ?? "", query) {
-                case ("GET", spoolsPath, "limit=200&offset=0"): reads.inventory += 1
-                case ("GET", spoolsPath, "limit=1&offset=0"): break
-                case ("GET", spoolsPath, _) where query.hasPrefix("limit=500&offset=") && Int(query.dropFirst(17)) != nil:
+                case ("GET", Self.spoolsPath, "limit=200&offset=0"): reads.inventory += 1
+                case ("GET", Self.spoolsPath, "limit=1&offset=0"): break
+                case ("GET", Self.spoolsPath, _) where query.hasPrefix("limit=500&offset=") && Int(query.dropFirst(17)) != nil:
                     reads.lookups += 1
                 default: XCTFail("Unclassified spool request \(request.httpMethod ?? "") \(request)")
                 }
             }
             return reads
         }
-        // Spool 2 minus spool 1, 8 pt inside each edge of the visible list.
-        @MainActor func rowDeltas() -> [SIMD3<Int>]? {
+
+        // Both counts at once, so the final check names any extra read of either kind.
+        func readCounts() -> String {
+            let reads = spoolReads()
+            return "inventory \(reads.inventory), lookups \(reads.lookups)"
+        }
+
+        // `target` row minus `card` row, 8 pt inside each edge of the visible list.
+        func rowDeltas(target: String, card: String) -> [SIMD3<Int>]? {
             let elements = VisibleText.elements(in: controller.view)
             guard let screen = window.windowScene?.screen.coordinateSpace, let list = elements
                 .compactMap({ $0 as? UICollectionView }).first(where: { $0.accessibilityIdentifier == "inventory.spoolList" })
@@ -1049,48 +1164,81 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
                 return SIMD3(Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
             }
-            guard let target = rowY("eSUN PETG"), let card = rowY("Prusament PLA") else { return nil }
+            guard let highlighted = rowY(target), let plain = rowY(card) else { return nil }
             var deltas: [SIMD3<Int>] = []
             for x in [list.minX + 8, list.maxX - 8] {
-                guard let highlighted = rgb(x, target), let plain = rgb(x, card) else { return nil }
-                deltas.append(highlighted &- plain)
+                guard let tint = rgb(x, highlighted), let base = rgb(x, plain) else { return nil }
+                deltas.append(tint &- base)
             }
             return deltas
         }
+
         // pfAccent at 15% over the card lowers red and lets green lead.
-        func tinted(_ deltas: [SIMD3<Int>]?) -> Bool { deltas?.allSatisfy { $0.x <= -15 && $0.y - $0.x >= 12 } == true }
-        func cleared(_ deltas: [SIMD3<Int>]?) -> Bool {
+        static func tinted(_ deltas: [SIMD3<Int>]?) -> Bool { deltas?.allSatisfy { $0.x <= -15 && $0.y - $0.x >= 12 } == true }
+        static func cleared(_ deltas: [SIMD3<Int>]?) -> Bool {
             deltas?.allSatisfy { abs($0.x) <= 3 && abs($0.y) <= 3 && abs($0.z) <= 3 } == true
         }
-        try await waitForHost("Farm shell mounted", in: controller.view) {
-            controller.hasAppeared && button("Scan", in: controller.view) != nil
-        }
-        activate(try XCTUnwrap(button("Scan", in: controller.view)))
-        try await waitForHost("Global Scan sheet presented", in: controller.view) {
-            controller.presentedViewController.map { button("Done", in: $0.view) != nil } ?? false
-        }
-        let scanner = try XCTUnwrap(controller.presentedViewController)
+    }
 
-        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
-        XCTAssertEqual(router.selectedTab, .farm, "The link must not switch tabs behind the scanner")
-        XCTAssertTrue(router.hasDeferredRoute)
-        // Outlast the expiry a highlight revealed behind the scanner would use.
-        try await Task.sleep(for: .seconds(2.5))
-        XCTAssertEqual(spoolReads().inventory, 0, "No inventory read may run behind the scanner")
-        XCTAssertEqual(spoolReads().lookups, 0, "No spool lookup may run behind the scanner")
-        XCTAssertTrue(controller.presentedViewController === scanner)
-        attachRouteState(window, name: "Scan-spool-link-waiting")
-
-        activate(try XCTUnwrap(button("Done", in: scanner.view)))
-        try await waitForHost("Dismissal reveals the linked spool", in: controller.view) {
-            controller.presentedViewController == nil && router.selectedTab == .filament
-                && !router.hasDeferredRoute && router.pendingSpoolHighlightId == nil && spoolReads().inventory > 0
+    private func mountScanHost(holdingLookups lookup: AsyncBarrier? = nil, scanner: MockScannerService? = nil) async throws -> ScanHost {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let spoolsPath = ScanHost.spoolsPath
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            guard request.url?.path == spoolsPath else { return try await existing(request) }
+            if request.url?.query?.hasPrefix("limit=500&") == true { await lookup?.arriveAndWait() }
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.spoolmanPagedResult.utf8))
         }
-        attachRouteState(window, name: "Scan-spool-link-revealed")
-        XCTAssertEqual(spoolReads().lookups, 0, "Spool 2 is on the first inventory page")
-        // The highlight is set as the pending link clears, so a tint seen now was captured.
-        try await waitForHost("Revealed spool 2 is highlighted", in: controller.view) { tinted(rowDeltas()) }
-        try await waitForHost("The highlight expires", in: controller.view) { cleared(rowDeltas()) }
+        if let scanner { fixture.services.barcodeScannerService = scanner }
+        let router = AppRouter()
+        let auth = AuthViewModel(services: fixture.services)
+        auth.isAuthenticated = true
+        auth.currentUser = try TestData.decodeUser(from: TestJSON.userDTO)
+        let controller = DetailHostingController(rootView: ContentView()
+            .environment(fixture.services)
+            .environment(fixture.registry)
+            .environment(auth)
+            .environment(router)
+            .transaction { $0.disablesAnimations = true })
+        let (window, restore) = try showRouteState(controller)
+        let host = ScanHost(api: fixture.api, router: router, controller: controller, window: window, restore: restore)
+        do {
+            try await waitForHost("Farm shell mounted", in: controller.view) {
+                controller.hasAppeared && host.button("Scan", in: controller.view) != nil
+            }
+        } catch {
+            restore()
+            throw error
+        }
+        return host
+    }
+
+    private func presentScan(_ host: ScanHost) async throws -> UIViewController {
+        host.activate(try XCTUnwrap(host.button("Scan", in: host.controller.view)))
+        try await waitForHost("Global Scan sheet presented", in: host.controller.view) {
+            host.controller.presentedViewController.map { host.button("Done", in: $0.view) != nil } ?? false
+        }
+        return try XCTUnwrap(host.controller.presentedViewController)
+    }
+
+    /// The acquisition point both legs reach: Scan is gone, no route waits and inventory loaded.
+    private func waitForSpoolReveal(_ host: ScanHost) async throws {
+        let router = host.router
+        try await waitForHost("Dismissal reveals the linked spool", in: host.controller.view) {
+            host.controller.presentedViewController == nil && router.selectedTab == .filament
+                && !router.hasDeferredRoute && router.pendingSpoolHighlightId == nil && host.spoolReads().inventory > 0
+        }
+    }
+
+    // The highlight is set as the pending link clears, so a tint seen now was captured.
+    private func assertSpoolHighlight(_ host: ScanHost, revealing name: String, target: String, card: String) async throws {
+        try await waitForHost("Revealed \(name) is highlighted", in: host.controller.view) {
+            ScanHost.tinted(host.rowDeltas(target: target, card: card))
+        }
+        try await waitForHost("The highlight expires", in: host.controller.view) {
+            ScanHost.cleared(host.rowDeltas(target: target, card: card))
+        }
     }
 
     private func showRouteState(_ controller: UIViewController) throws -> (UIWindow, @MainActor () -> Void) {

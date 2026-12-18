@@ -34,7 +34,8 @@ extension AppRouter {
         isScanFlowDismissing = false
         guard pendingExternalScanRequestID != nil else { return }
         // A retry owns a new scan sheet, but must not invalidate the result's
-        // delayed printer push, spool highlight, or navigation stacks.
-        selectedTab = .filament
+        // delayed printer push, spool highlight, navigation stacks or a link
+        // still waiting for the Scan sheet.
+        selectTabKeepingDeferredRoute(.filament)
     }
 }
