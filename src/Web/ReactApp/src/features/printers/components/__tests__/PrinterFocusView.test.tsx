@@ -33,7 +33,7 @@ vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: mocks.dispatch }), useSkipNextJob: () => ({}), useCancelAutoDispatch: () => ({}),
 }));
 vi.mock('@/features/printers/hooks/useBedClearReadyFlow', () => ({
-  useBedClearReadyFlow: () => ({ confirmation: {}, markBedClear: {}, challenge: null }),
+  useBedClearReadyFlow: () => ({ confirmation: {}, markBedClear: {} }),
 }));
 vi.mock('@/features/queue/hooks/useDispatchReconciliation', () => ({
   useStuckDispatchClaim: () => mocks.claim ? { printerName: 'North', dispatchAttemptId: 'attempt' } : undefined,

@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Camera, Zap } from 'lucide-react';
 import clsx from 'clsx';
@@ -22,7 +22,6 @@ import { getPrinterCardState } from '../utils/printerCardState';
 import { getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders } from '../utils/printerTemperatureTelemetry';
 import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
-import { FilamentOverrideModal } from './FilamentOverrideModal';
 import { PrinterCameraPreview } from './PrinterCameraPreview';
 import { PrinterFilamentSummary } from './PrinterFilamentSummary';
 import { PrinterJobThumbnail } from './PrinterJobThumbnail';
@@ -87,24 +86,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const shown = held ?? slot;
   const ready = useBedClearReadyFlow(
     printer.id, canConfirmBed && shown === 'bed' && slot === 'bed' ? dispatch : undefined, canConfirmBed,
-    { view: 'compact', printer },
   );
   const check = dispatch && ready.checkFor?.(dispatch);
-  // Consent that closes because the bed action ended also removes the button that opened it;
-  // keep keyboard focus in this card's action area rather than the page.
-  const footer = useRef<HTMLDivElement>(null);
-  const consentOpen = canConfirmBed && !!ready.challenge;
-  const consentWasOpen = useRef(false);
-  useEffect(() => {
-    const closed = consentWasOpen.current && !consentOpen;
-    consentWasOpen.current = consentOpen;
-    if (!closed) return;
-    const frame = requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (!active || active === document.body || active.matches(':disabled')) footer.current?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [consentOpen]);
   const frozen = shown !== slot ? `Printer status changed to ${state.label}. Leave this action to update it.` : undefined;
   function hold(source: 'pointer' | 'focus', active: boolean) {
     dwell.current[source] = active;
@@ -188,7 +171,7 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
         </div>
       )}
       <footer className="flex min-w-0 items-center gap-1 border-t border-pf-border px-2">
-        <div ref={footer} className="min-w-0 flex-1" role="group" tabIndex={-1} data-start-check-focus aria-label={`${printer.name} next action`}
+        <div className="min-w-0 flex-1" role="group" tabIndex={-1} data-start-check-focus aria-label={`${printer.name} next action`}
           onPointerEnter={() => hold('pointer', true)} onPointerLeave={() => hold('pointer', false)}
           onFocusCapture={() => hold('focus', true)} onBlurCapture={e => { if (!e.currentTarget.contains(e.relatedTarget)) hold('focus', false); }}>
           <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} variant="slot" showAction={shown === 'resolve'} frozenReason={shown === 'resolve' ? frozen : undefined} />
@@ -216,9 +199,6 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
       </footer>
       {menu.dialogs}
       <PrinterTroubleshootingModal printer={printer} isOpen={troubleshoot} onClose={() => setTroubleshoot(false)} />
-      <FilamentOverrideModal isOpen={consentOpen} filamentCheck={ready.challenge?.result.filamentCheck ?? null}
-        isPending={ready.confirmation.isPending} onCancel={ready.cancelFilamentOverride}
-        onConfirm={() => { if (canConfirmBed) void ready.confirmFilamentOverride().catch(() => { /* Mutation reports the typed error. */ }); }} />
     </article>
   );
 }, areCompactPrinterCardPropsEqual);
