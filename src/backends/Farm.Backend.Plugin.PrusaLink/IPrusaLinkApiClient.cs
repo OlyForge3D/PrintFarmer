@@ -123,6 +123,9 @@ public interface IPrusaLinkApiClient
     /// <summary>Starts a print from an uploaded file (requires digest auth for write access).</summary>
     Task<bool> StartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default);
 
+    /// <summary>Starts printing a stored file and returns the printer's HTTP status code. Transport failures propagate.</summary>
+    Task<System.Net.HttpStatusCode> SendStartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default);
+
     // ========== LEGACY ENDPOINTS (OctoPrint-compatible, require HTTP Digest Auth) ==========
     // These endpoints provide pause/resume, temperature control, and movement capabilities
 

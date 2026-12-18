@@ -1,9 +1,11 @@
 ﻿using System.Net;
 using Farm.Backend.Plugin.PrusaLink;
+using Farm.Infrastructure.Contracts.Printers.PrusaLink;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -77,7 +79,9 @@ public sealed class PrusaLinkStartTimeoutTests
         if (upload)
         {
             var result = await GetClient(provider).UploadAndStartPrintAsync(BaseUrl, FileName, content);
-            result.Outcome.Should().Be(UploadAndPrintOutcome.Unknown);
+
+            // The upload never asks the printer to print, so its deadline is a clean failure.
+            result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
             result.Success.Should().BeFalse();
         }
         else
@@ -94,10 +98,15 @@ public sealed class PrusaLinkStartTimeoutTests
     [Fact]
     public async Task UploadAndStartPrintAsync_UploadOutlastsShortBudgets_AcceptsOnce()
     {
-        using var handler = new StartHandler(StorageAsync, async (_, ct) =>
+        using var handler = new StartHandler(StorageAsync, async (request, ct) =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(1250), ct);
-            return new HttpResponseMessage(HttpStatusCode.Created);
+            if (request.Method == HttpMethod.Put)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1250), ct);
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
         });
         await using var provider = CreateProvider(handler, command: 1, upload: 10, control: 1);
         await using var content = new MemoryStream([1]);
@@ -105,7 +114,55 @@ public sealed class PrusaLinkStartTimeoutTests
         var result = await GetClient(provider).UploadAndStartPrintAsync(BaseUrl, FileName, content);
 
         result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
-        handler.Starts.Should().Be(1);
+        handler.Starts.Should().Be(2);
+        handler.StartPath.Should().Be("/api/v1/files/local/" + FileName);
+    }
+
+    [Fact]
+    public async Task UploadAndStartPrintAsync_StartConfirmedAfterControlDeadline_StaysAccepted()
+    {
+        var api = new Mock<IPrusaLinkApiClient>();
+        api.Setup(client => client.GetStorageAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StorageListResponse { StorageList = [new Storage { Path = "/usb", Available = true }] });
+        api.Setup(client => client.UploadFileAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Stream>(),
+                It.IsAny<PrinterCredential?>(), false, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        api.Setup(client => client.SendStartPrintAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, string _, string _, PrinterCredential? _, CancellationToken ct) =>
+            {
+                // The printer confirms the start just as the control deadline expires.
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct).ContinueWith(_ => { }, TaskScheduler.Default);
+                return HttpStatusCode.NoContent;
+            });
+        var client = new PrusaLinkClient(api.Object, timeouts: new BackendTimeoutSettings { PrintControlTimeoutSeconds = 1 });
+        await using var content = new MemoryStream([1]);
+
+        var result = await client.UploadAndStartPrintAsync(BaseUrl, FileName, content);
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
+    }
+
+    [Fact]
+    public async Task UploadAndStartPrintAsync_StartOutlastsControlBudget_IsUnknown()
+    {
+        using var handler = new StartHandler(StorageAsync, async (request, ct) =>
+        {
+            if (request.Method == HttpMethod.Put)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        await using var provider = CreateProvider(handler, upload: 10, control: 1);
+        await using var content = new MemoryStream([1]);
+
+        var result = await GetClient(provider).UploadAndStartPrintAsync(BaseUrl, FileName, content);
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Unknown);
+        handler.Starts.Should().Be(2);
     }
 
     [Fact]
@@ -125,7 +182,7 @@ public sealed class PrusaLinkStartTimeoutTests
 
         content.RewindToken.IsCancellationRequested.Should().BeTrue();
         handler.Starts.Should().Be(1);
-        result.Outcome.Should().Be(UploadAndPrintOutcome.Unknown);
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
     }
 
     [Theory]

@@ -507,71 +507,165 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     }
 
     /// <summary>
-    /// Uploads a G-code file and starts printing it on PrusaLink in a single API call.
-    /// PrusaLink natively supports the "printAfterUpload" parameter, making this atomic.
+    /// Uploads a G-code file and then starts printing it on PrusaLink.
+    /// The upload always sends <c>Print-After-Upload: ?0</c>, so a failed or interrupted upload is
+    /// definitively not started; only an ambiguous start request requires reconciliation.
     /// </summary>
     public async Task<UploadAndPrintResult> UploadAndStartPrintAsync(string baseUrl, string fileName, Stream fileContent, PrinterCredential? credential = null, IProgress<UploadAndPrintStage>? progress = null, CancellationToken ct = default)
     {
         bool startAttempted = false;
+        bool storageResolved = false;
         try
         {
             ArgumentNullException.ThrowIfNull(fileName);
             ArgumentNullException.ThrowIfNull(fileContent);
 
-            // PrusaLink supports upload+print as a single atomic operation via printAfterUpload.
             progress?.Report(UploadAndPrintStage.Uploading);
 
             string filePath = new Uri(new Uri("http://localhost/"), fileName).LocalPath;
             string storagePath = await ResolveStoragePathAsync(baseUrl, credential, ct, forStart: true);
-            using var upload = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            upload.CancelAfter(_timeouts.FileUploadTimeout);
-            upload.Token.ThrowIfCancellationRequested();
-
-            // The PUT itself can start printing. From this point a timeout is not a rejection.
-            startAttempted = true;
-            bool success = await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, fileContent, credential, printAfterUpload: true, overwrite: true, upload.Token);
-            upload.Token.ThrowIfCancellationRequested();
-
-            if (!success)
+            using (var upload = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                progress?.Report(UploadAndPrintStage.Failed);
-                return UploadAndPrintResult.Unknown(UploadAndPrintStage.StartingPrint, $"PrusaLink upload+print outcome is unknown for {fileName}");
+                upload.CancelAfter(_timeouts.FileUploadTimeout);
+                upload.Token.ThrowIfCancellationRequested();
+                storageResolved = true;
+                bool uploaded = await UploadForStartAsync(baseUrl, storagePath, filePath, fileContent, credential, upload.Token);
+                upload.Token.ThrowIfCancellationRequested();
+                if (!uploaded)
+                {
+                    progress?.Report(UploadAndPrintStage.Failed);
+                    return UploadAndPrintResult.FailedBeforeStart(
+                        UploadAndPrintStage.Uploading,
+                        "PrusaLink did not accept the upload; the print was not started.");
+                }
             }
 
-            progress?.Report(UploadAndPrintStage.Completed);
-            return UploadAndPrintResult.Ok();
+            progress?.Report(UploadAndPrintStage.StartingPrint);
+            using var control = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            control.CancelAfter(_timeouts.PrintControlTimeout);
+            control.Token.ThrowIfCancellationRequested();
+
+            // From here a lost response may mean the print started.
+            startAttempted = true;
+            HttpStatusCode status = await _apiClient.SendStartPrintAsync(baseUrl, storagePath, filePath, credential, control.Token);
+
+            // A confirmed start stays confirmed even if the control deadline expired as it arrived.
+            if ((int)status is >= 200 and < 300)
+            {
+                ct.ThrowIfCancellationRequested();
+                progress?.Report(UploadAndPrintStage.Completed);
+                return UploadAndPrintResult.Ok();
+            }
+
+            control.Token.ThrowIfCancellationRequested();
+            progress?.Report(UploadAndPrintStage.Failed);
+            if (IsExplicitStartRefusal(status))
+            {
+                _logger?.LogWarning(
+                    "PrusaLink explicitly rejected starting {FileName}: HTTP {StatusCode}",
+                    LogSanitizer.Sanitize(fileName),
+                    (int)status);
+                return UploadAndPrintResult.FailedBeforeStart(
+                    UploadAndPrintStage.StartingPrint,
+                    $"PrusaLink explicitly rejected the print start with HTTP {(int)status}.");
+            }
+
+            return UploadAndPrintResult.Unknown(UploadAndPrintStage.StartingPrint, $"PrusaLink print start outcome is unknown for {fileName}");
         }
         catch (Exception ex) when (!startAttempted)
         {
             ct.ThrowIfCancellationRequested();
-            _logger?.LogWarning(ex, "PrusaLink upload could not start");
+            _logger?.LogWarning(ex, "PrusaLink upload failed before the print was started");
             progress?.Report(UploadAndPrintStage.Failed);
-            string detail = ex is OperationCanceledException or TimeoutException
-                ? "PrusaLink storage discovery timed out before upload."
-                : "PrusaLink could not prepare storage for upload.";
+            bool timedOut = ex is OperationCanceledException or TimeoutException;
+            string detail = !storageResolved
+                ? timedOut
+                    ? "PrusaLink storage discovery timed out before upload."
+                    : "PrusaLink could not prepare storage for upload."
+                : timedOut
+                    ? "PrusaLink upload timed out; the print was not started."
+                    : "PrusaLink upload was interrupted; the print was not started.";
             return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Uploading, detail);
-        }
-        catch (PrusaLinkCommandRejectedException ex)
-        {
-            ct.ThrowIfCancellationRequested();
-            _logger?.LogWarning(
-                "PrusaLink explicitly rejected upload-and-start for {FileName}: HTTP {StatusCode}",
-                fileName,
-                (int)ex.StatusCode);
-            progress?.Report(UploadAndPrintStage.Failed);
-            return UploadAndPrintResult.FailedBeforeStart(
-                UploadAndPrintStage.StartingPrint,
-                ex.Message);
         }
         catch (Exception ex)
         {
             ct.ThrowIfCancellationRequested();
-            _logger?.LogError(ex, "PrusaLink upload-and-start outcome is unknown; reconciliation required");
+            _logger?.LogError(ex, "PrusaLink print start outcome is unknown; reconciliation required");
             progress?.Report(UploadAndPrintStage.Failed);
             return UploadAndPrintResult.Unknown(
                 UploadAndPrintStage.StartingPrint,
-                "PrusaLink may have started the print before the upload response was lost.");
+                "PrusaLink may have started the print before the start response was lost.");
         }
+    }
+
+    // Only statuses the printer itself returns for a refused start; others (408, 429, proxy 4xx) stay Unknown.
+    private static bool IsExplicitStartRefusal(HttpStatusCode status) =>
+        status is HttpStatusCode.BadRequest
+            or HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden
+            or HttpStatusCode.NotFound
+            or HttpStatusCode.Conflict;
+
+    // A non-printing upload is safe to resend with Overwrite, so retry one interrupted transfer
+    // when the body can be rewound. Lossy links can stall past Buddy's 10s transfer inactivity abort.
+    private async Task<bool> UploadForStartAsync(string baseUrl, string storagePath, string filePath, Stream fileContent, PrinterCredential? credential, CancellationToken ct)
+    {
+        // The request disposes its content stream and digest replay rewinds to position 0, so
+        // upload through a leave-open view whose position 0 is the caller's starting position.
+        long origin = fileContent.CanSeek ? fileContent.Position : 0;
+        using var body = new LeaveOpenStream(fileContent, origin);
+        try
+        {
+            return await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, body, credential, printAfterUpload: false, overwrite: true, ct);
+        }
+        catch (Exception ex) when (fileContent.CanSeek && !ct.IsCancellationRequested && ex is HttpRequestException or IOException)
+        {
+            _logger?.LogWarning(ex, "PrusaLink upload was interrupted; retrying once");
+            fileContent.Position = origin;
+            using var retryBody = new LeaveOpenStream(fileContent, origin);
+            return await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, retryBody, credential, printAfterUpload: false, overwrite: true, ct);
+        }
+    }
+
+    private sealed class LeaveOpenStream(Stream inner, long origin) : Stream
+    {
+        private readonly long _origin = origin;
+
+        public override bool CanRead => inner.CanRead;
+
+        public override bool CanSeek => inner.CanSeek;
+
+        public override bool CanWrite => false;
+
+        public override long Length => inner.Length - _origin;
+
+        public override long Position
+        {
+            get => inner.Position - _origin;
+            set => inner.Position = _origin + value;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            inner.Seek(origin == SeekOrigin.Begin ? _origin + offset : offset, origin) - _origin;
+
+        public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) =>
+            inner.CopyToAsync(destination, bufferSize, cancellationToken);
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     public async Task<string[]> GetFileListAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default)
