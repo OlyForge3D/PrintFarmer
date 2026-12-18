@@ -123,6 +123,15 @@ describe('FocusTemperatureChart', () => {
     }
   });
 
+  it('repeats the line patterns after four tools, as the colours do', () => {
+    const t5: ChartSensor = { id: 'extruder5', label: 'T5', kind: 'Nozzle', toolIndex: 5, active: false };
+    const t1: ChartSensor = { id: 'extruder1', label: 'T1', kind: 'Nozzle', toolIndex: 1, active: false };
+    const sensors = [t1, t5];
+    const { container } = chart(buildFocusChart({ sensors, live: run(sensors, { extruder1: [200, 210], extruder5: [190, 210] }) }));
+    expect(container.querySelector('[data-series="extruder5"] path')).toHaveAttribute('stroke-dasharray', '12 4 2 4');
+    expect(container.querySelector('[data-series="extruder5"]')).toHaveClass('text-pf-series-t1');
+  });
+
   it('marks a known disconnect as Offline and an unexplained one as No data, never bridging either', () => {
     const live = [
       ...run([hotend], { extruder: [250, 250] }, 36),
