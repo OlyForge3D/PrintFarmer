@@ -582,7 +582,7 @@ stateDiagram-v2
 
 - **Confirm** — The operator confirms a clear bed on the banner or selects **Mark Ready** on the dashboard.
   1. For a standard job, the server checks the exact queue-head job. Filament mismatches are advisory; the current server does not require a filament override to dispatch it.
-  2. The web app does not prompt for a filament override. If the server reports that filament conditions changed after review, the app shows a warning and asks the operator to review and confirm again. If the server did not start the job, the app shows its reason and claims no dispatch. An unconfirmed start is shown as pending, not successful. The [server rechecks filament at claim time](#auto-dispatch-ready-gate).
+  2. The web app does not prompt for a filament override. If the server reports that filament conditions changed after review, the app shows a warning and asks the operator to review and confirm again. If the server answered without starting the job, the app shows its reason and claims no dispatch. A legacy override challenge from an older server is reported as a conflict without dispatching; review the printer and confirm again. An unconfirmed start is shown as pending, not successful. The [server rechecks filament at claim time](#auto-dispatch-ready-gate).
 
 - **Skip** — Operator presses Skip button:
   1. Cancels next queued job (`Status = Cancelled`)

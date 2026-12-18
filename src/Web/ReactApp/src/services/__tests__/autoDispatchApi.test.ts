@@ -129,6 +129,24 @@ describe('autoDispatchApi', () => {
       expect.objectContaining({ headers: { 'If-Match': '"dispatch-etag"' } })
     );
   });
+
+  it('should reject a legacy filament override challenge instead of resolving it as an answer', async () => {
+    axiosTestState.post.mockResolvedValue({
+      status: 409,
+      data: {
+        status: { printerId: 'printer-1', enabled: true, state: 'PendingReady', queueDepth: 1 },
+        dispatchInitiated: false,
+        requiresFilamentOverride: true,
+        filamentCheckChanged: false,
+      },
+    });
+    const { confirmAutoDispatchReady } = await import('../api/autoDispatchApi');
+
+    await expect(
+      confirmAutoDispatchReady('printer-1', 'dispatch-etag')
+    ).rejects.toMatchObject({ statusCode: 409 });
+  });
+
   it('should reject non-filament 409 responses as real conflicts', async () => {
     axiosTestState.post.mockResolvedValue({
       status: 409,
