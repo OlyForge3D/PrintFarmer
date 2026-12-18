@@ -6,7 +6,7 @@ import type {
   FailureDetectionPrinterStatusDto,
 } from '@/types/api';
 
-const FAILURE_DETECTION_STATUS_QUERY_KEY = ['failure-detection-status'] as const;
+export const FAILURE_DETECTION_STATUS_QUERY_KEY = ['failure-detection-status'] as const;
 const FAILURE_DETECTION_STATUS_STALE_MS = 15_000;
 const FAILURE_DETECTION_STATUS_REFRESH_MS = 30_000;
 

@@ -7,6 +7,26 @@
 
 - Limit Queue History pages and totals to jobs the caller can view (#4122).
 
+- Restore **Mark Ready** after Abort returns a calibration job to the queue
+  and fresh printer and job reads confirm it needs clearance again. Dashboard
+  **Skip** and **Cancel** now say when queue cancel permission is missing
+  instead of failing after a click, and the dashboard says which permissions
+  a hidden calibration **Mark Ready** needs. Switching auto-dispatch off
+  closes an open filament warning, and closing one on a printer card returns
+  keyboard focus to its bed-clear action while that action is still shown.
+  Printer cards show that action instead of a stale calibration status; a
+  late answer no longer shows auto-dispatch back on, and a filament override
+  refused because auto-dispatch is off now says so and shows it off instead
+  of closing silently. After an observed print, missing dispatch evidence
+  keeps the calibration read-only. Late dispatch replies no longer reset
+  newer printer progress to zero, show an older auto-dispatch status or
+  bring back a removed printer. A filament warning closes when its queued
+  job is replaced, revised or requeued, or its dispatch state changes.
+  Returning to an earlier revision cannot revive a pending warning.
+  The dashboard now distinguishes **Dispatch off** from printer
+  connectivity and keeps the pending status,
+  diagnostics and disabled **Mark Ready** legible (#4163).
+
 - Require authentication by default for OctoPrint-compatible slicer uploads
   and queue submissions (#4004). Saved operator overrides are preserved; see
   [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).

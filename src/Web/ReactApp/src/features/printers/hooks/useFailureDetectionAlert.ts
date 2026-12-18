@@ -51,6 +51,10 @@ function getAlertState(printerId: string): PrinterAlertState {
   return alertsByPrinterId.get(printerId) ?? EMPTY_ALERT_STATE;
 }
 
+export function hasActiveFailureDetectionAlert(printerId: string): boolean {
+  return getAlertState(printerId).event !== null;
+}
+
 function notify(printerId: string): void {
   listenersByPrinterId.get(printerId)?.forEach((listener) => listener());
 }

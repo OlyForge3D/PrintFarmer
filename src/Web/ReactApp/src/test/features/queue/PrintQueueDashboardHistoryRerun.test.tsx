@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { PrintQueueDashboardPage } from '@/features/queue/pages/PrintQueueDashboardPage';
 import type { HistoryRerunIdentity } from '@/types/api';
 
@@ -12,7 +13,7 @@ const { getAnalyticsQueueHistory, rerunFromHistory, dispatchPrintQueueJob, queue
 }));
 let reportMoveError: (message: string | null) => void;
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
 vi.mock('@tanstack/react-query', () => ({
   useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
     data: queryKey[0] === 'queue-jobs' ? queuedJobs : undefined,
@@ -48,7 +49,15 @@ vi.mock('@/common/components/HelpButton', () => ({ HelpButton: () => null }));
 vi.mock('@/common/hooks/useKeyboardNavigation', () => ({ useKeyboardNavigation: () => ({ selectedIndex: -1 }) }));
 vi.mock('@/common/hooks/useKeyboardShortcuts', () => ({ useKeyboardShortcuts: () => undefined }));
 vi.mock('@/common/hooks/usePageTour', () => ({ usePageTour: () => ({ startTour: () => undefined }) }));
-vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
+vi.mock('@/features/auth/hooks/useAuth', () => ({
+  useAuth: () => ({ hasPermission: () => true, user: { id: 'operator' } }),
+}));
+vi.mock('@/services/api/history-rerun-intent', () => ({
+  submitHistoryRerun: (
+    _actorId: string, _jobId: string, reviewed: HistoryRerunIdentity,
+    send: (reviewed: HistoryRerunIdentity) => Promise<unknown>,
+  ) => send(reviewed),
+}));
 vi.mock('@/features/harvest/components/HarvestJobAction', () => ({ HarvestJobAction: () => null }));
 vi.mock('@/features/queue/components/QueueFiltersBar', () => ({ TableFiltersBar: () => null }));
 vi.mock('@/features/queue/components/QueueJobsTable', () => ({
@@ -168,6 +177,21 @@ describe('PrintQueueDashboardPage History rerun (issue #4120)', () => {
       await waitFor(() => expect(getAnalyticsQueueHistory).toHaveBeenCalledTimes(2));
     }
   );
+
+  it('says when a confirmation only recovered a copy an earlier attempt queued', async () => {
+    vi.mocked(toast.info).mockClear();
+    rerunFromHistory.mockResolvedValueOnce({ id: 'earlier-copy', replayedExistingCopy: true });
+    renderHistory('table');
+
+    await confirmRerun('table');
+
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      'This rerun was already queued by an earlier attempt. No new copy was added.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    vi.mocked(toast.info).mockClear();
+    await confirmRerun('table');
+    expect(toast.info).not.toHaveBeenCalled();
+  });
 
   it('uses the selection, not the active list or a printer changed behind the dialog', async () => {
     queuedJobs.push({ job: { id: 'job-1', rowVersion: 'active-rv' } });
