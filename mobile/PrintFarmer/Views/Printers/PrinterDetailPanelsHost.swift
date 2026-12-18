@@ -153,7 +153,12 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
-                .onChange(of: selection, initial: true) { _, selected in
+                .onChange(of: selection, initial: true) { previous, selected in
+                    // Land on the retained selection without animating on first layout.
+                    guard previous != selected else {
+                        proxy.scrollTo(selected, anchor: .bottom)
+                        return
+                    }
                     withAnimation {
                         proxy.scrollTo(selected, anchor: .bottom)
                     }

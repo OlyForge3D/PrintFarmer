@@ -1362,6 +1362,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         .frame(width: 320, height: 430)
         let (window, controller) = install(content)
         defer { window.isHidden = true }
+        controller.safeAreaRegions = []
         window.frame.size = CGSize(width: 320, height: 430)
         controller.view.frame = window.bounds
         try await settle(controller)
@@ -1422,6 +1423,10 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             .padding(16)
         }
 
+        // Shortest realistic detail host: an iPhone in landscape (375-402pt) minus the
+        // compact navigation bar and the scan footer. At AX5 the pinned identity (~63pt)
+        // plus one selector button (~63pt) and the 100pt page cannot fit in less.
+        let shortHostHeight: CGFloat = 280
         for width: CGFloat in [320, 667] {
             for selection in [PrinterDetailPanel.status, .control] {
                 let content = PrinterDetailPanelsHost(
@@ -1429,10 +1434,11 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     status: { page }, control: { page }, filament: { page }, queue: { page }
                 )
                 .environment(\.dynamicTypeSize, .accessibility5)
-                .frame(width: width, height: 218)
+                .frame(width: width, height: shortHostHeight)
                 let (window, controller) = install(content)
                 defer { window.isHidden = true }
-                window.frame.size = CGSize(width: width, height: 218)
+                controller.safeAreaRegions = []
+                window.frame.size = CGSize(width: width, height: shortHostHeight)
                 controller.view.frame = window.bounds
                 try await settle(controller)
 
@@ -1515,6 +1521,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 .frame(width: width, height: height)
                 let (window, controller) = install(content)
                 defer { window.isHidden = true }
+                controller.safeAreaRegions = []
                 window.frame.size = CGSize(width: width, height: height)
                 controller.view.frame = window.bounds
                 try await settle(controller)
@@ -1542,8 +1549,9 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 let scroll = try XCTUnwrap(pageScroll, "No visible status page scroll view at \(host)")
                 let viewport = scroll.convert(scroll.bounds, to: window).intersection(window.bounds)
                 XCTAssertGreaterThanOrEqual(viewport.minY + 0.5, selectorBottom, "The page starts under the selector at \(host)")
-                // The header's 12pt bottom padding is the only space between selector and page.
-                XCTAssertLessThanOrEqual(viewport.minY, selectorBottom + 12.5, "Empty band between selector and page at \(host)")
+                // Only the header's 12pt bottom padding and the stacked selector's 3pt
+                // container padding may separate the selector buttons from the page.
+                XCTAssertLessThanOrEqual(viewport.minY, selectorBottom + 15.5, "Empty band between selector and page at \(host)")
                 // Matches the XCUI contract in PrinterDetailPanelsUITests (page.frame.height >= 100).
                 XCTAssertGreaterThanOrEqual(viewport.height, 100, "The pinned header leaves less than a 100pt page viewport at \(host)")
                 if scroll.contentSize.height > viewport.height + 1 {
