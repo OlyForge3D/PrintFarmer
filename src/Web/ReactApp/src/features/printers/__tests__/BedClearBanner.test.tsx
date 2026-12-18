@@ -1,7 +1,8 @@
 import '@testing-library/jest-dom';
 import React from 'react';
 import { act, render, renderHook, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { AutoDispatchReadyResult, AutoDispatchStatus } from '@/types/api';
 
@@ -32,20 +33,6 @@ vi.mock('sonner', () => ({
   },
 }));
 
-vi.mock('@/common/components/ui', () => ({
-  Button: ({ children, onClick, disabled, loading, 'aria-label': ariaLabel }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-    disabled?: boolean;
-    loading?: boolean;
-    'aria-label'?: string;
-  }) => (
-    <button onClick={onClick} disabled={disabled || loading} aria-label={ariaLabel} data-loading={loading}>
-      {children}
-    </button>
-  ),
-}));
-
 vi.mock('@/common/components/icons/MdiIcons', () => ({
   CheckCircleIcon: () => <span data-testid="check-icon" />,
   SkipForwardIcon: () => <span data-testid="skip-icon" />,
@@ -56,29 +43,6 @@ vi.mock('@/common/hooks/useApi', () => ({
   queryKeys: {
     printers: ['printers'] as const,
     printer: (id: string) => ['printers', id] as const,
-  },
-}));
-
-vi.mock('@/features/printers/components/FilamentOverrideModal', () => ({
-  FilamentOverrideModal: (props: {
-    isOpen: boolean;
-    onCancel: () => void;
-    onConfirm: () => void;
-    filamentCheck: { message?: string; outcome?: string } | null;
-  }) => {
-    if (!props.isOpen || !props.filamentCheck) return null;
-    return (
-      <div data-testid="filament-override-modal">
-        <span data-testid="filament-warning">{props.filamentCheck.message}</span>
-        <span data-testid="filament-outcome">{props.filamentCheck.outcome}</span>
-        <button data-testid="print-anyway-btn" onClick={props.onConfirm}>
-          Confirm and Dispatch Anyway
-        </button>
-        <button data-testid="cancel-modal-btn" onClick={props.onCancel}>
-          Cancel
-        </button>
-      </div>
-    );
   },
 }));
 
@@ -95,7 +59,7 @@ import {
   acknowledgeBedClearAndStart,
 } from '@/services/api/autoDispatchApi';
 import { toast } from 'sonner';
-import { usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
+import { useConfirmBedClear, usePreClearBed } from '@/features/printers/hooks/useAutoDispatch';
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -171,35 +135,7 @@ const noneStateWithFailedGate: AutoDispatchStatus = {
   attentionMessage: 'Print completed. 1 queued job is blocked until you clear the bed and confirm ready.',
 };
 
-const readyResultMaterialMismatch: AutoDispatchReadyResult = {
-  status: {
-    printerId: 'printer-1',
-    enabled: true,
-    state: 'PendingReady',
-    queueDepth: 1,
-    dispatchStateETag: 'dispatch-v2',
-    printerETag: 'printer-v1',
-  },
-  nextJob: {
-    id: 'job-2',
-    name: 'part.gcode',
-    jobKind: 'Standard',
-    jobETag: 'job-v1',
-  },
-  filamentCheck: {
-    outcome: 'Incompatible',
-    sufficient: false,
-    materialMismatch: true,
-    loadedMaterial: 'PLA',
-    requiredMaterial: 'PETG',
-    message: 'Material mismatch: loaded PLA, job requires PETG',
-  },
-  dispatchInitiated: false,
-  requiresFilamentOverride: true,
-  filamentCheckETag: 'filament-check-v1',
-};
-
-const readyResultInsufficientFilament: AutoDispatchReadyResult = {
+const readyResultNotDispatched: AutoDispatchReadyResult = {
   status: {
     printerId: 'printer-1',
     enabled: true,
@@ -221,52 +157,12 @@ const readyResultInsufficientFilament: AutoDispatchReadyResult = {
     message: 'Only 50g remaining, job requires 200g',
   },
   dispatchInitiated: false,
-  requiresFilamentOverride: true,
-  filamentCheckETag: 'filament-check-v1',
 };
 
-const readyResultUnknownFilament: AutoDispatchReadyResult = {
+const readyResultReconciliationPending: AutoDispatchReadyResult = {
+  ...readyResultWithJob,
   status: {
-    printerId: 'printer-1',
-    enabled: true,
-    state: 'PendingReady',
-    queueDepth: 1,
-    dispatchStateETag: 'dispatch-v1',
-    printerETag: 'printer-v1',
-  },
-  nextJob: {
-    id: 'job-4',
-    name: 'unknown-filament.gcode',
-    jobKind: 'Standard',
-    jobETag: 'job-v1',
-  },
-  filamentCheck: {
-    outcome: 'Unknown',
-    sufficient: false,
-    materialMismatch: false,
-    message: 'Spoolman is unavailable, so the assigned spool could not be verified.',
-  },
-  dispatchInitiated: false,
-  requiresFilamentOverride: true,
-  filamentCheckETag: 'filament-check-v1',
-};
-
-const readyResultOverrideDispatched: AutoDispatchReadyResult = {
-  ...readyResultMaterialMismatch,
-  status: {
-    ...readyResultMaterialMismatch.status,
-    state: 'Ready',
-    dispatchStateETag: 'dispatch-v2',
-  },
-  dispatchInitiated: true,
-  requiresFilamentOverride: false,
-  filamentOverrideApplied: true,
-};
-
-const readyResultOverrideReconciliationPending: AutoDispatchReadyResult = {
-  ...readyResultOverrideDispatched,
-  status: {
-    ...readyResultOverrideDispatched.status,
+    ...readyResultWithJob.status,
     state: 'PendingReady',
   },
   dispatchOutcome: 'Unknown',
@@ -469,6 +365,64 @@ describe('BedClearBanner', () => {
     expect(queryClient.getQueryData<{ state: string }>(['printers', 'printer-1'])?.state).toBe('Idle');
   });
 
+  it.each(['list', 'detail', 'both', 'status', 'other printer'])('guards a late dispatch after a newer update to %s', async changed => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const original = { id: 'printer-1', name: 'MK4', state: 'Idle' };
+    const newer = { ...original, state: 'Printing', jobName: 'current.gcode', progress: 43 };
+    const other = { ...original, id: 'printer-2', name: 'Mini' };
+    const list = ['printers'];
+    const detail = ['printers', original.id];
+    const global = ['auto-dispatch', 'global-status'];
+    client.setQueryData(list, [original, other]);
+    client.setQueryData(detail, original);
+    client.setQueryData(global, { printers: [baseStatus] });
+    let finish!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<QueryClientProvider client={client}>
+      <BedClearBanner printerId={original.id} printerName={original.name} autoDispatchStatus={baseStatus} />
+    </QueryClientProvider>);
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    const nextList = changed === 'list' || changed === 'both' ? newer : original;
+    const nextDetail = changed === 'detail' || changed === 'both' ? newer : original;
+    const nextOther = changed === 'other printer' ? { ...other, state: 'Paused' } : other;
+    const disabled = { ...baseStatus, enabled: false, state: 'None', dispatchStateETag: 'new' };
+    client.setQueryData(list, [nextList, nextOther]);
+    client.setQueryData(detail, nextDetail);
+    if (changed === 'status' || changed === 'both') client.setQueryData(global, { printers: [disabled] });
+    await act(async () => finish(readyResultWithJob));
+    const starting = { ...original, state: 'Starting...', jobName: 'benchy.gcode', progress: 0 };
+    expect(client.getQueryData(list)).toEqual([changed === 'other printer' ? starting : nextList, nextOther]);
+    expect(client.getQueryData(detail)).toEqual(changed === 'other printer' ? starting : nextDetail);
+    if (changed === 'status' || changed === 'both') expect(client.getQueryData(global)).toEqual({ printers: [disabled] });
+    if (changed === 'other printer') {
+      expect(toast.success).toHaveBeenCalledWith('Dispatching "benchy.gcode" to MK4');
+    } else {
+      expect(toast.info).toHaveBeenCalledWith('Dispatch was requested for "benchy.gcode". MK4 has a newer status.');
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a newer per-printer status when the shared status is not loaded', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const key = ['auto-dispatch', 'status', 'printer-1'];
+    const newer = { ...baseStatus, enabled: false, state: 'None' as const, dispatchStateETag: 'dispatch-v3' };
+    client.setQueryData(key, baseStatus);
+    let finish!: (result: AutoDispatchReadyResult) => void;
+    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useConfirmBedClear(), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    let sent!: ReturnType<typeof result.current.mutateAsync>;
+    act(() => { sent = result.current.mutateAsync(baseStatus); });
+    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
+    client.setQueryData(key, newer);
+    await act(async () => { finish(readyResultWithJob); await sent; });
+    expect(client.getQueryData(key)).toEqual(newer);
+    await expect(sent).resolves.toMatchObject({ kind: 'standard', superseded: true });
+  });
+
   it('does not optimistically update cache when no next job', async () => {
     vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultNoJob);
     const queryClient = new QueryClient({
@@ -527,106 +481,50 @@ describe('BedClearBanner', () => {
     });
   });
 
-  it('shows the server mismatch in an explicit override modal without claiming dispatch', async () => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
+  it('does not claim dispatch when the server did not start the job', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultNotDispatched);
     render(
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
     fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
     await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Job was not dispatched: Only 50g remaining, job requires 200g',
+        { duration: 8000 },
+      );
     });
-    expect(screen.getByTestId('filament-warning')).toHaveTextContent(
-      'Material mismatch: loaded PLA, job requires PETG',
-    );
-    expect(screen.getByTestId('filament-outcome')).toHaveTextContent('Incompatible');
+    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith('printer-1', 'dispatch-v1');
     expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.warning).not.toHaveBeenCalled();
   });
 
-  it('retries with an explicit server override and only reports dispatch after acceptance', async () => {
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce(readyResultMaterialMismatch)
-      .mockResolvedValueOnce(readyResultOverrideDispatched);
+  it('asks for a fresh review when filament conditions changed after review', async () => {
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
+      ...readyResultNotDispatched,
+      filamentCheckChanged: true,
+    });
     render(
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
     fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
     await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId('print-anyway-btn'));
-    await waitFor(() => {
-      expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(
-        2,
-        'printer-1',
-        'dispatch-v2',
-        true,
-        'job-v1',
-        'filament-check-v1',
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Filament conditions changed after review. Check the current details and confirm again.',
+        { duration: 8000 },
       );
     });
-    await waitFor(() => {
-      expect(toast.success).toHaveBeenCalledWith(
-        'Dispatching "part.gcode" to MK4 (filament override confirmed)',
-      );
-    });
-    expect(screen.queryByTestId('filament-override-modal')).not.toBeInTheDocument();
-  });
-
-  it('closes the override modal and surfaces the server reason when dispatch is rejected', async () => {
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce(readyResultInsufficientFilament)
-      .mockRejectedValueOnce(
-        new Error("Printer 'qp4-1' is eliminated: Printer is in maintenance"),
-      );
-    render(
-      <BedClearBanner printerId="printer-1" printerName="qp4-1" autoDispatchStatus={baseStatus} />,
-      { wrapper: createWrapper() },
-    );
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for qp4-1'));
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('print-anyway-btn'));
-
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith(
-        "Printer 'qp4-1' is eliminated: Printer is in maintenance",
-      );
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('filament-override-modal')).not.toBeInTheDocument();
-    });
+    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
     expect(toast.success).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Confirm bed clear for qp4-1')).not.toBeDisabled();
-
-    // Stale consent is discarded: a new review must start from a fresh challenge.
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultInsufficientFilament);
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for qp4-1'));
-    await waitFor(() => {
-      expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(3, 'printer-1', 'dispatch-v1');
-    });
   });
 
   it('reports reconciliation pending without claiming dispatch was rejected', async () => {
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce(readyResultMaterialMismatch)
-      .mockResolvedValueOnce(readyResultOverrideReconciliationPending);
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultReconciliationPending);
     render(
       <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
     fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('print-anyway-btn'));
-
     await waitFor(() => {
       expect(toast.warning).toHaveBeenCalledWith(
         'Print sent to MK4; waiting for the printer to confirm it started.',
@@ -638,120 +536,18 @@ describe('BedClearBanner', () => {
   });
 
   it('uses the name-less pending message when the printer name is unavailable', async () => {
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce(readyResultMaterialMismatch)
-      .mockResolvedValueOnce({
-        ...readyResultOverrideReconciliationPending,
-        nextJob: { ...readyResultOverrideReconciliationPending.nextJob!, name: '' },
-      });
+    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultReconciliationPending);
     render(
       <BedClearBanner printerId="printer-1" printerName="" autoDispatchStatus={baseStatus} />,
       { wrapper: createWrapper() },
     );
     fireEvent.click(screen.getByLabelText(/^Confirm bed clear for/));
     await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('print-anyway-btn'));
-
-    await waitFor(() => {
       expect(toast.warning).toHaveBeenCalledWith(
         'Print sent; waiting for the printer to confirm it started.',
         { duration: 8000 },
       );
     });
-  });
-
-  it('shows a changed filament reason before accepting a retry', async () => {
-    const changedChallenge: AutoDispatchReadyResult = {
-      ...readyResultMaterialMismatch,
-      filamentCheckETag: 'filament-check-v2',
-      filamentCheckChanged: true,
-      filamentCheck: {
-        ...readyResultMaterialMismatch.filamentCheck!,
-        message: 'Only 20g remaining, job requires 100g',
-      },
-    };
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce(readyResultUnknownFilament)
-      .mockResolvedValueOnce(changedChallenge);
-    render(
-      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
-      { wrapper: createWrapper() },
-    );
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId('print-anyway-btn'));
-
-    await waitFor(() => {
-      expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(
-        2,
-        'printer-1',
-        'dispatch-v1',
-        true,
-        'job-v1',
-        'filament-check-v1',
-      );
-      expect(screen.getByTestId('filament-warning')).toHaveTextContent(
-        'Only 20g remaining, job requires 100g',
-      );
-    });
-    expect(toast.success).not.toHaveBeenCalled();
-  });
-
-  it('closes modal when user cancels material mismatch', async () => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultMaterialMismatch);
-    render(
-      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
-      { wrapper: createWrapper() },
-    );
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId('cancel-modal-btn'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('filament-override-modal')).not.toBeInTheDocument();
-    });
-  });
-
-  it('requires explicit confirmation for known insufficient filament', async () => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultInsufficientFilament);
-    render(
-      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
-      { wrapper: createWrapper() },
-    );
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('filament-warning')).toHaveTextContent(
-      'Only 50g remaining, job requires 200g',
-    );
-    expect(toast.success).not.toHaveBeenCalled();
-  });
-
-  it('requires explicit confirmation when filament data is unknown', async () => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(readyResultUnknownFilament);
-    render(
-      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={baseStatus} />,
-      { wrapper: createWrapper() },
-    );
-
-    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('filament-override-modal')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('filament-outcome')).toHaveTextContent('Unknown');
-    expect(screen.getByTestId('filament-warning')).toHaveTextContent(
-      'Spoolman is unavailable, so the assigned spool could not be verified.',
-    );
-    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('calls skip endpoint when Skip button is clicked', async () => {
@@ -875,6 +671,29 @@ describe('BedClearBanner', () => {
     }
   });
 
+  it('offers a fresh confirmation only for the verified requeue, never for an old snapshot', async () => {
+    const first = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
+    const next = { ...first, nextJobETag: 'j3', dispatchStateETag: 'd3' };
+    const job = { id: 'job-1', assignedPrinterId: 'printer-1', jobKind: 'FilamentCalibration', hasPendingBedClear: false };
+    vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+    vi.mocked(getPrinterDispatchStatus).mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    vi.mocked(apiClient.getQueueJob)
+      .mockResolvedValueOnce({ ...job, status: 'Printing', rowVersion: 'j2' })
+      .mockResolvedValueOnce({ ...job, status: 'Queued', rowVersion: 'j3', dispatchStateRowVersion: 'd3',
+        dispatchResult: { attemptId: 'a', outcome: 'Accepted', isRetryable: false, requiresReconciliation: false,
+          jobRevision: 'j3', dispatchStateRevision: 'd3' } });
+    const banner = (state: AutoDispatchStatus) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={state} />;
+    const { rerender } = render(banner(first), { wrapper: createWrapper() });
+    fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+    expect(await screen.findByText('Printing')).toBeVisible();
+    rerender(banner(next));
+    expect(await screen.findByLabelText('Confirm bed clear for MK4')).toBeEnabled();
+    rerender(banner(first));
+    expect(screen.queryByLabelText('Confirm bed clear for MK4')).toBeNull();
+    expect(acknowledgeBedClearAndStart).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the confirmed calibration text steady while background polls read', async () => {
     vi.useFakeTimers();
     try {
@@ -901,6 +720,78 @@ describe('BedClearBanner', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('calibration reads while confirm permission is denied', () => {
+    const held = 'Checking needs bed-clear acknowledgement and start permissions.';
+    const status = { ...baseStatus, nextJobKind: 'FilamentCalibration' as const };
+    const waiting = { id: 'job-1', assignedPrinterId: 'printer-1', rowVersion: 'rv-2', hasPendingBedClear: true, status: 'Queued' };
+    const banner = (allowed: boolean) =>
+      <BedClearBanner printerId="printer-1" printerName="MK4" autoDispatchStatus={status} canConfirmBedClear={allowed} />;
+
+    beforeEach(() => vi.mocked(getPrinterDispatchStatus).mockResolvedValue(status));
+    // Queued answers must not leak into later tests if a read never happens.
+    afterEach(() => {
+      vi.mocked(apiClient.getQueueJob).mockReset();
+      vi.mocked(getPrinterDispatchStatus).mockReset();
+    });
+
+    it('keeps a saved poll inert while denied, without replacing the newer check', async () => {
+      vi.useFakeTimers();
+      // Keep the actual callback StartCheckStatus scheduled; a revoke clears its timer, so call it directly.
+      const schedule = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        vi.mocked(acknowledgeBedClearAndStart).mockResolvedValueOnce({ kind: 'replayed', httpStatus: 200 });
+        const started = { ...waiting, hasPendingBedClear: false, status: 'Starting' };
+        const paused = { ...started, status: 'Paused', rowVersion: 'rv-3', dispatchStateRowVersion: 'ds-3' };
+        vi.mocked(apiClient.getQueueJob).mockResolvedValueOnce(started).mockResolvedValueOnce(paused);
+        const { rerender } = render(banner(true), { wrapper: createWrapper() });
+        await act(async () => fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4')));
+        expect(screen.getByText('Starting')).toBeVisible();
+        const saved = schedule.mock.calls.find(([, delay]) => delay === 3000)?.[0];
+        expect(saved).toBeTypeOf('function');
+        await act(() => vi.advanceTimersByTimeAsync(3000));
+        expect(screen.getByText('Paused')).toBeVisible();
+
+        rerender(banner(false));
+        expect(screen.getByRole('status')).toHaveTextContent(held);
+        await act(async () => (saved as () => void)());
+        expect(screen.getByRole('status')).toHaveTextContent(held);
+        expect(screen.queryByRole('button', { name: /Check again|Confirm bed clear/ })).toBeNull();
+        expect(apiClient.getQueueJob).toHaveBeenCalledTimes(2);
+        expect(getPrinterDispatchStatus).toHaveBeenCalledTimes(2);
+
+        // The Paused check survived: a regrant waits for its requeue instead of reading again.
+        rerender(banner(true));
+        await act(() => vi.advanceTimersByTimeAsync(9000));
+        expect(screen.getByText('Paused')).toBeVisible();
+        expect(screen.queryByLabelText('Confirm bed clear for MK4')).toBeNull();
+        expect(apiClient.getQueueJob).toHaveBeenCalledTimes(2);
+        expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+      } finally {
+        schedule.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('withdraws Check again while denied and reads once after a regrant', async () => {
+      vi.mocked(acknowledgeBedClearAndStart).mockRejectedValueOnce({ statusCode: 408 });
+      vi.mocked(apiClient.getQueueJob).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(waiting);
+      const { rerender } = render(banner(true), { wrapper: createWrapper() });
+      fireEvent.click(screen.getByLabelText('Confirm bed clear for MK4'));
+      expect(await screen.findByLabelText('Check again for MK4')).toBeEnabled();
+      act(() => screen.getByLabelText('Check again for MK4').focus());
+      rerender(banner(false));
+      expect(screen.queryByLabelText('Check again for MK4')).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent(held);
+      // The withdrawn action leaves keyboard focus on its check, not the page.
+      expect(screen.getByRole('status').parentElement).toHaveFocus();
+      expect(apiClient.getQueueJob).toHaveBeenCalledOnce();
+      rerender(banner(true));
+      expect(await screen.findByText('Waiting in queue')).toBeVisible();
+      expect(vi.mocked(apiClient.getQueueJob).mock.calls).toEqual([['job-1'], ['job-1']]);
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
+    });
   });
 
   it('ignores a late read when the same printer has a replacement calibration to check', async () => {
@@ -1037,7 +928,8 @@ describe('BedClearBanner', () => {
       );
 
       const confirm = screen.getByLabelText('Confirm bed clear for col1');
-      fireEvent.click(confirm);
+      const user = userEvent.setup();
+      await user.click(confirm);
       await waitFor(() => expect(markPrinterBedClear).toHaveBeenCalledWith('printer-1'));
       expect(acknowledgeBedClearAndStart).toHaveBeenCalledWith(expect.objectContaining({
         jobId: 'job-1',
@@ -1045,8 +937,13 @@ describe('BedClearBanner', () => {
         expectedPrinterConfigRevision: 7,
         requireAutoDispatchEnabled: true,
       }));
-      expect(confirm).toBeDisabled();
-      fireEvent.click(confirm);
+      expect(confirm).toHaveFocus();
+      expect(confirm).not.toBeDisabled();
+      expect(confirm).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.queryByText(/needs bed-clear acknowledgement/)).toBeNull();
+      await user.keyboard('{Enter} ');
+      await user.click(confirm);
+      expect(acknowledgeBedClearAndStart).toHaveBeenCalledOnce();
       expect(markPrinterBedClear).toHaveBeenCalledTimes(1);
       expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
 

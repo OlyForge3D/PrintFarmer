@@ -562,6 +562,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             _ = modelBuilder.Entity<PrintJobToolheadUsage>(entity =>
                 entity.Property(usage => usage.SpoolSourceIdentity)
                     .UseCollation(caseSensitiveCollation));
+
+            // Deleted-spool cleanup matches toolhead bindings by exact source (issue #3952).
+            _ = modelBuilder.Entity<Toolhead>(entity =>
+                entity.Property(toolhead => toolhead.CurrentSpoolSource)
+                    .UseCollation(caseSensitiveCollation));
         }
 
         // Seed the single OutboxSequenceState row (Id = 1, NextSequence = 0).
@@ -688,6 +693,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
         _ = modelBuilder.Entity<QueueDispatchOutbox>()
             .HasIndex(o => new { o.Status, o.RetryAfterUtc })
             .HasDatabaseName("IX_QueueDispatchOutbox_Status_RetryAfterUtc");
+
+        _ = modelBuilder.Entity<QueueDispatchOutbox>()
+            .HasIndex(o => new { o.AttemptId, o.EventType });
 
         // Unique monotonic sequence: enforces per-process allocator uniqueness at the DB level.
         // Catches any collision (e.g., multi-process deployment) as a constraint violation.

@@ -33,6 +33,10 @@ public class QueuedPrintJobDto
 {
     public string Id { get; set; } = string.Empty;
 
+    /// <summary>True when a History rerun retry returned the copy an earlier attempt already queued.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplayedExistingCopy { get; set; }
+
     /// <summary>Base-64 job revision used as the public ETag.</summary>
     public string? RowVersion { get; set; }
 
@@ -628,7 +632,16 @@ public class QueueHistoryStatsDto
 /// Opaque preconditions for one History selection. Neither value authorizes access
 /// or supplies the checksum used to verify the stored file.
 /// </summary>
-public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion);
+public sealed record HistoryRerunIdentity(string FileVersion, string PrinterVersion)
+{
+    /// <summary>Client-generated identifier for one confirmed rerun, reused for retries.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid IntentId { get; init; }
+
+    /// <summary>Account that confirmed the rerun; the server refuses it under any other account.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid ActorId { get; init; }
+}
 
 /// <summary>
 /// Single entry in print queue history

@@ -1,17 +1,24 @@
 # Dockerfile for pre-caching upgraded Nginx Alpine base image with tools
-# Usage: docker build -f dockerfiles/Dockerfile.base-nginx -t nginx:alpine-upgraded .
+# Usage: docker build -f dockerfiles/Dockerfile.base-nginx --build-arg NGINX_TAG=alpine -t nginx:alpine-upgraded .
 # Then: docker save -o nginx-alpine-upgraded.tar nginx:alpine-upgraded
 # This image is used as the frontend runtime and reverse proxy service
 
-FROM nginx:alpine
+ARG NGINX_TAG=alpine
+FROM nginx:${NGINX_TAG}
+# Record the base so publishers can verify an image matches its tag.
+ARG NGINX_TAG
 
 # Cache-busting argument: change this to force fresh apk updates
 # Usage: docker build --build-arg CACHE_BUST=$(date +%s) ...
 ARG CACHE_BUST=latest
 
 # Update, upgrade, and install all required tools in one layer
-# Frontend runtime needs: curl (for health checks)
+# Frontend runtime needs: curl (for health checks). The frontend runtime
+# installs packages with apk, so only Alpine nginx images are supported.
 RUN echo "Cache bust: ${CACHE_BUST}" && \
+    if ! command -v apk >/dev/null 2>&1; then \
+        echo "nginx:${NGINX_TAG} is not an Alpine image; NGINX_TAG must name an Alpine nginx image such as alpine" >&2; exit 1; \
+    fi && \
     apk update && \
     apk upgrade && \
     apk add --no-cache curl && \
@@ -35,7 +42,8 @@ RUN echo "Cache bust: ${CACHE_BUST}" && \
     rm -rf /tmp/* /var/tmp/* /var/cache/apk/*
 
 # Set a label to identify this as a pre-cached image
-LABEL prebuild="true" \
+LABEL printfarmer-base-image="nginx:${NGINX_TAG}" \
+      prebuild="true" \
       purpose="base-image" \
       updated="true" \
       tools="curl"

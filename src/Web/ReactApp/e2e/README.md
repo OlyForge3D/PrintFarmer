@@ -11,6 +11,14 @@ npm run test:e2e:chromium            # Chromium only
 npm run test:e2e -- --project=firefox  # Firefox only
 ```
 
+The profile-import motion regression holds a mocked import open and checks the
+dialog's accessible feedback and computed animations with both motion preferences.
+It requires no backend or printer:
+
+```bash
+npm run test:e2e -- e2e/profile-import-motion.spec.ts --project=chromium --project=mobile-chrome
+```
+
 ## Settings Editor to Real Orca G-code
 
 The opt-in `slicer-settings` suite inventories **all** process and filament
@@ -247,6 +255,14 @@ also link an existing machine profile to the selected printer model. Real
 slices leave completed jobs and artifacts. These effects persist until daily
 phase B tears down its disposable validation stack; do not run this selection
 against a shared or production database.
+
+`harvest-outcomes.spec.ts` bundles the real harvest dialog and styles in memory
+for Playwright. The five synthetic outcomes work with a static SPA origin
+without serving source files or starting Vite. All harvest responses and the
+parts lookup are intercepted; unexpected writes cannot reach the deployment.
+Use `--grep 'Synthetic harvest outcomes'` to select just these cases with the
+deployed-stack configuration (`BASE_URL` points to the static SPA and Playwright's
+`webServer` is disabled).
 
 ## Running E2E Tests with the Moonraker Emulator
 

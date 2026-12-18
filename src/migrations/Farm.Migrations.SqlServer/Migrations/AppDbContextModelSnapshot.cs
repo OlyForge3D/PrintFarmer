@@ -3186,6 +3186,26 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("AbortedBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("AbortedPrinterId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long?>("AbortedStartMax")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("AbortedStartMin")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -3218,6 +3238,8 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
+
+                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -6344,6 +6366,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("bit");
 
+                    b.Property<DateTime?>("LastBedClearInvalidationAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("PhysicalControlActorSubject")
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
@@ -7540,6 +7565,9 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("int");
 
@@ -7548,6 +7576,10 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.Property<long>("PrinterConfigRevision")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("PrinterEndpointHashAtClaim")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
 
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("uniqueidentifier");
@@ -7713,6 +7745,8 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");
@@ -8351,6 +8385,10 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("int");
+
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("nvarchar(max)")
+                        .UseCollation("Latin1_General_100_BIN2");
 
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)

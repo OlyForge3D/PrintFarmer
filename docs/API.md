@@ -186,8 +186,22 @@ missing or unusable names, lost responses and access denials, use "the
 printer". A hidden target is not identified.
 Single job results include `jobId`, `success`, `message`, `status` and `code`
 (`accepted`, `rejected` or `unknown` for a backend response). Bulk cancel
-reports per-item failures. Abort returns the matching job to the queue;
-Cancel does not.
+reports per-item failures. Abort returns the matching job to the queue,
+including when Pause settles first on the same print; Cancel does not.
+After an unknown Abort, a cancellation notification alone is not proof.
+The server checks [exact backend history](JOB_QUEUE_ARCHITECTURE.md)
+without repeating the command. A matching history ID with a timestamp
+before the print attempt does not confirm cancellation. Filename-based
+IDs require the same known print start, not a later run of the file.
+An endpoint edit during delivery or a recovery probe prevents Abort
+from releasing the original print, even if the edit is reverted. After a
+`start_in_progress` warning, proven cancellation of that same print
+honors Abort (Queued) rather than Cancel (Cancelled). If an endpoint
+edit supersedes Abort, only the original printer can resolve the uncertain
+Start, and the superseded request no longer counts as Abort intent.
+PrusaLink `STOPPED` allows that check but does not prove delivery.
+History synchronization preserves the requeued job even after receipt
+retention expires; a new run of the same file can still be imported.
 
 For a waiting job, send `X-Queue-Only: true` and the reviewed `If-Match`
 with `POST /api/job-queue/{id}/cancel`. This edit cannot send a hardware
@@ -1845,13 +1859,35 @@ and `/api/cameras/{id}/snapshot` proxy paths.
 | `GET` | `/api/cameras/{id}` | Authenticated | Get one camera |
 | `GET` | `/api/cameras/by-printer/{printerId}` | Authenticated | Cameras linked to a printer |
 | `POST` | `/api/cameras` | `cameras:admin` | Create a camera; accepts `printerIds`, `isPrimary`, `locationId` |
-| `PUT` | `/api/cameras/{id}` | `cameras:admin` | Update a camera; accepts `printerIds`, `isPrimary`, `locationId`, `clearLocationId` |
+| `PUT` | `/api/cameras/{id}` | `cameras:admin` | Update a camera; accepts `printerIds`, `originalPrinterIds`, `representativePrinterId`, `isPrimary`, `locationId`, `clearLocationId` |
 | `POST` | `/api/cameras/{id}/printers/{printerId}` | `cameras:admin` | Link a camera to a printer (idempotent); optional body `{ "isPrimary": true }` |
 | `DELETE` | `/api/cameras/{id}/printers/{printerId}` | `cameras:admin` | Unlink; the camera is kept. `204`, or `404` if not linked |
 | `DELETE` | `/api/printers/{printerId}/cameras/{cameraId}` | `printers:admin` | Remove from a printer (see below) |
 | `POST` | `/api/printers/{id}/cameras/discover` | `printers:admin` | Run plugin camera discovery now; returns the printer's cameras |
 
-**Camera fields.** `CameraDto` includes `printerIds` (primary link first),
+**Editing printer links.** Send the desired `printerIds` with the ordered
+visible `originalPrinterIds` from when editing began (`[]` if unlinked).
+The server merges the changes into the current links. Omitting the opening
+list uses the first read during the PUT, so earlier concurrent edits can be lost.
+The opening list never grants access.
+
+For example, if you opened an unlinked camera and someone linked A, sending
+`originalPrinterIds: []` and `printerIds: [B]` saves `[A,B]`. To save `[B,A]`,
+also send `representativePrinterId: B`. This optional ID must be nonempty and
+in `printerIds`, or the API returns HTTP 400 with a `RepresentativePrinterId`
+validation error. A and B stand for visible printer IDs.
+
+Two link conflicts return HTTP 400 without saving the edit:
+
+- `camera_printer_access_required` (`PrinterIds` validation error): the result
+  would link the camera only to printers you cannot view at write time.
+  Removing all links is allowed if no hidden links remain.
+- `camera_printer_order_conflict`: the requested order cannot fit around
+  hidden links. Change the order or ask a farm administrator for help.
+
+See [camera editing rules](./CAMERAS.md#rtsp-relay-go2rtc) for ordering and access examples.
+
+**Camera fields.** `CameraDto` includes `printerIds` (visible representative first),
 `printers` (`id`, `name`, `isPrimary`), `locationId`, `effectiveLocationId`,
 `effectiveLocationName`, `isLocationDerived`, and `userModified`. The legacy
 `printerId`/`printerName` fields remain for compatibility.

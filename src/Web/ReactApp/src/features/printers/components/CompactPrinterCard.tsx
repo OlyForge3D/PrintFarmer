@@ -22,7 +22,6 @@ import { getPrinterCardState } from '../utils/printerCardState';
 import { getOtherNozzleTemperatures, getPrinterTemperatureTelemetry, getTemperaturePlaceholders } from '../utils/printerTemperatureTelemetry';
 import { DispatchRecoveryControl } from './DispatchRecoveryBanner';
 import { FailureDetectionMonitoringBadge } from './FailureDetectionMonitoringBadge';
-import { FilamentOverrideModal } from './FilamentOverrideModal';
 import { PrinterCameraPreview } from './PrinterCameraPreview';
 import { PrinterFilamentSummary } from './PrinterFilamentSummary';
 import { PrinterJobThumbnail } from './PrinterJobThumbnail';
@@ -41,8 +40,6 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const canChangeDispatch = hasPermission('dispatch-settings', 'manage');
   const { data: dispatch } = useAutoDispatchStatus(printer.id);
   const setDispatch = useSetAutoDispatchEnabled();
-  const ready = useBedClearReadyFlow(printer.id);
-  const check = dispatch && ready.checkFor?.(dispatch);
   const claim = useStuckDispatchClaim(printer.id, dispatch?.state);
   const { data: queue } = useQueueSummaryFromFleet(printer.id);
   const { event, recentEvents } = useFailureDetectionAlert(printer.id);
@@ -87,6 +84,10 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const [held, setHeld] = useState<Slot | null>(null);
   const dwell = useRef({ pointer: false, focus: false });
   const shown = held ?? slot;
+  const ready = useBedClearReadyFlow(
+    printer.id, canConfirmBed && shown === 'bed' && slot === 'bed' ? dispatch : undefined, canConfirmBed,
+  );
+  const check = dispatch && ready.checkFor?.(dispatch);
   const frozen = shown !== slot ? `Printer status changed to ${state.label}. Leave this action to update it.` : undefined;
   function hold(source: 'pointer' | 'focus', active: boolean) {
     dwell.current[source] = active;
@@ -198,9 +199,6 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
       </footer>
       {menu.dialogs}
       <PrinterTroubleshootingModal printer={printer} isOpen={troubleshoot} onClose={() => setTroubleshoot(false)} />
-      <FilamentOverrideModal isOpen={canConfirmBed && !!ready.challenge} filamentCheck={ready.challenge?.result.filamentCheck ?? null}
-        isPending={ready.confirmation.isPending} onCancel={ready.cancelFilamentOverride}
-        onConfirm={() => { if (canConfirmBed) void ready.confirmFilamentOverride().catch(() => { /* Mutation reports the typed error. */ }); }} />
     </article>
   );
 }, areCompactPrinterCardPropsEqual);

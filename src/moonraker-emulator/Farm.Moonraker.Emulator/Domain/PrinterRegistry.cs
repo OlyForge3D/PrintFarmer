@@ -38,6 +38,7 @@ public sealed class PrinterRegistry
     {
         Rules.Clear();
         ResetToScenario(Printer.InitialScenario);
+        Printer.InvalidateNotificationSuppression();
     }
 
     public void ResetToScenario(PrinterScenario scenario)

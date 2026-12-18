@@ -420,12 +420,15 @@ public enum PrinterBackend
 - Can be cast from int: `(PrinterBackend)1` → `Moonraker`
 
 ### CameraDto - Printer Links and Location
+- `CameraDto` responses report `streamConfigured` and `snapshotConfigured` without returning source URLs. Camera Management uses those flags to show which sources are configured, not whether they are reachable.
 - A camera links to many printers through `CameraPrinter` (`isPrimary`, `sortOrder`); each printer has exactly one primary camera
-- `printerIds` (primary link first) and `printers` (`id`, `name`, `isPrimary`) list every visible linked printer; legacy `printerId`/`printerName` remain for compatibility
+- `printerIds` (visible representative first) and `printers` (`id`, `name`, `isPrimary`) list every visible linked printer; legacy `printerId`/`printerName` remain for compatibility
 - `locationId` is the camera's own location; `effectiveLocationId`/`effectiveLocationName` resolve to the single linked printer's location when `isLocationDerived` is true, otherwise to `locationId`
 - `userModified` marks discovered cameras a user edited, so printer camera sync never overwrites them
 - `CreateCameraDto`/`UpdateCameraDto` accept `printerIds`, `isPrimary`, and `locationId` (`UpdateCameraDto` also `clearLocationId`); `locationId` is ignored and cleared when exactly one printer is linked
-- See [Cameras API](./API.md#cameras-api) for endpoints
+- With `UpdateCameraDto.printerIds`, send the ordered visible `originalPrinterIds` from when editing began (`[]` if unlinked). The server merges edits relative to that list, or to its first PUT read if omitted.
+- Without an explicit choice, a concurrent link may stay first. If supplied, `representativePrinterId` must be a nonempty ID in `printerIds` or the API returns HTTP 400 on `RepresentativePrinterId`. This is separate from `isPrimary`, which selects a printer's primary camera.
+- HTTP 400: `camera_printer_access_required` (`PrinterIds`) if only inaccessible links would remain at write time; `camera_printer_order_conflict` if the order cannot fit around hidden links. See the [Cameras API](./API.md#cameras-api) for examples.
 
 ### CameraConfigDto - Admin Camera Edit Targets
 - `GET /api/cameras/{id}/config` requires `cameras:admin`, including administrator-defined group grants. Farm administrators retain their established permission bypass. Printer-group access is checked separately for printer cameras.

@@ -1,10 +1,11 @@
-﻿using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Attention.Sources;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Services.Mutations;
-using Farm.Infrastructure.Services.Queue;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 
 namespace Farm.Infrastructure.Tests.Services.Attention;
@@ -20,10 +21,16 @@ public sealed class FailureAttentionSourceTests
     private static readonly DateTime Now = new(2026, 07, 10, 12, 00, 00, DateTimeKind.Utc);
 
     private readonly Mock<IFailureDetectionIncidentHistoryService> _history = new(MockBehavior.Strict);
-    private readonly Mock<IQueueDataService> _queue = new(MockBehavior.Loose);
+    private readonly DbContextOptions<AppDbContext> _options = new DbContextOptionsBuilder<AppDbContext>()
+        .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
     private readonly FixedTimeProvider _clock = new(Now);
 
-    private FailureAttentionSource CreateSource() => new(_history.Object, _queue.Object, _clock);
+    private FailureAttentionSource CreateSource(IMutationWatermarkReader? reader = null)
+    {
+        var contexts = new Mock<IDbContextFactory<AppDbContext>>();
+        contexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => new AppDbContext(_options));
+        return new(_history.Object, contexts.Object, _clock, reader);
+    }
 
     private void SetupIncidents(params FailureDetectionDto[] incidents)
     {
@@ -50,11 +57,20 @@ public sealed class FailureAttentionSourceTests
             ResolvedAtUtc = resolvedAtUtc,
         };
 
-    private static PrintJob Job(Guid jobId, Guid printerId, PrintJobStatus status)
-        => new() { Id = jobId, AssignedPrinterId = printerId, Status = status, Name = "job" };
-
-    private void SetupJob(Guid jobId, PrintJob? job)
-        => _queue.Setup(q => q.GetPrintJobByIdAsync(jobId, It.IsAny<CancellationToken>())).ReturnsAsync(job);
+    private void SetupJob(Guid jobId, Guid printerId, PrintJobStatus status)
+    {
+        using var db = new AppDbContext(_options);
+        db.Printers.Add(new Printer { Id = printerId, Name = "P", IsEnabled = true });
+        db.PrintJobs.Add(new PrintJob
+        {
+            Id = jobId,
+            AssignedPrinterId = printerId,
+            Status = status,
+            Name = "job",
+            ActualStartTime = Now.AddHours(-1),
+        });
+        db.SaveChanges();
+    }
 
     [Fact]
     public async Task ActiveMatchingJob_SurfacesCard()
@@ -63,7 +79,7 @@ public sealed class FailureAttentionSourceTests
         Guid printer = Guid.NewGuid();
         Guid job = Guid.NewGuid();
         SetupIncidents(Incident(incidentId, printer, job, Now.AddMinutes(-5)));
-        SetupJob(job, Job(job, printer, PrintJobStatus.Paused));
+        SetupJob(job, printer, PrintJobStatus.Paused);
 
         IReadOnlyList<AttentionItemDto> items = await CreateSource().GetItemsAsync(CancellationToken.None);
 
@@ -103,7 +119,6 @@ public sealed class FailureAttentionSourceTests
         Guid printer = Guid.NewGuid();
         Guid job = Guid.NewGuid();
         SetupIncidents(Incident(incidentId, printer, job, Now.AddMinutes(-5)));
-        SetupJob(job, null);
 
         IReadOnlyList<AttentionItemDto> items = await CreateSource().GetItemsAsync(CancellationToken.None);
 
@@ -118,7 +133,7 @@ public sealed class FailureAttentionSourceTests
         Guid otherPrinter = Guid.NewGuid();
         Guid job = Guid.NewGuid();
         SetupIncidents(Incident(incidentId, printer, job, Now.AddMinutes(-5)));
-        SetupJob(job, Job(job, otherPrinter, PrintJobStatus.Printing));
+        SetupJob(job, otherPrinter, PrintJobStatus.Printing);
 
         IReadOnlyList<AttentionItemDto> items = await CreateSource().GetItemsAsync(CancellationToken.None);
 
@@ -132,7 +147,7 @@ public sealed class FailureAttentionSourceTests
         Guid printer = Guid.NewGuid();
         Guid job = Guid.NewGuid();
         SetupIncidents(Incident(incidentId, printer, job, Now.AddMinutes(-5)));
-        SetupJob(job, Job(job, printer, PrintJobStatus.Completed));
+        SetupJob(job, printer, PrintJobStatus.Completed);
 
         IReadOnlyList<AttentionItemDto> items = await CreateSource().GetItemsAsync(CancellationToken.None);
 
@@ -149,15 +164,11 @@ public sealed class FailureAttentionSourceTests
             Guid printerId = Guid.NewGuid();
             Guid jobId = Guid.NewGuid();
             incidents.Add(Incident(incidentId, printerId, jobId, Now.AddMinutes(-index)));
-            SetupJob(jobId, Job(jobId, printerId, PrintJobStatus.Printing));
+            SetupJob(jobId, printerId, PrintJobStatus.Printing);
         }
 
         SetupIncidents([.. incidents]);
-        FailureAttentionSource source = new(
-            _history.Object,
-            _queue.Object,
-            _clock,
-            new ConstantWatermarkReader(12));
+        FailureAttentionSource source = CreateSource(new ConstantWatermarkReader(12));
 
         AttentionSourceResult result =
             await source.GetItemsWithOriginAsync(CancellationToken.None);

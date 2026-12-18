@@ -46,21 +46,7 @@ public static class DatabaseInitializationExtensions
 
             try
             {
-                bool isSqlite = (db.Database.ProviderName ?? string.Empty)
-                    .Contains("Sqlite", StringComparison.OrdinalIgnoreCase);
-                if (isSqlite
-                    && await HasLegacySqliteSchemaAsync(db, startupCts.Token))
-                {
-                    await SqliteNativePushSchemaUpgrade.ApplyAsync(
-                        db,
-                        logger,
-                        startupCts.Token);
-                    await SqliteMutationWatermarkSchemaUpgrade.ApplyAsync(
-                        db,
-                        logger,
-                        startupCts.Token);
-                    await SqlitePrinterMonitoringSchemaUpgrade.ApplyAsync(db, logger, startupCts.Token);
-                }
+                await PrepareLegacySqliteSchemaAsync(db, logger, startupCts.Token);
 
                 _ = await ProviderAwareMigrationRunner.MigrateAsync(
                     db,
@@ -260,6 +246,28 @@ public static class DatabaseInitializationExtensions
             await Console.Error.WriteAsync($"[Startup] FATAL: Database initialization failed: {ex.Message}\n{ex.StackTrace}");
             throw; // Fail fast for container restart
         }
+    }
+
+    /// <summary>
+    /// Upgrades a legacy SQLite EnsureCreated schema so the migration runner can adopt it.
+    /// Must run before every migration entry point, including headless CLI commands.
+    /// </summary>
+    internal static async Task PrepareLegacySqliteSchemaAsync(
+        AppDbContext db,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        bool isSqlite = (db.Database.ProviderName ?? string.Empty)
+            .Contains("Sqlite", StringComparison.OrdinalIgnoreCase);
+        if (!isSqlite || !await HasLegacySqliteSchemaAsync(db, cancellationToken))
+        {
+            return;
+        }
+
+        await SqliteNativePushSchemaUpgrade.ApplyAsync(db, logger, cancellationToken);
+        await SqliteMutationWatermarkSchemaUpgrade.ApplyAsync(db, logger, cancellationToken);
+        await SqlitePrinterMonitoringSchemaUpgrade.ApplyAsync(db, logger, cancellationToken);
+        await SqliteToolheadSpoolSourceSchemaUpgrade.ApplyAsync(db, logger, cancellationToken);
     }
 
     private static async Task<bool> HasLegacySqliteSchemaAsync(

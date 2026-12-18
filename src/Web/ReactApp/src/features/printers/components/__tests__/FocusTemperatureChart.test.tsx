@@ -80,13 +80,58 @@ describe('FocusTemperatureChart', () => {
     // No targets, end labels or measured/target key: only the measured traces, which now reach the right edge.
     expect(container.querySelectorAll('[data-series] path')).toHaveLength(3);
     expect(container.querySelectorAll('[data-series] path:not([stroke-width="2.8"])')).toHaveLength(0);
-    expect(container.querySelectorAll('svg[role="img"] path[stroke-dasharray]')).toHaveLength(0);
+    // Each measured trace has its own line pattern, never colour alone; the legend matches it.
+    const dashes = ['extruder', 'heater_bed', 'chamber'].map(id => container.querySelector(`[data-series="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null);
+    expect(dashes).toEqual([null, '9 5', '0.1 5.5']);
+    expect(['extruder', 'heater_bed', 'chamber'].map(id => legend.querySelector(`[data-swatch="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null)).toEqual(dashes);
+    // Gap bands may dash their edges, but no other path in the plot is dashed.
+    expect([...container.querySelectorAll('svg[role="img"] path[stroke-dasharray]')].filter(path => !path.closest('[data-series]'))).toHaveLength(0);
     expect(within(plot).queryByText(/Hotend|Bed|Chamber|\d\.\d°/)).not.toBeInTheDocument();
     expect(screen.queryByText('Measured')).not.toBeInTheDocument();
     expect(screen.queryByText('Target')).not.toBeInTheDocument();
     expect(container.querySelector('[data-series-end="extruder"]')).toHaveAttribute('cx', '468');
     expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
   });
+  it('gives every toolhead, the bed and the chamber a distinct line pattern on its trace, legend and tooltip', () => {
+    const tools: ChartSensor[] = [0, 1, 2, 3].map(i => ({ id: `extruder${i || ''}`, label: `T${i}`, kind: 'Nozzle', toolIndex: i, active: i === 0 }));
+    const sensors = [...tools, bed, chamber];
+    const values = Object.fromEntries(sensors.map(({ id }) => [id, [200, 210] as [number, number]]));
+    const { container } = chart(buildFocusChart({ sensors, live: run(sensors, values) }));
+    const style = (path: Element | null) => [path?.getAttribute('stroke-dasharray') ?? 'solid', path?.getAttribute('stroke-linecap')];
+    const traces = sensors.map(({ id }) => style(container.querySelector(`[data-series="${id}"] path`)));
+    expect(traces).toEqual([
+      ['solid', 'butt'], ['12 4 2 4', 'butt'], ['4 4', 'butt'], ['12 4 2 4 2 4', 'butt'], ['9 5', 'butt'], ['0.1 5.5', 'round'],
+    ]);
+
+    fireEvent.focus(screen.getByRole('slider', { name: 'Readings at a time' }));
+    const legend = screen.getByRole('list', { name: 'Chart legend' });
+    const tooltip = screen.getByTestId('chart-tooltip');
+    for (const swatches of [legend, tooltip]) {
+      const paths = sensors.map(({ id }) => swatches.querySelector(`[data-swatch="${id}"] path`)!);
+      expect(paths.map(style)).toEqual(traces);
+      // What the swatch actually draws over its length: the patterns must differ there, not only in their attributes.
+      const drawn = paths.map(path => {
+        const length = Number(/H([\d.]+)/.exec(path.getAttribute('d')!)![1]) - Number(/M([\d.]+)/.exec(path.getAttribute('d')!)![1]);
+        const pattern = (path.getAttribute('stroke-dasharray') ?? `${length} 0`).split(' ').map(Number);
+        const dashes: string[] = [];
+        for (let at = 0, i = 0; at < length; at += pattern[i % pattern.length], i++) {
+          if (i % 2 === 0) dashes.push(`${at}-${Math.min(length, at + pattern[i % pattern.length])}`);
+        }
+        return dashes.join(',');
+      });
+      expect(new Set(drawn).size).toBe(sensors.length);
+    }
+  });
+
+  it('repeats the line patterns after four tools, as the colours do', () => {
+    const t5: ChartSensor = { id: 'extruder5', label: 'T5', kind: 'Nozzle', toolIndex: 5, active: false };
+    const t1: ChartSensor = { id: 'extruder1', label: 'T1', kind: 'Nozzle', toolIndex: 1, active: false };
+    const sensors = [t1, t5];
+    const { container } = chart(buildFocusChart({ sensors, live: run(sensors, { extruder1: [200, 210], extruder5: [190, 210] }) }));
+    expect(container.querySelector('[data-series="extruder5"] path')).toHaveAttribute('stroke-dasharray', '12 4 2 4');
+    expect(container.querySelector('[data-series="extruder5"]')).toHaveClass('text-pf-series-t1');
+  });
+
   it('marks a known disconnect as Offline and an unexplained one as No data, never bridging either', () => {
     const live = [
       ...run([hotend], { extruder: [250, 250] }, 36),
@@ -178,6 +223,9 @@ describe('FocusTemperatureChart', () => {
 
     fireEvent.focus(slider);
     expect(tooltipRows()).toEqual([clockSeconds.format(t0 + 119 * 5_000), 'Hotend248.0 / 250°C', 'Bed—']);
+    const tooltip = screen.getByTestId('chart-tooltip');
+    expect(tooltip.querySelector('[data-swatch="extruder"] path')).not.toHaveAttribute('stroke-dasharray');
+    expect(tooltip.querySelector('[data-swatch="heater_bed"] path')).toHaveAttribute('stroke-dasharray', '9 5');
     expect(slider).toHaveAttribute('aria-valuetext', `${clockSeconds.format(t0 + 119 * 5_000)}. Hotend: 248.0 degrees Celsius, target 250 degrees Celsius. Bed: no reading.`);
     expect(container.querySelectorAll('[data-testid="chart-guide"]')).toHaveLength(1);
     expect(screen.getByTestId('chart-guide')).toHaveAttribute('x1', '468');

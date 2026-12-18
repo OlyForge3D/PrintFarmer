@@ -3037,6 +3037,8 @@ export interface GcodeUploadProgressDto {
 
 export interface QueuedPrintJobDto {
   id: string;
+  /** Set when a History rerun retry returned the copy an earlier attempt already queued. */
+  replayedExistingCopy?: boolean;
   rowVersion?: string | null;
   name: string;
   gcodeFileId?: string | null;
@@ -3456,8 +3458,6 @@ export interface CameraDto {
   description?: string;
   streamConfigured: boolean;
   snapshotConfigured: boolean;
-  streamUrl?: string;
-  snapshotUrl?: string;
   accessMode?: CameraAccessMode;
   streamFormat?: CameraStreamFormat;
   snapshotStrategy?: CameraSnapshotStrategy;
@@ -3585,8 +3585,12 @@ export interface UpdateCameraDto {
   sortOrder?: number;
   location?: string;
   printerId?: string | null;
-  /** Linked printers; the first entry becomes primary unless isPrimary=false. Replaces the link set on update. */
+  /** Ordered link edits relative to originalPrinterIds. A concurrent printer can stay first; use representativePrinterId to choose explicitly. */
   printerIds?: string[];
+  /** Ordered visible links when editing began. With printerIds, saves only changes from this list. */
+  originalPrinterIds?: string[];
+  /** Explicit representative selection; must be included in printerIds. Omit to preserve current/concurrent intent. */
+  representativePrinterId?: string;
   isPrimary?: boolean;
   /** Ignored (and cleared) when exactly one printer is linked. */
   locationId?: string | null;

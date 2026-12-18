@@ -254,6 +254,8 @@ public sealed class AttentionController(
             AttentionActionOutcome.Ok => Ok(new { outcome = result.Outcome.ToString() }),
             AttentionActionOutcome.NotFound => NotFound(new { error = result.Reason ?? "Not found." }),
             AttentionActionOutcome.InvalidAction => BadRequest(new { error = result.Reason ?? "Invalid action." }),
+            AttentionActionOutcome.Conflict when attentionItemId.StartsWith(AttentionIdPrefixes.Failure + ":", StringComparison.Ordinal) =>
+                Conflict(new { error = result.Reason ?? "Conflict.", detail = result.Reason ?? "Conflict." }),
             AttentionActionOutcome.Conflict => Conflict(new { error = result.Reason ?? "Conflict." }),
             AttentionActionOutcome.NotImplemented => StatusCode(StatusCodes.Status501NotImplemented, new { error = result.Reason ?? "Not implemented." }),
             _ => StatusCode(StatusCodes.Status502BadGateway, new { error = result.Reason ?? "Action failed." }),

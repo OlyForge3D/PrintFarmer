@@ -15,6 +15,8 @@ public sealed class QueueOutboxTransactionScope : IAsyncDisposable
 {
     private readonly IDbContextTransaction? _ownedTransaction;
 
+    internal bool OwnsTransaction => _ownedTransaction is not null;
+
     private QueueOutboxTransactionScope(IDbContextTransaction? ownedTransaction)
     {
         _ownedTransaction = ownedTransaction;

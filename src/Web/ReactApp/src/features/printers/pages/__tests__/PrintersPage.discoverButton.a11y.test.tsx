@@ -135,7 +135,7 @@ vi.mock('@/features/printers/hooks/useDiscoveryAvailability', () => ({
 }));
 
 vi.mock('@/common/hooks/usePageTour', () => ({
-  usePageTour: () => ({ startTour: vi.fn() }),
+  usePageTour: () => ({ startTour: vi.fn(), stopTour: vi.fn() }),
 }));
 
 vi.mock('@/features/printers/tours/printers.tour', () => ({

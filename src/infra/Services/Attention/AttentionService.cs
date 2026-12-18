@@ -39,7 +39,8 @@ public sealed class AttentionService(
     Farm.Infrastructure.Services.FailureDetection.IFailureDetectionIncidentHistoryService? failureHistory = null,
     IPartHarvestService? partHarvestService = null,
     IOperatorFeatureGate? featureGate = null,
-    IMaintenanceAlertResolutionService? alertResolution = null) : IAttentionService
+    IMaintenanceAlertResolutionService? alertResolution = null,
+    OperatorPrintControlService? controls = null) : IAttentionService
 {
     /// <summary>Default number of items returned when the caller does not specify a limit.</summary>
     public const int DefaultLimit = 100;
@@ -330,7 +331,7 @@ public sealed class AttentionService(
 
         return item.Kind switch
         {
-            AttentionKind.Failure => await DispatchFailureAsync(item, actionKind, cancellationToken),
+            AttentionKind.Failure => await DispatchFailureAsync(item, actionKind, userId, cancellationToken),
             AttentionKind.Maintenance => await DispatchMaintenanceAsync(item, actionKind, userName, cancellationToken),
             AttentionKind.Offline => new AttentionActionResult(AttentionActionOutcome.InvalidAction, "Offline items expose snooze only."),
             AttentionKind.Harvest => await DispatchHarvestAsync(userId, item, actionKind, cancellationToken),
@@ -361,7 +362,7 @@ public sealed class AttentionService(
         return null;
     }
 
-    private async Task<AttentionActionResult> DispatchFailureAsync(AttentionItemDto item, AttentionActionKind actionKind, CancellationToken ct)
+    private async Task<AttentionActionResult> DispatchFailureAsync(AttentionItemDto item, AttentionActionKind actionKind, Guid userId, CancellationToken ct)
     {
         // Stale-incident + job-identity safety: never issue Pause/Resume/Cancel unless
         // the printer's currently-attached job matches the incident's JobId. Name matches
@@ -402,17 +403,34 @@ public sealed class AttentionService(
                 $"Print job is no longer active (status: {job.Status}); refusing to mutate printer.");
         }
 
+        if (controls is null)
+        {
+            return new AttentionActionResult(AttentionActionOutcome.Conflict, "Incident controls are unavailable; no command was sent.");
+        }
+
         try
         {
-            bool ok = actionKind switch
+            BackendControlOperation? operation = actionKind switch
             {
-                AttentionActionKind.Pause => await _printers.PauseAsync(item.PrinterId, ct),
-                AttentionActionKind.Resume => await _printers.ResumeAsync(item.PrinterId, ct),
-                AttentionActionKind.Cancel => await _printers.CancelPrintAsync(item.PrinterId, ct),
-                _ => false,
+                AttentionActionKind.Pause => BackendControlOperation.Pause,
+                AttentionActionKind.Resume => BackendControlOperation.Resume,
+                AttentionActionKind.Cancel => BackendControlOperation.Cancel,
+                _ => null,
             };
+            if (!operation.HasValue)
+            {
+                return new AttentionActionResult(AttentionActionOutcome.Failed, "Unsupported incident action.");
+            }
 
-            if (!ok)
+            bool? ok = await controls.ExecuteIncidentAsync(item.PrinterId, job, item.OccurredAt, operation.Value, userId.ToString(), ct);
+            if (ok is null)
+            {
+                return new AttentionActionResult(
+                    AttentionActionOutcome.Conflict,
+                    "Could not confirm the action on this print. The command may have been delivered; check the printer before retrying.");
+            }
+
+            if (!ok.Value)
             {
                 // Downstream refused; leave the incident unresolved and emit no event.
                 return new AttentionActionResult(AttentionActionOutcome.Failed, "Downstream refused the command.");

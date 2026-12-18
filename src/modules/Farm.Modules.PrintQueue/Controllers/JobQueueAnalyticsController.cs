@@ -326,7 +326,7 @@ public class JobQueueAnalyticsController(
     }
 
     /// <summary>
-    /// Get print queue history (Phase 2)
+    /// Get print queue history. Pages and statistics include only jobs the caller can view.
     /// </summary>
     /// <param name="limit">Maximum number of results (default 50, max 1000)</param>
     /// <param name="offset">Number of results to skip (default 0)</param>
@@ -369,8 +369,11 @@ public class JobQueueAnalyticsController(
                 statusList = statuses.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             }
 
+            string? viewerSubject = PrintFarmerPermissions.IsFarmAdmin(User)
+                ? null
+                : QueueActorIdentity.Resolve(User);
             QueueHistoryPageDto history = await _printJobManagementService.GetQueueHistoryAsync(
-                limit, offset, sortBy, statusList, dateStart, dateEnd, deadlineStart, deadlineEnd, cancellationToken);
+                limit, offset, sortBy, statusList, dateStart, dateEnd, deadlineStart, deadlineEnd, viewerSubject, cancellationToken);
             return Ok(history);
         }
         catch (Exception ex)

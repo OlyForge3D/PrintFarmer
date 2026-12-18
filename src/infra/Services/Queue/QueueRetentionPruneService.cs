@@ -102,14 +102,21 @@ public sealed class QueueRetentionPruneService(
     {
         DateTime cutoff = now.AddDays(-_settings.OutboxRetentionDays);
         return PruneBatchedAsync<Guid>(
-            take => db.QueueDispatchOutbox
-                .Where(e =>
-                    (e.Status == Domain.QueueOutboxEventStatus.Published ||
-                     e.Status == Domain.QueueOutboxEventStatus.DeadLettered) &&
-                    e.CompletedAtUtc != null &&
-                    e.CompletedAtUtc < cutoff)
-                .OrderBy(e => e.Id)
-                .Select(e => e.Id)
+            take => (from e in db.QueueDispatchOutbox
+                     where e.Status == Domain.QueueOutboxEventStatus.Published || e.Status == Domain.QueueOutboxEventStatus.DeadLettered
+                     where e.CompletedAtUtc != null && e.CompletedAtUtc < cutoff
+                     let protectsStart = e.FailureCode == BackendControlCommandConsumerService.SupersededObservation &&
+                         e.JobStatus == nameof(PrintJobStatus.Starting)
+                     let protectsOwner = e.AttemptId != null &&
+                         (e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType ||
+                          (e.EventType == BackendControlCommandConsumerService.ObservationEventType && protectsStart) ||
+                          ((e.EventType == BackendControlCommandConsumerService.ObservationEventType ||
+                            e.EventType == BackendControlCommandConsumerService.EventType) &&
+                           e.FailureCode == "manual_control_reconciliation_required"))
+                     where !protectsOwner || !db.PrinterDispatchStates.Any(s =>
+                         s.PrinterId == e.PrinterId && s.ActiveJobId == e.AggregateId && s.ActiveDispatchAttemptId == e.AttemptId)
+                     orderby e.Id
+                     select e.Id)
                 .Take(take)
                 .ToListAsync(ct),
             ids => db.QueueDispatchOutbox.Where(e => ids.Contains(e.Id)).ExecuteDeleteAsync(ct),
@@ -119,17 +126,19 @@ public sealed class QueueRetentionPruneService(
     private Task<int> PruneDispatchAttemptsAsync(AppDbContext db, DateTime now, CancellationToken ct)
     {
         DateTime cutoff = now.AddDays(-_settings.DispatchAttemptRetentionDays);
+
+        // Acceptance ends dispatch, not the physical print. Its active owner still
+        // supplies the provider identity for callback and history reconciliation.
+        var eligible = db.QueueDispatchAttempts.Where(a =>
+            !a.RequiresReconciliation && a.TerminalAtUtc != null && a.TerminalAtUtc < cutoff &&
+            !db.PrinterDispatchStates.Any(s => s.PrinterId == a.PrinterId && s.ActiveDispatchAttemptId == a.Id));
         return PruneBatchedAsync<Guid>(
-            take => db.QueueDispatchAttempts
-                .Where(a =>
-                    !a.RequiresReconciliation &&
-                    a.TerminalAtUtc != null &&
-                    a.TerminalAtUtc < cutoff)
+            take => eligible
                 .OrderBy(a => a.Id)
                 .Select(a => a.Id)
                 .Take(take)
                 .ToListAsync(ct),
-            ids => db.QueueDispatchAttempts.Where(a => ids.Contains(a.Id)).ExecuteDeleteAsync(ct),
+            ids => eligible.Where(a => ids.Contains(a.Id)).ExecuteDeleteAsync(ct),
             ct);
     }
 

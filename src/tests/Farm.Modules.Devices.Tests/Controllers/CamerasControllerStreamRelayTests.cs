@@ -45,7 +45,7 @@ public class CamerasControllerStreamRelayTests
     {
         var existing = new Camera { Id = Guid.NewGuid(), Name = "Bench" };
         _cameras.Setup(s => s.FindByIdAsync(existing.Id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
-        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
+        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraUpdateAccessCheck>()))
             .ThrowsAsync(new CameraRelayException(Message));
 
         ActionResult<CameraDto> result = await CreateController().UpdateCameraAsync(
@@ -62,7 +62,7 @@ public class CamerasControllerStreamRelayTests
         var existing = new Camera { Id = Guid.NewGuid(), Name = "Bench" };
         var rejection = new CameraSourceRequiredException();
         _cameras.Setup(s => s.FindByIdAsync(existing.Id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
-        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraAccessCheck>()))
+        _cameras.Setup(s => s.UpdateAsync(existing.Id, It.IsAny<UpdateCameraDto>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>(), It.IsNotNull<CameraUpdateAccessCheck>()))
             .ThrowsAsync(rejection);
 
         ActionResult<CameraDto> result = await CreateController().UpdateCameraAsync(

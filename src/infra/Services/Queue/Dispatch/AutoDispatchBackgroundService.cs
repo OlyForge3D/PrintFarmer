@@ -505,9 +505,7 @@ public sealed class AutoDispatchBackgroundService(
                 .FirstOrDefaultAsync(value => value.Id == printerId, ct);
         }
 
-        if (printer is null ||
-            (printer.DispatchState?.AutoDispatchState ?? AutoDispatchState.None) !=
-            AutoDispatchState.Ready)
+        if (printer?.DispatchState is not { AutoDispatchState: AutoDispatchState.Ready } readyState)
         {
             logger.LogDebug(
                 "[AutoDispatch] Printer {PrinterId} is not ready after ready-gate evaluation (state: {State})",
@@ -625,7 +623,9 @@ public sealed class AutoDispatchBackgroundService(
                     job.Id,
                     jobName,
                     printerScore,
-                    ClaimedJobId: job.Id);
+                    ClaimedJobId: job.Id,
+                    JobRevision: job.Revision,
+                    DispatchStateRevision: readyState.Revision);
             }
 
             jobsThatCouldNotBeClaimed.Add(job.Id);
@@ -725,13 +725,25 @@ public sealed class AutoDispatchBackgroundService(
                     maxConcurrentDispatches,
                     ct))
             {
-                dispatched =
-                await dispatchService.DispatchJobAsync(
-                    plan.JobId,
-                    plan.PrinterId,
-                    QueueActorIdentity.AutoDispatch,
-                    score,
-                    ct);
+                try
+                {
+                    dispatched = await dispatchService.DispatchAutoJobAsync(
+                        plan.JobId,
+                        plan.PrinterId,
+                        score,
+                        plan.JobRevision,
+                        plan.DispatchStateRevision,
+                        ct);
+                }
+                catch (StaleAutoDispatchSelectionException ex)
+                {
+                    logger.LogInformation(
+                        ex,
+                        "[AutoDispatch] Skipping stale selection for job {JobId} on printer {PrinterId}",
+                        plan.JobId,
+                        plan.PrinterId);
+                    return;
+                }
             }
 
             if (dispatched.DispatchResult?.Outcome != DispatchAttemptOutcome.Accepted)
@@ -747,21 +759,7 @@ public sealed class AutoDispatchBackgroundService(
                 jobToUpdate.DispatchMode = (int)DispatchMode.Auto;
             }
 
-            Printer? printerToUpdate = await db.Printers
-                .Include(value => value.DispatchState)
-                .FirstOrDefaultAsync(value => value.Id == plan.PrinterId, ct);
-            if (printerToUpdate is not null)
-            {
-                PrinterDispatchState dispatchState = printerToUpdate.DispatchState
-                    ?? new PrinterDispatchState { PrinterId = printerToUpdate.Id };
-                dispatchState.AutoDispatchState = AutoDispatchState.None;
-                dispatchState.BedPreConfirmed = false;
-                if (printerToUpdate.DispatchState is null)
-                {
-                    printerToUpdate.DispatchState = dispatchState;
-                }
-            }
-
+            // The reviewed claim consumed Ready. A newer approval belongs to the next print.
             await db.SaveChangesAsync(ct);
             logger.LogInformation(
                 "[AutoDispatch] Dispatched job {JobId} ({JobName}) → printer {PrinterName} (score: {Score:F1})",
@@ -803,6 +801,10 @@ public sealed class AutoDispatchBackgroundService(
         Exception exception,
         CancellationToken ct)
     {
+        // A mapped claim error does not prove another writer changed the selection.
+        string reason = exception is QueueRevisionConflictException
+            ? "Automatic dispatch could not confirm the job and Ready approval. Check the queue and printer status."
+            : exception.Message;
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.DispatchLogs.Add(new DispatchLog(_timeProvider.GetUtcNow())
@@ -812,7 +814,7 @@ public sealed class AutoDispatchBackgroundService(
             PrinterId = plan.PrinterId,
             Action = DispatchAction.Failed,
             Score = score.TotalScore,
-            Reason = $"Auto-dispatch failed: {exception.Message}",
+            Reason = $"Auto-dispatch failed: {reason}",
         });
 
         try
@@ -833,7 +835,7 @@ public sealed class AutoDispatchBackgroundService(
                 JobId = plan.JobId,
                 PrinterId = plan.PrinterId,
                 PrinterName = plan.PrinterName,
-                Reason = exception.Message,
+                Reason = reason,
             },
             ct);
     }
@@ -877,7 +879,9 @@ public sealed class AutoDispatchBackgroundService(
         Guid JobId,
         string JobName,
         DispatchScore? Score,
-        Guid? ClaimedJobId)
+        Guid? ClaimedJobId,
+        long JobRevision = 0,
+        long DispatchStateRevision = 0)
     {
         public static DispatchPlan NoWork { get; } = new(
             DispatchPlanKind.NoWork,
