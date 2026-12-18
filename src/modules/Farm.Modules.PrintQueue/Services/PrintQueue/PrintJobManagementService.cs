@@ -3077,12 +3077,7 @@ public class PrintJobManagementService(
                 // same order as accepted controls, lock the source job, its file and printer until
                 // commit and recheck them so an edit committed since the earlier read cannot be queued.
                 Guid printerId = current.AssignedPrinterId!.Value;
-                await db.PrintJobs.Where(job => job.Id == jobId)
-                    .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
-                await db.GcodeFiles.Where(gcode => gcode.Id == currentFile.Id)
-                    .ExecuteUpdateAsync(gcode => gcode.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
-                await db.Printers.Where(printer => printer.Id == printerId)
-                    .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
+                await HistoryRerunCommitGuard.LockReviewedRowsAsync(db, jobId, currentFile.Id, printerId, cancellationToken);
                 var (_, lockedFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(lockedFile);
 

@@ -95,9 +95,12 @@ public sealed class HistoryRerunLockOrderProviderTests
         }
     }
 
-    [Fact]
+    [Theory]
     [Trait("Category", "Docker")]
-    public async Task HistoryRerunCommitGuard_OnSqlServer_HoldsReviewedJobUntilCommit()
+    [InlineData("job")]
+    [InlineData("file")]
+    [InlineData("printer")]
+    public async Task HistoryRerunCommitGuard_OnSqlServer_HoldsReviewedRowsUntilCommit(string editedRow)
     {
         DbContextOptions<AppDbContext> options = CreateIsolatedOptions();
         await using var setup = new AppDbContext(options);
@@ -105,23 +108,59 @@ public sealed class HistoryRerunLockOrderProviderTests
         {
             await setup.Database.MigrateAsync();
             Guid sourceJobId = Guid.NewGuid();
-            setup.PrintJobs.Add(new PrintJob { Id = sourceJobId, Name = "History job", Status = PrintJobStatus.Completed });
+            Guid fileId = Guid.NewGuid();
+            Guid printerId = Guid.NewGuid();
+            var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "History maker" };
+            var model = new PrinterModel { Id = Guid.NewGuid(), ManufacturerId = manufacturer.Id, Name = "History model" };
+            setup.Manufacturers.Add(manufacturer);
+            setup.PrinterModels.Add(model);
+            setup.Printers.Add(new Printer
+            {
+                Id = printerId,
+                Name = "History printer",
+                ServerUrl = "http://history-printer",
+                ManufacturerId = manufacturer.Id,
+                ModelId = model.Id,
+            });
+            var folder = new FolderNode { Id = Guid.NewGuid(), Path = "/", FolderType = "gcode" };
+            setup.GcodeFiles.Add(new GcodeFile
+            {
+                Id = fileId,
+                Folder = folder,
+                Name = "history.gcode",
+                FileName = "history.gcode",
+                FilePath = "/tmp",
+                FileHash = new string('a', 64),
+                FileSizeBytes = 1,
+            });
+            setup.PrintJobs.Add(new PrintJob
+            {
+                Id = sourceJobId,
+                Name = "History job",
+                Status = PrintJobStatus.Completed,
+                GcodeFileId = fileId,
+                AssignedPrinterId = printerId,
+            });
             _ = await setup.SaveChangesAsync();
 
             await using var rerun = new AppDbContext(options);
             await using var editor = new AppDbContext(options);
             await using var rerunTransaction = await rerun.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             _ = await new DbOutboxSequenceAllocator().AllocateAsync(rerun);
-            _ = await rerun.PrintJobs.Where(job => job.Id == sourceJobId)
-                .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision));
+            await HistoryRerunCommitGuard.LockReviewedRowsAsync(rerun, sourceJobId, fileId, printerId);
 
             // An edit that arrives after the guard waits, so the rerun's final recheck stays valid.
-            Task<int> edit = editor.PrintJobs.Where(job => job.Id == sourceJobId)
-                .ExecuteUpdateAsync(job => job.SetProperty(row => row.Status, PrintJobStatus.Queued));
+            Task<int> edit = editedRow switch
+            {
+                "job" => editor.PrintJobs.Where(job => job.Id == sourceJobId)
+                    .ExecuteUpdateAsync(job => job.SetProperty(row => row.Status, PrintJobStatus.Queued)),
+                "file" => editor.GcodeFiles.Where(gcode => gcode.Id == fileId)
+                    .ExecuteUpdateAsync(gcode => gcode.SetProperty(row => row.FileName, "renamed.gcode")),
+                "printer" => editor.Printers.Where(printer => printer.Id == printerId)
+                    .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Name, "Renamed printer")),
+                _ => throw new ArgumentOutOfRangeException(nameof(editedRow)),
+            };
             Assert.NotSame(edit, await Task.WhenAny(edit, Task.Delay(TimeSpan.FromSeconds(2))));
-            Assert.Equal(
-                PrintJobStatus.Completed,
-                await rerun.PrintJobs.Where(job => job.Id == sourceJobId).Select(job => job.Status).SingleAsync());
             await rerunTransaction.CommitAsync();
 
             Assert.Equal(1, await edit.WaitAsync(TimeSpan.FromSeconds(30)));
