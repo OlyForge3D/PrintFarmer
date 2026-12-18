@@ -298,7 +298,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.pfTextPrimary)
                         .lineLimit(compact ? 1 : nil)
-                        .truncationMode(.tail)
+                        .truncationMode(compact ? .middle : .tail)
                         .fixedSize(horizontal: false, vertical: !compact)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityLabel("\(printer.name), printer detail")

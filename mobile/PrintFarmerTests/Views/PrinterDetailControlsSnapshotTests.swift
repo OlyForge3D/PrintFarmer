@@ -568,6 +568,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     /// `PrinterControlsAccess.isEntryVisible(for:)` returns `true`.
     private func makePrinter(
         backend: PrinterBackend,
+        name: String? = nil,
         isOnline: Bool = true,
         state: String? = "idle"
     ) throws -> Printer {
@@ -584,10 +585,16 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             case .unknown: return "Unknown"
             }
         }()
-        let json = TestJSON.printer.replacingOccurrences(
+        var json = TestJSON.printer.replacingOccurrences(
             of: "\"backend\": \"Moonraker\"",
             with: "\"backend\": \"\(backendString)\""
         )
+        if let name {
+            json = json.replacingOccurrences(
+                of: "\"name\": \"Prusa MK4\"",
+                with: "\"name\": \"\(name)\""
+            )
+        }
         var printer = try TestData.decodePrinter(from: json)
         printer.isOnline = isOnline
         printer.state = state
@@ -1391,7 +1398,9 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     }
 
     func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
-        let printer = try makePrinter(backend: .moonraker)
+        let printer = try makePrinter(
+            backend: .moonraker, name: "North Farm Printer Station Distinct Unit 02"
+        )
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(1...12, id: \.self) { row in
@@ -1402,64 +1411,79 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             .padding(16)
         }
 
-        for selection in [PrinterDetailPanel.status, .control] {
-            let content = PrinterDetailPanelsHost(
-                selection: .constant(selection), controlsAvailable: true, printer: printer,
-                status: { page }, control: { page }, filament: { page }, queue: { page }
-            )
-            .environment(\.dynamicTypeSize, .accessibility5)
-            .frame(width: 667, height: 218)
-            let (window, controller) = install(content)
-            defer { window.isHidden = true }
-            window.frame.size = CGSize(width: 667, height: 218)
-            controller.view.frame = window.bounds
-            try await settle(controller)
+        for width: CGFloat in [320, 667] {
+            for selection in [PrinterDetailPanel.status, .control] {
+                let content = PrinterDetailPanelsHost(
+                    selection: .constant(selection), controlsAvailable: true, printer: printer,
+                    status: { page }, control: { page }, filament: { page }, queue: { page }
+                )
+                .environment(\.dynamicTypeSize, .accessibility5)
+                .frame(width: width, height: 218)
+                let (window, controller) = install(content)
+                defer { window.isHidden = true }
+                window.frame.size = CGSize(width: width, height: 218)
+                controller.view.frame = window.bounds
+                try await settle(controller)
 
-            func views(in view: UIView, identifier: String) -> [UIView] {
-                let own = view.accessibilityIdentifier == identifier ? [view] : []
-                return own + view.subviews.flatMap { views(in: $0, identifier: identifier) }
+                func scrollViews(in view: UIView) -> [UIScrollView] {
+                    ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+                }
+
+                let accessibilityElements = VisibleText.elements(in: controller.view)
+                let identity = try XCTUnwrap(
+                    accessibilityElements.first {
+                        ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier == "printer.detail.identity"
+                    },
+                    "The constrained header must retain a printer identity cue in the accessibility tree"
+                )
+                let identityFrame: CGRect
+                if let identityView = identity as? UIView {
+                    identityFrame = identityView.accessibilityFrame
+                } else if let identityElement = identity as? UIAccessibilityElement {
+                    identityFrame = identityElement.accessibilityFrame
+                } else {
+                    XCTFail("The printer identity must expose a rendered accessibility frame")
+                    continue
+                }
+                XCTAssertFalse(identityFrame.isEmpty, "The printer identity must remain visible")
+                XCTAssertTrue(
+                    VisibleText.collect(in: controller.view).contains { $0.contains(printer.name) },
+                    "The full printer name must remain available to assistive technology"
+                )
+
+                let headerScroll = try XCTUnwrap(
+                    scrollViews(in: controller.view).first {
+                        $0.accessibilityIdentifier == "printer.detail.panel.header.scroll"
+                    },
+                    "The short accessibility-size host must scroll the selector"
+                )
+                let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+                let identityWindowFrame = window.convert(identityFrame, from: nil)
+                XCTAssertTrue(window.bounds.contains(identityWindowFrame), "The printer identity must stay visible")
+                XCTAssertLessThanOrEqual(
+                    identityWindowFrame.maxY, headerFrame.minY + 1,
+                    "The pinned printer identity must remain above the selector viewport"
+                )
+
+                let selected = try panelControl(
+                    "printer.detail.panel.select.\(selection.rawValue)", in: controller
+                )
+                let selectedFrame = selected.convert(selected.bounds, to: window)
+                XCTAssertTrue(
+                    headerFrame.contains(selectedFrame),
+                    "The selected \(selection.title) button must be fully visible in the selector viewport"
+                )
+
+                let pageScroll = try XCTUnwrap(
+                    scrollViews(in: controller.view)
+                        .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                        .max { $0.contentSize.height < $1.contentSize.height },
+                    "The active detail page must remain scrollable"
+                )
+                let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+                XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The active page must keep its minimum viewport")
+                XCTAssertTrue(pageScroll.isScrollEnabled, "The active page's overflowing content must remain scrollable")
             }
-            func scrollViews(in view: UIView) -> [UIScrollView] {
-                ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
-            }
-
-            let identity = try XCTUnwrap(
-                views(in: controller.view, identifier: "printer.detail.identity").first,
-                "The constrained header must retain a printer identity cue"
-            )
-            let identityFrame = identity.convert(identity.bounds, to: window)
-            XCTAssertTrue(window.bounds.contains(identityFrame), "The printer identity must stay visible")
-
-            let headerScroll = try XCTUnwrap(
-                scrollViews(in: controller.view).first {
-                    $0.accessibilityIdentifier == "printer.detail.panel.header.scroll"
-                },
-                "The short accessibility-size host must scroll the selector"
-            )
-            let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
-            XCTAssertLessThanOrEqual(
-                identityFrame.maxY, headerFrame.minY + 1,
-                "The pinned printer identity must remain above the selector viewport"
-            )
-
-            let selected = try panelControl(
-                "printer.detail.panel.select.\(selection.rawValue)", in: controller
-            )
-            let selectedFrame = selected.convert(selected.bounds, to: window)
-            XCTAssertTrue(
-                headerFrame.contains(selectedFrame),
-                "The selected \(selection.title) button must be fully visible in the selector viewport"
-            )
-
-            let pageScroll = try XCTUnwrap(
-                scrollViews(in: controller.view)
-                    .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
-                    .max { $0.contentSize.height < $1.contentSize.height },
-                "The active detail page must remain scrollable"
-            )
-            let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
-            XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The active page must keep its minimum viewport")
-            XCTAssertTrue(pageScroll.isScrollEnabled, "The active page's overflowing content must remain scrollable")
         }
     }
 
