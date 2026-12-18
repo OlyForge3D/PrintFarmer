@@ -229,7 +229,7 @@ public class IdempotencyStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task PruneExpired_DeletesOnlyBeyondWindow()
+    public async Task PruneExpired_DeletesOnlyGenericRecordsBeyondWindow()
     {
         IdempotencyStore sut = CreateSut();
         DateTime now = DateTime.UtcNow;
@@ -274,6 +274,17 @@ public class IdempotencyStoreTests : IDisposable
                     Status = IdempotencyRecordStatus.Completed,
                     CreatedAt = now - window + TimeSpan.FromTicks(1),
                     UpdatedAt = now - window + TimeSpan.FromTicks(1),
+                },
+                new IdempotencyRecord
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = "u",
+                    RouteKey = $"{IdempotencyStore.HistoryRerunRoutePrefix}{Guid.NewGuid():N}",
+                    IdempotencyKey = "historyReceipt",
+                    RequestHash = "h",
+                    Status = IdempotencyRecordStatus.Completed,
+                    CreatedAt = now - window - TimeSpan.FromDays(1),
+                    UpdatedAt = now - window - TimeSpan.FromDays(1),
                 });
             _ = await seed.SaveChangesAsync(CancellationToken.None);
         }
@@ -286,8 +297,8 @@ public class IdempotencyStoreTests : IDisposable
             .Select(r => r.IdempotencyKey)
             .OrderBy(k => k)
             .ToListAsync(CancellationToken.None);
-        _ = remaining.Should().BeEquivalentTo(new[] { "atCutoff", "inside" },
-            "the exact-cutoff row is retained under the exclusive boundary and the inside row is well within the window");
+        _ = remaining.Should().BeEquivalentTo(new[] { "atCutoff", "inside", "historyReceipt" },
+            "the replay cutoff is exclusive and permanent History receipts are not response-cache entries");
     }
 
     [Fact]
