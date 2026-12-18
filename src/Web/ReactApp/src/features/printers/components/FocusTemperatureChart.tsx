@@ -22,7 +22,8 @@ function tone(series: ChartSeries) {
 }
 
 // Each series also has its own line pattern, so it never depends on colour alone (WCAG 1.4.1): several theme
-// palettes put Bed and Chamber, or tools, within a hue a colour-blind reader cannot tell apart.
+// palettes put Bed and Chamber, or tools, within a hue a colour-blind reader cannot tell apart. Like the colours,
+// patterns repeat after four tools. Only Chamber's dots use round caps; on dashes they would close the gaps.
 const dashByTool = [undefined, '12 4 2 4', '4 4', '12 4 2 4 2 4'];
 
 function seriesDash(series: ChartSeries) {
@@ -31,10 +32,15 @@ function seriesDash(series: ChartSeries) {
   return dashByTool[(series.toolIndex ?? 0) % dashByTool.length];
 }
 
-function Swatch({ series, width }: { series: ChartSeries; width: number }) {
+function seriesCap(series: ChartSeries) {
+  return series.kind === 'Chamber' ? 'round' : 'butt';
+}
+
+/** 30 units long, so the legend and tooltip both show where T1's and T3's patterns differ. */
+function Swatch({ series }: { series: ChartSeries }) {
   return (
-    <svg aria-hidden="true" data-swatch={series.id} viewBox={`0 0 ${width} 10`} width={width} height="10" className={`${tone(series)} shrink-0`}>
-      <path d={`M1 5H${width - 1}`} stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeDasharray={seriesDash(series)} fill="none" />
+    <svg aria-hidden="true" data-swatch={series.id} viewBox="0 0 32 10" width="32" height="10" className={`${tone(series)} shrink-0`}>
+      <path d="M1 5H31" stroke="currentColor" strokeWidth="2.4" strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} fill="none" />
     </svg>
   );
 }
@@ -155,7 +161,7 @@ function Legend({ series, first }: { series: readonly ChartSeries[]; first: bool
       className={`m-0 mt-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-pf-text-secondary ${first ? 'justify-center' : ''}`}>
       {series.map(item => (
         <li key={item.id} className="inline-flex items-center gap-1.5">
-          <Swatch series={item} width={32} />
+          <Swatch series={item} />
           {item.label}
         </li>
       ))}
@@ -313,7 +319,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           <g key={series.id} data-series={series.id} className={tone(series)}>
             {series.measured.map(run => run.length > 1
               ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
-                strokeLinecap="round" strokeDasharray={seriesDash(series)} />
+                strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} />
               : <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
           </g>
         ))}
@@ -379,7 +385,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           <div className="mb-1 font-mono text-pf-text-secondary">{clockSeconds.format(at)}</div>
           {model.series.map(series => (
             <div key={series.id} className="flex items-center gap-2 whitespace-nowrap">
-              <Swatch series={series} width={24} />
+              <Swatch series={series} />
               <span className="min-w-0 truncate text-pf-text-secondary">{series.label}</span>
               <span className="ml-auto pl-3 font-semibold tabular-nums text-pf-text-primary">{shortReading(readingAt(series, at))}</span>
             </div>
