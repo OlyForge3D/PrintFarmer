@@ -406,9 +406,9 @@ public class PrinterStatusCache :
             || PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State));
 
     /// <summary>
-    /// Records the first time an online printer reported a raw terminal failure state (for
-    /// example PrusaLink <c>STOPPED</c>) directly after an active print, together with the
-    /// stopped job name when known. The evidence survives later idle/ready and offline
+    /// Records when an online printer reported a raw terminal failure state (for example
+    /// PrusaLink <c>STOPPED</c>) directly after an active print, together with the stopped job
+    /// name when known; a later stop of another tracked print replaces it. The evidence survives later idle/ready and offline
     /// observations so orphan recovery cannot credit a stopped print as completed after its
     /// failure write was lost, and is cleared when a new print becomes active. Only raw backend
     /// states count: normalized states can map recoverable conditions to <c>Error</c>. The
@@ -427,17 +427,8 @@ public class PrinterStatusCache :
             return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
         }
 
-        if (previous?.TerminalFailureState is string previousState
-            && previous.TerminalFailureObservedAtUtc is DateTime previousObservedAtUtc)
-        {
-            return new TerminalEvidence(
-                previousState,
-                previousObservedAtUtc,
-                previous.TerminalFailureJobName,
-                activePrintObserved,
-                activePrintJobName);
-        }
-
+        // A stop that follows tracked print activity belongs to that print, so it replaces any
+        // evidence still held from an earlier stopped print.
         if (status.IsOnline
             && previous?.ActivePrintObserved == true
             && PrinterStateClassifier.IsPrintTerminatedState(status.RawActivityState))
@@ -451,6 +442,17 @@ public class PrinterStatusCache :
                 status.RawActivityState!.Trim(),
                 observedAtUtc,
                 jobName,
+                activePrintObserved,
+                activePrintJobName);
+        }
+
+        if (previous?.TerminalFailureState is string previousState
+            && previous.TerminalFailureObservedAtUtc is DateTime previousObservedAtUtc)
+        {
+            return new TerminalEvidence(
+                previousState,
+                previousObservedAtUtc,
+                previous.TerminalFailureJobName,
                 activePrintObserved,
                 activePrintJobName);
         }
@@ -496,15 +498,25 @@ public class PrinterStatusCache :
     // print: continuing an observed print, or naming a job other than the print that already
     // ended. A BUSY after a completion that is jobless, or still carries the finished job's stale
     // name, is a non-printing operation whose later error must not fail the finished job.
-    private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous) =>
-        PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState)
-        || (PrinterStateClassifier.IsActivePrintingJob(status.State)
-            && (previous?.ActivePrintObserved == true
-                || (!string.IsNullOrWhiteSpace(status.JobName)
-                    && !string.Equals(
-                        status.JobName.Trim(),
-                        previous?.ActivePrintJobName?.Trim(),
-                        StringComparison.OrdinalIgnoreCase))));
+    private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous)
+    {
+        if (PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState))
+        {
+            return true;
+        }
+
+        if (!PrinterStateClassifier.IsActivePrintingJob(status.State))
+        {
+            return false;
+        }
+
+        return previous?.ActivePrintObserved == true
+            || NamesDifferentJob(status.JobName, previous?.ActivePrintJobName);
+    }
+
+    private static bool NamesDifferentJob(string? jobName, string? lastObservedJobName) =>
+        !string.IsNullOrWhiteSpace(jobName)
+        && !string.Equals(jobName.Trim(), lastObservedJobName?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     // Only a raw active state proves a new print started: a non-printing BUSY (filament unload,
     // homing) after a stop also normalizes to Printing and must not erase the stop evidence.

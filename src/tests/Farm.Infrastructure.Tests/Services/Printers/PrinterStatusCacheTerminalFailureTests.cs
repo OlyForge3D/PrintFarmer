@@ -231,6 +231,22 @@ public sealed class PrinterStatusCacheTerminalFailureTests
     }
 
     [Fact]
+    public void SecondStoppedPrintWithoutRawPrinting_ReplacesEarlierEvidence()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        Observe("STOPPED", "Complete", "a.gcode");
+        Observe("READY", "Idle", jobName: null);
+
+        Observe("BUSY", "Printing", "b.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+        Observe("READY", "Idle", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("b.gcode");
+    }
+
+    [Fact]
     public void BusyNamingNewJobAfterFinishedPrint_ThenStop_RecordsEvidence()
     {
         Observe("PRINTING", "Printing", "a.gcode");
