@@ -1390,6 +1390,79 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         XCTAssertLessThanOrEqual(controlFrame.maxY, pageViewport.minY, "The header must not cover the selected control")
     }
 
+    func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
+        let printer = try makePrinter(backend: .moonraker)
+        let page = ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Printer detail page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+
+        for selection in [PrinterDetailPanel.status, .control] {
+            let content = PrinterDetailPanelsHost(
+                selection: .constant(selection), controlsAvailable: true, printer: printer,
+                status: { page }, control: { page }, filament: { page }, queue: { page }
+            )
+            .environment(\.dynamicTypeSize, .accessibility5)
+            .frame(width: 667, height: 218)
+            let (window, controller) = install(content)
+            defer { window.isHidden = true }
+            window.frame.size = CGSize(width: 667, height: 218)
+            controller.view.frame = window.bounds
+            try await settle(controller)
+
+            func views(in view: UIView, identifier: String) -> [UIView] {
+                let own = view.accessibilityIdentifier == identifier ? [view] : []
+                return own + view.subviews.flatMap { views(in: $0, identifier: identifier) }
+            }
+            func scrollViews(in view: UIView) -> [UIScrollView] {
+                ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+            }
+
+            let identity = try XCTUnwrap(
+                views(in: controller.view, identifier: "printer.detail.identity").first,
+                "The constrained header must retain a printer identity cue"
+            )
+            let identityFrame = identity.convert(identity.bounds, to: window)
+            XCTAssertTrue(window.bounds.contains(identityFrame), "The printer identity must stay visible")
+
+            let headerScroll = try XCTUnwrap(
+                scrollViews(in: controller.view).first {
+                    $0.accessibilityIdentifier == "printer.detail.panel.header.scroll"
+                },
+                "The short accessibility-size host must scroll the selector"
+            )
+            let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+            XCTAssertLessThanOrEqual(
+                identityFrame.maxY, headerFrame.minY + 1,
+                "The pinned printer identity must remain above the selector viewport"
+            )
+
+            let selected = try panelControl(
+                "printer.detail.panel.select.\(selection.rawValue)", in: controller
+            )
+            let selectedFrame = selected.convert(selected.bounds, to: window)
+            XCTAssertTrue(
+                headerFrame.contains(selectedFrame),
+                "The selected \(selection.title) button must be fully visible in the selector viewport"
+            )
+
+            let pageScroll = try XCTUnwrap(
+                scrollViews(in: controller.view)
+                    .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                    .max { $0.contentSize.height < $1.contentSize.height },
+                "The active detail page must remain scrollable"
+            )
+            let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+            XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The active page must keep its minimum viewport")
+            XCTAssertTrue(pageScroll.isScrollEnabled, "The active page's overflowing content must remain scrollable")
+        }
+    }
+
     func test_accessibilitySelectorAndPageFitAcrossCompactHosts() async throws {
         let printer = try makePrinter(backend: .moonraker)
         let hosts: [(CGFloat, CGFloat)] = [(320, 568), (375, 667), (390, 844)]

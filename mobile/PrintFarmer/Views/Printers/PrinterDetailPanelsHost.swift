@@ -115,18 +115,28 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     private func scrollableHeader(inset: CGFloat, height: CGFloat) -> some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                header(inset: inset)
-            }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: height, alignment: .top)
-            .accessibilityIdentifier("printer.detail.panel.header.scroll")
-            .onChange(of: selection, initial: true) { _, _ in
-                withAnimation {
-                    proxy.scrollTo("printer.detail.panel.selector", anchor: .bottom)
+            VStack(alignment: .leading, spacing: 0) {
+                if let printer {
+                    PrinterDetailIdentityHeader(printer: printer, compact: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, inset)
+                }
+                ScrollView(.vertical) {
+                    PrinterDetailPanelPicker(selection: $selection)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, inset)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("printer.detail.panel.header.scroll")
+                .onChange(of: selection, initial: true) { _, selected in
+                    withAnimation {
+                        proxy.scrollTo(selected, anchor: .bottom)
+                    }
                 }
             }
+            .frame(height: height, alignment: .top)
+            .background(Color.pfBackground)
         }
     }
 
@@ -193,6 +203,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 selected: selection == panel,
                 compact: true, textSize: 13, segmented: true
             ) { selection = panel }
+            .id(panel)
         }
     }
 
@@ -248,9 +259,13 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     struct PrinterDetailIdentityHeader: View {
         let printer: Printer
+        var compact = false
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
         private var status: String { Self.statusText(state: printer.state, isOnline: printer.isOnline) }
+        private var compactStatus: String {
+            printer.inMaintenance ? "\(status), Maintenance" : status
+        }
 
         /// Ready, idle and operational all read "Idle", matching the printer list.
         static func statusText(state: String?, isOnline: Bool) -> String {
@@ -273,7 +288,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         }
 
         var body: some View {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let isStacked = dynamicTypeSize.isAccessibilitySize && !compact
+            let layout = isStacked
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
             layout {
@@ -281,26 +297,41 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     Text(printer.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.pfTextPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(compact ? 1 : nil)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: !compact)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityLabel("\(printer.name), printer detail")
                         .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
+                if compact {
                     HStack(spacing: 6) {
                         Circle().fill(statusColor).frame(width: 6, height: 6)
                             .accessibilityHidden(true)
-                        Text(status)
+                        Text(compactStatus)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Color.pfTextPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    if printer.inMaintenance {
-                        Text("Maintenance")
-                            .font(.body)
-                            .foregroundStyle(Color.pfTextPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(compactStatus)
+                } else {
+                    VStack(alignment: isStacked ? .leading : .trailing, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Circle().fill(statusColor).frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(status)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if printer.inMaintenance {
+                            Text("Maintenance")
+                                .font(.body)
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
