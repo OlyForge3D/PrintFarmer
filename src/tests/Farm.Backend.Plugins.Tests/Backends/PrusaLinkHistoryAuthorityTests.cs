@@ -1387,6 +1387,61 @@ public sealed class PrusaLinkHistoryAuthorityTests
         bodies.Should().AllBe("G28\n");
     }
 
+    [Fact]
+    public async Task UploadAndStartPrintAsync_DigestChallengeReplay_ResendsOnlyBytesFromCallerOrigin()
+    {
+        var puts = new List<(string Body, long? Length, bool Authorized)>();
+        int posts = 0;
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
+            }
+
+            if (request.Method == HttpMethod.Post)
+            {
+                posts++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            bool authorized = request.Headers.Authorization is not null;
+            puts.Add((
+                request.Content!.ReadAsStringAsync().GetAwaiter().GetResult(),
+                request.Content.Headers.ContentLength,
+                authorized));
+            if (authorized)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            var challenge = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            challenge.Headers.WwwAuthenticate.ParseAdd("""Digest realm="Printer API", nonce="0123456789abcdef" """);
+            return challenge;
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("HDRG28\n"));
+        content.Position = 3;
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            "calibration.gcode",
+            content,
+            new PrinterCredential { Username = "maker", Password = "secret" });
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
+        puts.Select(put => put.Authorized).Should().Equal(false, true);
+        puts.Should().AllSatisfy(put =>
+        {
+            put.Body.Should().Be("G28\n");
+            put.Length.Should().Be(4);
+        });
+        posts.Should().Be(1);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Conflict, UploadAndPrintOutcome.FailedBeforeStart)]
     [InlineData(HttpStatusCode.RequestTimeout, UploadAndPrintOutcome.Unknown)]

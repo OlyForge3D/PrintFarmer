@@ -610,10 +610,10 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     // when the body can be rewound. Lossy links can stall past Buddy's 10s transfer inactivity abort.
     private async Task<bool> UploadForStartAsync(string baseUrl, string storagePath, string filePath, Stream fileContent, PrinterCredential? credential, CancellationToken ct)
     {
+        // The request disposes its content stream and digest replay rewinds to position 0, so
+        // upload through a leave-open view whose position 0 is the caller's starting position.
         long origin = fileContent.CanSeek ? fileContent.Position : 0;
-
-        // The request disposes its content stream, so shield the caller's stream for the rewind.
-        using var body = new LeaveOpenStream(fileContent);
+        using var body = new LeaveOpenStream(fileContent, origin);
         try
         {
             return await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, body, credential, printAfterUpload: false, overwrite: true, ct);
@@ -622,25 +622,27 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         {
             _logger?.LogWarning(ex, "PrusaLink upload was interrupted; retrying once");
             fileContent.Position = origin;
-            using var retryBody = new LeaveOpenStream(fileContent);
+            using var retryBody = new LeaveOpenStream(fileContent, origin);
             return await _apiClient.UploadFileAsync(baseUrl, storagePath, filePath, retryBody, credential, printAfterUpload: false, overwrite: true, ct);
         }
     }
 
-    private sealed class LeaveOpenStream(Stream inner) : Stream
+    private sealed class LeaveOpenStream(Stream inner, long origin) : Stream
     {
+        private readonly long _origin = origin;
+
         public override bool CanRead => inner.CanRead;
 
         public override bool CanSeek => inner.CanSeek;
 
         public override bool CanWrite => false;
 
-        public override long Length => inner.Length;
+        public override long Length => inner.Length - _origin;
 
         public override long Position
         {
-            get => inner.Position;
-            set => inner.Position = value;
+            get => inner.Position - _origin;
+            set => inner.Position = _origin + value;
         }
 
         public override void Flush()
@@ -655,7 +657,8 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
             inner.ReadAsync(buffer, cancellationToken);
 
-        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override long Seek(long offset, SeekOrigin origin) =>
+            inner.Seek(origin == SeekOrigin.Begin ? _origin + offset : offset, origin) - _origin;
 
         public override Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken) =>
             inner.CopyToAsync(destination, bufferSize, cancellationToken);

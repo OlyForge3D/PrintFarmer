@@ -1,9 +1,11 @@
 ﻿using System.Net;
 using Farm.Backend.Plugin.PrusaLink;
+using Farm.Infrastructure.Contracts.Printers.PrusaLink;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -114,6 +116,31 @@ public sealed class PrusaLinkStartTimeoutTests
         result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
         handler.Starts.Should().Be(2);
         handler.StartPath.Should().Be("/api/v1/files/local/" + FileName);
+    }
+
+    [Fact]
+    public async Task UploadAndStartPrintAsync_StartConfirmedAfterControlDeadline_StaysAccepted()
+    {
+        var api = new Mock<IPrusaLinkApiClient>();
+        api.Setup(client => client.GetStorageAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StorageListResponse { StorageList = [new Storage { Path = "/usb", Available = true }] });
+        api.Setup(client => client.UploadFileAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Stream>(),
+                It.IsAny<PrinterCredential?>(), false, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        api.Setup(client => client.SendStartPrintAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, string _, string _, PrinterCredential? _, CancellationToken ct) =>
+            {
+                // The printer confirms the start just as the control deadline expires.
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct).ContinueWith(_ => { }, TaskScheduler.Default);
+                return HttpStatusCode.NoContent;
+            });
+        var client = new PrusaLinkClient(api.Object, timeouts: new BackendTimeoutSettings { PrintControlTimeoutSeconds = 1 });
+        await using var content = new MemoryStream([1]);
+
+        var result = await client.UploadAndStartPrintAsync(BaseUrl, FileName, content);
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
     }
 
     [Fact]
