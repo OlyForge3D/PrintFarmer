@@ -1587,6 +1587,30 @@ jobs:
           print("Maintenance analytics PostgreSQL and SQL Server: 2 passed, 0 skipped")
           PY
 
+      - name: Run History rerun lock-order cases on SQL Server
+        if: contains(needs.select.outputs.matrix, 'Farm.Infrastructure.Tests.csproj')
+        working-directory: src
+        run: |
+          set -euo pipefail
+          assembly=tests/Farm.Infrastructure.Tests/bin/Debug/net10.0/
+          assembly+=Farm.Infrastructure.Tests.dll
+          test -f "$assembly"
+          dotnet test "$assembly" \
+            --filter "FullyQualifiedName~HistoryRerunLockOrderProviderTests&Category=Docker" \
+            --settings ./vstest.runsettings \
+            --blame-hang --blame-hang-timeout 10m --blame-hang-dump-type mini \
+            --logger "trx;LogFileName=history-rerun-lock-tests.trx" \
+            --results-directory TestResults
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("TestResults/history-rerun-lock-tests.trx").getroot()
+          ns = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
+          results = root.findall(f"{ns}Results/{ns}UnitTestResult")
+          if len(results) != 3 or any(r.get("outcome") != "Passed" for r in results):
+              raise SystemExit("Expected three passing History rerun lock-order cases, with no skips")
+          print("History rerun SQL Server lock-order and commit-guard cases: 3 passed, 0 skipped")
+          PY
+
       - name: Assert non-zero provider test execution
         working-directory: src
         run: |

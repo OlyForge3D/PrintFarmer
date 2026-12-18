@@ -928,8 +928,11 @@ accessing printer dispatch state. The copy, receipt, event and any dispatch
 revision advance commit together under read-committed isolation. Serializable range
 locks from the queue-position scan would deadlock with an accepted control on SQL
 Server; the receipt's unique key, not isolation, gives each intent one outcome. After
-taking the sequence, History locks the source job and printer rows until commit and
-rechecks the selection, so an edit committed after the earlier check returns `412`. The library and database are not one atomic store.
+taking the sequence, History locks the source job, its file and printer rows until
+commit and rechecks the selection, so a job or printer edit committed after the earlier
+check returns `412` and a file change returns `400`. A retry of a settled intent is
+answered from its receipt before source access is checked, so revoking access to the
+History job cannot leave the intent unresolved; the copy itself must still be accessible. The library and database are not one atomic store.
 Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns

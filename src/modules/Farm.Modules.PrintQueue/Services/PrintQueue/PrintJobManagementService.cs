@@ -3008,7 +3008,9 @@ public class PrintJobManagementService(
         bool replayed = false;
         GcodeFile file = null!;
         string digest = string.Empty;
-        await EnsureActorCanAccessJobAsync(userId, jobId, cancellationToken);
+
+        // A receipt is replayed before source access is required (RerunOnceAsync); the replay checks
+        // access to the copy itself, so revoking the source cannot strand an intent on 404.
         try
         {
             return await RerunOnceAsync();
@@ -3044,12 +3046,7 @@ public class PrintJobManagementService(
 
                 // Recheck against the same selection, not a new job revision, after file I/O.
                 var (current, currentFile, _) = await ReadReviewedSourceAsync();
-                if (currentFile.FilePath != file.FilePath ||
-                    currentFile.FileName != file.FileName ||
-                    currentFile.FileSizeBytes != file.FileSizeBytes)
-                {
-                    throw new ValidationException(OriginalGcodeUnavailable);
-                }
+                RequireSameFile(currentFile);
 
                 // Store the receipt with the copy before taking the shared outbox sequence.
                 Guid copyId = Guid.NewGuid();
@@ -3077,14 +3074,17 @@ public class PrintJobManagementService(
                 await AddRerunOutboxEventAsync(copy, cancellationToken);
 
                 // Read committed does not hold the reviewed rows. After the shared sequence, in the
-                // same order as accepted controls, lock the source job and printer until commit and
-                // recheck them so an edit committed since the earlier read cannot be queued.
+                // same order as accepted controls, lock the source job, its file and printer until
+                // commit and recheck them so an edit committed since the earlier read cannot be queued.
                 Guid printerId = current.AssignedPrinterId!.Value;
                 await db.PrintJobs.Where(job => job.Id == jobId)
                     .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
+                await db.GcodeFiles.Where(gcode => gcode.Id == currentFile.Id)
+                    .ExecuteUpdateAsync(gcode => gcode.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
                 await db.Printers.Where(printer => printer.Id == printerId)
                     .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
-                _ = await ReadReviewedSourceAsync();
+                var (_, lockedFile, _) = await ReadReviewedSourceAsync();
+                RequireSameFile(lockedFile);
 
                 await AdvanceQueueRevisionAsync(printerId, "job rerun", cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
@@ -3241,6 +3241,18 @@ public class PrintJobManagementService(
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 throw new ValidationException(OriginalGcodeUnavailable, ex);
+            }
+        }
+
+        // Compare with the file whose bytes were verified, not a newer library revision.
+        void RequireSameFile(GcodeFile current)
+        {
+            if (current.Id != file.Id ||
+                current.FilePath != file.FilePath ||
+                current.FileName != file.FileName ||
+                current.FileSizeBytes != file.FileSizeBytes)
+            {
+                throw new ValidationException(OriginalGcodeUnavailable);
             }
         }
 
