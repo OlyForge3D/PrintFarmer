@@ -365,16 +365,16 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
           <table className="min-w-full divide-y divide-pf-border">
             <thead className="bg-pf-bg-1">
               <tr>
-                <TableHeaderCell {...headerProps('name')} className="px-4 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider">
+                <TableHeaderCell {...headerProps('name')} className="px-2 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider sm:px-4">
                   Camera
                 </TableHeaderCell>
-                <th className="px-4 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider">
+                <th className="px-2 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider sm:px-4">
                   URLs
                 </th>
-                <TableHeaderCell {...headerProps('location')} className="px-4 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider">
+                <TableHeaderCell {...headerProps('location')} className="px-2 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider sm:px-4">
                   Location
                 </TableHeaderCell>
-                <TableHeaderCell {...headerProps('printer')} className="px-4 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider">
+                <TableHeaderCell {...headerProps('printer')} className="px-2 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider sm:px-4">
                   Printer
                 </TableHeaderCell>
                 <TableHeaderCell {...headerProps('status')} className="px-4 py-3 text-left text-xs font-medium text-pf-text-secondary uppercase tracking-wider">
@@ -388,7 +388,7 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
             <tbody className="bg-pf-bg-0 divide-y divide-pf-border">
               {sortedCameras.map((camera) => (
                 <SelectableRow key={camera.id} isSelected={false}>
-                  <td className="px-4 py-3">
+                  <td className="px-2 py-3 sm:px-4">
                     <div className="flex items-center gap-3">
                       <CameraIcon className="w-5 h-5 text-pf-text-tertiary" />
                       <div>
@@ -399,14 +399,14 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
                       </div>
                     </div>
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="text-xs text-pf-text-secondary space-y-0.5">
+                  <td className="px-2 py-3 sm:px-4">
+                    <div className="text-xs text-pf-text-secondary space-y-0.5 max-sm:whitespace-nowrap">
                       {camera.streamConfigured && <div>Stream: ✓</div>}
                       {camera.snapshotConfigured && <div>Snapshot: ✓</div>}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-sm text-pf-text-secondary">{camera.location || '-'}</td>
-                  <td className="px-4 py-3 text-sm text-pf-text-secondary">
+                  <td className="px-2 py-3 text-sm text-pf-text-secondary sm:px-4">{camera.location || '-'}</td>
+                  <td className="px-2 py-3 text-sm text-pf-text-secondary sm:px-4">
                     {camera.printerId ? printersById.get(camera.printerId) ?? 'Linked printer' : '-'}
                   </td>
                   <td className="px-4 py-3">
