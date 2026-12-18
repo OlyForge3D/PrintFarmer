@@ -1620,10 +1620,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         };
         if (pendingImport)
         {
-            // Protect the credited job from relinking immediately. Without an
-            // occurrence key this does not exclude any incoming history row.
+            // The accepted UID is a lookup hint, not an occurrence. Leave
+            // both bounds empty until a unique completed report supplies them.
             transition.RetiredPrinterId = attempt.PrinterId;
             transition.RetiredEndpointHash = attempt.PrinterEndpointHashAtClaim;
+            if (attempt.Outcome == DispatchAttemptOutcome.Accepted && attempt.PrinterEndpointHashAtClaim is not null &&
+                !string.IsNullOrWhiteSpace(attempt.BackendJobId))
+            {
+                transition.RetiredBackendJobId = attempt.BackendJobId;
+            }
         }
         else
         {

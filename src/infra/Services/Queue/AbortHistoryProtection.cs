@@ -20,6 +20,12 @@ public sealed class AbortHistoryProtection
 
     internal bool HasUnlinkedRedispatch => _redispatch is not null && string.IsNullOrWhiteSpace(_linkedId);
 
+    internal HashSet<string> CreditsAwaitingStart { get; } = new(StringComparer.Ordinal);
+
+    internal long? ActiveClaimSecond { get; set; }
+
+    internal IEnumerable<(string Id, long Start)> CompletedReports { get; set; } = [];
+
     internal bool UsesFileOccurrences { get; init; }
 
     // Keep the original provider identity for the locked recheck. A printer

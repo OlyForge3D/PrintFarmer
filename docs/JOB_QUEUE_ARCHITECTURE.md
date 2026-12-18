@@ -1064,6 +1064,15 @@ relinked to another same-name print. It does not itself exclude a history
 row, and adding the report does not change the job, its credit or the
 current lease.
 
+If Start returned a provider UID but the callback won before any
+observation, the credit stores that UID without start bounds. This
+alone excludes nothing. While the accepted attempt is retained, the
+locked import can fill both bounds with one exact provider second.
+The UID, printer, endpoint and confirmed credit must match uniquely.
+The start must be between claim and completion (including the two-second
+skew allowance) and before any current claim. Ambiguous matches and
+later reuse stay separate; the importer never grants completion credit.
+
 Without a Start UID, active link or qualified observation before the
 callback, a delayed provider start remains a separate history row, even
 if it is only two seconds after the claim. A fetched page alone is not
