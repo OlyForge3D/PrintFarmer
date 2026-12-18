@@ -164,23 +164,19 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
             || observedAtUtc < jobActiveTimeUtc
             || !CanApplyTerminalEvidence(currentPrinterState)
-            || !PrinterStateClassifier.IsPrintTerminatedState(failureState))
-        {
-            return null;
-        }
-
-        // PrusaLink can report the 8.3 short name (for example CABLE~1.GCO) of a long upload
-        // name. Such an alias cannot be compared, so the evidence stays bound by time only.
-        if (!string.IsNullOrWhiteSpace(snapshot.TerminalFailureJobName)
-            && !IsShortFileNameAlias(snapshot.TerminalFailureJobName)
-            && jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity))
-            && !MatchesIdentity(snapshot.TerminalFailureJobName, jobIdentities))
+            || !PrinterStateClassifier.IsPrintTerminatedState(failureState)
+            || !CouldBeSamePrint(snapshot.TerminalFailureJobName, jobIdentities))
         {
             return null;
         }
 
         return failureState;
     }
+
+    // An absent name or PrusaLink 8.3 alias (CABLE~1.GCO) cannot disprove a time-bounded match.
+    private static bool CouldBeSamePrint(string? name, string?[] jobIdentities) =>
+        string.IsNullOrWhiteSpace(name) || IsShortFileNameAlias(name) ||
+        !jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity)) || MatchesIdentity(name, jobIdentities);
 
     private static bool CanApplyTerminalEvidence(string? currentPrinterState) =>
         IsCompletionState(currentPrinterState)
@@ -1012,10 +1008,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 continue;
             }
 
-            string? terminalFailureState = TerminalFailureStateDuringJob(
-                currentPrinterSnapshot,
-                currentPrinterState,
-                activeSince,
+            string?[] jobIdentities =
+            [
                 activeAttempt?.BackendFileName,
                 activeAttempt?.BackendFileIdentity,
                 activeAttempt?.BackendJobId,
@@ -1023,7 +1017,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.Name,
                 job.GcodeFile?.FileName,
                 job.Name,
-                job.ExternalJobId);
+                job.ExternalJobId,
+            ];
+            string? terminalFailureState = TerminalFailureStateDuringJob(
+                currentPrinterSnapshot, currentPrinterState, activeSince, jobIdentities);
 
             _logger.Log(
                 verbose ? LogLevel.Warning : LogLevel.Debug,
@@ -1055,7 +1052,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             // A STOPPED poll without attributable preceding activity is not a successful finish.
             if (IsCompletionState(currentPrinterState) &&
-                (!CanCreditCachedCompletion(currentPrinterSnapshot.Status, activeAttempt, jobActiveTime) ||
+                (!CanCreditCachedCompletion(currentPrinterSnapshot, activeAttempt, activeSince, jobIdentities) ||
                  (terminalFailureState is null && currentPrinterSnapshot.Status.PollSource is not null &&
                   PrinterStateClassifier.IsPrintTerminatedState(currentPrinterSnapshot.Status.RawActivityState))))
             {
@@ -1729,15 +1726,22 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private static string NormalizeIdentity(string value) =>
         value.Trim().Replace('\\', '/').TrimStart('/');
 
-    private static bool CanCreditCachedCompletion(PrinterStatusDto status, QueueDispatchAttempt? attempt, DateTime jobActiveTime)
+    private static bool CanCreditCachedCompletion(
+        PrinterStatusCacheSnapshot snapshot, QueueDispatchAttempt? attempt, DateTime activeSince, string?[] jobIdentities)
     {
+        var status = snapshot.Status;
         if (!status.IsOnline || (status.UncommittedStopAttemptId is Guid stopped && attempt?.Id == stopped))
         {
             return false;
         }
 
-        return status.OfflineStopObservedAtUtc is not DateTime offlineStop ||
-            (attempt?.ClaimedAtUtc ?? jobActiveTime) > offlineStop;
+        if (snapshot.InterruptedPrint is { } interrupted && status.PollSource?.Printer.EndpointHash == interrupted.EndpointHash &&
+            interrupted.ObservedAtUtc >= activeSince && CouldBeSamePrint(interrupted.JobName, jobIdentities))
+        {
+            return false;
+        }
+
+        return status.OfflineStopObservedAtUtc is not DateTime offlineStop || activeSince > offlineStop;
     }
 
     private static bool IsExternallyObservedJob(PrintJob job, Guid printerId) =>

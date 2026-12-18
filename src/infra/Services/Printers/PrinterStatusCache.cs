@@ -72,7 +72,12 @@ public sealed record PrinterStatusCacheSnapshot(
     DateTime? TerminalFailureObservedAtUtc = null,
     string? TerminalFailureJobName = null,
     bool ActivePrintObserved = false,
-    string? ActivePrintJobName = null);
+    string? ActivePrintJobName = null)
+{
+    internal IdleCreditFence? InterruptedPrint { get; init; }
+}
+
+internal sealed record IdleCreditFence(string EndpointHash, DateTime ObservedAtUtc, string? JobName);
 
 /// <summary>
 /// Shared freshness policy for decisions that require live printer telemetry.
@@ -226,7 +231,10 @@ public class PrinterStatusCache :
                 evidence.ObservedAtUtc,
                 evidence.JobName,
                 evidence.ActivePrintObserved,
-                evidence.ActivePrintJobName);
+                evidence.ActivePrintJobName)
+            {
+                InterruptedPrint = evidence.InterruptedPrint,
+            };
             LogTransitionIfChanged(status.Id, existing, normalized);
             transition = DetectOfflineTransition(existing, normalized);
         }
@@ -269,7 +277,10 @@ public class PrinterStatusCache :
                     evidence.ObservedAtUtc,
                     evidence.JobName,
                     evidence.ActivePrintObserved,
-                    evidence.ActivePrintJobName);
+                    evidence.ActivePrintJobName)
+                {
+                    InterruptedPrint = evidence.InterruptedPrint,
+                };
                 LogTransitionIfChanged(status.Id, existing, normalized);
                 if (DetectOfflineTransition(existing, normalized) is AttentionChangeKind kind)
                 {
@@ -420,13 +431,51 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
+        var interrupted = previous?.InterruptedPrint;
+        var prior = previous?.Status.PollSource;
+        var current = status.PollSource;
+
         // The poller's own metadata save can bridge revisions, not an edit or an A-B-A repoint.
-        if (previous?.Status.PollSource?.Printer.EndpointHash != status.PollSource?.Printer.EndpointHash ||
-            previous?.Status.PollSource?.Printer.Revision != status.PollSource?.StartRevision)
+        if (prior?.Printer.EndpointHash != current?.Printer.EndpointHash ||
+            prior?.Printer.Revision != current?.StartRevision)
         {
+            // A revision change can hide the stop before publication. Keep only a veto on
+            // idle credit, never authority to fail. Repeated edits cannot move its cutoff.
+            if (prior is not null && previous is not null &&
+                (interrupted is null || (prior.Printer.EndpointHash == current?.Printer.EndpointHash &&
+                    interrupted.EndpointHash != prior.Printer.EndpointHash)))
+            {
+                DateTime? lastRead = previous.Status.IsOnline ? prior.StartedAtUtc : previous.LastOnlineObservationStartedAtUtc;
+                if (previous.TerminalFailureObservedAtUtc is DateTime stopped)
+                {
+                    interrupted = new(prior.Printer.EndpointHash, stopped, previous.TerminalFailureJobName);
+                }
+                else if (previous.ActivePrintObserved && lastRead is DateTime active && active <= previous.UpdatedAtUtc)
+                {
+                    interrupted = new(prior.Printer.EndpointHash, active, previous.ActivePrintJobName);
+                }
+            }
+
             previous = null;
         }
 
+        if (interrupted is not null && current?.Printer.EndpointHash == interrupted.EndpointHash &&
+            current.StartedAtUtc >= interrupted.ObservedAtUtc && current.StartedAtUtc <= observedAtUtc &&
+            status.IsOnline && (IsNewActivePrint(status) ||
+                string.Equals(status.RawActivityState?.Trim(), "FINISHED", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status.RawActivityState?.Trim(), "COMPLETE", StringComparison.OrdinalIgnoreCase)))
+        {
+            interrupted = null;
+        }
+
+        return TrackTerminalFailure(status, previous, observedAtUtc) with { InterruptedPrint = interrupted };
+    }
+
+    private static TerminalEvidence TrackTerminalFailure(
+        PrinterStatusDto status,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
         (bool activePrintObserved, string? activePrintJobName) = ActivePrintTracking(status, previous);
 
         if (status.IsOnline && IsNewActivePrint(status))
@@ -508,7 +557,10 @@ public class PrinterStatusCache :
         DateTime? ObservedAtUtc,
         string? JobName,
         bool ActivePrintObserved,
-        string? ActivePrintJobName);
+        string? ActivePrintJobName)
+    {
+        public IdleCreditFence? InterruptedPrint { get; init; }
+    }
 
     // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
     // active raw states. They mark the print that preceded a stop only when attributable to a

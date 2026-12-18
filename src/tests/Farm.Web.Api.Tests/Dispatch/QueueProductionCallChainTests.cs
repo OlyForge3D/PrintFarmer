@@ -8606,7 +8606,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     public Task OrphanSync_PrusaLinkDelayedStopCallback_DoesNotConsumeReplacement(bool retry) =>
         CheckDelayedStopAsync(beforeCallback: true, retry);
 
-    private async Task CheckDelayedStopAsync(bool beforeCallback, bool retry)
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public Task OrphanSync_PrusaLinkRenameAfterDelayedStop_AllowsLaterClaim() =>
+        CheckDelayedStopAsync(beforeCallback: false, retry: false, rename: true);
+
+    private async Task CheckDelayedStopAsync(bool beforeCallback, bool retry, bool rename = false)
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: false, backend: PrinterBackend.PrusaLink);
@@ -8675,7 +8680,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using var early = CreateContext();
         (await CreateCompletionService(early).SyncOrphanedPrintingJobsAsync(
             poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
-        await poller.TickAsync("FINISHED");
+        if (rename)
+        {
+            (await seed.Printers.SingleAsync()).Name = "After replacement";
+            await seed.SaveChangesAsync();
+            poller.Invalidate();
+        }
+
+        await poller.TickAsync(rename ? "READY" : "FINISHED");
         await AssertOrphanFinishAsync(fixture, poller.Cache);
         stop.TerminalFailureObservedAtUtc.Should().Be(stop.Status.ObservationStartedAtUtc);
     }
@@ -8737,6 +8749,130 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await poller.TickAsync("FINISHED", file);
         await AssertOrphanFinishAsync(fixture, poller.Cache);
         poller.Cache.GetSnapshot(fixture.PrinterId)!.TerminalFailureState.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("rename", "STOPPED")]
+    [InlineData("notes", "STOPPED")]
+    [InlineData("notes", "Canceled")]
+    [InlineData("repoint", "STOPPED")]
+    [InlineData("before-stop", "STOPPED")]
+    [InlineData("rename-before-stop", "STOPPED")]
+    [InlineData("busy", "STOPPED")]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkEditedPrinter_DoesNotCreditLostStop(string edit, string stop)
+    {
+        (Fixture fixture, string file) = await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
+        Guid id = fixture.PrinterId;
+        var rollback = new RollbackSaveInterceptor();
+        await using var poller = new PrusaLinkPollerHarness(this, id, rollback);
+        await using var db = CreateContext();
+        var printer = await db.Printers.SingleAsync();
+        var attempt = await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.PrintJobId == fixture.JobId);
+        string url = printer.ServerUrl;
+        long revision = printer.Revision;
+        await poller.TickAsync("PRINTING", file);
+        bool beforeStop = edit is "before-stop" or "rename-before-stop";
+        if (!beforeStop)
+        {
+            await poller.TickAsync(stop, file);
+            poller.Cache.GetSnapshot(id)!.TerminalFailureState.Should().Be(stop);
+            if (stop == "STOPPED")
+            {
+                rollback.Attempts.Should().BePositive();
+            }
+        }
+
+        switch (edit)
+        {
+            case "rename":
+            case "rename-before-stop":
+                printer.Name = "Renamed printer";
+                break;
+            case "repoint":
+                printer.ServerUrl = "http://other.invalid";
+                break;
+            default:
+                printer.Notes = "Updated notes";
+                break;
+        }
+
+        await db.SaveChangesAsync();
+        printer.Revision.Should().BeGreaterThan(revision);
+        poller.Invalidate();
+        if (edit == "repoint")
+        {
+            await poller.TickAsync("READY", null);
+            printer.ServerUrl = url;
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+        }
+        else if (beforeStop)
+        {
+            await poller.TickAsync(stop, file);
+        }
+        else if (edit == "busy")
+        {
+            await poller.TickAsync("BUSY", file);
+        }
+
+        foreach (string state in new[] { "READY", "IDLE" })
+        {
+            await poller.TickAsync(state, null);
+            await using var worker = CreateContext();
+            (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+                poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
+            (await worker.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(attempt.Id);
+            var job = await worker.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+            job.Status.Should().Be(PrintJobStatus.Printing);
+            job.CompletedCopies.Should().Be(0);
+            (await worker.QueueDispatchOutbox.AnyAsync(e => e.AggregateId == fixture.JobId &&
+                (e.EventType == DispatchClaimService.EventTypeJobCompleted ||
+                 e.EventType == DispatchClaimService.EventTypeJobOrphanSynced))).Should().BeFalse();
+            (await worker.QueueOperationAudits.AnyAsync(a => a.Operation == QueueAuditOperations.Reconciliation)).Should().BeFalse();
+        }
+
+        await poller.TickAsync("FINISHED", file);
+        await AssertOrphanFinishAsync(fixture, poller.Cache);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkEditedExternalPrinter_DoesNotCreditLostStop()
+    {
+        await using var db = CreateContext();
+        Guid id = (await SeedCalibrationArtifactOnlyAsync(db, PrinterBackend.PrusaLink)).PrinterId;
+        const string FileName = "external.gcode";
+        (await CreateCompletionService(db).EnsureExternalPrintJobExistsAsync(id, FileName)).Should().BeTrue();
+        var job = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint);
+        job.ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+        await db.SaveChangesAsync();
+        var rollback = new RollbackSaveInterceptor();
+        await using var poller = new PrusaLinkPollerHarness(this, id, rollback);
+        await poller.TickAsync("PRINTING", FileName);
+        await poller.TickAsync("STOPPED", FileName);
+        rollback.Attempts.Should().BePositive();
+        (await db.Printers.SingleAsync()).Notes = "Edited after external stop";
+        await db.SaveChangesAsync();
+        poller.Invalidate();
+        await poller.TickAsync("READY", null);
+
+        await using var worker = CreateContext();
+        (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+            poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
+        await db.Entry(job).ReloadAsync();
+        job.Status.Should().Be(PrintJobStatus.Printing);
+        job.CompletedCopies.Should().Be(0);
+        (await db.QueueDispatchAttempts.AnyAsync()).Should().BeFalse();
+        (await db.QueueDispatchOutbox.AnyAsync(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().BeFalse();
+        await poller.TickAsync("FINISHED", FileName);
+        await using var finish = CreateContext();
+        (await CreateCompletionService(finish).SyncOrphanedPrintingJobsAsync(
+            poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(1);
+        await db.Entry(job).ReloadAsync();
+        job.Status.Should().Be(PrintJobStatus.Completed);
+        job.CompletedCopies.Should().Be(1);
+        (await db.QueueDispatchOutbox.CountAsync(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().Be(1);
     }
 
     [Theory]
@@ -8802,13 +8938,29 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task OrphanSync_PrusaLinkStopOfDifferentPrint_StillCreditsJob()
+    public Task OrphanSync_PrusaLinkStopOfDifferentPrint_StillCreditsJob() =>
+        CheckDifferentPrintAsync(edit: false);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public Task OrphanSync_PrusaLinkEditedPrinter_DifferentPrintStillCreditsJob() =>
+        CheckDifferentPrintAsync(edit: true);
+
+    private async Task CheckDifferentPrintAsync(bool edit)
     {
         (Fixture fixture, _) = await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
         await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, new RollbackSaveInterceptor());
 
         await poller.TickAsync("PRINTING", "unrelated-print.gcode");
         await poller.TickAsync("STOPPED", "unrelated-print.gcode");
+        if (edit)
+        {
+            await using var db = CreateContext();
+            (await db.Printers.SingleAsync()).Notes = "After unrelated stop";
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+        }
+
         await poller.TickAsync("READY", jobName: null);
 
         await using AppDbContext syncContext = CreateContext();
@@ -13621,9 +13773,19 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("abort_not_sent", "IDLE", false, 2, false, false, true)]
     [InlineData(null, "READY", false, 1, false, false, true)]
     [Trait("Category", "DbHeavy")]
-    public async Task TerminalEvent_PrusaStoppedRollback_DoesNotCreditIdleAfterFenceRetires(
+    public Task TerminalEvent_PrusaStoppedRollback_DoesNotCreditIdleAfterFenceRetires(
         string? rejection, string idle, bool invalidateDuringWrite, int copies, bool scanAtStop = false, bool timedOut = false,
-        bool offlineStop = false)
+        bool offlineStop = false) =>
+        CheckStoppedRollbackAsync(rejection, idle, invalidateDuringWrite, copies, scanAtStop, timedOut, offlineStop);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public Task TerminalEvent_PrusaEditDuringRollback_DoesNotCreditIdle() =>
+        CheckStoppedRollbackAsync(null, "READY", invalidateDuringWrite: true, copies: 1, editDuringRollback: true);
+
+    private async Task CheckStoppedRollbackAsync(
+        string? rejection, string idle, bool invalidateDuringWrite, int copies, bool scanAtStop = false, bool timedOut = false,
+        bool offlineStop = false, bool editDuringRollback = false)
     {
         await using AppDbContext seed = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(seed, withAck: true, backend: PrinterBackend.PrusaLink, copies: copies);
@@ -13666,6 +13828,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 catch (InvalidOperationException ex) when (ex.Message == "marker commit rejected")
                 {
                     rolledBack = true;
+                    if (editDuringRollback)
+                    {
+                        (await seed.Printers.SingleAsync()).Notes = "Changed before cache publication";
+                        await seed.SaveChangesAsync();
+                    }
+
                     if (invalidateDuringWrite)
                     {
                         poller.Invalidate();
@@ -13723,7 +13891,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         await poller.TickAsync(idle);
-        if (rejection is not null || offlineStop)
+        if (rejection is not null || offlineStop || editDuringRollback)
         {
             await ScanAsync(idle, "Idle");
             await poller.TickAsync(idle);
@@ -13753,7 +13921,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         (await successes.SingleAsync()).EventType.Should().Be(copies == 1
             ? QueueLifecycleEventWriter.EventTypeJobCompleted
             : QueueLifecycleEventWriter.EventTypeJobCopyCompleted);
-        poller.VerifyPolls((rejection is null && !offlineStop ? 5 : 6) + (timedOut ? 1 : 0));
+        poller.VerifyPolls((rejection is null && !offlineStop && !editDuringRollback ? 5 : 6) + (timedOut ? 1 : 0));
         printers.VerifyNoOtherCalls();
     }
 

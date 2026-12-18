@@ -982,6 +982,15 @@ The PrusaLink cache carries activity and failure only across the same
 endpoint and row revision, including the poller's own metadata update.
 The orphan sweep rechecks that source under the printer lock. A raw
 `STOPPED` without attributable activity cannot itself credit a copy.
+An operator edit, even a rename, breaks that chain. If a stop was
+retained, or an active print lost its next observation during the edit,
+the cache keeps the original endpoint, observation time and known file
+name only to prevent a later READY/IDLE from crediting that print.
+This guard cannot fail a job or release a lease. It applies to dispatches
+and external prints already active at that time, not a later claim or a
+known different file. A fresh raw active state or FINISHED/COMPLETE on
+that endpoint clears it; BUSY, offline and idle polls do not. A cold
+cache with no such evidence retains the existing idle recovery behavior.
 Both callbacks and orphan recovery use the original poll start, not the
 later publication or retry time, to exclude a replacement claim. They
 also check the current owner and print identity when comparable.
