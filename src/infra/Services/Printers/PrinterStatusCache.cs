@@ -471,7 +471,7 @@ public class PrinterStatusCache :
             return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName);
         }
 
-        if (!IsActivePrint(status))
+        if (!IsActivePrint(status, previous))
         {
             return (false, null);
         }
@@ -490,10 +490,13 @@ public class PrinterStatusCache :
         string? ActivePrintJobName);
 
     // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
-    // active raw states, so either representation marks the print that preceded a stop.
-    private static bool IsActivePrint(PrinterStatusDto status) =>
+    // active raw states. They mark the print that preceded a stop only when attributable to a
+    // print (a job name, or continuing an observed print): a jobless BUSY after a completion is
+    // a non-printing operation whose later error must not fail the finished job.
+    private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous) =>
         PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState)
-        || PrinterStateClassifier.IsActivePrintingJob(status.State);
+        || (PrinterStateClassifier.IsActivePrintingJob(status.State)
+            && (!string.IsNullOrWhiteSpace(status.JobName) || previous?.ActivePrintObserved == true));
 
     // Only a raw active state proves a new print started: a non-printing BUSY (filament unload,
     // homing) after a stop also normalizes to Printing and must not erase the stop evidence.

@@ -213,6 +213,20 @@ public sealed class PrinterStatusCacheTerminalFailureTests
     }
 
     [Fact]
+    public void JoblessBusyAfterFinishedPrint_ThenError_RecordsNoEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("FINISHED", "Complete", jobName: null);
+
+        Observe("BUSY", "Printing", jobName: null);
+        Observe("ERROR", "Error", jobName: null);
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "a non-printing operation after a successful print must not fail that print");
+    }
+
+    [Fact]
     public void BusyBeforeStop_CountsAsPrecedingPrint()
     {
         Observe("BUSY", "Printing", "part.gcode");
