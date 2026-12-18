@@ -258,6 +258,14 @@ slot cannot start on the old approval. A delayed Ready check cannot
 confirm the bed for a later print. A clearance does not
 grant auto-start permission or bypass other dispatch checks.
 
+**History after a retry or another copy.** If a printer returns no job
+ID at Start and the copy finishes before PrintFarmer can link it or
+record its completion report, a delayed report can appear separately
+in History and increase the completed-job count. That does not mean
+another copy was sent or credited. PrintFarmer keeps the separate row
+because the same file can be printed again. See
+[history reconciliation](JOB_QUEUE_ARCHITECTURE.md#history-after-redispatch).
+
 ### 3. Auto-Print (Future Hardware Feature — Bed Clearing)
 **Status:** Not yet implemented. Planned for future releases.
 

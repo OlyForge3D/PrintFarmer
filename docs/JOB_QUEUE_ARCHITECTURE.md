@@ -1028,6 +1028,9 @@ This protects only that name, not neighboring rows or a later dated run.
 The qualified key is never decoded into a provider lookup ID.
 An uncertain control on a seeded row with only that key still needs
 independent evidence or operator review.
+
+#### History after redispatch
+
 Retirement clears both import fields for a native job so a later dispatch
 can link to its own history. While that dispatch owns the printer, the
 importer checks its accepted provider ID and claim time before relinking,
@@ -1042,6 +1045,11 @@ If Start returns no UID and Abort succeeds before linking, only a
 single unambiguous observation from that attempt and endpoint, within
 the claim-to-Abort interval, can retire the exact import occurrence.
 A completed report deferred before the first link is recorded separately.
+The importer reads the owner and saves the bounded completion evidence
+under the same printer lock before staging job changes or advancing the
+watermark. It does not hold that lock while fetching printer history.
+If a callback credits the copy before the page write, another host can
+already see the retired occurrence and will not seed it as another job.
 After a genuine completion callback, a single matching report can identify
 the credited copy by printer, endpoint, key and start second, even when
 the uploaded filename was shortened. Completion allows up to two seconds
@@ -1055,6 +1063,15 @@ The transition immediately protects the credited final job from being
 relinked to another same-name print. It does not itself exclude a history
 row, and adding the report does not change the job, its credit or the
 current lease.
+
+Without a Start UID, active link or qualified observation before the
+callback, a delayed provider start remains a separate history row, even
+if it is only two seconds after the claim. A fetched page alone is not
+an observation of the owner. A filename plus the server's claim time
+cannot distinguish the credited copy from another run of the same file.
+This can increase completed-job statistics but never adds copy credit
+or restores a writable link to the completed job.
+
 Duplicate repair cannot reassign an already linked
 job within a page. A later print can reuse its ID.
 A positive provider start before the

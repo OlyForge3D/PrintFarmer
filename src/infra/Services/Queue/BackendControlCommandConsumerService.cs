@@ -70,24 +70,89 @@ public sealed class BackendControlCommandConsumerService(
         }
     }
 
+    /// <summary>Capture completed reports with their owner before staging an import on any host.</summary>
+    public static async Task<AbortHistoryProtection> ObserveHistoryPageAsync(
+        AppDbContext db, Printer printer, IReadOnlyList<(string Id, long Start, string? CompletedFile)> history,
+        IDbOutboxSequenceAllocator? allocator, DateTime now, CancellationToken ct)
+    {
+        var keys = history.Select(row => (row.Id, row.Start));
+        if (allocator is null || !history.Any(row => row.CompletedFile is not null))
+        {
+            return await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
+        }
+
+        // This is only a fast path, not an attempt identity. If a redispatch
+        // appeared in the meantime, take the same locked snapshot below.
+        if (!await db.PrinterDispatchStates.AnyAsync(
+                s => s.PrinterId == printer.Id && s.ActiveDispatchAttemptId != null &&
+                    db.JobStateHistories.Any(h => h.JobId == s.ActiveJobId && h.RetiredPrinterId != null), ct))
+        {
+            var ordinary = await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
+            if (!ordinary.HasUnlinkedRedispatch)
+            {
+                return ordinary;
+            }
+        }
+
+        // Filter retired occurrences before bounding the candidates: two
+        // remaining keys are ambiguous even if an earlier row was retired.
+        var page = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
+        await LoadRetirementsAsync(db, printer, page, keys, ct);
+
+        // Serialize the first owner observation and its witnesses. Neither
+        // provider I/O nor a large backfill query belongs inside this lock.
+        await using var transaction = await QueueOutboxTransactionScope.BeginAsync(db, ct);
+        await LockPrinterAsync(db, printer.Id, ct);
+        await LoadOwnersAsync(db, printer, page, ct);
+        if (page.HasUnlinkedRedispatch &&
+            await ControlPrinterSnapshot.ReadAsync(db, printer.Id, ct) is { } current &&
+            current.Revision == printer.Revision &&
+            current.EndpointHash == ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl))
+        {
+            foreach (var (id, start, file) in history)
+            {
+                if (file is not null && !page.Protects(id, start))
+                {
+                    page.DeferHistory(id, id, file, start, PrintJobStatus.Completed);
+                }
+            }
+
+            if (page.DeferredOwner is { } owner)
+            {
+                // A retirement may have committed after the large read. Recheck
+                // just these two keys, never promote a partial set to a match.
+                await LoadRetirementsAsync(db, printer, page, page.EarlyReports.Select(r => (r.Id, r.Start)), ct);
+                if (page.EarlyReports.Any(r => page.Protects(r.Id, r.Start)))
+                {
+                    throw new InvalidOperationException("History occurrence retired during observation; retry the page.");
+                }
+
+                if (await StageHistoryReportsAsync(db, page, owner, current.EndpointHash, allocator, now, ct))
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+        }
+
+        await transaction.CommitAsync(ct);
+        return page;
+    }
+
     /// <summary>Keep imports from overwriting disconnected owners and pending or applied Aborts.</summary>
     public static async Task<AbortHistoryProtection> GetAbortHistoryProtectionAsync(
         AppDbContext db, Printer printer, IEnumerable<(string Id, long Start)> history, CancellationToken ct)
     {
+        var protection = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
+        await LoadOwnersAsync(db, printer, protection, ct);
+        await LoadRetirementsAsync(db, printer, protection, history, ct);
+        return protection;
+    }
+
+    private static async Task LoadOwnersAsync(
+        AppDbContext db, Printer printer, AbortHistoryProtection protection, CancellationToken ct)
+    {
         Guid printerId = printer.Id;
         string endpoint = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
-        var protection = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var startless = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (id, start) in history)
-        {
-            ids.UnionWith(protection.LookupIds(id, start));
-            if (protection.UsesFileOccurrences && start <= 0)
-            {
-                startless.Add(id);
-            }
-        }
-
         var pending = db.QueueDispatchOutbox.Where(c => c.PrinterId == printerId &&
             (c.EventType == ObservationEventType || c.EventType == EventType) &&
             (c.Status == QueueOutboxEventStatus.Processing ||
@@ -142,6 +207,23 @@ public sealed class BackendControlCommandConsumerService(
                 break;
             }
         }
+    }
+
+    private static async Task LoadRetirementsAsync(
+        AppDbContext db, Printer printer, AbortHistoryProtection protection, IEnumerable<(string Id, long Start)> history, CancellationToken ct)
+    {
+        Guid printerId = printer.Id;
+        string endpoint = ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var startless = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (id, start) in history)
+        {
+            ids.UnionWith(protection.LookupIds(id, start));
+            if (protection.UsesFileOccurrences && start <= 0)
+            {
+                startless.Add(id);
+            }
+        }
 
         var retired = db.JobStateHistories.AsNoTracking()
             .Where(h => h.RetiredPrinterId == printerId && h.RetiredBackendJobId != null)
@@ -174,8 +256,6 @@ public sealed class BackendControlCommandConsumerService(
                 protection.ProtectStartlessAlias(alias.Key, alias.Start, startless);
             }
         }
-
-        return protection;
     }
 
     /// <summary>Hold the registration lock through staged history changes and the watermark grant.</summary>
@@ -218,42 +298,10 @@ public sealed class BackendControlCommandConsumerService(
             change.State = EntityState.Detached;
         }
 
-        // Don't touch the Starting job or the dispatch attempt: acceptance may
-        // already be in flight. Save the import key, not a provider lookup UID.
         bool observed = false;
-        if (page.ConfirmImportOwner(protection) is { PrintJobId: Guid jobId } owner && allocator is not null)
+        if (page.ConfirmImportOwner(protection) is { } owner && allocator is not null)
         {
-            var prior = await ReadEarlyReportsAsync(db, owner, ct);
-
-            // Bound active and completed witnesses independently. An idle report
-            // is neither, and a completion cannot become evidence for Abort.
-            foreach (var report in page.EarlyReports)
-            {
-                var witness = new EarlyHistoryReport(report.Id, report.Start, current.EndpointHash, report.Completed);
-                if (prior.Count(r => r.Completed == report.Completed) >= 2 || prior.Contains(witness) ||
-                    (!string.IsNullOrWhiteSpace(owner.BackendJobId) && owner.BackendJobId != report.Id))
-                {
-                    continue;
-                }
-
-                prior.Add(witness);
-                db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
-                {
-                    Id = Guid.NewGuid(),
-                    Sequence = await allocator.AllocateAsync(db, ct),
-                    AggregateType = nameof(PrintJob),
-                    AggregateId = jobId,
-                    AttemptId = owner.Id,
-                    PrinterId = printerId,
-                    EventType = HistoryObservationEventType,
-                    Status = QueueOutboxEventStatus.Published,
-                    SchemaVersion = QueueEventSchemaVersions.Current,
-                    PayloadJson = JsonSerializer.Serialize(witness, PayloadOptions),
-                    CreatedAtUtc = now,
-                    CompletedAtUtc = now,
-                });
-                observed = true;
-            }
+            observed = await StageHistoryReportsAsync(db, page, owner, current.EndpointHash, allocator, now, ct);
         }
         else if (page.DeferredOwner is { } deferred && page.EarlyReports.Any(r => r.Completed))
         {
@@ -278,6 +326,49 @@ public sealed class BackendControlCommandConsumerService(
         bool pending = protection.HasPendingKey(skippedKnownIds) ||
             skippedKnownIds.Any(id => protection.IsPending(page.ProviderId(id), 0));
         return (added, updated, pending, false, observed);
+    }
+
+    // Save import evidence only. Never change a Starting job, dispatch attempt or provider UID.
+    private static async Task<bool> StageHistoryReportsAsync(
+        AppDbContext db, AbortHistoryProtection page, QueueDispatchAttempt owner, string endpoint,
+        IDbOutboxSequenceAllocator allocator, DateTime now, CancellationToken ct)
+    {
+        if (owner.PrintJobId is not Guid jobId)
+        {
+            return false;
+        }
+
+        var prior = await ReadEarlyReportsAsync(db, owner, ct);
+        bool observed = false;
+        foreach (var report in page.EarlyReports)
+        {
+            var witness = new EarlyHistoryReport(report.Id, report.Start, endpoint, report.Completed);
+            if (prior.Count(r => r.Completed == report.Completed) >= 2 || prior.Contains(witness) ||
+                (!string.IsNullOrWhiteSpace(owner.BackendJobId) && owner.BackendJobId != report.Id))
+            {
+                continue;
+            }
+
+            prior.Add(witness);
+            db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
+            {
+                Id = Guid.NewGuid(),
+                Sequence = await allocator.AllocateAsync(db, ct),
+                AggregateType = nameof(PrintJob),
+                AggregateId = jobId,
+                AttemptId = owner.Id,
+                PrinterId = owner.PrinterId,
+                EventType = HistoryObservationEventType,
+                Status = QueueOutboxEventStatus.Published,
+                SchemaVersion = QueueEventSchemaVersions.Current,
+                PayloadJson = JsonSerializer.Serialize(witness, PayloadOptions),
+                CreatedAtUtc = now,
+                CompletedAtUtc = now,
+            });
+            observed = true;
+        }
+
+        return observed;
     }
 
     internal sealed record EarlyHistoryReport(string Id, long Start, string EndpointHash, bool Completed)

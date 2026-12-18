@@ -36,6 +36,7 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
+using Farm.Infrastructure.Services.Statistics;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Farm.Infrastructure.Telemetry;
@@ -13323,12 +13324,36 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("callback-wins")]
     [InlineData("final-callback-wins")]
     [InlineData("competing-callback-wins")]
+    [InlineData("replay-first")]
+    [InlineData("replay-last")]
+    [InlineData("uid-replay-first")]
+    [InlineData("uid-replay-last")]
+    [InlineData("octo-replay-first")]
+    [InlineData("octo-replay-last")]
     [InlineData("octo-terminal")]
     [InlineData("octo-linked")]
     [InlineData("octo-callback-wins")]
     [Trait("Category", "DbHeavy")]
     public Task OperatorAbort_ExactCompletedCopy_DeferredPagePreservesBothOccurrences(string order) =>
-        CheckSecondDispatchAsync(order == "octo-linked" ? "calibration" : null, order);
+        CheckSecondDispatchAsync(order switch
+        {
+            "octo-linked" => "calibration",
+            "uid-replay-first" or "uid-replay-last" => "second-copy",
+            _ => null,
+        }, order);
+
+    [Theory]
+    [InlineData("first-harvest")]
+    [InlineData("first-harvest-unrelated")]
+    [InlineData("before-observation")]
+    [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_ExactCompletedCopy_NoObservationCannotIdentifyDelayedRun(string order) =>
+        CheckSecondDispatchAsync(null, order);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public Task OperatorAbort_ExactCompletedCopy_RetiredNeighborCannotHideAmbiguousReports() =>
+        CheckSecondDispatchAsync(null, "ambiguous-completion");
 
     [Theory]
     [InlineData("ready")]
@@ -14213,7 +14238,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         bool mixedIdle = scenario is "mixed-ready" or "mixed-standby";
         bool earlySync = idleOnly || mixedIdle || scenario is "early-sync" or "different-key" or "different-source" or "ambiguous";
         bool octo = scenario?.StartsWith("octo-", StringComparison.Ordinal) == true;
-        bool competing = scenario == "competing-callback-wins";
+        bool replay = scenario?.Contains("replay-", StringComparison.Ordinal) == true;
+        bool competing = replay || scenario == "competing-callback-wins";
         bool callbackWins = competing || scenario is "callback-wins" or "final-callback-wins" or "octo-callback-wins";
         bool terminalFirst = callbackWins || scenario is "terminal-first" or "shortened" or "oldest-first" or "newest-first" or "intermediate" or "octo-terminal";
         string uploaded = scenario == "shortened" ? second.Attempt.BackendFileName! : "race.gcode";
@@ -14227,7 +14253,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             JobId = scenario switch
             {
                 "shortened" => uploaded,
-                "octo-linked" or "octo-terminal" or "octo-callback-wins" => remaining.Name!,
+                _ when octo => remaining.Name!,
                 "linked-intermediate" or "linked-final" => "second-copy",
                 _ => secondUid ?? "unlinked-second-copy",
             },
@@ -14389,46 +14415,142 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         other.Status.Should().Be(PrintJobStatus.Failed);
         var completion = CreateCompletionService(db);
         (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded, first))).Should().BeFalse();
+        var stats = new StatisticsService(db);
+        async Task<bool> WitnessVisibleAsync() => await db.QueueDispatchOutbox.AsNoTracking().AnyAsync(e =>
+            e.AttemptId == second.Attempt.Id && e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType);
+
+        if (scenario == "ambiguous-completion")
+        {
+            // Simulate adjacent copies sharing a printer second. Ignore the
+            // retired key before deciding whether there is a unique witness.
+            (await db.JobStateHistories.Where(h => h.RetiredBackendJobId == "first-copy")
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.RetiredStartMin, secondStart)
+                    .SetProperty(h => h.RetiredStartMax, secondStart))).Should().Be(1);
+            page =
+            [
+                new HistoryJob { JobId = "first-copy", Filename = early.Filename, StartTime = secondStart, Status = "completed" },
+                early,
+                new HistoryJob { JobId = "competing", Filename = early.Filename, StartTime = secondStart + 1, Status = "completed" },
+            ];
+            await SyncEarlyAsync();
+            (await db.QueueDispatchOutbox.CountAsync(e => e.AttemptId == second.Attempt.Id &&
+                e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType)).Should().Be(2);
+            (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
+            (await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.Id == second.Attempt.Id))
+                .RetiredBackendJobId.Should().BeNull();
+            await SyncEarlyAsync();
+            (await db.PrintJobs.AsNoTracking().Where(j => j.WasSeededFromHistory && j.Status == PrintJobStatus.Completed)
+                .Select(j => j.ExternalJobId).ToListAsync()).Should().BeEquivalentTo(early.JobId, "competing");
+            return;
+        }
+
+        if (scenario is "first-harvest" or "first-harvest-unrelated" or "before-observation")
+        {
+            if (scenario == "first-harvest-unrelated")
+            {
+                early.JobId = "later-run";
+                early.StartTime += 90;
+                early.EndTime += 90;
+            }
+
+            async Task CompleteBeforeObservationAsync()
+            {
+                (await WitnessVisibleAsync()).Should().BeFalse();
+                (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
+                (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(1);
+            }
+
+            if (scenario == "before-observation")
+            {
+                var race = new AbortRaceInterceptor { BeforeOrphanCommit = CompleteBeforeObservationAsync };
+                await SyncEarlyAsync(new OrphanRaceInterceptor(race));
+                race.BeforeOrphanCommit.Should().BeNull();
+            }
+            else
+            {
+                await CompleteBeforeObservationAsync();
+                await SyncEarlyAsync();
+            }
+
+            // A delayed start and a reused filename cannot identify the credited
+            // attempt. The separate provider row must itself be idempotent.
+            await SyncEarlyAsync();
+            (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(2);
+            (await WitnessVisibleAsync()).Should().BeFalse();
+            var credited = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
+            credited.CompletedCopies.Should().Be(2);
+            credited.ExternalJobId.Should().BeNull();
+            credited.SourcePrinterId.Should().BeNull();
+            var imported = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == early.JobId);
+            imported.WasSeededFromHistory.Should().BeTrue();
+            imported.Status.Should().Be(PrintJobStatus.Completed);
+            (await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.Id == second.Attempt.Id))
+                .RetiredBackendJobId.Should().BeNull();
+            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+            (await db.QueueDispatchOutbox.CountAsync(c => c.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().Be(1);
+            return;
+        }
+
         if (competing)
         {
             // Another host can run a full import while this host holds a deferred
             // page. The in-process history semaphore is not shared between hosts.
             await using var deferred = CreateContext();
             var printer = await deferred.Printers.AsNoTracking().SingleAsync();
-            var protection = await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
-                deferred, printer, [(early.JobId, (long)early.StartTime)], default);
+            var protection = replay
+                ? await BackendControlCommandConsumerService.ObserveHistoryPageAsync(
+                    deferred, printer, [(early.JobId, (long)early.StartTime, early.Filename)],
+                    new DbOutboxSequenceAllocator(), DateTime.UtcNow, default)
+                : await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
+                    deferred, printer, [(early.JobId, (long)early.StartTime)], default);
             protection.DeferHistory(early.JobId, early.JobId, early.Filename, (long)early.StartTime, PrintJobStatus.Completed)
                 .Should().BeTrue();
-            (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
-            page = [new HistoryJob
+            if (replay)
             {
-                JobId = "later-print",
+                (await db.QueueDispatchOutbox.AsNoTracking().SingleAsync(e => e.AttemptId == second.Attempt.Id &&
+                    e.EventType == BackendControlCommandConsumerService.HistoryObservationEventType))
+                    .Status.Should().Be(QueueOutboxEventStatus.Published);
+                (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Printing);
+            }
+
+            (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
+            var later = new HistoryJob
+            {
+                JobId = octo ? early.JobId : "later-print",
                 Filename = early.Filename,
                 Status = "failed",
                 StartTime = secondStart + 30,
                 EndTime = secondStart + 45,
-            }];
+            };
+            page = !replay ? [later] : scenario!.EndsWith("-first", StringComparison.Ordinal) ? [early, later] : [later, early];
             await SyncEarlyAsync();
             var confirmed = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
             confirmed.Status.Should().Be(PrintJobStatus.Completed);
             confirmed.ExternalJobId.Should().BeNull();
+            (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(1);
             await using var transaction = await QueueOutboxTransactionScope.BeginAsync(deferred);
             var result = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
                 deferred, printer, new HashSet<string>(), protection, new DbOutboxSequenceAllocator(), DateTime.UtcNow, default);
-            result.Observed.Should().BeTrue();
+            result.Observed.Should().Be(!replay, "a report already consumed by the callback must not be attached twice");
             await deferred.SaveChangesAsync();
             await transaction.CommitAsync();
             page = [early];
         }
         else if (callbackWins)
         {
+            // The observation now commits separately. Race the actual page write
+            // only after a different context can see the qualified report.
+            bool completedBeforePageWrite = false;
             var race = new AbortRaceInterceptor
             {
                 BeforeOrphanCommit = async () =>
-                    (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue(),
+                {
+                    completedBeforePageWrite = await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded));
+                },
             };
-            await SyncEarlyAsync(new OrphanRaceInterceptor(race));
+            await SyncEarlyAsync(new OrphanRaceInterceptor(race, WitnessVisibleAsync));
             race.BeforeOrphanCommit.Should().BeNull();
+            completedBeforePageWrite.Should().BeTrue();
         }
         else if (terminalFirst)
         {
@@ -14497,8 +14619,10 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             marker.RetiredStartMax.Should().Be(secondStart + 2);
             if (competing)
             {
-                (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == "later-print"))
+                string failedId = octo ? $"{early.JobId}@{secondStart + 30}" : "later-print";
+                (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == failedId))
                     .Status.Should().Be(PrintJobStatus.Failed);
+                (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(1);
             }
 
             (await db.PrintJobs.CountAsync()).Should().Be(competing ? 3 : 2);
@@ -15929,13 +16053,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
     }
 
-    private sealed class OrphanRaceInterceptor(AbortRaceInterceptor race) : DbTransactionInterceptor
+    private sealed class OrphanRaceInterceptor(AbortRaceInterceptor race, Func<Task<bool>>? ready = null) : DbTransactionInterceptor
     {
         public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
             DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
             CancellationToken cancellationToken = default)
         {
-            if (race.BeforeOrphanCommit is { } abort)
+            if (race.BeforeOrphanCommit is { } abort && (ready is null || await ready()))
             {
                 race.BeforeOrphanCommit = null;
                 await abort();

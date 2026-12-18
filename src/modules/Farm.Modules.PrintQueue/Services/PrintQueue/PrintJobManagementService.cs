@@ -3518,8 +3518,13 @@ public class PrintJobManagementService(
             }
 
             AbortHistoryProtection? protection = _appDbContext is null ? null :
-                await BackendControlCommandConsumerService.GetAbortHistoryProtectionAsync(
-                    _appDbContext, printer, validHistory.Select(entry => (entry.Job.JobId, (long)entry.Job.StartTime)), cancellationToken);
+                await BackendControlCommandConsumerService.ObserveHistoryPageAsync(
+                    _appDbContext, printer, validHistory.Select(entry => (
+                        entry.Job.JobId, (long)entry.Job.StartTime,
+                        entry.StartUtc > DateTime.UnixEpoch && entry.Job.JobId.Length <= MaxExternalJobIdLength &&
+                            MapHistoryStatusToPrintJobStatus(entry.Job.Status, entry.EndUtc.HasValue) == PrintJobStatus.Completed
+                            ? entry.Job.Filename : null)).ToArray(),
+                    _outboxSequenceAllocator, utcNow, cancellationToken);
 
             // Even a malformed time cannot establish a separate run of a pending ID.
             bool revisitPage = protection is not null && history.Jobs.Any(job =>

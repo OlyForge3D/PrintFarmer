@@ -18,6 +18,8 @@ public sealed class AbortHistoryProtection
 
     public bool HasEarlyReports => _earlyReports.Count > 0;
 
+    internal bool HasUnlinkedRedispatch => _redispatch is not null && string.IsNullOrWhiteSpace(_linkedId);
+
     internal bool UsesFileOccurrences { get; init; }
 
     // Keep the original provider identity for the locked recheck. A printer
