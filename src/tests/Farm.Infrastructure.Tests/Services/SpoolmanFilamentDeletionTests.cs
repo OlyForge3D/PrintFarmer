@@ -323,12 +323,158 @@ public sealed class SpoolmanFilamentDeletionTests
         Assert.Empty(handler.Deletes);
     }
 
-    private static SpoolmanService Service(HttpClient http)
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_ConfirmedDelete_ClearsLocalReferences()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+
+        await Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 7, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_LongProxyPath_StillSendsDelete()
+    {
+        string baseUrl = $"http://spoolman.local/{new string('a', 280)}";
+        var settings = new Mock<ISettingsService>();
+        settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(new SpoolmanSettings { BaseUrl = baseUrl });
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var service = new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
+            AppDbTestHelpers.PermissiveEgressGuard(), spoolBindingMutationGate: new SpoolBindingMutationGate());
+
+        await service.DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        Assert.Equal([$"/{new string('a', 280)}/api/v1/spool/7"], handler.Deletes);
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_RemoteFailure_KeepsLocalReferences()
+    {
+        using var handler = new SpoolmanHandler { FailingDelete = "/api/v1/spool/7" };
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>(MockBehavior.Strict);
+
+        await Assert.ThrowsAsync<SpoolmanApiException>(
+            () => Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None));
+
+        cleaner.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_CleanupFails_StillReportsConfirmedDelete()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+        cleaner
+            .Setup(c => c.ClearDeletedCentralSpoolAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database unavailable"));
+
+        await Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        Assert.Equal(["/api/v1/spool/7"], handler.Deletes);
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_CleanupTimesOut_RetriesWithoutRepeatingRemoteDelete()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+        int attempts = 0;
+        cleaner.Setup(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 7, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (++attempts == 1)
+                {
+                    throw new TimeoutException("temporary database timeout");
+                }
+            })
+            .ReturnsAsync(1);
+
+        await Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, CancellationToken.None);
+
+        Assert.Equal(["/api/v1/spool/7"], handler.Deletes);
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 7, It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task DeleteSpoolFromSpoolmanAsync_CallerCancelsDuringCleanup_CleanupTokenIsIndependent()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        using var callerCts = new CancellationTokenSource();
+        CancellationToken cleanupToken = default;
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+        cleaner
+            .Setup(c => c.ClearDeletedCentralSpoolAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Callback<string, int, CancellationToken>((_, _, token) =>
+            {
+                callerCts.Cancel();
+                cleanupToken = token;
+            })
+            .ReturnsAsync(1);
+
+        await Service(http, cleaner.Object).DeleteSpoolFromSpoolmanAsync(7, callerCts.Token);
+
+        Assert.True(cleanupToken.CanBeCanceled);
+        Assert.False(cleanupToken.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task BulkDeleteSpoolsAsync_PartialFailure_ClearsOnlyConfirmedDeletes()
+    {
+        using var handler = new SpoolmanHandler { FailingDelete = "/api/v1/spool/2" };
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+
+        SpoolmanBulkUpdateResult result = await Service(http, cleaner.Object).BulkDeleteSpoolsAsync([1, 2], CancellationToken.None);
+
+        Assert.Equal(1, result.UpdatedCount);
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 1, It.IsAny<CancellationToken>()), Times.Once);
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync(It.IsAny<string>(), 2, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task DeleteFilamentWithArchivedSpoolsAsync_ClearsEachDeletedArchivedSpool()
+    {
+        using var handler = new SpoolmanHandler();
+        handler.Spools.AddRange([(1, true), (2, true)]);
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>();
+
+        await Service(http, cleaner.Object).DeleteFilamentWithArchivedSpoolsAsync(10, [1, 2], CancellationToken.None);
+
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 1, It.IsAny<CancellationToken>()), Times.Once);
+        cleaner.Verify(c => c.ClearDeletedCentralSpoolAsync("http://spoolman.local", 2, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task BulkUpdateSpoolsAsync_Archive_PreservesLocalReferences()
+    {
+        using var handler = new SpoolmanHandler();
+        using var http = new HttpClient(handler);
+        var cleaner = new Mock<IDeletedSpoolReferenceCleaner>(MockBehavior.Strict);
+
+        SpoolmanBulkUpdateResult result = await Service(http, cleaner.Object).BulkUpdateSpoolsAsync(
+            new SpoolmanBulkUpdateSpoolsRequest { SpoolIds = [1], Archived = true },
+            CancellationToken.None);
+
+        Assert.Equal(1, result.UpdatedCount);
+        Assert.Equal(["/api/v1/spool/1"], handler.Patches);
+        cleaner.VerifyNoOtherCalls();
+    }
+
+    private static SpoolmanService Service(HttpClient http, IDeletedSpoolReferenceCleaner? cleaner = null)
     {
         var settings = new Mock<ISettingsService>();
         settings.Setup(s => s.Get<SpoolmanSettings>()).Returns(new SpoolmanSettings { BaseUrl = "http://spoolman.local" });
         return new SpoolmanService(http, settings.Object, NullLogger<SpoolmanService>.Instance,
-            Farm.Testing.Shared.AppDbTestHelpers.PermissiveEgressGuard());
+            Farm.Testing.Shared.AppDbTestHelpers.PermissiveEgressGuard(), cleaner);
     }
 
     private sealed class SpoolmanHandler : HttpMessageHandler
@@ -336,6 +482,7 @@ public sealed class SpoolmanFilamentDeletionTests
         public List<(int Id, bool Archived)> Spools { get; } = [];
         public List<Uri> Reads { get; } = [];
         public List<string> Deletes { get; } = [];
+        public List<string> Patches { get; } = [];
         public Action<int>? BeforeRead { get; set; }
         public string? FailingDelete { get; init; }
         public string? ReadBody { get; init; }
@@ -378,6 +525,18 @@ public sealed class SpoolmanFilamentDeletionTests
                 }
 
                 return Task.FromResult(response);
+            }
+
+            if (request.Method == HttpMethod.Patch)
+            {
+                Patches.Add(uri.AbsolutePath);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $"{{\"id\":{uri.Segments[^1]},\"archived\":true,\"filament\":{{\"id\":10}}}}",
+                        Encoding.UTF8,
+                        "application/json"),
+                });
             }
 
             Assert.Equal(HttpMethod.Delete, request.Method);

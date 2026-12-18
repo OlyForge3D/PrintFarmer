@@ -88,7 +88,8 @@ public sealed class DatabaseMigrationTests
             "20261204220959_MoveLoadedSpoolToToolheads",
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
-            "20261216214201_AddPrintJobRequestIdIndex");
+            "20261216214201_AddPrintJobRequestIdIndex",
+            "20261217224328_AddToolheadCurrentSpoolSource");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -114,16 +115,10 @@ public sealed class DatabaseMigrationTests
             Manufacturer = manufacturer,
             Model = model,
         };
-        Toolhead NewToolhead(Printer printer, int index, bool primary, ToolheadType type, int? spoolId) => new()
-        {
-            Id = Guid.NewGuid(),
-            PrinterId = printer.Id,
-            Name = $"T{index}",
-            Index = index,
-            IsPrimary = primary,
-            ToolheadType = type,
-            CurrentSpoolId = spoolId,
-        };
+        // Seed toolheads with SQL so later Toolhead columns absent from this schema are not written.
+        (Printer Printer, int Index, bool Primary, ToolheadType Type, int? SpoolId) NewToolhead(
+            Printer printer, int index, bool primary, ToolheadType type, int? spoolId) =>
+            (printer, index, primary, type, spoolId);
 
         Printer noToolheads = NewPrinter("no-toolheads");
         Printer emptyPrimary = NewPrinter("empty-primary");
@@ -139,7 +134,8 @@ public sealed class DatabaseMigrationTests
         context.Printers.AddRange(
             noToolheads, emptyPrimary, conflicting, heldElsewhere, holder, mmu, noPrimary, noPrimaryIndexZeroFree,
             noPrimaryGateFirst, mirrored);
-        context.Toolheads.AddRange(
+        (Printer Printer, int Index, bool Primary, ToolheadType Type, int? SpoolId)[] seededToolheads =
+        [
             NewToolhead(emptyPrimary, 0, primary: true, ToolheadType.Physical, spoolId: null),
             NewToolhead(conflicting, 0, primary: true, ToolheadType.Physical, spoolId: 31),
             NewToolhead(heldElsewhere, 0, primary: true, ToolheadType.Physical, spoolId: null),
@@ -152,8 +148,18 @@ public sealed class DatabaseMigrationTests
             NewToolhead(noPrimaryGateFirst, 0, primary: false, ToolheadType.MmuGate, spoolId: null),
             NewToolhead(noPrimaryGateFirst, 1, primary: false, ToolheadType.Physical, spoolId: null),
             NewToolhead(mirrored, 0, primary: true, ToolheadType.Physical, spoolId: null),
-            NewToolhead(mirrored, 1, primary: false, ToolheadType.MmuGate, spoolId: 42));
+            NewToolhead(mirrored, 1, primary: false, ToolheadType.MmuGate, spoolId: 42),
+        ];
         _ = await context.SaveChangesAsync();
+        foreach ((Printer printer, int index, bool primary, ToolheadType type, int? spoolId) in seededToolheads)
+        {
+            Guid toolheadId = Guid.NewGuid();
+            string name = $"T{index}";
+            int typeValue = (int)type;
+            DateTime updatedAt = DateTime.UtcNow;
+            _ = await context.Database.ExecuteSqlAsync(
+                $"INSERT INTO \"Toolheads\" (\"Id\", \"PrinterId\", \"Name\", \"Index\", \"IsPrimary\", \"ToolheadType\", \"CurrentSpoolId\", \"CumulativePrintHours\", \"UpdatedAt\") VALUES ({toolheadId}, {printer.Id}, {name}, {index}, {primary}, {typeValue}, {spoolId}, 0, {updatedAt});");
+        }
 
         foreach ((Guid printerId, int spoolId) in new[]
         {
@@ -1039,7 +1045,8 @@ public sealed class DatabaseMigrationTests
             "20261204220959_MoveLoadedSpoolToToolheads",
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
-            "20261216214201_AddPrintJobRequestIdIndex");
+            "20261216214201_AddPrintJobRequestIdIndex",
+            "20261217224328_AddToolheadCurrentSpoolSource");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1613,6 +1620,7 @@ public sealed class DatabaseMigrationTests
                 "20261209211746_AddUserPageTourViews",
                 "20261210055837_PersistCatalogUpdateKeptValues",
                 "20261216214125_AddPrintJobRequestIdIndex",
+                "20261217224222_AddToolheadCurrentSpoolSource",
             ]
             :
             [
@@ -1669,6 +1677,7 @@ public sealed class DatabaseMigrationTests
                 "20261209211751_AddUserPageTourViews",
                 "20261210055855_PersistCatalogUpdateKeptValues",
                 "20261216214143_AddPrintJobRequestIdIndex",
+                "20261217224301_AddToolheadCurrentSpoolSource",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");
