@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Reflection;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,12 +21,14 @@ using Farm.Infrastructure.Repositories.Queue;
 using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services;
 using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Diagnostics;
 using Farm.Infrastructure.Services.FileManagement;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
+using Farm.Infrastructure.Services.Spoolman;
 using Farm.Infrastructure.Services.StorageManagement;
 using Farm.Infrastructure.Settings;
 using Farm.Infrastructure.Telemetry;
@@ -5361,6 +5364,357 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         completionEvent.EventType.Should().Be(QueueLifecycleEventWriter.EventTypeJobCopyCompleted);
         completionEvent.EventType.Should().NotBe(QueueLifecycleEventWriter.EventTypeJobCompleted);
         completionEvent.EventType.Should().NotBe(DispatchClaimService.EventTypeJobOrphanSynced);
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData("STOPPED", null, 1, true)]
+    [InlineData("STOPPED", "READY", 1, true)]
+    [InlineData("STOPPED", "IDLE", 1, true)]
+    [InlineData("STOPPED", null, 2, true)]
+    [InlineData("STOPPED", "READY", 2, true)]
+    [InlineData("STOPPED", "BUSY,READY", 1, true)]
+    [InlineData("Canceled", null, 1, false)]
+    [InlineData("Canceled", "IDLE", 1, false)]
+    public async Task OrphanSync_PrusaLinkStopWriteRolledBack_FailsJobInsteadOfCreditingCopy(
+        string stopState,
+        string? laterState,
+        int copies,
+        bool pollerAttemptsFailureWrite)
+    {
+        // #4140: PrusaLink STOPPED normalizes to Complete and later READY/IDLE to Idle. When
+        // the poller's STOPPED failure write is lost, orphan recovery must not credit a copy.
+        string actorSubject = Guid.NewGuid().ToString();
+        (Fixture fixture, string backendFileName) =
+            await SeedAcceptedPrusaLinkPrintAsync(copies, startedMinutesAgo: 10);
+        var rollback = new RollbackSaveInterceptor();
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, rollback);
+
+        await poller.TickAsync("PRINTING", backendFileName);
+        await poller.TickAsync(stopState, backendFileName);
+        if (laterState is not null)
+        {
+            foreach (string later in laterState.Split(','))
+            {
+                await poller.TickAsync(later, jobName: null);
+            }
+        }
+
+        // The poller only writes a failure for states it classifies as failures; either way
+        // the terminal outcome must not be persisted before orphan recovery runs.
+        (rollback.Attempts > 0).Should().Be(
+            pollerAttemptsFailureWrite,
+            "the poller attempts a failure write only for states it classifies as failures");
+        await using (AppDbContext beforeSync = CreateContext())
+        {
+            (await beforeSync.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId))
+                .Status.Should().Be(PrintJobStatus.Printing);
+        }
+
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, actorSubject);
+
+        synced.Should().Be(1);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Failed);
+        job.CompletedCopies.Should().Be(0, "a stopped print is not a successful copy");
+        job.FailureReason.Should().Contain(stopState);
+        List<string?> reasonCodes = await verify.QueueOperationAudits
+            .Where(candidate =>
+                candidate.PrintJobId == fixture.JobId &&
+                candidate.Operation == QueueAuditOperations.Reconciliation)
+            .Select(candidate => candidate.ReasonCode)
+            .ToListAsync();
+        reasonCodes.Should().ContainSingle().Which.Should().Be("orphan_sync_failed");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkStopWriteCommitted_LeavesFailedJobUnchanged()
+    {
+        (Fixture fixture, string backendFileName) =
+            await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, completionWriteInterceptor: null);
+
+        await poller.TickAsync("PRINTING", backendFileName);
+        await poller.TickAsync("STOPPED", backendFileName);
+        await poller.TickAsync("READY", jobName: null);
+
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+
+        synced.Should().Be(0);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Failed);
+        job.CompletedCopies.Should().Be(0);
+        job.FailureReason.Should().Be("Printer state changed to STOPPED");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkStopWriteRolledBack_YoungJobIsLeftUntouched()
+    {
+        (Fixture fixture, string backendFileName) =
+            await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 1);
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, new RollbackSaveInterceptor());
+
+        await poller.TickAsync("PRINTING", backendFileName);
+        await poller.TickAsync("STOPPED", backendFileName);
+
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+
+        synced.Should().Be(0);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Printing);
+        job.CompletedCopies.Should().Be(0);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkColdStartReady_StillCompletesWithoutStopEvidence()
+    {
+        (Fixture fixture, _) = await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, completionWriteInterceptor: null);
+
+        await poller.TickAsync("READY", jobName: null);
+
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+
+        synced.Should().Be(1);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Completed);
+        job.CompletedCopies.Should().Be(1);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkStopOfDifferentPrint_StillCreditsJob()
+    {
+        (Fixture fixture, _) = await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, new RollbackSaveInterceptor());
+
+        await poller.TickAsync("PRINTING", "unrelated-print.gcode");
+        await poller.TickAsync("STOPPED", "unrelated-print.gcode");
+        await poller.TickAsync("READY", jobName: null);
+
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+
+        synced.Should().Be(1);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Completed, "a stop of another print is not evidence about this job");
+        job.CompletedCopies.Should().Be(1);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkLaterPrintClearsStopEvidence_CreditsFinishedJob()
+    {
+        (Fixture fixture, string backendFileName) =
+            await SeedAcceptedPrusaLinkPrintAsync(copies: 1, startedMinutesAgo: 10);
+        var rollback = new RollbackSaveInterceptor();
+        await using var poller = new PrusaLinkPollerHarness(this, fixture.PrinterId, rollback);
+
+        // An unnamed stop cannot be attributed by identity, so only clearing on the next
+        // active print keeps it from failing the job that then finishes.
+        await poller.TickAsync("PRINTING", jobName: null);
+        await poller.TickAsync("STOPPED", jobName: null);
+        await poller.TickAsync("READY", jobName: null);
+        await poller.TickAsync("PRINTING", backendFileName);
+        await poller.TickAsync("FINISHED", backendFileName);
+
+        rollback.Attempts.Should().BeGreaterThan(0, "the poller's completion write must be lost");
+        await using AppDbContext syncContext = CreateContext();
+        int synced = await CreateCompletionService(syncContext)
+            .SyncOrphanedPrintingJobsAsync(poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler);
+
+        synced.Should().Be(1);
+        await using AppDbContext verify = CreateContext();
+        PrintJob job = await verify.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        job.Status.Should().Be(PrintJobStatus.Completed);
+        job.CompletedCopies.Should().Be(1);
+    }
+
+    private async Task<(Fixture Fixture, string BackendFileName)> SeedAcceptedPrusaLinkPrintAsync(
+        int copies,
+        int startedMinutesAgo)
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(
+            seed,
+            withAck: true,
+            backend: PrinterBackend.PrusaLink,
+            copies: copies);
+        DispatchClaimService claimService = CreateClaim(
+            seed,
+            DispatchTestDoubles.OnlineIdleReader(fixture.PrinterId));
+        DispatchClaimResult claim = await claimService.AcquireClaimAsync(
+            new DispatchClaimRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "Manual",
+                fixture.AckKey,
+                null,
+                null));
+        claim.Success.Should().BeTrue(claim.ErrorDetail);
+        await claimService.RecordBackendAcceptedAsync(
+            claim.Attempt!.Id,
+            claim.Attempt.BackendFileName);
+
+        seed.ChangeTracker.Clear();
+        PrintJob printingJob = await seed.PrintJobs.SingleAsync(
+            candidate => candidate.Id == fixture.JobId);
+        printingJob.ActualStartTime = DateTime.UtcNow.AddMinutes(-startedMinutesAgo);
+        printingJob.UpdatedAt = printingJob.ActualStartTime.Value;
+        await seed.SaveChangesAsync();
+        return (fixture, claim.Attempt.BackendFileName!);
+    }
+
+    /// <summary>
+    /// Drives the real <see cref="PrusaLinkPollingService"/> one poll tick at a time against a
+    /// fake PrusaLink client, a real <see cref="PrinterStatusCache"/>, and a real completion
+    /// service resolved from a fresh DI scope per terminal write.
+    /// </summary>
+    private sealed class PrusaLinkPollerHarness : IAsyncDisposable
+    {
+        private static readonly MethodInfo PollPrinterAsync = typeof(PrusaLinkPollingService)
+            .GetMethod("PollPrinterAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        private readonly Guid _printerId;
+        private readonly Mock<IPrusaLinkClient> _client = new(MockBehavior.Loose);
+        private readonly ServiceProvider _services;
+        private readonly PrusaLinkPollingService _poller;
+
+        public PrusaLinkPollerHarness(
+            QueueProductionCallChainTests owner,
+            Guid printerId,
+            IInterceptor? completionWriteInterceptor)
+        {
+            _printerId = printerId;
+            Cache = new PrinterStatusCache(
+                NullLogger<PrinterStatusCache>.Instance,
+                new Mock<IDiagnosticChannelService>(MockBehavior.Loose).Object);
+            _services = new ServiceCollection()
+                .AddSingleton(_client.Object)
+                .AddSingleton(new ManagedSpoolProviderHelper(
+                    new Mock<ISpoolmanStatusCache>(MockBehavior.Loose).Object,
+                    NullLogger<ManagedSpoolProviderHelper>.Instance))
+                .AddScoped(_ => completionWriteInterceptor is null
+                    ? owner.CreateContext()
+                    : owner.CreateContext(completionWriteInterceptor))
+                .AddScoped<IPrintJobCompletionService>(
+                    provider => CreateCompletionService(provider.GetRequiredService<AppDbContext>()))
+                .BuildServiceProvider();
+
+            var clients = new Mock<IHubClients>();
+            clients.Setup(c => c.Group(It.IsAny<string>())).Returns(new Mock<IClientProxy>().Object);
+            var hub = new Mock<IHubContext<PrinterHub>>();
+            hub.Setup(h => h.Clients).Returns(clients.Object);
+            _poller = new PrusaLinkPollingService(
+                hub.Object,
+                _services.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<PrusaLinkPollingService>.Instance,
+                Cache);
+
+            Type stateType = typeof(PrusaLinkPollingService)
+                .GetNestedType("PrinterPollingState", BindingFlags.NonPublic)!;
+            object state = Activator.CreateInstance(stateType)!;
+            stateType.GetProperty("PrinterId")!.SetValue(state, printerId);
+            stateType.GetProperty("HasSyncedPrinterInfo")!.SetValue(state, true);
+            stateType.GetProperty("CachedPrinter")!.SetValue(state, new Printer
+            {
+                Id = printerId,
+                Name = "PrusaLink orphan printer",
+                ServerUrl = "http://prusa.test",
+                Backend = (int)PrinterBackend.PrusaLink,
+            });
+            var states = (System.Collections.IDictionary)typeof(PrusaLinkPollingService)
+                .GetField("_printerStates", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(_poller)!;
+            states[printerId] = state;
+        }
+
+        public PrinterStatusCache Cache { get; }
+
+        public async Task TickAsync(string state, string? jobName)
+        {
+            PrinterStatusCacheSnapshot? before = Cache.GetSnapshot(_printerId);
+            _client
+                .Setup(c => c.GetCompositeStatusAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<PrinterCredential?>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PrusaCompositeStatus(
+                    IsOnline: true,
+                    State: state,
+                    Progress: null,
+                    JobName: jobName,
+                    ThumbnailUrl: null,
+                    CameraStreamUrl: null,
+                    CameraSnapshotUrl: null));
+
+            // The tick writes the cache after its terminal sync, then waits for the next poll;
+            // cancel only once the cache has moved so the terminal write runs uncancelled.
+            using CancellationTokenSource cts = new();
+            var loop = (Task)PollPrinterAsync.Invoke(_poller, [_printerId, cts.Token])!;
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            while (ReferenceEquals(Cache.GetSnapshot(_printerId), before) &&
+                   !loop.IsCompleted &&
+                   DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            await cts.CancelAsync();
+            try
+            {
+                await loop;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected: the loop exits at its inter-poll delay.
+            }
+
+            PrinterStatusCacheSnapshot? after = Cache.GetSnapshot(_printerId);
+            after.Should().NotBeNull("the tick must publish an observation");
+            after.Should().NotBeSameAs(before, "the tick must publish a new observation");
+            after!.Status.RawActivityState.Should().Be(state);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _poller.Dispose();
+            await _services.DisposeAsync();
+        }
+    }
+
+    private sealed class RollbackSaveInterceptor : SaveChangesInterceptor
+    {
+        private int _attempts;
+
+        public int Attempts => Volatile.Read(ref _attempts);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _attempts);
+            throw new InvalidOperationException("Simulated rollback of the poller's terminal write.");
+        }
     }
 
     // =========================================================================

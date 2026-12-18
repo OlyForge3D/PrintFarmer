@@ -1,0 +1,320 @@
+﻿using Farm.Infrastructure.Services.Diagnostics;
+using Farm.Infrastructure.Services.Printers;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace Farm.Infrastructure.Tests.Services.Printers;
+
+/// <summary>
+/// Terminal-failure evidence lets orphan recovery fail a print whose stop write was lost
+/// instead of crediting the normalized Complete/Idle state as a successful copy (#4140).
+/// </summary>
+public sealed class PrinterStatusCacheTerminalFailureTests
+{
+    private readonly Guid _printerId = Guid.NewGuid();
+    private readonly PrinterStatusCache _cache = new(
+        NullLogger<PrinterStatusCache>.Instance,
+        new Mock<IDiagnosticChannelService>(MockBehavior.Loose).Object);
+
+    [Theory]
+    [InlineData("PRINTING")]
+    [InlineData("PAUSED")]
+    public void StopAfterActivePrint_RecordsRawStateAndJobName(string activeState)
+    {
+        Observe(activeState, "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureObservedAtUtc.Should().Be(snapshot.UpdatedAtUtc);
+        snapshot.TerminalFailureJobName.Should().Be("part.gcode");
+    }
+
+    [Fact]
+    public void StopWithoutPrecedingPrint_RecordsNoEvidence()
+    {
+        Observe("IDLE", "Idle", jobName: null);
+        Observe("STOPPED", "Complete", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull();
+    }
+
+    [Fact]
+    public void NormalizedErrorWithoutRawState_RecordsNoEvidence()
+    {
+        Observe(raw: null, state: "Printing", jobName: "part.gcode");
+        Observe(raw: null, state: "Error", jobName: "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "normalized Error can be a recoverable attention state on backends without raw states");
+    }
+
+    [Fact]
+    public void StopAfterDisconnectDuringPrint_RecordsEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void Evidence_SurvivesReadyAndOffline_AndClearsOnNextActivePrint()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+        DateTime observedAtUtc = _cache.GetSnapshot(_printerId)!.TerminalFailureObservedAtUtc!.Value;
+
+        Observe("READY", "Idle", jobName: null);
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("IDLE", "Idle", jobName: null);
+        PrinterStatusCacheSnapshot retained = _cache.GetSnapshot(_printerId)!;
+        retained.TerminalFailureState.Should().Be("STOPPED");
+        retained.TerminalFailureObservedAtUtc.Should().Be(observedAtUtc);
+
+        Observe("PRINTING", "Printing", "next.gcode");
+        PrinterStatusCacheSnapshot cleared = _cache.GetSnapshot(_printerId)!;
+        cleared.TerminalFailureState.Should().BeNull();
+        cleared.TerminalFailureObservedAtUtc.Should().BeNull();
+        cleared.TerminalFailureJobName.Should().BeNull();
+    }
+
+    [Fact]
+    public void OrphanEvidence_IgnoredWhenObservedBeforeJobBecameActive()
+    {
+        DateTime observedAtUtc = DateTime.UtcNow.AddMinutes(-10);
+        PrinterStatusCacheSnapshot snapshot = Snapshot("Idle", "STOPPED", observedAtUtc, "part.gcode");
+
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                snapshot, "Idle", observedAtUtc.AddTicks(1), "part.gcode")
+            .Should().BeNull();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                snapshot, "Idle", observedAtUtc, "part.gcode")
+            .Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void OrphanEvidence_RequiresMatchingIdentityWhenBothAreKnown()
+    {
+        DateTime observedAtUtc = DateTime.UtcNow;
+        DateTime jobActive = observedAtUtc.AddMinutes(-10);
+
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, "usb/other.gcode"), "Complete", jobActive, "part.gcode")
+            .Should().BeNull();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, "usb/part.gcode"), "Complete", jobActive, "part.gcode")
+            .Should().Be("STOPPED");
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, jobName: null), "Complete", jobActive, "part.gcode")
+            .Should().Be("STOPPED", "an unnamed stop cannot be attributed elsewhere");
+    }
+
+    [Theory]
+    [InlineData("Canceled")]
+    [InlineData("cancelled")]
+    [InlineData("error")]
+    public void OrphanEvidence_AcceptsEveryRecordedTerminalSpelling(string terminalState)
+    {
+        DateTime observedAtUtc = DateTime.UtcNow;
+
+        PrinterStateClassifier.IsPrintTerminatedState(terminalState).Should().BeTrue();
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Idle", terminalState, observedAtUtc, jobName: null), "Idle", observedAtUtc.AddMinutes(-10))
+            .Should().Be(terminalState);
+    }
+
+    [Theory]
+    [InlineData("STOPPED", true)]
+    [InlineData(" stopped ", true)]
+    [InlineData("Cancelled", true)]
+    [InlineData("CANCELED", true)]
+    [InlineData("Error", true)]
+    [InlineData("Offline", false)]
+    [InlineData("Complete", false)]
+    [InlineData("FINISHED", false)]
+    [InlineData("Idle", false)]
+    [InlineData("Printing", false)]
+    [InlineData("ATTENTION", false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData(null, false)]
+    public void IsPrintTerminatedState_OnlyMatchesTerminatedPrints(string? state, bool expected) =>
+        PrinterStateClassifier.IsPrintTerminatedState(state).Should().Be(expected);
+
+    [Fact]
+    public void BatchUpdates_RecordRetainAndClearEvidence()
+    {
+        ObserveBatch("PRINTING", "Printing", "part.gcode");
+        ObserveBatch("STOPPED", "Complete", "part.gcode");
+        PrinterStatusCacheSnapshot stopped = _cache.GetSnapshot(_printerId)!;
+        stopped.TerminalFailureState.Should().Be("STOPPED");
+        stopped.TerminalFailureObservedAtUtc.Should().Be(stopped.UpdatedAtUtc);
+        stopped.TerminalFailureJobName.Should().Be("part.gcode");
+
+        ObserveBatch("READY", "Idle", jobName: null);
+        PrinterStatusCacheSnapshot retained = _cache.GetSnapshot(_printerId)!;
+        retained.TerminalFailureState.Should().Be("STOPPED");
+        retained.TerminalFailureObservedAtUtc.Should().Be(stopped.TerminalFailureObservedAtUtc);
+        retained.TerminalFailureJobName.Should().Be("part.gcode");
+
+        ObserveBatch("PRINTING", "Printing", "next.gcode");
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("BUSY")]
+    [InlineData("PREPARING")]
+    public void BusyPrintThenDisconnectThenStop_RecordsEvidence(string activeRaw)
+    {
+        Observe(activeRaw, "Printing", "part.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("part.gcode");
+    }
+
+    [Fact]
+    public void StopOnReconnectCarryingNextPrintName_KeepsPrintActiveBeforeDisconnect()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: null));
+        Observe("STOPPED", "Complete", "b.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureJobName.Should().Be("a.gcode");
+    }
+
+    [Fact]
+    public void NonPrintingBusyAfterStop_KeepsEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+
+        Observe("BUSY", "Printing", jobName: null);
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void NormalizedPrintingWithoutRawStateAfterStop_KeepsEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+        _cache.ClearRawActivityState(_printerId);
+
+        Observe(raw: null, state: "Printing", jobName: "part.gcode");
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("part.gcode")]
+    [InlineData(" PART.GCODE ")]
+    public void BusyAfterFinishedPrint_ThenError_RecordsNoEvidence(string? busyJobName)
+    {
+        Observe("PRINTING", "Printing", "part.gcode");
+        Observe("FINISHED", "Complete", "part.gcode");
+
+        Observe("BUSY", "Printing", busyJobName);
+        Observe("ERROR", "Error", busyJobName);
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "a non-printing operation after a successful print, even one still reporting the "
+            + "finished job's stale name, must not fail that print");
+    }
+
+    [Fact]
+    public void SecondStoppedPrintWithoutRawPrinting_ReplacesEarlierEvidence()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        Observe("STOPPED", "Complete", "a.gcode");
+        Observe("READY", "Idle", jobName: null);
+
+        Observe("BUSY", "Printing", "b.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+        Observe("READY", "Idle", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("b.gcode");
+    }
+
+    [Fact]
+    public void BusyNamingNewJobAfterFinishedPrint_ThenStop_RecordsEvidence()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        Observe("FINISHED", "Complete", "a.gcode");
+
+        Observe("BUSY", "Printing", "b.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("b.gcode");
+    }
+
+    [Fact]
+    public void BusyBeforeStop_CountsAsPrecedingPrint()
+    {
+        Observe("BUSY", "Printing", "part.gcode");
+        Observe("STOPPED", "Complete", "part.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
+    }
+
+    [Fact]
+    public void StopCarryingNextPrintName_KeepsPrecedingActivePrintName()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        Observe("STOPPED", "Complete", "b.gcode");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureJobName.Should().Be("a.gcode");
+    }
+
+    [Fact]
+    public void OrphanEvidence_ShortFileNameAliasIsBoundByTimeOnly()
+    {
+        DateTime observedAtUtc = DateTime.UtcNow;
+
+        PrintJobCompletionService.TerminalFailureStateDuringJob(
+                Snapshot("Complete", "STOPPED", observedAtUtc, "usb/CABLE~1.GCO"),
+                "Complete",
+                observedAtUtc.AddMinutes(-10),
+                "cable_holder_long_name.gcode")
+            .Should().Be("STOPPED");
+    }
+
+    private void ObserveBatch(string raw, string state, string? jobName) =>
+        _cache.UpdateStatuses(
+        [
+            new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
+            {
+                RawActivityState = raw,
+            },
+        ]);
+
+    private void Observe(string? raw, string state, string? jobName) =>
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
+        {
+            RawActivityState = raw,
+        });
+
+    private PrinterStatusCacheSnapshot Snapshot(
+        string state,
+        string terminalState,
+        DateTime observedAtUtc,
+        string? jobName) =>
+        new(
+            new PrinterStatusDto(_printerId, IsOnline: true, State: state),
+            observedAtUtc,
+            TerminalFailureState: terminalState,
+            TerminalFailureObservedAtUtc: observedAtUtc,
+            TerminalFailureJobName: jobName);
+}

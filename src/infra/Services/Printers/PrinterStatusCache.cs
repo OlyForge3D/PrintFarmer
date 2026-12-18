@@ -67,7 +67,12 @@ public sealed record PrinterStatusCacheSnapshot(
     DateTime? SensorsUpdatedAtUtc = null,
     DateTime? LastOnlineObservationStartedAtUtc = null,
     bool HasActivePrintAtDisconnect = false,
-    DateTime? StateEpochStartedAtUtc = null);
+    DateTime? StateEpochStartedAtUtc = null,
+    string? TerminalFailureState = null,
+    DateTime? TerminalFailureObservedAtUtc = null,
+    string? TerminalFailureJobName = null,
+    bool ActivePrintObserved = false,
+    string? ActivePrintJobName = null);
 
 /// <summary>
 /// Shared freshness policy for decisions that require live printer telemetry.
@@ -206,6 +211,7 @@ public class PrinterStatusCache :
                 existing,
                 observedAtUtc);
             normalized = ApplySensorPolicy(normalized, existing);
+            TerminalEvidence evidence = TerminalFailureEvidence(status, existingSnapshot, observedAtUtc);
             _cache[status.Id] = new PrinterStatusCacheSnapshot(
                 normalized,
                 observedAtUtc,
@@ -215,7 +221,12 @@ public class PrinterStatusCache :
                 SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                 OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                 HasActivePrintAtDisconnect(status, existingSnapshot),
-                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
+                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                evidence.State,
+                evidence.ObservedAtUtc,
+                evidence.JobName,
+                evidence.ActivePrintObserved,
+                evidence.ActivePrintJobName);
             LogTransitionIfChanged(status.Id, existing, normalized);
             transition = DetectOfflineTransition(existing, normalized);
         }
@@ -243,6 +254,7 @@ public class PrinterStatusCache :
                     existing,
                     observedAtUtc);
                 normalized = ApplySensorPolicy(normalized, existing);
+                TerminalEvidence evidence = TerminalFailureEvidence(status, existingSnapshot, observedAtUtc);
                 _cache[status.Id] = new PrinterStatusCacheSnapshot(
                     normalized,
                     observedAtUtc,
@@ -252,7 +264,12 @@ public class PrinterStatusCache :
                     SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                     OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                     HasActivePrintAtDisconnect(status, existingSnapshot),
-                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc));
+                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                    evidence.State,
+                    evidence.ObservedAtUtc,
+                    evidence.JobName,
+                    evidence.ActivePrintObserved,
+                    evidence.ActivePrintJobName);
                 LogTransitionIfChanged(status.Id, existing, normalized);
                 if (DetectOfflineTransition(existing, normalized) is AttentionChangeKind kind)
                 {
@@ -387,6 +404,126 @@ public class PrinterStatusCache :
         !status.IsOnline && (previous?.HasActivePrintAtDisconnect == true
             || PrinterStateClassifier.IsActivePrintingJob(previous?.Status.RawActivityState ?? previous?.Status.State)
             || PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State));
+
+    /// <summary>
+    /// Records when an online printer reported a raw terminal failure state (for example
+    /// PrusaLink <c>STOPPED</c>) directly after an active print, together with the stopped job
+    /// name when known; a later stop of another tracked print replaces it. The evidence survives later idle/ready and offline
+    /// observations so orphan recovery cannot credit a stopped print as completed after its
+    /// failure write was lost, and is cleared when a new print becomes active. Only raw backend
+    /// states count: normalized states can map recoverable conditions to <c>Error</c>. The
+    /// active print and its name are tracked across offline gaps so a stop reported on
+    /// reconnect is still attributed to the print that was running.
+    /// </summary>
+    private static TerminalEvidence TerminalFailureEvidence(
+        PrinterStatusDto status,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
+        (bool activePrintObserved, string? activePrintJobName) = ActivePrintTracking(status, previous);
+
+        if (status.IsOnline && IsNewActivePrint(status))
+        {
+            return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+        }
+
+        // A stop that follows tracked print activity belongs to that print, so it replaces any
+        // evidence still held from an earlier stopped print.
+        if (status.IsOnline
+            && previous?.ActivePrintObserved == true
+            && PrinterStateClassifier.IsPrintTerminatedState(status.RawActivityState))
+        {
+            // Prefer the print that was observed active: PrusaLink reads status and job
+            // separately, so a stop observation can already carry the next print's name.
+            string? jobName = string.IsNullOrWhiteSpace(previous.ActivePrintJobName)
+                ? status.JobName
+                : previous.ActivePrintJobName;
+            return new TerminalEvidence(
+                status.RawActivityState!.Trim(),
+                observedAtUtc,
+                jobName,
+                activePrintObserved,
+                activePrintJobName);
+        }
+
+        if (previous?.TerminalFailureState is string previousState
+            && previous.TerminalFailureObservedAtUtc is DateTime previousObservedAtUtc)
+        {
+            return new TerminalEvidence(
+                previousState,
+                previousObservedAtUtc,
+                previous.TerminalFailureJobName,
+                activePrintObserved,
+                activePrintJobName);
+        }
+
+        return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+    }
+
+    /// <summary>
+    /// Whether the latest online observation was an active print (carried unchanged while the
+    /// printer is offline), and the job name of the most recently observed print. The name is
+    /// retained after that print ends so a stale name on a later non-printing BUSY is not
+    /// mistaken for a new print.
+    /// </summary>
+    private static (bool Active, string? JobName) ActivePrintTracking(
+        PrinterStatusDto status,
+        PrinterStatusCacheSnapshot? previous)
+    {
+        if (!status.IsOnline)
+        {
+            return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName);
+        }
+
+        if (!IsActivePrint(status, previous))
+        {
+            return (false, previous?.ActivePrintJobName);
+        }
+
+        string? jobName = string.IsNullOrWhiteSpace(status.JobName)
+            ? (previous?.ActivePrintObserved == true ? previous.ActivePrintJobName : null)
+            : status.JobName;
+        return (true, jobName);
+    }
+
+    private readonly record struct TerminalEvidence(
+        string? State,
+        DateTime? ObservedAtUtc,
+        string? JobName,
+        bool ActivePrintObserved,
+        string? ActivePrintJobName);
+
+    // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
+    // active raw states. They mark the print that preceded a stop only when attributable to a
+    // print: continuing an observed print, or naming a job other than the print that already
+    // ended. A BUSY after a completion that is jobless, or still carries the finished job's stale
+    // name, is a non-printing operation whose later error must not fail the finished job.
+    private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous)
+    {
+        if (PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState))
+        {
+            return true;
+        }
+
+        if (!PrinterStateClassifier.IsActivePrintingJob(status.State))
+        {
+            return false;
+        }
+
+        return previous?.ActivePrintObserved == true
+            || NamesDifferentJob(status.JobName, previous?.ActivePrintJobName);
+    }
+
+    private static bool NamesDifferentJob(string? jobName, string? lastObservedJobName) =>
+        !string.IsNullOrWhiteSpace(jobName)
+        && !string.Equals(jobName.Trim(), lastObservedJobName?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    // Only a raw active state proves a new print started: a non-printing BUSY (filament unload,
+    // homing) after a stop also normalizes to Printing and must not erase the stop evidence.
+    // A missing raw state (for example after ClearRawActivityState) leaves the evidence intact;
+    // orphan recovery ignores evidence observed before a later job became active.
+    private static bool IsNewActivePrint(PrinterStatusDto status) =>
+        PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState);
 
     private static DateTime? SensorsObservedAt(
         PrinterStatusDto status,
