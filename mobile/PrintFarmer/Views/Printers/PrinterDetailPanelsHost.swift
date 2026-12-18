@@ -258,9 +258,6 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 }
             }
             .id(Self.scrollID)
-            .onChange(of: buttonRowHeights) { _, heights in
-                if let tallest = heights.values.max() { onRowHeight(tallest) }
-            }
         }
 
         private func selectorContainer<Rows: View>(
@@ -284,7 +281,10 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             ) { selection = panel }
             .id(panel)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                // Report on every appearance too, so returning from the segmented
+                // layout replaces its height even when the rows are unchanged.
                 buttonRowHeights[panel] = height
+                onRowHeight(buttonRowHeights.values.max() ?? height)
             }
         }
     }
