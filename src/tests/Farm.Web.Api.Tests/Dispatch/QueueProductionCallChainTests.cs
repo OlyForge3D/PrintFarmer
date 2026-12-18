@@ -2895,14 +2895,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .MaxAsync(h => (DateTime?)h.TransitionedAtUtc);
             IMigrator migrator = upgrade.GetService<IMigrator>();
             await migrator.MigrateAsync(order == "upgrade-applied"
-                ? "20261216214201_AddPrintJobRequestIdIndex"
+                ? "20261217224328_AddToolheadCurrentSpoolSource"
                 : "20261210060127_PersistCatalogUpdateKeptValues");
             if (order == "upgrade-applied")
             {
                 (await upgrade.Database.GetPendingMigrationsAsync()).Should().Equal(
-                    "20261216225150_PreserveAbortedPrintIdentity",
-                    "20261216234638_RetainAppliedAbortForBedClearance",
-                    "20261217060556_ScopeAbortedHistoryToEndpoint");
+                    "20261218003900_PreserveAbortedPrintIdentity",
+                    "20261218003930_RetainAppliedAbortForBedClearance",
+                    "20261218004000_ScopeAbortedHistoryToEndpoint");
             }
 
             if (order is "upgrade-applied" or "upgrade-epoch")
@@ -3042,7 +3042,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             {
                 await using AppDbContext upgrade = CreateContext();
                 IMigrator migrator = upgrade.GetService<IMigrator>();
-                await migrator.MigrateAsync("20261216234638_RetainAppliedAbortForBedClearance");
+                await migrator.MigrateAsync("20261218003930_RetainAppliedAbortForBedClearance");
                 await migrator.MigrateAsync();
                 string? claim = (await upgrade.QueueDispatchAttempts.AsNoTracking().SingleAsync()).PrinterEndpointHashAtClaim;
                 claim.Should().MatchRegex("^[0-9A-F]{64}$");
@@ -12171,7 +12171,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         db.ChangeTracker.Clear();
         IMigrator migrator = db.GetService<IMigrator>();
-        string previous = db.Database.GetMigrations().Single(m => m.EndsWith("_AddPrintJobRequestIdIndex", StringComparison.Ordinal));
+        string previous = db.Database.GetMigrations().Single(m => m.EndsWith("_AddToolheadCurrentSpoolSource", StringComparison.Ordinal));
         await migrator.MigrateAsync(previous);
         (await db.Database.GetAppliedMigrationsAsync()).Last().Should().Be(previous);
         await migrator.MigrateAsync();
@@ -14930,7 +14930,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await QueueAbortAsync();
             db.ChangeTracker.Clear();
             IMigrator migrator = db.GetService<IMigrator>();
-            await migrator.MigrateAsync("20261216214201_AddPrintJobRequestIdIndex");
+            await migrator.MigrateAsync("20261217224328_AddToolheadCurrentSpoolSource");
             await migrator.MigrateAsync();
         }
 
@@ -15021,7 +15021,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         db.ChangeTracker.Clear();
         IMigrator migrator = db.GetService<IMigrator>();
-        await migrator.MigrateAsync("20261216214201_AddPrintJobRequestIdIndex");
+        await migrator.MigrateAsync("20261217224328_AddToolheadCurrentSpoolSource");
         await migrator.MigrateAsync();
         QueueDispatchAttempt active = await db.QueueDispatchAttempts.AsNoTracking().SingleAsync(a => a.Id == attemptId);
         active.TerminalAtUtc.Should().NotBeNull();

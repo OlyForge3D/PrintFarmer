@@ -970,6 +970,7 @@ export function PrintQueueDashboardPage() {
     <PageTemplate
       title="Print Queue Dashboard"
       subtitle="View and manage all queued and printing jobs"
+      titleWrap
       titleActions={<HelpButton onClick={startTour} />}
     >
       {displayError && (

@@ -65,6 +65,7 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <param name="membershipNotifier">Optional notifier for queue subscription membership changes (issue #1731); null in contexts that don't need it</param>
 /// <param name="spoolmanStatusCache">Optional shared status-path spool cache (issue #2338) used by <see cref="GetAllCompleteDtosAsync"/>'s DB fallback to coalesce repeated spool lookups and bound their concurrency/timeout; null falls back to direct (uncached) <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/> reads</param>
 /// <param name="cameraSyncTrigger">Optional trigger that queues plugin camera discovery for newly created printers (issue #3328)</param>
+/// <param name="spoolBindingMutationGate">Optional coordination with central spool deletion.</param>
 /// <exception cref="ArgumentNullException">Thrown if any dependency is null</exception>
 public class PrintersService(
     IUnitOfWork unitOfWork,
@@ -89,7 +90,8 @@ public class PrintersService(
     IConfiguration? configuration = null,
     Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
     Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache? spoolmanStatusCache = null,
-    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null) : IPrintersService
+    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
+    SpoolBindingMutationGate? spoolBindingMutationGate = null) : IPrintersService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -4889,10 +4891,17 @@ public class PrintersService(
     /// <inheritdoc/>
     public async Task<CommandResult> SetActiveSpoolAsync(Guid id, int? spoolId, CancellationToken ct)
     {
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterSpoolBindingAsync(spoolId, ct).ConfigureAwait(false);
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
         if (p is null)
         {
             return new CommandResult(false, $"Printer {id} not found");
+        }
+
+        string? bindingSource = IdentifyCentralBindingSource(bindingLease, p, spoolId);
+        if (bindingLease?.DeletedWhileWaiting == true)
+        {
+            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
         }
 
         // Toolheads are the single source of truth for the loaded spool; load them before any
@@ -4907,7 +4916,15 @@ public class PrintersService(
                 .FindToolheadsByCurrentSpoolIdAsync(spoolId.Value, ct)
                 .ConfigureAwait(false);
 
-            Toolhead? conflicting = holders.FirstOrDefault(t => t.PrinterId != id);
+            // Issue #3952: a holder must refer to the same spool, i.e. the same (source, id).
+            // A binding stamped with another central source is a different spool. Legacy rows
+            // with no recorded source keep the baseline numeric-ID exclusivity for central
+            // operations (conservative: never let two printers silently share a spool), while a
+            // native operation only conflicts with other unsourced (native/legacy) holders.
+            Toolhead? conflicting = holders.FirstOrDefault(t =>
+                t.PrinterId != id
+                && (t.CurrentSpoolSource is null
+                    || string.Equals(t.CurrentSpoolSource, bindingSource, StringComparison.Ordinal)));
             if (conflicting is not null)
             {
                 string conflictName = conflicting.Printer?.Name ?? conflicting.PrinterId.ToString();
@@ -4938,9 +4955,11 @@ public class PrintersService(
             if (toolhead is not null)
             {
                 toolhead.CurrentSpoolId = spoolId;
+                toolhead.CurrentSpoolSource = bindingSource;
                 toolhead.CurrentMaterial = spoolInfo?.Material;
                 toolhead.CurrentFilamentColor = spoolInfo?.ColorHex;
                 toolhead.UpdatedAt = DateTime.UtcNow;
+                MarkSpoolBindingForWrite(toolhead);
 
                 // Spool bind/clear is operational state, not hardware configuration: it must not
                 // bump ConfigurationRevision, which fences bed-clear acknowledgements.
@@ -5042,6 +5061,8 @@ public class PrintersService(
         SpoolBindPolicy policy,
         CancellationToken ct)
     {
+        using SpoolBindingMutationGate.Lease? bindingLease = await EnterSpoolBindingAsync(spoolId, ct).ConfigureAwait(false);
+
         // Load printer with toolheads collection
         Printer? p = await _unitOfWork.Printers
             .FindByIdWithToolheadsAsync(id, ct)
@@ -5073,6 +5094,12 @@ public class PrintersService(
             return new CommandResult(false, $"Spool id {spoolId} is invalid; use the clear-spool endpoint to release toolhead T{toolheadIndex}");
         }
 
+        string? bindingSource = IdentifyCentralBindingSource(bindingLease, p, spoolId);
+        if (bindingLease?.DeletedWhileWaiting == true)
+        {
+            return new CommandResult(false, $"Spool {spoolId} was deleted while waiting to assign it");
+        }
+
         // Find the toolhead by index
         Toolhead? toolhead = p.Toolheads.FirstOrDefault(t => t.Index == toolheadIndex);
 
@@ -5085,7 +5112,11 @@ public class PrintersService(
         // off or transitioning, or a staleness-reclaimed retry — cannot produce a duplicate
         // FilamentSwapOverride audit row or a spurious state change. Returns 200
         // (CommandResult success) with the existing binding unchanged.
-        bool alreadyBoundToRequestedSpool = toolhead is not null && toolhead.CurrentSpoolId == spoolId;
+        // Issue #3952: "same spool" means the same (source, id) pair. A numeric ID from a
+        // different central server, or a legacy row with no recorded source, is a real bind.
+        bool alreadyBoundToRequestedSpool = toolhead is not null
+            && toolhead.CurrentSpoolId == spoolId
+            && string.Equals(toolhead.CurrentSpoolSource, bindingSource, StringComparison.Ordinal);
 
         if (alreadyBoundToRequestedSpool)
         {
@@ -5099,6 +5130,7 @@ public class PrintersService(
         List<Toolhead> stagedGates = [];
         Toolhead? existingToolhead = toolhead;
         int? previousToolheadSpoolId = existingToolhead?.CurrentSpoolId;
+        string? previousToolheadSource = existingToolhead?.CurrentSpoolSource;
         string? previousToolheadMaterial = existingToolhead?.CurrentMaterial;
         string? previousToolheadColor = existingToolhead?.CurrentFilamentColor;
         DateTime? previousToolheadUpdatedAt = existingToolhead?.UpdatedAt;
@@ -5166,6 +5198,7 @@ public class PrintersService(
                     stagedGates,
                     existingToolhead,
                     previousToolheadSpoolId,
+                    previousToolheadSource,
                     previousToolheadMaterial,
                     previousToolheadColor,
                     previousToolheadUpdatedAt,
@@ -5174,9 +5207,11 @@ public class PrintersService(
             }
 
             toolhead.CurrentSpoolId = spoolId;
+            toolhead.CurrentSpoolSource = bindingSource;
             toolhead.CurrentMaterial = spool?.Material ?? null;
             toolhead.CurrentFilamentColor = spool?.ColorHex ?? null;
             toolhead.UpdatedAt = DateTime.UtcNow;
+            MarkSpoolBindingForWrite(toolhead);
             clearedPrimary = ClearSupersededPrimarySpool(p, toolhead);
 
             // Spool binding is operational state; topology changes (staged gates) still bump
@@ -5200,6 +5235,7 @@ public class PrintersService(
                 stagedGates,
                 existingToolhead,
                 previousToolheadSpoolId,
+                previousToolheadSource,
                 previousToolheadMaterial,
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
@@ -5225,6 +5261,7 @@ public class PrintersService(
                 stagedGates,
                 existingToolhead,
                 previousToolheadSpoolId,
+                previousToolheadSource,
                 previousToolheadMaterial,
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
@@ -5248,6 +5285,7 @@ public class PrintersService(
                 stagedGates,
                 existingToolhead,
                 previousToolheadSpoolId,
+                previousToolheadSource,
                 previousToolheadMaterial,
                 previousToolheadColor,
                 previousToolheadUpdatedAt,
@@ -5325,12 +5363,63 @@ public class PrintersService(
         return primary;
     }
 
+    private async Task<SpoolBindingMutationGate.Lease?> EnterSpoolBindingAsync(int? spoolId, CancellationToken ct)
+    {
+        return spoolBindingMutationGate is not null && spoolId is > 0
+            ? await spoolBindingMutationGate.EnterAsync(null, spoolId.Value, ct).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// Captures, once per bind operation, the normalized central Spoolman source the spool ID is
+    /// resolved against (issue #3952). Native/Moonraker binds and clears have no central source.
+    /// The same value keys the mutation-gate lease and is stamped on the toolhead binding.
+    /// </summary>
+    private string? IdentifyCentralBindingSource(SpoolBindingMutationGate.Lease? lease, Printer printer, int? spoolId)
+    {
+        string? source = null;
+        if (spoolId is > 0 && printer.Backend != (int)PrinterBackend.Moonraker)
+        {
+            try
+            {
+                source = SpoolBindingMutationGate.NormalizeSource(_spoolmanService.GetConfig()?.BaseUrl);
+            }
+            catch (Exception ex) when (ex is ArgumentException or UriFormatException)
+            {
+                // An unusable central URL leaves the binding unsourced, so it is never auto-cleared.
+                source = null;
+            }
+        }
+
+        if (lease is not null)
+        {
+            lease.Source = source;
+        }
+
+        return source;
+    }
+
+    private void MarkSpoolBindingForWrite(Toolhead toolhead)
+    {
+        var entry = _db.Entry(toolhead);
+        if (entry.State is EntityState.Unchanged or EntityState.Modified)
+        {
+            // A concurrent cleanup may have cleared the binding since this row was read, so
+            // write the full tuple even when it looks unchanged to the change tracker.
+            entry.Property(t => t.CurrentSpoolId).IsModified = true;
+            entry.Property(t => t.CurrentSpoolSource).IsModified = true;
+            entry.Property(t => t.CurrentMaterial).IsModified = true;
+            entry.Property(t => t.CurrentFilamentColor).IsModified = true;
+        }
+    }
+
     private void RestoreStagedToolheadBinding(
         Printer printer,
         bool previousMultiMaterial,
         IReadOnlyCollection<Toolhead> stagedGates,
         Toolhead? existingToolhead,
         int? previousSpoolId,
+        string? previousSource,
         string? previousMaterial,
         string? previousColor,
         DateTime? previousUpdatedAt,
@@ -5349,11 +5438,13 @@ public class PrintersService(
         if (existingToolhead is not null && previousUpdatedAt.HasValue)
         {
             existingToolhead.CurrentSpoolId = previousSpoolId;
+            existingToolhead.CurrentSpoolSource = previousSource;
             existingToolhead.CurrentMaterial = previousMaterial;
             existingToolhead.CurrentFilamentColor = previousColor;
             existingToolhead.UpdatedAt = previousUpdatedAt.Value;
 
             _db.Entry(existingToolhead).Property(t => t.CurrentSpoolId).IsModified = false;
+            _db.Entry(existingToolhead).Property(t => t.CurrentSpoolSource).IsModified = false;
             _db.Entry(existingToolhead).Property(t => t.CurrentMaterial).IsModified = false;
             _db.Entry(existingToolhead).Property(t => t.CurrentFilamentColor).IsModified = false;
             _db.Entry(existingToolhead).Property(t => t.UpdatedAt).IsModified = false;
@@ -5362,7 +5453,7 @@ public class PrintersService(
         DetachStagedAudit(stagedAudit);
     }
 
-    private sealed record SupersededPrimarySpool(Toolhead Primary, int SpoolId, DateTime UpdatedAt);
+    private sealed record SupersededPrimarySpool(Toolhead Primary, int SpoolId, string? Source, DateTime UpdatedAt);
 
     /// <summary>
     /// On a printer whose sole filament source is not the primary toolhead (e.g. a single-gate MMU),
@@ -5388,8 +5479,10 @@ public class PrintersService(
             return null;
         }
 
-        SupersededPrimarySpool previous = new(stalePrimary, stalePrimary.CurrentSpoolId!.Value, stalePrimary.UpdatedAt);
+        SupersededPrimarySpool previous = new(
+            stalePrimary, stalePrimary.CurrentSpoolId!.Value, stalePrimary.CurrentSpoolSource, stalePrimary.UpdatedAt);
         stalePrimary.CurrentSpoolId = null;
+        stalePrimary.CurrentSpoolSource = null;
         stalePrimary.UpdatedAt = mutated.UpdatedAt;
         return previous;
     }
@@ -5402,8 +5495,10 @@ public class PrintersService(
         }
 
         previous.Primary.CurrentSpoolId = previous.SpoolId;
+        previous.Primary.CurrentSpoolSource = previous.Source;
         previous.Primary.UpdatedAt = previous.UpdatedAt;
         _db.Entry(previous.Primary).Property(t => t.CurrentSpoolId).IsModified = false;
+        _db.Entry(previous.Primary).Property(t => t.CurrentSpoolSource).IsModified = false;
         _db.Entry(previous.Primary).Property(t => t.UpdatedAt).IsModified = false;
     }
 
@@ -5543,7 +5638,7 @@ public class PrintersService(
                         // and advanced the printer's RowVersion — identical topology conflict to
                         // a unique-constraint violation below; the losing request must retry.
                         RestoreStagedToolheadBinding(
-                            p, previousMultiMaterial, stagedGates, null, null, null, null, null, null);
+                            p, previousMultiMaterial, stagedGates, null, null, null, null, null, null, null);
                         _logger.LogWarning(
                             ex,
                             "ClearToolheadSpoolAsync: concurrent gate materialization conflict (concurrency) for printer {Id} toolhead T{Index}",
@@ -5555,7 +5650,7 @@ public class PrintersService(
                     catch (DbUpdateException ex) when (IsToolheadPrinterIndexUniqueViolation(ex))
                     {
                         RestoreStagedToolheadBinding(
-                            p, previousMultiMaterial, stagedGates, null, null, null, null, null, null);
+                            p, previousMultiMaterial, stagedGates, null, null, null, null, null, null, null);
                         _logger.LogWarning(
                             ex,
                             "ClearToolheadSpoolAsync: concurrent gate materialization conflict for printer {Id} toolhead T{Index}",
@@ -5592,6 +5687,7 @@ public class PrintersService(
         {
             // Clear spool assignment
             toolhead.CurrentSpoolId = null;
+            toolhead.CurrentSpoolSource = null;
             toolhead.CurrentMaterial = null;
             toolhead.CurrentFilamentColor = null;
             toolhead.UpdatedAt = DateTime.UtcNow;

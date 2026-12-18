@@ -24,7 +24,7 @@ integration cannot verify.
 
 The container has no Docker socket mount, no physical network scanning, and no
 external network or service dependencies — it only serves deterministic,
-printer-shaped HTTP/WebSocket state to the unchanged `Farm.Backend.Plugin.Moonraker`
+printer-shaped HTTP/WebSocket state to the real `Farm.Backend.Plugin.Moonraker`
 client.
 
 Local native runs bind to `127.0.0.1` by default. The container explicitly binds its
@@ -127,7 +127,7 @@ contact the aliases or perform any Moonraker handshake during the scan itself. W
 does exercise for real is the discovery controller/streaming service/broadcaster/
 session-registry application path, with no LAN scan involved. The returned URLs
 resolve via these aliases so that if a candidate is subsequently added as a printer,
-the unchanged `Farm.Backend.Plugin.Moonraker` backend connects to the same running
+the real `Farm.Backend.Plugin.Moonraker` backend connects to the same running
 instance for real — that add/connect step is covered by UI add/printer-card E2E
 coverage, not by the discovery scan itself. Because the discovery URLs differ from every initial `MoonrakerEmulatorSeed` hostname,
 both candidates are available in a fresh validation stack. After a candidate is added,
@@ -276,10 +276,9 @@ are accepted; unknown objects/fields and invalid values return 400 without a
 partial mutation. Temperature-sensor extrema update with readings and cannot be
 injected directly. RPM remains numeric only on the configured tachometer fan,
 and null-only on fans without a tachometer.
-No new wall-clock work, network access or runtime dependency
-is introduced. Readings stay fixed across virtual-time advances; notifications
-use the existing virtual `eventtime`. Scenario/reset and firmware restart restore
-the baseline. Separate printer aggregates never share sensor state.
+Readings stay fixed across virtual-time advances; notifications use the
+monotonic protocol `eventtime` described below. Scenario/reset and firmware
+restart restore the baseline. Separate printer aggregates never share sensor state.
 
 #### Reference evidence and limits
 
@@ -505,6 +504,9 @@ field filters, change-only deltas, invalid/atomic mutations, reset/isolation,
 virtual time and existing fault rules. Its real subscription-service integration
 also proves a sensor-only temperature delta reaches both cache and lowercase
 `printerupdated` broadcasts with Celsius units and bounded writable descriptors.
+While Klippy is unavailable, partial deltas retain last-known display values for
+omitted fields without making sensors available or refreshing omitted readings.
+A fresh subscription does not revive omitted readings from the unavailable state.
 
 ### Object exclusion
 
@@ -529,7 +531,11 @@ validation stack. This does not establish physical print-head behaviour.
 | Offline | No emulator process or listener; the real backend receives a connection failure |
 
 `Emulator__TimeScale=0` is the deterministic default. Tests advance virtual time
-explicitly; a positive value enables accelerated demo progress.
+explicitly; a positive value enables accelerated demo progress. Moonraker
+subscription snapshots and changed-field notifications still get increasing
+`eventtime` values when virtual time is frozen or reset. The protocol clock
+tracks monotonic elapsed time between frames, including idle periods, without
+advancing simulated print progress.
 
 The validation-only control API is available only when
 `Emulator__EnableControlApi=true`:
@@ -537,7 +543,7 @@ The validation-only control API is available only when
 | Route | Purpose |
 |---|---|
 | `GET /__emulator/printers` | Read the current instance state as a one-element array |
-| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults. Existing subscribers receive a fresh snapshot of their requested fields even when unchanged. Subsequent updates remain change-only. |
+| `POST /__emulator/reset` | Restore the complete configured fixture baseline: scenario, virtual time, files, history/totals, Spoolman, MMU, and faults. Existing subscribers receive any Klippy state transition and a fresh snapshot of their requested fields even when unchanged. Inactive peers do not block reset publication, and prior suppression clears before their next update. An MMU topology change disconnects peers for object rediscovery; a stuck close is aborted. Subsequent updates remain change-only. |
 | `POST /__emulator/printer/scenario` | Switch to `Ready`, `Printing`, `Paused`, or `Shutdown` |
 | `GET/POST /__emulator/printer/mmu` | Read or select `None`, `HappyHare`, `Afc`, `Qidibox`, or `SnapmakerU1` |
 | `POST /__emulator/printer/sensor` | Inject validated standard Klipper readings and broadcast changed subscribed fields |

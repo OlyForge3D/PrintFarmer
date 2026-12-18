@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Farm.Migrations.PostgreSQL.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261216225210_PreserveAbortedPrintIdentity")]
-    partial class PreserveAbortedPrintIdentity
+    [Migration("20261218004010_ScopeAbortedHistoryToEndpoint")]
+    partial class ScopeAbortedHistoryToEndpoint
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -3185,6 +3185,13 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<Guid?>("AbortedPrinterId")
                         .HasColumnType("uuid");
 
@@ -6339,6 +6346,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTime?>("LastBedClearInvalidationAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PhysicalControlActorSubject")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -7533,6 +7543,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("integer");
 
@@ -7710,6 +7723,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");
@@ -8347,6 +8362,9 @@ namespace Farm.Migrations.PostgreSQL.Migrations
 
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("text");
 
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)

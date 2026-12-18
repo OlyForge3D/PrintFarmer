@@ -8331,6 +8331,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");

@@ -562,6 +562,11 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             _ = modelBuilder.Entity<PrintJobToolheadUsage>(entity =>
                 entity.Property(usage => usage.SpoolSourceIdentity)
                     .UseCollation(caseSensitiveCollation));
+
+            // Deleted-spool cleanup matches toolhead bindings by exact source (issue #3952).
+            _ = modelBuilder.Entity<Toolhead>(entity =>
+                entity.Property(toolhead => toolhead.CurrentSpoolSource)
+                    .UseCollation(caseSensitiveCollation));
         }
 
         // Seed the single OutboxSequenceState row (Id = 1, NextSequence = 0).

@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace Farm.Migrations.SqlServer.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20261216234718_RetainAppliedAbortForBedClearance")]
+    [Migration("20261218003950_RetainAppliedAbortForBedClearance")]
     partial class RetainAppliedAbortForBedClearance
     {
         /// <inheritdoc />
@@ -8376,6 +8376,10 @@ namespace Farm.Migrations.SqlServer.Migrations
 
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("int");
+
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("nvarchar(max)")
+                        .UseCollation("Latin1_General_100_BIN2");
 
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)

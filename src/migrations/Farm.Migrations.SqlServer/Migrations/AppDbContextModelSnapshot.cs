@@ -8386,6 +8386,10 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<int?>("CurrentSpoolId")
                         .HasColumnType("int");
 
+                    b.Property<string>("CurrentSpoolSource")
+                        .HasColumnType("nvarchar(max)")
+                        .UseCollation("Latin1_General_100_BIN2");
+
                     b.Property<string>("DriveType")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");
