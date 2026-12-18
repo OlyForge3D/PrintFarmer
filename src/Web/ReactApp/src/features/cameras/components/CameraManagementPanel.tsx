@@ -401,8 +401,8 @@ export function CameraManagementPanel({ onCamerasChanged }: CameraManagementPane
                   </td>
                   <td className="px-4 py-3">
                     <div className="text-xs text-pf-text-secondary space-y-0.5">
-                      {camera.streamUrl && <div title={camera.streamUrl}>Stream: ✓</div>}
-                      {camera.snapshotUrl && <div title={camera.snapshotUrl}>Snapshot: ✓</div>}
+                      {camera.streamConfigured && <div>Stream: ✓</div>}
+                      {camera.snapshotConfigured && <div>Snapshot: ✓</div>}
                     </div>
                   </td>
                   <td className="px-4 py-3 text-sm text-pf-text-secondary">{camera.location || '-'}</td>

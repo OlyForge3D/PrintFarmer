@@ -3458,8 +3458,6 @@ export interface CameraDto {
   description?: string;
   streamConfigured: boolean;
   snapshotConfigured: boolean;
-  streamUrl?: string;
-  snapshotUrl?: string;
   accessMode?: CameraAccessMode;
   streamFormat?: CameraStreamFormat;
   snapshotStrategy?: CameraSnapshotStrategy;
