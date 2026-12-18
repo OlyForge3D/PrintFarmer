@@ -548,16 +548,18 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             // From here a lost response may mean the print started.
             startAttempted = true;
             HttpStatusCode status = await _apiClient.SendStartPrintAsync(baseUrl, storagePath, filePath, credential, control.Token);
-            control.Token.ThrowIfCancellationRequested();
 
+            // A confirmed start stays confirmed even if the control deadline expired as it arrived.
             if ((int)status is >= 200 and < 300)
             {
+                ct.ThrowIfCancellationRequested();
                 progress?.Report(UploadAndPrintStage.Completed);
                 return UploadAndPrintResult.Ok();
             }
 
+            control.Token.ThrowIfCancellationRequested();
             progress?.Report(UploadAndPrintStage.Failed);
-            if ((int)status is >= 400 and < 500)
+            if (IsExplicitStartRefusal(status))
             {
                 _logger?.LogWarning(
                     "PrusaLink explicitly rejected starting {FileName}: HTTP {StatusCode}",
@@ -595,6 +597,14 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
                 "PrusaLink may have started the print before the start response was lost.");
         }
     }
+
+    // Only statuses the printer itself returns for a refused start; others (408, 429, proxy 4xx) stay Unknown.
+    private static bool IsExplicitStartRefusal(HttpStatusCode status) =>
+        status is HttpStatusCode.BadRequest
+            or HttpStatusCode.Unauthorized
+            or HttpStatusCode.Forbidden
+            or HttpStatusCode.NotFound
+            or HttpStatusCode.Conflict;
 
     // A non-printing upload is safe to resend with Overwrite, so retry one interrupted transfer
     // when the body can be rewound. Lossy links can stall past Buddy's 10s transfer inactivity abort.

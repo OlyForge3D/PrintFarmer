@@ -465,7 +465,7 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
         request.Content = new StreamContent(fileStream);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        request.Content.Headers.ContentLength = fileStream.Length;
+        request.Content.Headers.ContentLength = fileStream.CanSeek ? fileStream.Length - fileStream.Position : fileStream.Length;
 
         request.Headers.Add("Print-After-Upload", printAfterUpload ? "?1" : "?0");
         request.Headers.Add("Overwrite", overwrite ? "?1" : "?0");

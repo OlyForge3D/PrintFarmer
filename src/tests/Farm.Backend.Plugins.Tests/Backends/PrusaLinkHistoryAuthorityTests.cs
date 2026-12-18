@@ -1361,6 +1361,7 @@ public sealed class PrusaLinkHistoryAuthorityTests
             }
 
             puts++;
+            request.Content!.Headers.ContentLength.Should().Be(4);
             bodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
             return puts <= interruptions
                 ? throw new HttpRequestException(
@@ -1372,7 +1373,8 @@ public sealed class PrusaLinkHistoryAuthorityTests
         var client = new PrusaLinkClient(
             http,
             NullLogger<PrusaLinkClient>.Instance);
-        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("G28\n"));
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("HDRG28\n"));
+        content.Position = 3;
 
         UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
             "http://prusalink/",
@@ -1387,6 +1389,8 @@ public sealed class PrusaLinkHistoryAuthorityTests
 
     [Theory]
     [InlineData(HttpStatusCode.Conflict, UploadAndPrintOutcome.FailedBeforeStart)]
+    [InlineData(HttpStatusCode.RequestTimeout, UploadAndPrintOutcome.Unknown)]
+    [InlineData(HttpStatusCode.TooManyRequests, UploadAndPrintOutcome.Unknown)]
     [InlineData(HttpStatusCode.InternalServerError, UploadAndPrintOutcome.Unknown)]
     [InlineData(null, UploadAndPrintOutcome.Unknown)]
     public async Task UploadAndStartPrintAsync_StartRequest_OnlyExplicitRejectionIsFailedBeforeStart(
