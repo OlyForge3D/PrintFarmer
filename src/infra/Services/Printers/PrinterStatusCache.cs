@@ -77,25 +77,24 @@ public sealed record PrinterStatusCacheSnapshot(
 {
     internal ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; } = [];
 
-    // A different backend can call completion before publishing its first cache update.
-    internal IdleCreditFence? PendingInterruption
+    // A named BUSY can establish new activity while the preceding stop is still
+    // retained. Neither observation supersedes the other's time or file.
+    internal IEnumerable<IdleCreditFence> PendingInterruptions()
     {
-        get
+        if (Status.PollSource is not { } source)
         {
-            if (Status.PollSource is not { } source)
-            {
-                return null;
-            }
+            yield break;
+        }
 
-            if (TerminalFailureObservedAtUtc is DateTime stopped)
-            {
-                return new(source.Printer.EndpointHash, stopped, TerminalFailureJobName);
-            }
+        if (TerminalFailureObservedAtUtc is DateTime stopped)
+        {
+            yield return new(source.Printer.EndpointHash, stopped, TerminalFailureJobName);
+        }
 
-            DateTime? lastRead = Status.IsOnline ? source.StartedAtUtc : LastOnlineObservationStartedAtUtc;
-            return ActivePrintObserved && lastRead is DateTime active && active <= UpdatedAtUtc
-                ? new(source.Printer.EndpointHash, active, ActivePrintJobName)
-                : null;
+        DateTime? lastRead = Status.IsOnline ? source.StartedAtUtc : LastOnlineObservationStartedAtUtc;
+        if (ActivePrintObserved && lastRead is DateTime active && active <= UpdatedAtUtc)
+        {
+            yield return new(source.Printer.EndpointHash, active, ActivePrintJobName);
         }
     }
 }
@@ -462,11 +461,12 @@ public class PrinterStatusCache :
         if (prior?.Printer.EndpointHash != current?.Printer.EndpointHash ||
             prior?.Printer.Revision != current?.StartRevision)
         {
-            // A named BUSY followed by STOPPED can establish another occurrence without
-            // raw PRINTING clearing the first. Keep the original observation, not edit time.
-            if (previous?.PendingInterruption is { } fence && !interrupted.Contains(fence))
+            foreach (var fence in previous?.PendingInterruptions() ?? [])
             {
-                interrupted = interrupted.Add(fence);
+                if (!interrupted.Contains(fence))
+                {
+                    interrupted = interrupted.Add(fence);
+                }
             }
 
             previous = null;

@@ -995,9 +995,10 @@ other endpoints in both poll callbacks and orphan recovery. B cannot
 complete or fail A's external print, even with the same file name.
 The completion service checks the shared cache even for filename-only
 callbacks from another backend, including before its first cache update.
-A later named BUSY followed by STOPPED can establish a separate guard
-on A without an intervening PRINTING. Editing the row alone does not
-refresh a guard's time.
+A named BUSY for another file can establish new activity while the
+previous stop remains cached. An edit before or after the next STOPPED
+preserves each applicable observation with its own file and original
+time. Editing the row alone does not refresh a guard's time.
 A fresh raw active state or FINISHED/COMPLETE on A clears A's idle veto;
 BUSY, offline and idle polls do not. If B also has an outstanding guard,
 the cache remembers the earlier source boundary so B cannot block A's

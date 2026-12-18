@@ -8860,6 +8860,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("octo-idle")]
     [InlineData("octo-error")]
     [InlineData("octo-before-publication")]
+    [InlineData("overlapping-activity")]
     [Trait("Category", "DbHeavy")]
     public Task OrphanSync_PrusaLinkRepointedExternalPrinter_DoesNotCreditForeignPrint(string scenario) =>
         CheckInterruptedExternalPrintAsync(scenario);
@@ -8961,6 +8962,14 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await poller.TickAsync("STOPPED", FileName);
         rollback.Attempts.Should().BePositive();
         rollback.Enabled = false;
+        if (scenario == "overlapping-activity")
+        {
+            await poller.TickAsync("READY", null);
+            await poller.TickAsync("BUSY", "other.gcode");
+            poller.Cache.GetSnapshot(id)!.TerminalFailureJobName.Should().Be(FileName);
+            poller.Cache.GetSnapshot(id)!.ActivePrintJobName.Should().Be("other.gcode");
+        }
+
         var printer = await db.Printers.SingleAsync();
         string url = printer.ServerUrl;
         bool repoint = scenario != "notes";
@@ -9050,7 +9059,23 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData(true, "first.gcode")]
     [InlineData(true, "second.gcode")]
     [Trait("Category", "DbHeavy")]
-    public async Task OrphanSync_PrusaLinkLaterBusyStop_SurvivesEditWithEarlierGuard(bool leased, string file)
+    public Task OrphanSync_PrusaLinkLaterBusyStop_SurvivesEditWithEarlierGuard(bool leased, string file) =>
+        CheckLaterBusyStopAsync(leased, file, editBeforeStop: false);
+
+    [Theory]
+    [InlineData(true, null, false)]
+    [InlineData(false, null, false)]
+    [InlineData(false, "Operational", false)]
+    [InlineData(false, "Operational", true)]
+    [InlineData(false, "Error", false)]
+    [InlineData(false, "Error", true)]
+    [Trait("Category", "DbHeavy")]
+    public Task OrphanSync_PrusaLinkLaterBusyStop_EditBeforeStopPreservesBothObservations(
+        bool leased, string? octoTerminal, bool publishActive) =>
+        CheckLaterBusyStopAsync(leased, "second.gcode", editBeforeStop: true, octoTerminal, publishActive);
+
+    private async Task CheckLaterBusyStopAsync(
+        bool leased, string file, bool editBeforeStop, string? octoTerminal = null, bool publishActive = false)
     {
         await using var db = CreateContext();
         Fixture fixture = await SeedCalibrationAsync(db, withAck: false, backend: PrinterBackend.PrusaLink);
@@ -9077,13 +9102,21 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             await poller.TickAsync(state, state == "PRINTING" ? "other.gcode" : null);
         }
 
-        if (leased)
+        if (editBeforeStop)
         {
-            await EditAsync("http://other.invalid", "B active", "PRINTING");
-            await EditAsync("http://other.invalid", "B edited", "READY");
+            await poller.TickAsync("READY", null);
+        }
+        else
+        {
+            if (leased)
+            {
+                await EditAsync("http://other.invalid", "B active", "PRINTING");
+                await EditAsync("http://other.invalid", "B edited", "READY");
+            }
+
+            await EditAsync(url, "A edited", "READY");
         }
 
-        await EditAsync(url, "A edited", "READY");
         Guid? attemptId = null;
         PrintJob current;
         if (leased)
@@ -9107,15 +9140,42 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         }
 
         await poller.TickAsync("BUSY", file);
-        await poller.TickAsync("STOPPED", file);
-        poller.Cache.GetSnapshot(id)!.TerminalFailureJobName.Should().Be(file);
+        if (editBeforeStop)
+        {
+            var snapshot = poller.Cache.GetSnapshot(id)!;
+            snapshot.TerminalFailureJobName.Should().Be("first.gcode");
+            snapshot.ActivePrintObserved.Should().BeTrue();
+            snapshot.ActivePrintJobName.Should().Be(file);
+        }
+        else
+        {
+            await poller.TickAsync("STOPPED", file);
+            poller.Cache.GetSnapshot(id)!.TerminalFailureJobName.Should().Be(file);
+        }
+
         if (leased)
         {
-            await EditAsync(url, "after second stop", "READY");
+            if (editBeforeStop)
+            {
+                await EditAsync(url, "before second stop", "STOPPED");
+                await poller.TickAsync("READY", null);
+            }
+            else
+            {
+                await EditAsync(url, "after second stop", "READY");
+            }
+
             await using var worker = CreateContext();
             (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
                 poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
             (await worker.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+        }
+        else if (octoTerminal is not null)
+        {
+            printer.Backend = (int)PrinterBackend.OctoPrint;
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+            await NotifyOctoPrintAsync(id, poller.Cache, file, octoTerminal, publishActive);
         }
         else
         {
@@ -9138,6 +9198,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         else
         {
             current.ActiveExternalPrinterId.Should().Be(id);
+            printer.Backend = (int)PrinterBackend.PrusaLink;
             await EditAsync(url, "restored", "READY");
             await poller.TickAsync("PRINTING", file);
             await poller.TickAsync("FINISHED", file);

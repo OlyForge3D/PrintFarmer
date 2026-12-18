@@ -1778,8 +1778,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             }
         }
 
-        return source is null && snapshot.PendingInterruption is { } pending &&
-            pending.ObservedAtUtc >= activeSince && CouldBeSamePrint(pending.JobName, jobIdentities);
+        // A filename-only callback can precede the first publication from a new backend.
+        return source is null && snapshot.Status.PollSource is not null &&
+            snapshot.PendingInterruptions().Any(pending =>
+                pending.ObservedAtUtc >= activeSince && CouldBeSamePrint(pending.JobName, jobIdentities));
     }
 
     private static bool CanCreditCachedCompletion(
