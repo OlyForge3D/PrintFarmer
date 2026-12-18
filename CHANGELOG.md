@@ -53,6 +53,18 @@
 - Keep the printer card from asking for bed clearance twice when a History
   rerun is queued after confirmation. The rerun waits for Start (#4139).
 
+- Requeue the same print when Abort overlaps Pause or a Moonraker or
+  PrusaLink cancellation arrives before exact Abort history. Preserve that
+  outcome across history sync without hiding later prints. Don't count an
+  offline PrusaLink stop as success or reuse bed clearance or automatic
+  start approval after an Abort or a completed copy, even when a job
+  is waiting for a dispatch slot. Don't overwrite a previous print with
+  undated or new history under a reused ID while Abort is pending.
+  Keep active prints leased after a rejected Abort,
+  bound status and history waits, keep Abort exclusions on the original
+  endpoint after printer edits and retain PrusaLink stop
+  and completion reports through nozzle or MMU updates (#4100).
+
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without
   re-enabling a disabled camera. Concurrent camera edits no longer fail or

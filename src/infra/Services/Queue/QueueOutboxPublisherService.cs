@@ -111,6 +111,7 @@ public sealed class QueueOutboxPublisherService(
             .Where(evt =>
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
                 evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
                 evt.EventType != BackendControlCommandConsumerService.ObservationEventType &&
                 evt.Status == QueueOutboxEventStatus.Processing &&
                 evt.LastAttemptedAtUtc < staleCutoff)
@@ -143,6 +144,7 @@ public sealed class QueueOutboxPublisherService(
                 e.Status == QueueOutboxEventStatus.Pending &&
                 e.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
                 e.EventType != BackendControlCommandConsumerService.EventType &&
+                e.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
                 e.EventType != BackendControlCommandConsumerService.ObservationEventType &&
                 (e.RetryAfterUtc == null || e.RetryAfterUtc <= now))
             .OrderBy(e => e.Sequence)

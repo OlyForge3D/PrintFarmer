@@ -1,4 +1,5 @@
-﻿using Farm.Infrastructure.Dtos.Attention;
+﻿using System.Collections.Immutable;
+using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Diagnostics;
 using Microsoft.Extensions.Logging;
@@ -72,7 +73,33 @@ public sealed record PrinterStatusCacheSnapshot(
     DateTime? TerminalFailureObservedAtUtc = null,
     string? TerminalFailureJobName = null,
     bool ActivePrintObserved = false,
-    string? ActivePrintJobName = null);
+    string? ActivePrintJobName = null)
+{
+    internal ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; } = [];
+
+    // A named BUSY can establish new activity while the preceding stop is still
+    // retained. Neither observation supersedes the other's time or file.
+    internal IEnumerable<IdleCreditFence> PendingInterruptions()
+    {
+        if (Status.PollSource is not { } source)
+        {
+            yield break;
+        }
+
+        if (TerminalFailureObservedAtUtc is DateTime stopped)
+        {
+            yield return new(source.Printer.EndpointHash, stopped, TerminalFailureJobName);
+        }
+
+        DateTime? lastRead = Status.IsOnline ? source.StartedAtUtc : LastOnlineObservationStartedAtUtc;
+        if (ActivePrintObserved && lastRead is DateTime active && active <= UpdatedAtUtc)
+        {
+            yield return new(source.Printer.EndpointHash, active, ActivePrintJobName);
+        }
+    }
+}
+
+internal sealed record IdleCreditFence(string EndpointHash, DateTime ObservedAtUtc, string? JobName, bool Recovered = false);
 
 /// <summary>
 /// Shared freshness policy for decisions that require live printer telemetry.
@@ -226,7 +253,10 @@ public class PrinterStatusCache :
                 evidence.ObservedAtUtc,
                 evidence.JobName,
                 evidence.ActivePrintObserved,
-                evidence.ActivePrintJobName);
+                evidence.ActivePrintJobName)
+            {
+                InterruptedPrints = evidence.InterruptedPrints,
+            };
             LogTransitionIfChanged(status.Id, existing, normalized);
             transition = DetectOfflineTransition(existing, normalized);
         }
@@ -269,7 +299,10 @@ public class PrinterStatusCache :
                     evidence.ObservedAtUtc,
                     evidence.JobName,
                     evidence.ActivePrintObserved,
-                    evidence.ActivePrintJobName);
+                    evidence.ActivePrintJobName)
+                {
+                    InterruptedPrints = evidence.InterruptedPrints,
+                };
                 LogTransitionIfChanged(status.Id, existing, normalized);
                 if (DetectOfflineTransition(existing, normalized) is AttentionChangeKind kind)
                 {
@@ -420,6 +453,72 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
+        ImmutableArray<IdleCreditFence> interrupted = previous?.InterruptedPrints ?? [];
+        var prior = previous?.Status.PollSource;
+        var current = status.PollSource;
+
+        // The poller's own metadata save can bridge revisions, not an edit or an A-B-A repoint.
+        if (prior?.Printer.EndpointHash != current?.Printer.EndpointHash ||
+            prior?.Printer.Revision != current?.StartRevision)
+        {
+            foreach (var fence in previous?.PendingInterruptions() ?? [])
+            {
+                if (!interrupted.Contains(fence))
+                {
+                    interrupted = interrupted.Add(fence);
+                }
+            }
+
+            previous = null;
+        }
+
+        if (!interrupted.IsEmpty && current?.StartedAtUtc is DateTime started && started <= observedAtUtc &&
+            status.IsOnline && (IsNewActivePrint(status) ||
+                string.Equals(status.RawActivityState?.Trim(), "FINISHED", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(status.RawActivityState?.Trim(), "COMPLETE", StringComparison.OrdinalIgnoreCase)))
+        {
+            interrupted = RecoverEndpoint(interrupted, current.Printer.EndpointHash, started);
+        }
+
+        return TrackTerminalFailure(status, previous, observedAtUtc) with { InterruptedPrints = interrupted };
+    }
+
+    private static ImmutableArray<IdleCreditFence> RecoverEndpoint(
+        ImmutableArray<IdleCreditFence> interrupted, string endpoint, DateTime started)
+    {
+        ImmutableArray<IdleCreditFence>.Builder? remaining = null;
+        for (int i = interrupted.Length - 1; i >= 0; i--)
+        {
+            var fence = interrupted[i];
+            if (fence.Recovered || fence.EndpointHash != endpoint || started < fence.ObservedAtUtc)
+            {
+                continue;
+            }
+
+            // B's later interruption must not take over A's unleased print when A
+            // recovers. Keep A's original boundary only while a later veto needs it.
+            remaining ??= interrupted.ToBuilder();
+            if (i < remaining.Count - 1)
+            {
+                remaining[i] = fence with { Recovered = true };
+                continue;
+            }
+
+            remaining.RemoveAt(i);
+            while (remaining.Count > 0 && remaining[^1].Recovered)
+            {
+                remaining.RemoveAt(remaining.Count - 1);
+            }
+        }
+
+        return remaining?.ToImmutable() ?? interrupted;
+    }
+
+    private static TerminalEvidence TrackTerminalFailure(
+        PrinterStatusDto status,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
         (bool activePrintObserved, string? activePrintJobName) = ActivePrintTracking(status, previous);
 
         if (status.IsOnline && IsNewActivePrint(status))
@@ -438,9 +537,19 @@ public class PrinterStatusCache :
             string? jobName = string.IsNullOrWhiteSpace(previous.ActivePrintJobName)
                 ? status.JobName
                 : previous.ActivePrintJobName;
+
+            // The previous lease may have been released and reacquired before publication.
+            DateTime? started = status.PollSource is { } poll
+                ? poll.StartedAtUtc
+                : status.ObservationStartedAtUtc ?? observedAtUtc;
+            if (started is null || started <= DateTime.MinValue || started > observedAtUtc)
+            {
+                return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+            }
+
             return new TerminalEvidence(
                 status.RawActivityState!.Trim(),
-                observedAtUtc,
+                started,
                 jobName,
                 activePrintObserved,
                 activePrintJobName);
@@ -491,7 +600,10 @@ public class PrinterStatusCache :
         DateTime? ObservedAtUtc,
         string? JobName,
         bool ActivePrintObserved,
-        string? ActivePrintJobName);
+        string? ActivePrintJobName)
+    {
+        public ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; }
+    }
 
     // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
     // active raw states. They mark the print that preceded a stop only when attributable to a

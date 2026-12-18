@@ -414,6 +414,7 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.Setup(u => u.Printers.GetByBackendWithToolheadsAsync(PrinterBackend.PrusaLink, It.IsAny<CancellationToken>()))
             .ReturnsAsync([printer]);
+        unitOfWork.Setup(u => u.Printers.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
         services.AddSingleton(unitOfWork.Object);
         new PrusaLinkBackendPlugin().RegisterAdditionalServices(services);
         configure?.Invoke(services);

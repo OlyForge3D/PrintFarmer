@@ -91,8 +91,8 @@ public static class PrinterBedClearConfirmation
     /// state epoch; the confirmation was recorded by an operator at or after that epoch began
     /// (so any intervening offline period, stale gap, or state/file change invalidates it) and
     /// not in the future; and it names the printer's current latest terminal print (or none when
-    /// no terminal print exists) and post-dates that print's end and any accepted dispatch
-    /// recovery. Caller still applies freshness.
+    /// no terminal print exists) and post-dates that print's end, any accepted dispatch
+    /// recovery and any requeue after Abort or a completed copy. Caller still applies freshness.
     /// </remarks>
     public static async Task<BedClearEvaluation?> FindValidAsync(
         AppDbContext db,
@@ -118,8 +118,8 @@ public static class PrinterBedClearConfirmation
             ? terminal.EndedAtUtc
             : epochStartedAtUtc;
 
-        // Accepted recovery resets the bed gate even when a finished intermediate copy
-        // returns to Queued and the latest terminal job does not change.
+        // Recovery, Abort and intermediate copies can requeue a job without changing the latest
+        // terminal print. Check the acknowledgement time even for samples saved later.
         List<BedClearEvaluation> candidates = await db.BedClearEvaluations
             .AsNoTracking()
             .Where(evaluation =>
@@ -131,7 +131,10 @@ public static class PrinterBedClearConfirmation
                 !db.DispatchRecoveryJournalEntries.Any(entry =>
                     entry.PrinterId == printerId &&
                     entry.Transition == DispatchRecoveryService.TransitionAccepted &&
-                    entry.ServerRecordedAtUtc >= evaluation.AcknowledgedAtUtc))
+                    entry.ServerRecordedAtUtc >= evaluation.AcknowledgedAtUtc) &&
+                !db.PrinterDispatchStates.Any(state =>
+                    state.PrinterId == printerId &&
+                    state.LastBedClearInvalidationAtUtc >= evaluation.AcknowledgedAtUtc))
             .OrderByDescending(evaluation => evaluation.AcknowledgedAtUtc)
             .Take(8)
             .ToListAsync(ct);

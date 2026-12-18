@@ -3,7 +3,9 @@
 // </copyright>
 
 using Farm.Infrastructure.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Farm.Infrastructure.Services.Queue;
 
@@ -13,15 +15,48 @@ namespace Farm.Infrastructure.Services.Queue;
 public static class HistoryRerunCommitGuard
 {
     /// <summary>
-    /// Takes no-op row locks on the source job, its G-code file and its printer, in that order.
-    /// Call after allocating the outbox sequence so the order matches accepted controls; read
-    /// committed alone does not hold rows that were only read.
+    /// Try after the final file hash, before taking the outbox sequence. A printer owner
+    /// may need our position row: on refusal the caller must unwind the entire transaction.
     /// </summary>
-    public static async Task LockReviewedRowsAsync(
+    public static async Task<bool> TryLockPrinterAsync(AppDbContext db, Guid printerId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        try
+        {
+            // Match the terminal writer's update lock without excluding FK or assignment reads.
+            switch (db.Database.ProviderName)
+            {
+                case "Microsoft.EntityFrameworkCore.SqlServer":
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT [Id] FROM [Printers] WITH (UPDLOCK, ROWLOCK, INDEX(1), NOWAIT) WHERE [Id] = {printerId}", cancellationToken);
+                    break;
+                case "Npgsql.EntityFrameworkCore.PostgreSQL":
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT \"Id\" FROM \"Printers\" WHERE \"Id\" = {printerId} FOR NO KEY UPDATE NOWAIT", cancellationToken);
+                    break;
+                default:
+                    // SQLite already owns the database writer.
+                    await BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, cancellationToken);
+                    break;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when ((ex is InvalidOperationException ? ex.InnerException : ex) is
+            SqlException { Number: 1222 } or PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// After sequence allocation, hold the remaining reviewed rows through the final recheck.
+    /// Read committed alone does not hold rows that were only read.
+    /// </summary>
+    public static async Task LockSourceAsync(
         AppDbContext db,
         Guid jobId,
         Guid gcodeFileId,
-        Guid printerId,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -29,7 +64,5 @@ public static class HistoryRerunCommitGuard
             .ExecuteUpdateAsync(job => job.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
         _ = await db.GcodeFiles.Where(gcode => gcode.Id == gcodeFileId)
             .ExecuteUpdateAsync(gcode => gcode.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
-        _ = await db.Printers.Where(printer => printer.Id == printerId)
-            .ExecuteUpdateAsync(printer => printer.SetProperty(row => row.Revision, row => row.Revision), cancellationToken);
     }
 }

@@ -694,6 +694,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .HasIndex(o => new { o.Status, o.RetryAfterUtc })
             .HasDatabaseName("IX_QueueDispatchOutbox_Status_RetryAfterUtc");
 
+        _ = modelBuilder.Entity<QueueDispatchOutbox>()
+            .HasIndex(o => new { o.AttemptId, o.EventType });
+
         // Unique monotonic sequence: enforces per-process allocator uniqueness at the DB level.
         // Catches any collision (e.g., multi-process deployment) as a constraint violation.
         _ = modelBuilder.Entity<QueueDispatchOutbox>()
