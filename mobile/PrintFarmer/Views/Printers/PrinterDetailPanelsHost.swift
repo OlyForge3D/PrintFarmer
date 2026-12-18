@@ -67,18 +67,18 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
             ) ? 24 : 16
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let printer {
-                        PrinterDetailIdentityHeader(printer: printer)
-                    }
-                    PrinterDetailPanelPicker(selection: $selection)
-                    .frame(maxWidth: .infinity)
+                ViewThatFits(in: .vertical) {
+                    header(inset: inset)
+                    scrollableHeader(
+                        inset: inset,
+                        height: max(0, geometry.size.height - 100)
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, inset)
-                .padding(.top, 12)
-                .padding(.bottom, 12)
-                .background(Color.pfBackground)
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: max(0, geometry.size.height - 100),
+                    alignment: .top
+                )
 
                 TabView(selection: $selection) {
                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
@@ -86,6 +86,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     page(filament(), panel: .filament).tag(PrinterDetailPanel.filament)
                     page(queue(), panel: .queue).tag(PrinterDetailPanel.queue)
                 }
+                .frame(minHeight: 100)
                 #if os(iOS)
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 #endif
@@ -93,6 +94,39 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         }
         .onChange(of: controlsAvailable) { _, newValue in
             selection = Self.resolvedSelection(current: selection, controlsAvailable: newValue)
+        }
+    }
+
+    private func header(inset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let printer {
+                PrinterDetailIdentityHeader(printer: printer)
+            }
+            PrinterDetailPanelPicker(selection: $selection)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, inset)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .background(Color.pfBackground)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func scrollableHeader(inset: CGFloat, height: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                header(inset: inset)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: height, alignment: .top)
+            .accessibilityIdentifier("printer.detail.panel.header.scroll")
+            .onChange(of: selection, initial: true) { _, _ in
+                withAnimation {
+                    proxy.scrollTo("printer.detail.panel.selector", anchor: .bottom)
+                }
+            }
         }
     }
 
@@ -118,7 +152,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 )
                 .frame(minWidth: minimumWidth)
 
-                VStack(spacing: 3) {
+                selectorContainer(minWidth: minimumWidth / 2 + 3) {
                     HStack(spacing: 3) {
                         panelButton(.status)
                         panelButton(.control)
@@ -128,14 +162,28 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         panelButton(.queue)
                     }
                 }
-                .frame(minWidth: minimumWidth / 2 + 3)
+
+                // Narrow accessibility sizes can't fit two full titles in a row.
+                selectorContainer {
+                    panelButton(.status)
+                    panelButton(.control)
+                    panelButton(.filament)
+                    panelButton(.queue)
+                }
+            }
+            .id("printer.detail.panel.selector")
+        }
+
+        private func selectorContainer<Rows: View>(
+            minWidth: CGFloat? = nil, @ViewBuilder rows: () -> Rows
+        ) -> some View {
+            VStack(spacing: 3, content: rows)
+                .frame(minWidth: minWidth)
                 .padding(3)
                 .background(Color.pfBackgroundTertiary, in: RoundedRectangle(cornerRadius: 11))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("printer.detail.panel.selector")
                 .accessibilityLabel("Printer detail panel")
-
-            }
         }
 
         private func panelButton(_ panel: PrinterDetailPanel) -> some View {

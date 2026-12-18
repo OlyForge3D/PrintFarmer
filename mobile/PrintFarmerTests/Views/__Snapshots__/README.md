@@ -202,6 +202,20 @@ These are component renderings of explicit test fixtures, not backend or
 physical-printer command evidence. Capability assertions and command tests
 remain the behavioral evidence; strict image comparison is unchanged.
 
+## Xcode 27.2 destructive-control baseline (#4087)
+
+Only the iPhone and iPad references for
+`test_snapshot_printerDetailBorderedDestructiveControls_darkMode` changed.
+The archived R5 actuals were inspected against the existing iOS 26.5
+references before acceptance; the differences were 820 pixels on iPhone and
+468 pixels on iPad. Design review and Hicks accepted both family recordings
+for preparation, and the strict class passed 16/16 with recording disabled on
+each R5 host.
+
+Generation used Xcode 27.2 (27B52), the standard iOS 27.2 runtime (24B8117),
+dark appearance, the unchanged `.iPhone13` component configuration and the
+default locale. Snapshot precision and every other reference remain unchanged.
+
 ## Xcode 27.0 toolchain baseline (#3285)
 
 The six Controls snapshots were re-baselined against Xcode 27.0 build 27A266a and
