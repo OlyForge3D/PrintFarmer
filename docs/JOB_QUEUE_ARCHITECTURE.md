@@ -1070,8 +1070,14 @@ alone excludes nothing. While the accepted attempt is retained, the
 locked import can fill both bounds with one exact provider second.
 The UID, printer, endpoint and confirmed credit must match uniquely.
 The start must be between claim and completion (including the two-second
-skew allowance) and before any current claim. Ambiguous matches and
-later reuse stay separate; the importer never grants completion credit.
+skew allowance) and before the current claim or any later retained
+accepted claim. This includes ad-hoc starts without a queue job, even
+after reconciliation releases the lease. Ambiguous matches and later
+reuse stay separate; the importer never grants completion credit.
+The locked check includes completed reports skipped by start-time
+deduplication. A uniquely matching printing or paused report after
+credit is ignored for that page only, so it cannot create a phantom
+occupant. Only a completed report can set the stored start bounds.
 
 Without a Start UID, active link or qualified observation before the
 callback, a delayed provider start remains a separate history row, even

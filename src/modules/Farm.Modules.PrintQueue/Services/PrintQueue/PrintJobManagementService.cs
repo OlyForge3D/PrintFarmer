@@ -3578,6 +3578,7 @@ public class PrintJobManagementService(
                 }
 
                 bool isTerminalHistoryStatus = IsTerminalStatus(mappedStatus.Value);
+                protection?.RecordCreditReport(historyJob.JobId, startSecond, mappedStatus.Value);
                 if (protection?.DeferHistory(historyJob.JobId, externalJobId, historyJob.Filename, startSecond, mappedStatus.Value) == true)
                 {
                     revisitPage = true;
@@ -3796,7 +3797,7 @@ public class PrintJobManagementService(
             bool advance = !revisitPage && options.PersistHistoryWatermark &&
                 !(recoveringWatermark && retryBeforeUtc.HasValue) &&
                 latestJobTimestamp > (seedSinceUtc ?? DateTime.MinValue);
-            if (added > 0 || updated > 0 || advance || protection?.HasEarlyReports == true)
+            if (added > 0 || updated > 0 || advance || protection is { HasEarlyReports: true } or { HasPendingCreditReport: true })
             {
                 try
                 {

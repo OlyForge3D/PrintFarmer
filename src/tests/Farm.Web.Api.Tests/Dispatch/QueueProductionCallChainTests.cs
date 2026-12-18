@@ -13353,6 +13353,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [Theory]
     [InlineData("before-observation")]
     [InlineData("first-harvest")]
+    [InlineData("stale-printing")]
+    [InlineData("stale-paused")]
+    [InlineData("claim-second")]
     [Trait("Category", "DbHeavy")]
     public Task OperatorAbort_ExactCompletedCopy_AcceptedUidSurvivesCallbackBeforeObservation(string order) =>
         CheckSecondDispatchAsync("second-copy", order);
@@ -13363,6 +13366,9 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("uid-repoint")]
     [InlineData("octo-uid-ambiguous")]
     [InlineData("octo-uid-confirmed")]
+    [InlineData("octo-uid-adhoc")]
+    [InlineData("octo-uid-adhoc-active")]
+    [InlineData("octo-uid-adhoc-released")]
     [Trait("Category", "DbHeavy")]
     public Task OperatorAbort_ExactCompletedCopy_DelayedUidRequiresUniqueOccurrence(string scenario) =>
         CheckSecondDispatchAsync(scenario.StartsWith("octo-", StringComparison.Ordinal) ? "calibration" : "second-copy", scenario);
@@ -14461,10 +14467,50 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             return;
         }
 
-        if (scenario is "uid-preclaim" or "uid-outside" or "uid-repoint" or "octo-uid-ambiguous" or "octo-uid-confirmed")
+        bool adHocReuse = scenario is "octo-uid-adhoc" or "octo-uid-adhoc-active" or "octo-uid-adhoc-released";
+        if (adHocReuse || scenario is "uid-preclaim" or "uid-outside" or "uid-repoint" or "octo-uid-ambiguous" or "octo-uid-confirmed")
         {
             (await completion.MarkCurrentJobAsCompletedAsync(id, "complete", new(uploaded))).Should().BeTrue();
-            if (scenario == "uid-repoint")
+            Guid? nextAttempt = null;
+            if (adHocReuse)
+            {
+                db.ChangeTracker.Clear();
+                var completed = (await db.JobStateHistories.SingleAsync(h => h.Id == second.Attempt.Id)).TransitionedAtUtc;
+                var clock = new ManualTimeProvider();
+                clock.Advance(new DateTimeOffset(DateTime.SpecifyKind(completed, DateTimeKind.Utc)).AddSeconds(1) - clock.GetUtcNow());
+                var adHoc = CreateClaim(db, reader, timeProvider: clock);
+                var next = await adHoc.AcquireAdHocClaimAsync(new AdHocDispatchClaimRequest(id, "op", "PrinterFile", uploaded));
+                next.Success.Should().BeTrue(next.ErrorDetail);
+                next.Attempt!.PrintJobId.Should().BeNull();
+                nextAttempt = next.Attempt.Id;
+                (await adHoc.RecordBackendAcceptedAsync(next.Attempt.Id, secondUid)).Should().BeTrue();
+                early.StartTime = clock.GetUtcNow().ToUnixTimeSeconds() + 1;
+                if (scenario == "octo-uid-adhoc-active")
+                {
+                    early.Status = "in_progress";
+                    early.EndTime = null;
+                    await SyncEarlyAsync();
+                    var active = await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter().SingleAsync();
+                    active.ExternalJobId.Should().Be($"{secondUid}@{(long)early.StartTime}");
+                    early.Status = "completed";
+                }
+
+                early.EndTime = early.StartTime + 10;
+                if (scenario == "octo-uid-adhoc-released")
+                {
+                    clock.Advance(TimeSpan.FromMinutes(11));
+                    var backend = new Mock<IPrintersService>(MockBehavior.Strict);
+                    backend.Setup(p => p.GetStatusDtoAsync(id, It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(new PrinterStatusDto(id, true, "idle"));
+                    backend.Setup(p => p.ProbeHistoryJobAsync(id, early.JobId, It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(HistoryJobProbeResult.Found(early));
+                    await RunReconciliationAsync(backend.Object, clock);
+                    backend.VerifyAll();
+                    (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+                    nextAttempt = null;
+                }
+            }
+            else if (scenario == "uid-repoint")
             {
                 (await db.Printers.SingleAsync()).BackendPort++;
                 await db.SaveChangesAsync();
@@ -14498,12 +14544,19 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             });
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == other.Id)).Status.Should().Be(PrintJobStatus.Failed);
             (await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId)).CompletedCopies.Should().Be(2);
-            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().BeNull();
+            (await db.PrinterDispatchStates.AsNoTracking().SingleAsync()).ActiveDispatchAttemptId.Should().Be(nextAttempt);
+            if (adHocReuse)
+            {
+                var independent = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.WasSeededFromHistory && j.Status == PrintJobStatus.Completed);
+                independent.ActualStartTime.Should().Be(DateTimeOffset.FromUnixTimeSeconds((long)early.StartTime).UtcDateTime);
+                independent.ExternalJobId.Should().Be($"{secondUid}@{(long)early.StartTime}");
+            }
+
             (await db.QueueDispatchOutbox.CountAsync(c => c.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().Be(1);
             return;
         }
 
-        if (scenario is "first-harvest" or "first-harvest-unrelated" or "before-observation")
+        if (scenario is "first-harvest" or "first-harvest-unrelated" or "before-observation" or "stale-printing" or "stale-paused" or "claim-second")
         {
             if (scenario == "first-harvest-unrelated")
             {
@@ -14532,11 +14585,29 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             else
             {
                 await CompleteBeforeObservationAsync();
+                if (scenario is "stale-printing" or "stale-paused")
+                {
+                    early.Status = scenario == "stale-paused" ? "paused" : "in_progress";
+                    early.EndTime = null;
+                    await SyncEarlyAsync();
+                    (await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter().AnyAsync()).Should().BeFalse();
+                    var pending = await db.JobStateHistories.AsNoTracking().SingleAsync(h => h.Id == second.Attempt.Id);
+                    pending.RetiredStartMin.Should().BeNull();
+                    pending.RetiredStartMax.Should().BeNull();
+                    early.Status = "completed";
+                    early.EndTime = secondStart + 22;
+                }
+                else if (scenario == "claim-second")
+                {
+                    early.StartTime = secondStart;
+                }
+
                 await SyncEarlyAsync();
             }
 
             await SyncEarlyAsync();
             (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(secondUid is null ? 2 : 1);
+            (await db.PrintJobs.AsNoTracking().WhereOccupiesPrinter().AnyAsync()).Should().BeFalse();
             (await WitnessVisibleAsync()).Should().BeFalse();
             var credited = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.Id == fixture.JobId);
             credited.CompletedCopies.Should().Be(2);
@@ -14546,11 +14617,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             transition.RetiredBackendJobId.Should().Be(secondUid);
             if (secondUid is not null)
             {
-                transition.RetiredStartMin.Should().Be(secondStart + 2);
-                transition.RetiredStartMax.Should().Be(secondStart + 2);
+                transition.RetiredStartMin.Should().Be((long)early.StartTime);
+                transition.RetiredStartMax.Should().Be((long)early.StartTime);
                 (await db.PrintJobs.AnyAsync(j => j.ExternalJobId == secondUid)).Should().BeFalse();
-                early.StartTime += 90;
-                early.EndTime += 90;
+                early.StartTime += scenario == "claim-second" ? 1 : 90;
+                early.EndTime = early.StartTime + 20;
                 await SyncEarlyAsync();
                 await SyncEarlyAsync();
                 (await stats.GetSummaryAsync(null)).CompletedJobs.Should().Be(2);
@@ -16278,7 +16349,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     private static DispatchClaimService CreateClaim(
         AppDbContext db,
         IPrinterStatusSnapshotReader reader,
-        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null) =>
+        IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null,
+        TimeProvider? timeProvider = null) =>
         new(
             db,
             reader,
@@ -16286,7 +16358,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             NullLogger<DispatchClaimService>.Instance,
             telemetryFreshnessPolicy ??
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
-            DispatchTestDoubles.ValidByteIntegrityVerifier());
+            DispatchTestDoubles.ValidByteIntegrityVerifier(),
+            timeProvider: timeProvider);
 
     private static JobQueueService CreateQueueService(AppDbContext db) =>
         new(

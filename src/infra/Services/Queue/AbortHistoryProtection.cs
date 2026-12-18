@@ -22,9 +22,17 @@ public sealed class AbortHistoryProtection
 
     internal HashSet<string> CreditsAwaitingStart { get; } = new(StringComparer.Ordinal);
 
-    internal long? ActiveClaimSecond { get; set; }
+    internal HashSet<(string Id, long Start, bool Completed)> CreditReports { get; } = [];
 
-    internal IEnumerable<(string Id, long Start)> CompletedReports { get; set; } = [];
+    public bool HasPendingCreditReport => CreditReports.Any(r => r.Completed && CreditsAwaitingStart.Contains(r.Id));
+
+    public void RecordCreditReport(string id, long start, PrintJobStatus status)
+    {
+        if (start > 0 && status is PrintJobStatus.Printing or PrintJobStatus.Paused or PrintJobStatus.Completed)
+        {
+            CreditReports.Add((id, start, status == PrintJobStatus.Completed));
+        }
+    }
 
     internal bool UsesFileOccurrences { get; init; }
 

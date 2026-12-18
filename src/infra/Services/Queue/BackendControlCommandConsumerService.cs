@@ -81,8 +81,6 @@ public sealed class BackendControlCommandConsumerService(
             return await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
         }
 
-        var completed = history.Where(row => row.CompletedFile is not null).Select(row => (row.Id, row.Start));
-
         // This is only a fast path, not an attempt identity. If a redispatch
         // appeared in the meantime, take the same locked snapshot below.
         if (!await db.PrinterDispatchStates.AnyAsync(
@@ -92,18 +90,13 @@ public sealed class BackendControlCommandConsumerService(
             var ordinary = await GetAbortHistoryProtectionAsync(db, printer, keys, ct);
             if (!ordinary.HasUnlinkedRedispatch)
             {
-                ordinary.CompletedReports = completed;
                 return ordinary;
             }
         }
 
         // Filter retired occurrences before bounding the candidates: two
         // remaining keys are ambiguous even if an earlier row was retired.
-        var page = new AbortHistoryProtection
-        {
-            UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint,
-            CompletedReports = completed,
-        };
+        var page = new AbortHistoryProtection { UsesFileOccurrences = printer.Backend == (int)PrinterBackend.OctoPrint };
         await LoadRetirementsAsync(db, printer, page, keys, ct);
 
         // Serialize the first owner observation and its witnesses. Neither
@@ -191,8 +184,6 @@ public sealed class BackendControlCommandConsumerService(
         var source = new ControlPrinterSnapshot(printer.Name, printer.ConfigurationRevision, endpoint, printer.Revision);
         foreach (var owner in owners)
         {
-            protection.ActiveClaimSecond = AbortHistoryProtection.UnixSecond(owner.Attempt.ClaimedAtUtc);
-
             // An unsent command can be pruned. Protect the retained job and its current
             // import key, not an unlinked provider UID on a different printer.
             if (!source.MatchesTerminalSource(owner.Attempt))
@@ -293,9 +284,14 @@ public sealed class BackendControlCommandConsumerService(
                 !string.IsNullOrWhiteSpace(e.Entity.ExternalJobId)).ToList();
         var checkIds = changes.Select(e => (
             page.ProviderId(e.Entity.ExternalJobId!), AbortHistoryProtection.UnixSecond(e.Entity.ActualStartTime ?? DateTime.UnixEpoch)));
-        var protection = await GetAbortHistoryProtectionAsync(db, printer, checkIds, ct);
+
+        // A matching start second can deduplicate a completed report without
+        // staging a job. Recheck its pending key before a later run can reuse it.
+        var pendingReports = page.CreditReports.Where(r => r.Completed && page.CreditsAwaitingStart.Contains(r.Id))
+            .Select(r => (r.Id, r.Start));
+        var protection = await GetAbortHistoryProtectionAsync(db, printer, checkIds.Concat(pendingReports), ct);
         bool observed = protection.CreditsAwaitingStart.Count != 0 &&
-            await AttachCreditedStartsAsync(db, printerId, current.EndpointHash, protection, page.CompletedReports, ct);
+            await AttachCreditedStartsAsync(db, printerId, current.EndpointHash, protection, page.CreditReports, ct);
         var protectedIds = changes.Where(e =>
                 protection.Protects(e.Entity, page.ProviderId(e.Entity.ExternalJobId!), e.State == EntityState.Deleted))
             .Select(e => e.Entity.ExternalJobId!).ToHashSet(StringComparer.Ordinal);
@@ -344,6 +340,8 @@ public sealed class BackendControlCommandConsumerService(
         public required JobStateHistory Transition { get; init; }
 
         public required QueueDispatchAttempt Attempt { get; init; }
+
+        public required DateTime? NextClaimUtc { get; init; }
     }
 
     private static IQueryable<PendingCredit> PendingCredits(AppDbContext db, Guid printerId, string endpoint) =>
@@ -354,17 +352,28 @@ public sealed class BackendControlCommandConsumerService(
             h.RetiredStartMin == null && h.RetiredStartMax == null &&
             (h.RetiredBackendJobId == null || h.RetiredBackendJobId == a.BackendJobId) &&
             (h.ToState == nameof(PrintJobStatus.Queued) || h.ToState == nameof(PrintJobStatus.Completed))
-        select new PendingCredit { Transition = h, Attempt = a };
+        select new PendingCredit
+        {
+            Transition = h,
+            Attempt = a,
+
+            // Ad-hoc starts have no queue job. Even after reconciliation releases
+            // the lease, a subsequent accepted run bounds the prior credit.
+            NextClaimUtc = db.QueueDispatchAttempts
+                .Where(next => next.PrinterId == printerId && next.Id != a.Id &&
+                    ((next.Outcome == DispatchAttemptOutcome.Accepted && next.ClaimedAtUtc >= a.ClaimedAtUtc) ||
+                     db.PrinterDispatchStates.Any(s => s.PrinterId == printerId && s.ActiveDispatchAttemptId == next.Id)))
+                .Min(next => (DateTime?)next.ClaimedAtUtc),
+        };
 
     // A callback can release the lease before the importer ever observes
     // its owner. Use the accepted UID on the credit, never a filename match.
     private static async Task<bool> AttachCreditedStartsAsync(
         AppDbContext db, Guid printerId, string endpoint, AbortHistoryProtection protection,
-        IEnumerable<(string Id, long Start)> completed, CancellationToken ct)
+        HashSet<(string Id, long Start, bool Completed)> pageReports, CancellationToken ct)
     {
-        var reports = completed.Where(r => r.Start > 0 && protection.CreditsAwaitingStart.Contains(r.Id) &&
-            (protection.ActiveClaimSecond is null || r.Start < protection.ActiveClaimSecond) && !protection.Protects(r.Id, r.Start))
-            .Distinct().ToLookup(r => r.Id, r => r.Start, StringComparer.Ordinal);
+        var reports = pageReports.Where(r => protection.CreditsAwaitingStart.Contains(r.Id) && !protection.Protects(r.Id, r.Start))
+            .Select(r => (r.Id, r.Start)).Distinct().ToLookup(r => r.Id, r => r.Start, StringComparer.Ordinal);
 
         bool attached = false;
         foreach (var batch in reports.Select(group => group.Key).Chunk(1000))
@@ -373,6 +382,7 @@ public sealed class BackendControlCommandConsumerService(
                 .Where(c => batch.Contains(c.Transition.RetiredBackendJobId!)).ToListAsync(ct);
             var matches = credits.SelectMany(credit => reports[credit.Transition.RetiredBackendJobId!]
                 .Where(start => start >= AbortHistoryProtection.UnixSecond(credit.Attempt.ClaimedAtUtc) &&
+                    (credit.NextClaimUtc is not DateTime next || start < AbortHistoryProtection.UnixSecond(next)) &&
                     start <= AbortHistoryProtection.UnixSecond(credit.Transition.TransitionedAtUtc.AddSeconds(2)))
                 .Select(start => (Credit: credit, Id: credit.Transition.RetiredBackendJobId!, Start: start))).ToList();
             var byOccurrence = matches.ToLookup(match => (match.Id, match.Start));
@@ -386,14 +396,20 @@ public sealed class BackendControlCommandConsumerService(
                 }
 
                 DateTime latest = credit.Transition.TransitionedAtUtc.AddSeconds(2);
-                if (await ConfirmEarlyReportAsync(db, credit.Attempt, true, latest, ct, [(id, start, true)]) is not { } report)
+                bool completed = pageReports.Contains((id, start, true));
+                if (await ConfirmEarlyReportAsync(db, credit.Attempt, completed, latest, ct, [(id, start, completed)]) is not { } report)
                 {
                     continue;
                 }
 
-                report.Retire(credit.Transition);
+                // Don't seed a stale active echo as a competing job. Suppress it
+                // on this page only; only a completed report can bind the credit.
                 protection.ProtectApplied(id, report.Start, report.Start);
-                attached = true;
+                if (completed)
+                {
+                    report.Retire(credit.Transition);
+                    attached = true;
+                }
             }
         }
 
