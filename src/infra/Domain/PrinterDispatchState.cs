@@ -32,6 +32,27 @@ public class PrinterDispatchState : IRevisionedEntity
     public bool BedPreConfirmed { get; set; }
 
     /// <summary>
+    /// Applied Abort or completed copy that requeued the job without leaving a terminal
+    /// print. The cutoff must survive deletion of the job and its history.
+    /// </summary>
+    internal DateTime? LastBedClearInvalidationAtUtc { get; private set; }
+
+    internal void InvalidateBedClearance(DateTime atUtc)
+    {
+        // Idle dispatch consumes these permissions independently of Complete telemetry.
+        BedPreConfirmed = false;
+        if (AutoDispatchState == AutoDispatchState.Ready)
+        {
+            AutoDispatchState = AutoDispatchState.None;
+        }
+
+        if (LastBedClearInvalidationAtUtc is null || LastBedClearInvalidationAtUtc < atUtc)
+        {
+            LastBedClearInvalidationAtUtc = atUtc;
+        }
+    }
+
+    /// <summary>
     /// Opaque compatibility token derived from <see cref="Revision"/>.
     /// </summary>
     [NotMapped]

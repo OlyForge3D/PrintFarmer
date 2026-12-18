@@ -335,6 +335,42 @@ public class JobQueueControllerTests
     }
 
     [Fact]
+    public async Task GetChangesAsync_HiddenControlPage_AdvancesWithoutSkippingVisibleEvents()
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        Guid jobId = Guid.NewGuid();
+        for (int sequence = 1; sequence <= 4; sequence++)
+        {
+            QueueDispatchOutbox receipt = CreateOutboxEvent(jobId, sequence);
+            receipt.EventType = sequence == 4 ? BackendControlCommandConsumerService.HistoryObservationEventType :
+                BackendControlCommandConsumerService.ObservationEventType;
+            receipt.Status = sequence == 4 ? QueueOutboxEventStatus.Published : QueueOutboxEventStatus.Processing;
+            db.QueueDispatchOutbox.Add(receipt);
+        }
+
+        db.QueueDispatchOutbox.AddRange(CreateOutboxEvent(jobId, 5), CreateOutboxEvent(jobId, 6));
+        await db.SaveChangesAsync();
+        Mock<IQueueResourceAuthorizationService> authorization = new();
+        authorization.Setup(service => service.FilterActorAccessibleJobIdsAsync(
+            It.IsAny<string>(), It.Is<IReadOnlyCollection<Guid>>(ids => ids.Contains(jobId)),
+            PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>())).ReturnsAsync(new HashSet<Guid> { jobId });
+        JobQueueController controller = CreateController(db, authorization.Object);
+
+        long cursor = 0;
+        foreach (long expected in new long[] { 4, 5, 6 })
+        {
+            var ok = Assert.IsType<OkObjectResult>(await controller.GetChangesAsync(cursor, limit: 1, CancellationToken.None));
+            object page = Assert.IsAssignableFrom<object>(ok.Value);
+            cursor = Assert.IsType<long>(page.GetType().GetProperty("nextSequence")?.GetValue(page));
+            Assert.Equal(expected, cursor);
+            Assert.Equal(expected < 6, page.GetType().GetProperty("hasMore")?.GetValue(page));
+            var events = Assert.IsType<List<QueueEventEnvelope>>(page.GetType().GetProperty("events")?.GetValue(page));
+            Assert.Equal(expected == 4 ? Array.Empty<long>() : new[] { expected }, events.Select(e => e.Sequence));
+        }
+    }
+
+    [Fact]
     public async Task GetChangesAsync_OldestSurvivingRowIsFilteredEventType_IsNotFalselyExpired()
     {
         // Regression test: the oldest surviving row right after the cursor is an

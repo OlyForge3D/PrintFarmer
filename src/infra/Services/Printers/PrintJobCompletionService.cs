@@ -42,6 +42,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private readonly IServiceScopeFactory? _serviceScopeFactory;
     private readonly Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? _coverageBroadcaster;
     private readonly IDbOutboxSequenceAllocator? _sequenceAllocator;
+    private readonly IPrinterStatusCacheReader? _statusCache;
 
     /// <summary>
     /// Printer states that indicate a print has completed successfully.
@@ -107,7 +108,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         ICameraSnapshotService? cameraSnapshotService = null,
         IServiceScopeFactory? serviceScopeFactory = null,
         Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? coverageBroadcaster = null,
-        IDbOutboxSequenceAllocator? sequenceAllocator = null)
+        IDbOutboxSequenceAllocator? sequenceAllocator = null,
+        IPrinterStatusCacheReader? statusCache = null)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
@@ -125,6 +127,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         _serviceScopeFactory = serviceScopeFactory;
         _coverageBroadcaster = coverageBroadcaster;
         _sequenceAllocator = sequenceAllocator;
+        _statusCache = statusCache;
     }
 
     /// <summary>
@@ -164,23 +167,19 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             || snapshot.TerminalFailureObservedAtUtc is not DateTime observedAtUtc
             || observedAtUtc < jobActiveTimeUtc
             || !CanApplyTerminalEvidence(currentPrinterState)
-            || !PrinterStateClassifier.IsPrintTerminatedState(failureState))
-        {
-            return null;
-        }
-
-        // PrusaLink can report the 8.3 short name (for example CABLE~1.GCO) of a long upload
-        // name. Such an alias cannot be compared, so the evidence stays bound by time only.
-        if (!string.IsNullOrWhiteSpace(snapshot.TerminalFailureJobName)
-            && !IsShortFileNameAlias(snapshot.TerminalFailureJobName)
-            && jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity))
-            && !MatchesIdentity(snapshot.TerminalFailureJobName, jobIdentities))
+            || !PrinterStateClassifier.IsPrintTerminatedState(failureState)
+            || !CouldBeSamePrint(snapshot.TerminalFailureJobName, jobIdentities))
         {
             return null;
         }
 
         return failureState;
     }
+
+    // An absent name or PrusaLink 8.3 alias (CABLE~1.GCO) cannot disprove a time-bounded match.
+    private static bool CouldBeSamePrint(string? name, string?[] jobIdentities) =>
+        string.IsNullOrWhiteSpace(name) || IsShortFileNameAlias(name) ||
+        !jobIdentities.Any(identity => !string.IsNullOrWhiteSpace(identity)) || MatchesIdentity(name, jobIdentities);
 
     private static bool CanApplyTerminalEvidence(string? currentPrinterState) =>
         IsCompletionState(currentPrinterState)
@@ -205,10 +204,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             printerId,
             completionState);
 
-        List<PrintJob> activeJobs = await LoadFencedTerminalJobsAsync(
-            printerId,
-            observation,
-            ct);
+        bool ambiguousIdle = string.Equals(completionState, "standby", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(completionState, "idle", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(completionState, "ready", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(completionState, "operational", StringComparison.OrdinalIgnoreCase);
+        var target = await LoadFencedTerminalJobsAsync(printerId, observation, ct, ambiguousIdle);
+        List<PrintJob> activeJobs = target.Jobs;
 
         if (activeJobs.Count == 0)
         {
@@ -272,24 +273,14 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             }
         }
 
-        // Fetch actual filament usage from backend and record consumption in Spoolman
-        bool spoolWeightChanged = await FetchAndRecordFilamentUsageAsync(primaryJob, printerId, ct);
-
-        // Auto-tag the completed job with material, color, and nozzle info
-        if (_autoTagService is not null && primaryJob.Status == PrintJobStatus.Completed)
-        {
-            try
-            {
-                await _autoTagService.GenerateTagsAsync(primaryJob, printerId, ct);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "[PrintJobCompletionService] Auto-tagging failed for job {JobId}", primaryJob.Id);
-            }
-        }
+        var debit = await PrepareFilamentUsageAsync(primaryJob, printerId, ct);
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, target.AttemptId, ambiguousIdle, transaction, ct))
+        {
+            return false;
+        }
 
         // Atomically release the matching queue lease in the same terminal transaction.
         await ReleaseLeaseForTerminalJobsAsync(printerId, activeJobs, DispatchAttemptOutcome.Accepted, ct);
@@ -317,8 +308,24 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             extraDetails: new { completionState, allCopiesDone },
             ct);
 
+        // Missing tags can flush the shared context. Like Pause/Resume, take the
+        // outbox sequence lock before the first write to the job.
+        if (_autoTagService is not null && allCopiesDone)
+        {
+            try
+            {
+                await _autoTagService.GenerateTagsAsync(primaryJob, printerId, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[PrintJobCompletionService] Auto-tagging failed for job {JobId}", primaryJob.Id);
+            }
+        }
+
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        observation.PollCommitted = observation.PollSource is not null && transaction.OwnsTransaction;
+        bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         // Calculate detailed cost breakdown after persistence without blocking the status update.
         ScheduleDetailedCostBreakdown(primaryJob.Id);
@@ -423,10 +430,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             printerId,
             failureReason);
 
-        List<PrintJob> activeJobs = await LoadFencedTerminalJobsAsync(
-            printerId,
-            observation,
-            ct);
+        var target = await LoadFencedTerminalJobsAsync(printerId, observation, ct);
+        List<PrintJob> activeJobs = target.Jobs;
 
         if (activeJobs.Count == 0)
         {
@@ -455,11 +460,14 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         PrintJob primaryJob = activeJobs[0];
 
-        // Record partial filament consumption for failed/cancelled prints
-        bool spoolWeightChanged = await FetchAndRecordFilamentUsageAsync(primaryJob, printerId, ct);
+        var debit = await PrepareFilamentUsageAsync(primaryJob, printerId, ct);
 
         await using QueueOutboxTransactionScope transaction =
             await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+        if (!await ConfirmTerminalTargetAsync(printerId, observation, primaryJob, target.AttemptId, ambiguousIdle: false, transaction, ct))
+        {
+            return false;
+        }
 
         // Atomically release the matching queue lease in the same terminal transaction.
         await ReleaseLeaseForTerminalJobsAsync(printerId, activeJobs, DispatchAttemptOutcome.FailedBeforeStart, ct);
@@ -471,11 +479,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             printerId,
             DispatchClaimService.EventTypeJobFailed,
             failureCode: "backend_failure",
-            extraDetails: new { failureReason },
+            extraDetails: observation.IsCancellation ? new { failureReason, cancellationObserved = true } : new { failureReason },
             ct);
 
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        observation.PollCommitted = observation.PollSource is not null && transaction.OwnsTransaction;
+        bool spoolWeightChanged = await ConsumeFilamentAsync(primaryJob.Id, debit, ct);
 
         _logger.LogInformation(
             "[PrintJobCompletionService] Job {JobId} ({JobName}) marked as failed. Reason: {FailureReason}",
@@ -525,15 +535,12 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         return true;
     }
 
-    /// <summary>
-    /// Fetches actual filament usage from the backend and records consumption in Spoolman.
-    /// Fire-and-forget — never fails the job completion if Spoolman is unavailable.
-    /// </summary>
-    private async Task<bool> FetchAndRecordFilamentUsageAsync(PrintJob job, Guid printerId, CancellationToken ct)
+    // Usage reads may race a new Abort. Only the committed terminal writer can apply an additive debit.
+    private async Task<FilamentDebit?> PrepareFilamentUsageAsync(PrintJob job, Guid printerId, CancellationToken ct)
     {
         if (_backendFactory is null || _spoolmanService is null)
         {
-            return false;
+            return null;
         }
 
         try
@@ -541,7 +548,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             Printer? printer = job.AssignedPrinter ?? await _db.Printers.FindAsync([printerId], ct);
             if (printer is null)
             {
-                return false;
+                return null;
             }
 
             // Try to get actual filament usage from the backend
@@ -630,15 +637,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     }
                 }
 
-                // Batch-consume all spools in a single operation
                 if (consumptions.Count > 0)
                 {
-                    int successCount = await _spoolmanService.ConsumeMultipleFilamentsAsync(consumptions, ct);
-                    _logger.LogInformation(
-                        "[PrintJobCompletionService] Batch-consumed filament from {SuccessCount}/{TotalCount} spools for multi-toolhead job {JobId}",
-                        successCount, consumptions.Count, job.Id);
-
-                    return successCount > 0;
+                    return new FilamentDebit(consumptions, Batch: true);
                 }
             }
             else
@@ -734,21 +735,11 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
                 if (activeSpoolId is int consumedSpoolId && usageGrams is > 0)
                 {
-                    bool consumed = await _spoolmanService.ConsumeFilamentAsync(
-                        consumedSpoolId, usageGrams.Value, ct);
-
-                    if (consumed)
-                    {
-                        _logger.LogInformation(
-                            "[PrintJobCompletionService] Recorded {UsedGrams:F1}g filament consumption on spool {SpoolId} for job {JobId}",
-                            usageGrams.Value, consumedSpoolId, job.Id);
-
-                        return true;
-                    }
+                    return new FilamentDebit([(consumedSpoolId, usageGrams.Value)], Batch: false);
                 }
             }
 
-            return false;
+            return null;
         }
         catch (Exception ex)
         {
@@ -756,6 +747,40 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 ex,
                 "[PrintJobCompletionService] Failed to fetch/record filament usage for job {JobId} — continuing completion",
                 job.Id);
+            return null;
+        }
+    }
+
+    private sealed record FilamentDebit(List<(int SpoolId, double Grams)> Items, bool Batch);
+
+    private async Task<bool> ConsumeFilamentAsync(Guid jobId, FilamentDebit? debit, CancellationToken ct)
+    {
+        if (debit is null || _spoolmanService is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (debit.Batch)
+            {
+                int count = await _spoolmanService.ConsumeMultipleFilamentsAsync(debit.Items, ct);
+                _logger.LogInformation("Consumed filament from {Count}/{Total} spools for job {JobId}", count, debit.Items.Count, jobId);
+                return count > 0;
+            }
+
+            var (spoolId, grams) = debit.Items.Single();
+            bool consumed = await _spoolmanService.ConsumeFilamentAsync(spoolId, grams, ct);
+            if (consumed)
+            {
+                _logger.LogInformation("Recorded {Grams:F1}g on spool {SpoolId} for job {JobId}", grams, spoolId, jobId);
+            }
+
+            return consumed;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Spoolman consumption failed after terminal commit for job {JobId}", jobId);
             return false;
         }
     }
@@ -911,6 +936,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         // Track which jobs went terminal on each printer so we can release leases atomically.
         // Key = printerId; Value = (list of terminal jobs, outcome to record)
         var terminalJobsByPrinter = new Dictionary<Guid, (List<PrintJob> jobs, DispatchAttemptOutcome outcome)>();
+        var candidates = new List<(PrintJob Job, Guid PrinterId, QueueDispatchAttempt? Attempt, bool External,
+            string CachedState, string? TerminalFailure, ControlPrinterSnapshot? PollSource)>();
 
         foreach (PrintJob job in orphanedJobs)
         {
@@ -977,10 +1004,15 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             PrinterStatusCacheSnapshot? currentPrinterSnapshot = printerStateLookup(printerId);
             string? currentPrinterState = currentPrinterSnapshot?.Status.State;
-            string? terminalFailureState = TerminalFailureStateDuringJob(
-                currentPrinterSnapshot,
-                currentPrinterState,
-                jobActiveTime,
+            DateTime activeSince = activeAttempt?.ClaimedAtUtc ?? jobActiveTime;
+            if (currentPrinterSnapshot?.Status.PollSource is { } poll &&
+                (poll.StartedAtUtc is not DateTime started || started < activeSince || started > currentPrinterSnapshot.UpdatedAtUtc))
+            {
+                continue;
+            }
+
+            string?[] jobIdentities =
+            [
                 activeAttempt?.BackendFileName,
                 activeAttempt?.BackendFileIdentity,
                 activeAttempt?.BackendJobId,
@@ -988,26 +1020,29 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.Name,
                 job.GcodeFile?.FileName,
                 job.Name,
-                job.ExternalJobId);
-            string? cachedPrinterState = currentPrinterState;
-            if (terminalFailureState is not null)
+                job.ExternalJobId,
+            ];
+            if (currentPrinterSnapshot is not null &&
+                IsForeignInterruption(currentPrinterSnapshot, currentPrinterSnapshot.Status.PollSource?.Printer,
+                    activeAttempt, activeSince, jobIdentities))
             {
-                // A print that stopped mid-job normalizes to Complete/Idle (#4140). When the
-                // poller's failure write was lost, the cache's failure evidence must win so the
-                // job is not credited as a successful copy.
-                currentPrinterState = terminalFailureState;
+                _logger.LogDebug("Ignoring foreign printer evidence for interrupted job {JobId}", job.Id);
+                continue;
             }
+
+            string? terminalFailureState = TerminalFailureStateDuringJob(
+                currentPrinterSnapshot, currentPrinterState, activeSince, jobIdentities);
 
             _logger.Log(
                 verbose ? LogLevel.Warning : LogLevel.Debug,
                 "[OrphanedJobSync] Printer {PrinterId} cached state='{CachedState}' terminal failure evidence='{TerminalFailureState}' for job {JobId} (job status={JobStatus})",
                 printerId,
-                cachedPrinterState ?? "(null/offline)",
+                currentPrinterState ?? "(null/offline)",
                 terminalFailureState ?? "(none)",
                 job.Id,
                 job.Status);
 
-            if (currentPrinterState == null)
+            if (currentPrinterSnapshot is null || currentPrinterState is null)
             {
                 _logger.LogDebug(
                     "[PrintJobCompletionService] Printer {PrinterId} state unknown/offline, skipping job {JobId}",
@@ -1026,7 +1061,65 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 continue;
             }
 
-            // If printer is in a completion state but job is still "Printing", mark it as completed
+            // A STOPPED poll without attributable preceding activity is not a successful finish.
+            if (IsCompletionState(currentPrinterState) &&
+                (!CanCreditCachedCompletion(currentPrinterSnapshot, activeAttempt, activeSince, jobIdentities) ||
+                 (terminalFailureState is null && currentPrinterSnapshot.Status.PollSource is not null &&
+                  PrinterStateClassifier.IsPrintTerminatedState(currentPrinterSnapshot.Status.RawActivityState))))
+            {
+                _logger.LogDebug(
+                    "Ignoring offline or ambiguous cached completion for job {JobId} on printer {PrinterId}",
+                    job.Id, printerId);
+                continue;
+            }
+
+            if (terminalFailureState is not null || IsCompletionState(currentPrinterState) || IsFailureState(currentPrinterState))
+            {
+                candidates.Add((job, printerId, activeAttempt, isExternallyObservedJob, currentPrinterState, terminalFailureState,
+                    currentPrinterSnapshot.Status.PollSource?.Printer));
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        await using QueueOutboxTransactionScope transaction = await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+
+        // As with a terminal callback, freeze the source before taking the sequence lock.
+        foreach (Guid id in candidates.Select(c => c.PrinterId).Distinct().Order())
+        {
+            await BackendControlCommandConsumerService.LockPrinterAsync(_db, id, ct);
+        }
+
+        await BackendControlCommandConsumerService.LockObservationWritesAsync(_db, ct);
+        foreach (var (job, printerId, activeAttempt, isExternallyObservedJob, cachedPrinterState, terminalFailureState, pollSource) in candidates)
+        {
+            // An external row may have acquired synthetic ownership without a job revision change.
+            var owner = await _db.PrinterDispatchStates.AsNoTracking()
+                .Where(s => s.PrinterId == printerId && s.ActiveJobId == job.Id)
+                .Select(s => new { s.ActiveDispatchAttemptId, s.PhysicalControlCommandId })
+                .SingleOrDefaultAsync(ct);
+            if (owner?.PhysicalControlCommandId is not null || owner?.ActiveDispatchAttemptId != activeAttempt?.Id ||
+                (pollSource is not null && pollSource != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct)) ||
+                (activeAttempt is null && job.AssignedPrinter is { } original &&
+                 !await _db.Printers.AnyAsync(p => p.Id == printerId && p.Revision == original.Revision, ct)) ||
+                (activeAttempt is not null &&
+                 (!await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, activeAttempt, null, ct) ||
+                  await HasUnresolvedControlAsync(job.Id, activeAttempt.Id, null, ct))))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(activeAttempt?.BackendJobId) &&
+                await BackendControlCommandConsumerService.HasAbortFenceAsync(_db, activeAttempt, ct))
+            {
+                continue;
+            }
+
+            // Apply retained failure evidence only after the cached-state and Abort fences.
+            string currentPrinterState = terminalFailureState ?? cachedPrinterState;
             if (IsCompletionState(currentPrinterState))
             {
                 _logger.LogInformation(
@@ -1104,13 +1197,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     failedEntry.jobs.Add(job);
                 }
             }
-            else if (IsPrintingState(currentPrinterState))
-            {
-                _logger.LogDebug(
-                    "[PrintJobCompletionService] Job {JobId} still actively printing on printer {PrinterId}",
-                    job.Id,
-                    printerId);
-            }
 
             if (job.Status is PrintJobStatus.Completed or PrintJobStatus.Failed or PrintJobStatus.Queued)
             {
@@ -1146,9 +1232,6 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         if (syncedCount > 0)
         {
-            await using QueueOutboxTransactionScope transaction =
-                await QueueOutboxTransactionScope.BeginAsync(_db, ct);
-
             // Release the matching dispatch lease for each terminal printer atomically
             // in the same SaveChangesAsync call as the job status changes.
             foreach (KeyValuePair<Guid, (List<PrintJob> jobs, DispatchAttemptOutcome outcome)> kv in terminalJobsByPrinter)
@@ -1298,52 +1381,134 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         });
     }
 
-    private async Task<List<PrintJob>> LoadFencedTerminalJobsAsync(
+    private async Task<bool> ConfirmTerminalTargetAsync(
+        Guid printerId, PrinterTerminalObservation observation, PrintJob job, Guid? attemptId,
+        bool ambiguousIdle, QueueOutboxTransactionScope transaction, CancellationToken ct)
+    {
+        await BackendControlCommandConsumerService.LockPrinterAsync(_db, printerId, ct);
+
+        // A caller may already have tracked this printer before the callback began.
+        if (_db.PrinterDispatchStates.Local.FirstOrDefault(s => s.PrinterId == printerId) is { } tracked)
+        {
+            await _db.Entry(tracked).ReloadAsync(ct);
+        }
+
+        var current = await LoadFencedTerminalJobsAsync(printerId, observation, ct, ambiguousIdle, (job, attemptId));
+        if (current.Jobs.Count != 0)
+        {
+            return true;
+        }
+
+        // A peer may now own the cancellation, or a replacement may reuse the same job.
+        // Discard only this callback's staged changes before committing any evidence transfer.
+        foreach (var usage in _db.ChangeTracker.Entries<PrintJobToolheadUsage>()
+            .Where(e => e.Entity.PrintJobId == job.Id && e.State is EntityState.Modified or EntityState.Added).ToList())
+        {
+            usage.State = EntityState.Detached;
+        }
+
+        _db.Entry(job).State = EntityState.Detached;
+        if (observation.CancellationFallback is not null)
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+
+        await transaction.CommitAsync(ct);
+        observation.PollCommitted = current.RetainedCancellation && observation.PollSource is not null && transaction.OwnsTransaction;
+        return false;
+    }
+
+    private readonly record struct TerminalTarget(List<PrintJob> Jobs, Guid? AttemptId, bool RetainedCancellation = false);
+
+    private Task<bool> HasUnresolvedControlAsync(Guid? jobId, Guid attemptId, Guid? except, CancellationToken ct) =>
+        _db.QueueDispatchOutbox.AnyAsync(
+            command => command.AggregateId == jobId && command.AttemptId == attemptId && command.Id != except &&
+                command.EventType == BackendControlCommandConsumerService.EventType &&
+                (command.Status == QueueOutboxEventStatus.Pending ||
+                 command.Status == QueueOutboxEventStatus.Processing ||
+                 (command.Status == QueueOutboxEventStatus.DeadLettered &&
+                  command.FailureCode == "manual_control_reconciliation_required")),
+            ct);
+
+    private async Task<TerminalTarget> LoadFencedTerminalJobsAsync(
         Guid printerId,
         PrinterTerminalObservation observation,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool ambiguousIdle = false,
+        (PrintJob Job, Guid? AttemptId)? original = null)
     {
         ArgumentNullException.ThrowIfNull(observation);
 
-        PrinterDispatchState? state = await _db.PrinterDispatchStates
-            .AsNoTracking()
+        // A STOPPED notification may write a receipt on the first read, before
+        // filament I/O. Serialize that write too, not only the final job update.
+        await using QueueOutboxTransactionScope? receipt = original is null && observation.IsCancellation && observation.PollSource is not null
+            ? await QueueOutboxTransactionScope.BeginAsync(_db, ct) : null;
+        if (receipt is not null)
+        {
+            await BackendControlCommandConsumerService.LockPrinterAsync(_db, printerId, ct);
+        }
+
+        if (observation.PollSource is { } source &&
+            (source != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct) || observation.IsCurrentPoll?.Invoke() != true))
+        {
+            observation.PollSourceChanged = true;
+            return new([], null);
+        }
+
+        if (observation.ProbeSource is { } probe && probe != await ControlPrinterSnapshot.ReadAsync(_db, printerId, ct))
+        {
+            return new([], null);
+        }
+
+        // Capture identity, not a concurrency token that can change during external I/O.
+        // Only the final locked read should supply the tracked state used for lease release.
+        PrinterDispatchState? state = await (original is null ? _db.PrinterDispatchStates.AsNoTracking() : _db.PrinterDispatchStates)
             .SingleOrDefaultAsync(candidate => candidate.PrinterId == printerId, ct);
+        if (original is { } expected &&
+            (state?.ActiveDispatchAttemptId != expected.AttemptId ||
+             !await _db.PrintJobs.WhereOccupiesPrinter().AnyAsync(
+                 j => j.Id == expected.Job.Id && j.AssignedPrinterId == printerId && j.Revision == expected.Job.Revision,
+                 ct)))
+        {
+            return new([], null);
+        }
+
+        // Every backend uses this path, including filename-only callbacks after a
+        // backend change. Recheck under the printer lock after any filament I/O.
+        var snapshot = observation.IsHistoryJobId ? null : _statusCache?.GetSnapshot(printerId);
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
         {
-            bool hasUnresolvedControl = await _db.QueueDispatchOutbox
-                .AsNoTracking()
-                .AnyAsync(
-                    command =>
-                        command.AggregateId == state.ActiveJobId &&
-                        command.AttemptId == activeAttemptId &&
-                        command.EventType == BackendControlCommandConsumerService.EventType &&
-                        (command.Status == QueueOutboxEventStatus.Pending ||
-                         command.Status == QueueOutboxEventStatus.Processing ||
-                         (command.Status == QueueOutboxEventStatus.DeadLettered &&
-                          command.FailureCode == "manual_control_reconciliation_required")),
-                    ct);
-            if (hasUnresolvedControl ||
-                state.PhysicalControlCommandId.HasValue)
+            var rejection = observation.DurableAbort;
+            if (state.PhysicalControlCommandId != rejection?.Id ||
+                (rejection is not null && (!observation.IsHistoryJobId || observation.ProbeSource is null ||
+                 state.PhysicalControlAttemptId != activeAttemptId)) ||
+                await HasUnresolvedControlAsync(state.ActiveJobId, activeAttemptId, rejection?.Id, ct))
             {
                 _logger.LogInformation(
                     "Deferred terminal callback for printer {PrinterId}; control command for " +
                     "attempt {AttemptId} requires exact reconciliation",
                     printerId,
                     activeAttemptId);
-                return [];
+                return new([], null);
             }
 
             if (observation.DispatchAttemptId.HasValue &&
                 observation.DispatchAttemptId.Value != activeAttemptId)
             {
-                return [];
+                return new([], null);
             }
 
             QueueDispatchAttempt? attempt = await _db.QueueDispatchAttempts
                 .AsNoTracking()
                 .SingleOrDefaultAsync(candidate => candidate.Id == activeAttemptId, ct);
-            if (attempt?.PrintJobId is null ||
+            if (attempt?.PrintJobId is null || attempt.PrinterId != printerId ||
                 state.ActiveJobId != attempt.PrintJobId ||
+                observation.PollStartedAtUtc < attempt.ClaimedAtUtc ||
+                (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
+                (snapshot is not null && IsForeignInterruption(
+                    snapshot, observation.PollSource, attempt, attempt.ClaimedAtUtc,
+                    [attempt.BackendFileName, attempt.BackendFileIdentity, attempt.BackendJobId, attempt.BackendCommandId])) ||
+                !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
                 _logger.LogWarning(
@@ -1352,10 +1517,61 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     printerId,
                     activeAttemptId,
                     observation.BackendIdentity ?? "(missing)");
-                return [];
+                return new([], null);
             }
 
-            return await _db.PrintJobs
+            if (original is not null && observation.CancellationFallback is { } retiring &&
+                await BackendControlCommandConsumerService.DeferCancellationFallbackAsync(
+                    _db, attempt, retiring, terminalWrite: true, ct))
+            {
+                return new([], null);
+            }
+
+            if (attempt.Outcome == DispatchAttemptOutcome.Accepted && !string.IsNullOrWhiteSpace(attempt.BackendJobId))
+            {
+                if (observation.IsCancellation &&
+                    await BackendControlCommandConsumerService.TryRecordCancellationAsync(_db, attempt, ct))
+                {
+                    // Capture the owner before either the initial or final locked commit can fail.
+                    observation.StagedCancellationAttemptId = attempt.Id;
+
+                    // A filename can identify the callback, but only exact history proves an Abort.
+                    if (receipt is not null)
+                    {
+                        await receipt.CommitAsync(ct);
+                        observation.PollCommitted = receipt.OwnsTransaction;
+                    }
+
+                    // On the final locked read the outer transaction still owns the write.
+                    return new([], null, RetainedCancellation: true);
+                }
+
+                if (ambiguousIdle &&
+                    await BackendControlCommandConsumerService.HasAbortFenceAsync(_db, attempt, ct))
+                {
+                    return new([], null);
+                }
+            }
+
+            if (original is { } confirmed)
+            {
+                if (rejection is not null && (_sequenceAllocator is null ||
+                    !await BackendControlCommandConsumerService.TryStageTerminalRejectionAsync(
+                        _db, _sequenceAllocator, state, attempt, rejection, ct)))
+                {
+                    return new([], null);
+                }
+
+                var job = confirmed.Job;
+                if (job.Status is PrintJobStatus.Queued or PrintJobStatus.Completed)
+                {
+                    await PreserveCompletedOccurrenceAsync(job, attempt, observation, ct);
+                }
+
+                return new([confirmed.Job], activeAttemptId);
+            }
+
+            List<PrintJob> jobs = await _db.PrintJobs
                 .WhereOccupiesPrinter()
                 .Include(job => job.GcodeFile)
                 .Include(job => job.AssignedPrinter)
@@ -1363,12 +1579,33 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     job.Id == attempt.PrintJobId.Value &&
                     job.AssignedPrinterId == printerId)
                 .ToListAsync(ct);
+            return new(jobs, activeAttemptId);
         }
 
         if (observation.DispatchAttemptId.HasValue ||
             string.IsNullOrWhiteSpace(observation.BackendIdentity))
         {
-            return [];
+            return new([], null);
+        }
+
+        bool IsForeignLegacy(PrintJob job)
+        {
+            if (snapshot is null)
+            {
+                return false;
+            }
+
+            // An intermediate copy may already have staged a reset of ActualStartTime.
+            var entry = _db.Entry(job);
+            DateTime activeSince = entry.Property(j => j.ActualStartTime).OriginalValue ??
+                entry.Property(j => j.UpdatedAt).OriginalValue;
+            return IsForeignInterruption(snapshot, observation.PollSource, null, activeSince,
+                [job.GcodeFile?.Name, job.GcodeFile?.FileName, job.Name, job.ExternalJobId]);
+        }
+
+        if (original is { } legacy)
+        {
+            return IsForeignLegacy(legacy.Job) ? new([], null) : new([legacy.Job], null);
         }
 
         // Backward compatibility for external/pre-upgrade active rows without a lease:
@@ -1388,13 +1625,26 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.FileName,
                 job.Name,
                 job.ExternalJobId));
-        return exactLegacy is null ? [] : [exactLegacy];
+        if (exactLegacy is null || observation.PollStartedAtUtc < (exactLegacy.ActualStartTime ?? exactLegacy.QueuedAt) ||
+            IsForeignLegacy(exactLegacy))
+        {
+            return new([], null);
+        }
+
+        return new([exactLegacy], null);
     }
 
     private static bool MatchesAttemptIdentity(
         QueueDispatchAttempt attempt,
         PrinterTerminalObservation observation)
     {
+        if (observation.IsHistoryJobId)
+        {
+            return observation.DispatchAttemptId == attempt.Id &&
+                !string.IsNullOrWhiteSpace(attempt.BackendJobId) &&
+                attempt.BackendJobId == observation.BackendIdentity;
+        }
+
         if (attempt.Outcome == DispatchAttemptOutcome.Accepted)
         {
             return MatchesIdentity(
@@ -1436,8 +1686,124 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                     StringComparison.OrdinalIgnoreCase));
     }
 
+    private async Task PreserveCompletedOccurrenceAsync(
+        PrintJob job, QueueDispatchAttempt attempt, PrinterTerminalObservation observation, CancellationToken ct)
+    {
+        bool intermediate = job.Status == PrintJobStatus.Queued;
+        bool historyProbe = observation is { IsHistoryJobId: true, ProbeSource: not null };
+        if (!historyProbe && (job.IsExternalPrint || job.WasSeededFromHistory))
+        {
+            return;
+        }
+
+        // The callback, not the history page, credited this copy. Preserve a
+        // deferred occurrence before clearing the lease. Allow two seconds of
+        // forward printer skew on a short print, never on Abort.
+        DateTime completed = intermediate ? job.UpdatedAt : job.ActualEndTime ?? job.UpdatedAt;
+        var report = job.ExternalJobId is null && !historyProbe
+            ? await BackendControlCommandConsumerService.ConfirmEarlyReportAsync(
+                _db, attempt, completed: true, completed.AddSeconds(2), ct)
+            : null;
+        bool linked = job.SourcePrinterId == attempt.PrinterId && !string.IsNullOrWhiteSpace(job.ExternalJobId);
+        bool native = !job.IsExternalPrint && !job.WasSeededFromHistory;
+        bool pendingImport = report is null && !linked && !historyProbe && native &&
+            await _db.JobStateHistories.AnyAsync(h => h.JobId == job.Id && h.RetiredPrinterId != null, ct);
+        if (!pendingImport && report is null && !(linked && native) && !(intermediate && historyProbe))
+        {
+            return;
+        }
+
+        if (intermediate)
+        {
+            await QueuePositionAllocator.EnsureAvailableAsync(_db, job, attempt.PrinterId, ct);
+        }
+
+        var original = _db.Entry(job).OriginalValues;
+        var transition = new JobStateHistory
+        {
+            // At most one confirmed completion per attempt. A deferred importer
+            // can supply its exact occurrence after the lease has been released.
+            Id = attempt.Id,
+            JobId = job.Id,
+            FromState = original.GetValue<PrintJobStatus>(nameof(PrintJob.Status)).ToString(),
+            ToState = job.Status.ToString(),
+            TransitionedAtUtc = completed,
+            CreatedAt = completed,
+            Notes = intermediate ? "Copy completed on printer; additional copies remain" : "Print completed on printer",
+        };
+        if (pendingImport)
+        {
+            // The accepted UID is a lookup hint, not an occurrence. Leave
+            // both bounds empty until a unique completed report supplies them.
+            transition.RetiredPrinterId = attempt.PrinterId;
+            transition.RetiredEndpointHash = attempt.PrinterEndpointHashAtClaim;
+            if (attempt.Outcome == DispatchAttemptOutcome.Accepted && attempt.PrinterEndpointHashAtClaim is not null &&
+                !string.IsNullOrWhiteSpace(attempt.BackendJobId))
+            {
+                transition.RetiredBackendJobId = attempt.BackendJobId;
+            }
+        }
+        else
+        {
+            AbortHistoryProtection.RetireOccurrence(transition, job, attempt,
+                original.GetValue<DateTime?>(nameof(PrintJob.ActualStartTime)), observation.HistoryStart,
+                observation.ProbeSource?.EndpointHash ?? attempt.PrinterEndpointHashAtClaim);
+        }
+
+        // Do not expose the completed row to future writes by external
+        // ID: the printer can reuse even an apparently opaque key.
+        report?.Retire(transition);
+        _db.JobStateHistories.Add(transition);
+    }
+
     private static string NormalizeIdentity(string value) =>
         value.Trim().Replace('\\', '/').TrimStart('/');
+
+    private static bool IsForeignInterruption(
+        PrinterStatusCacheSnapshot snapshot, ControlPrinterSnapshot? source, QueueDispatchAttempt? attempt,
+        DateTime activeSince, string?[] jobIdentities)
+    {
+        // Pinned owners use the locked claim check. Without a pin the first applicable
+        // interruption vetoes other sources, even if they later print the same file.
+        if (attempt?.PrinterEndpointHashAtClaim is not null)
+        {
+            return false;
+        }
+
+        foreach (var fence in snapshot.InterruptedPrints)
+        {
+            if (fence.ObservedAtUtc >= activeSince && CouldBeSamePrint(fence.JobName, jobIdentities))
+            {
+                return source?.EndpointHash != fence.EndpointHash;
+            }
+        }
+
+        // A filename-only callback can precede the first publication from a new backend.
+        return source is null && snapshot.Status.PollSource is not null &&
+            snapshot.PendingInterruptions().Any(pending =>
+                pending.ObservedAtUtc >= activeSince && CouldBeSamePrint(pending.JobName, jobIdentities));
+    }
+
+    private static bool CanCreditCachedCompletion(
+        PrinterStatusCacheSnapshot snapshot, QueueDispatchAttempt? attempt, DateTime activeSince, string?[] jobIdentities)
+    {
+        var status = snapshot.Status;
+        if (!status.IsOnline || (status.UncommittedStopAttemptId is Guid stopped && attempt?.Id == stopped))
+        {
+            return false;
+        }
+
+        foreach (var fence in snapshot.InterruptedPrints)
+        {
+            if (!fence.Recovered && status.PollSource?.Printer.EndpointHash == fence.EndpointHash &&
+                fence.ObservedAtUtc >= activeSince && CouldBeSamePrint(fence.JobName, jobIdentities))
+            {
+                return false;
+            }
+        }
+
+        return status.OfflineStopObservedAtUtc is not DateTime offlineStop || activeSince > offlineStop;
+    }
 
     private static bool IsExternallyObservedJob(PrintJob job, Guid printerId) =>
         job.IsExternalPrint ||
@@ -1445,18 +1811,25 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         job.ActiveExternalPrinterId == printerId;
 
     /// <summary>
-    /// Releases the dispatch lease when the active job on the printer matches one of the
-    /// terminal jobs. Runs within the same <see cref="AppDbContext"/> transaction as the
+    /// Invalidates clearance for requeued copies and releases the dispatch lease only when
+    /// its owner is among the terminal jobs. Runs in the same transaction as the
     /// job-status update so the lease is never left dangling after a completion or failure.
     /// </summary>
     private async Task ReleaseLeaseForTerminalJobsAsync(
         Guid printerId,
-        IEnumerable<PrintJob> terminalJobs,
+        IReadOnlyList<PrintJob> terminalJobs,
         DispatchAttemptOutcome terminalOutcome,
         CancellationToken ct)
     {
         PrinterDispatchState? dispatchState = await _db.PrinterDispatchStates
             .FirstOrDefaultAsync(s => s.PrinterId == printerId, ct);
+
+        // External prints can leave a copy on the bed without owning a dispatch lease.
+        foreach (PrintJob copy in terminalJobs.Where(job => job.Status == PrintJobStatus.Queued))
+        {
+            dispatchState ??= _db.PrinterDispatchStates.Add(new PrinterDispatchState { PrinterId = printerId }).Entity;
+            dispatchState.InvalidateBedClearance(copy.UpdatedAt);
+        }
 
         if (dispatchState is null || !dispatchState.ActiveDispatchAttemptId.HasValue)
         {
@@ -1465,10 +1838,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
         // Only release when the active job is one of the jobs going terminal.
         Guid? activeJobId = dispatchState.ActiveJobId;
-        bool matchesTerminal = activeJobId.HasValue &&
-            terminalJobs.Any(j => j.Id == activeJobId.Value);
-
-        if (!matchesTerminal)
+        if (!terminalJobs.Any(j => j.Id == activeJobId))
         {
             return;
         }

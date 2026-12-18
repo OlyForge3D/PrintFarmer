@@ -1,8 +1,9 @@
-﻿using Farm.Infrastructure.Domain;
+﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.FailureDetection;
 using Farm.Infrastructure.Services.Mutations;
-using Farm.Infrastructure.Services.Queue;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -31,7 +32,7 @@ namespace Farm.Infrastructure.Services.Attention.Sources;
 /// </remarks>
 public sealed class FailureAttentionSource(
     IFailureDetectionIncidentHistoryService history,
-    IQueueDataService queueData,
+    IDbContextFactory<AppDbContext> dbFactory,
     TimeProvider? timeProvider = null,
     IMutationWatermarkReader? watermarkReader = null,
     ILogger<FailureAttentionSource>? logger = null) : IAttentionSource, IAttentionSourceWithOrigin
@@ -44,9 +45,6 @@ public sealed class FailureAttentionSource(
 
     private readonly IFailureDetectionIncidentHistoryService _history =
         history ?? throw new ArgumentNullException(nameof(history));
-
-    private readonly IQueueDataService _queueData =
-        queueData ?? throw new ArgumentNullException(nameof(queueData));
 
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly ILogger<FailureAttentionSource> _logger =
@@ -89,6 +87,31 @@ public sealed class FailureAttentionSource(
 
         DateTime cutoff = _clock.GetUtcNow().UtcDateTime - StaleWindow;
         List<AttentionItemDto> items = new(Math.Min(incidents.Count, MaxIncidents));
+        Guid[] jobIds = incidents.Take(MaxIncidents).Select(i => i.JobId).OfType<Guid>().Distinct().ToArray();
+        if (jobIds.Length == 0)
+        {
+            return (items, isComplete);
+        }
+
+        // Like incident delivery, use the immutable server claim for a leased copy.
+        // An import can replace ActualStartTime with the printer's clock.
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var occurrences = await (
+            from job in db.PrintJobs.AsNoTracking().WhereOccupiesPrinter()
+            join state in db.PrinterDispatchStates on job.AssignedPrinterId equals state.PrinterId into states
+            from state in states.DefaultIfEmpty()
+            join attempt in db.QueueDispatchAttempts on state.ActiveDispatchAttemptId equals attempt.Id into attempts
+            from attempt in attempts.DefaultIfEmpty()
+            where jobIds.Contains(job.Id) && job.AssignedPrinterId != null &&
+                (state == null || state.ActiveJobId == null || state.ActiveJobId == job.Id) &&
+                (state == null || state.ActiveDispatchAttemptId == null ||
+                    (attempt != null && attempt.PrintJobId == job.Id && attempt.PrinterId == job.AssignedPrinterId))
+            select new
+            {
+                job.Id,
+                job.AssignedPrinterId,
+                Start = attempt == null ? job.ActualStartTime : attempt.ClaimedAtUtc,
+            }).ToDictionaryAsync(j => j.Id, cancellationToken);
 
         foreach (FailureDetectionDto incident in incidents.Take(MaxIncidents))
         {
@@ -120,8 +143,8 @@ public sealed class FailureAttentionSource(
             // Job-identity suppression: only surface incidents whose referenced job still
             // exists, is still on this printer, and is still active. A missing, moved, or
             // superseded job means the card is no longer actionable and must not linger.
-            PrintJob? job = await _queueData.GetPrintJobByIdAsync(incidentJobId, cancellationToken);
-            if (job is null || job.AssignedPrinterId != incident.PrinterId || !IsActionable(job.Status))
+            if (!occurrences.TryGetValue(incidentJobId, out var job) || job.AssignedPrinterId != incident.PrinterId ||
+                job.Start is not { } start || incident.DetectedAt < start)
             {
                 continue;
             }
@@ -164,7 +187,4 @@ public sealed class FailureAttentionSource(
 
         return (items, isComplete);
     }
-
-    private static bool IsActionable(PrintJobStatus status)
-        => status.OccupiesPrinter();
 }

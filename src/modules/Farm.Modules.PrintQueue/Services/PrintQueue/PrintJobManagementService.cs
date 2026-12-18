@@ -302,7 +302,7 @@ public class PrintJobManagementService(
                 status, filterModel, filterMaterial, deadlineStart, deadlineEnd, effectiveSortBy, limit, offset, effectiveQueuedFrom, effectiveQueuedTo, cancellationToken);
 
             Dictionary<Guid, string?> dispatchVersions = [];
-            Dictionary<Guid, Guid?> pendingBedClears = [];
+            Dictionary<Guid, (Guid? JobId, long Revision)> pendingBedClears = [];
             Dictionary<Guid, QueueDispatchAttempt> latestAttempts = [];
             if (_appDbContext is not null)
             {
@@ -320,6 +320,7 @@ public class PrintJobManagementService(
                     {
                         state.PrinterId,
                         state.Revision,
+                        state.AcknowledgedJobRowVersion,
                         PendingJobId = state.AcknowledgementExpiresAtUtc > now &&
                             state.AcknowledgedQueueRevision == state.QueueRevision
                                 ? state.AcknowledgedJobId : null
@@ -328,7 +329,9 @@ public class PrintJobManagementService(
                 dispatchVersions = dispatchStates.ToDictionary(
                     state => state.PrinterId,
                     string? (state) => RevisionETag.Encode(state.Revision));
-                pendingBedClears = dispatchStates.ToDictionary(state => state.PrinterId, state => state.PendingJobId);
+                pendingBedClears = dispatchStates.ToDictionary(
+                    state => state.PrinterId,
+                    state => (state.PendingJobId, RevisionETag.Decode(state.AcknowledgedJobRowVersion)));
                 List<QueueDispatchAttempt> attempts = await _appDbContext
                     .QueueDispatchAttempts
                     .AsNoTracking()
@@ -352,7 +355,8 @@ public class PrintJobManagementService(
                             dispatchVersions);
                     dto.HasPendingBedClear = job.Status is PrintJobStatus.Queued or PrintJobStatus.Assigned &&
                         job.AssignedPrinterId is Guid assignedId &&
-                        pendingBedClears.GetValueOrDefault(assignedId) == job.Id;
+                        job.Revision > 0 &&
+                        pendingBedClears.GetValueOrDefault(assignedId) == (job.Id, job.Revision);
                     if (latestAttempts.TryGetValue(
                             job.Id,
                             out QueueDispatchAttempt? attempt))
@@ -3013,14 +3017,30 @@ public class PrintJobManagementService(
         // access to the copy itself, so revoking the source cannot strand an intent on 404.
         try
         {
-            return await RerunOnceAsync();
+            if (await RerunOnceAsync() is { } result)
+            {
+                return result;
+            }
+
+            // Only a refused printer lock retries. Both the verified stream and the
+            // transaction (including the position and receipt) have been disposed.
+            db.ChangeTracker.Clear();
+            await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, cancellationToken);
+            if (await RerunOnceAsync() is { } retry)
+            {
+                return retry;
+            }
+
+            db.ChangeTracker.Clear();
+            return await FindCommittedCopyAsync() ?? throw new QueueSemanticConflictException(
+                "The printer is busy. Confirm again to retry the same request.");
         }
         catch (Exception ex) when (!replayed && ex is ValidationException or QueueRevisionConflictException)
         {
             return await RecordRejectionAsync(ex);
         }
 
-        async Task<QueuedPrintJobDto> RerunOnceAsync()
+        async Task<QueuedPrintJobDto?> RerunOnceAsync()
         {
             if (await FindCommittedCopyAsync() is { } replay)
             {
@@ -3047,6 +3067,7 @@ public class PrintJobManagementService(
                 // Recheck against the same selection, not a new job revision, after file I/O.
                 var (current, currentFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(currentFile);
+                Guid printerId = current.AssignedPrinterId!.Value;
 
                 // Store the receipt with the copy before taking the shared outbox sequence.
                 Guid copyId = Guid.NewGuid();
@@ -3070,14 +3091,19 @@ public class PrintJobManagementService(
                 await using FileStream stream = OpenCurrentFile(currentFile);
                 await VerifyBytesAsync(stream);
 
+                // Keep slow verification out of Abort's registration window. Never
+                // wait for a printer while holding the position its owner may need.
+                if (!await HistoryRerunCommitGuard.TryLockPrinterAsync(db, printerId, cancellationToken))
+                {
+                    return null;
+                }
+
                 // Allocate after hashing, but before accessing dispatch state, to match accepted controls.
                 await AddRerunOutboxEventAsync(copy, cancellationToken);
 
-                // Read committed does not hold the reviewed rows. After the shared sequence, in the
-                // same order as accepted controls, lock the source job, its file and printer until
-                // commit and recheck them so an edit committed since the earlier read cannot be queued.
-                Guid printerId = current.AssignedPrinterId!.Value;
-                await HistoryRerunCommitGuard.LockReviewedRowsAsync(db, jobId, currentFile.Id, printerId, cancellationToken);
+                // The printer is already held. Lock the source job and file after the
+                // sequence, then recheck the entire selection, including the printer.
+                await HistoryRerunCommitGuard.LockSourceAsync(db, jobId, currentFile.Id, cancellationToken);
                 var (_, lockedFile, _) = await ReadReviewedSourceAsync();
                 RequireSameFile(lockedFile);
 
@@ -3518,6 +3544,8 @@ public class PrintJobManagementService(
                 }
                 catch (Exception ex)
                 {
+                    // The loop continues: don't let a failed guard leak staged writes into another printer's save.
+                    _repository.ClearTrackedChanges();
                     _logger.LogWarning(ex, "[{LogPrefix}] Failed to sync history from printer {PrinterName} ({PrinterId})",
                         options.LogPrefix, printer.Name, printer.Id);
                 }
@@ -3558,7 +3586,7 @@ public class PrintJobManagementService(
             int added = 0;
             int updated = 0;
             int skipped = 0;
-            bool saveSucceeded = true;
+            HashSet<string> skippedKnownIds = new(StringComparer.OrdinalIgnoreCase);
 
             bool hasWatermark = options.UseSharedHistoryWatermark;
             DateTime? seedSinceUtc = hasWatermark ? printer.ServiceState?.LastHistorySeedUtc : null;
@@ -3701,6 +3729,20 @@ public class PrintJobManagementService(
                     printer.Id, cancellationToken);
             }
 
+            AbortHistoryProtection? protection = _appDbContext is null ? null :
+                await BackendControlCommandConsumerService.ObserveHistoryPageAsync(
+                    _appDbContext, printer, validHistory.Select(entry => (
+                        entry.Job.JobId, (long)entry.Job.StartTime,
+                        entry.StartUtc > DateTime.UnixEpoch && entry.Job.JobId.Length <= MaxExternalJobIdLength &&
+                            MapHistoryStatusToPrintJobStatus(entry.Job.Status, entry.EndUtc.HasValue) == PrintJobStatus.Completed
+                            ? entry.Job.Filename : null)).ToArray(),
+                    _outboxSequenceAllocator, utcNow, cancellationToken);
+
+            // Even a malformed time cannot establish a separate run of a pending ID.
+            bool revisitPage = protection is not null && history.Jobs.Any(job =>
+                !string.IsNullOrWhiteSpace(job.JobId) && !TryConvertHistoryTimestamp(job.StartTime, out _) &&
+                protection.IsPending(job.JobId, 0));
+
             // Occurrences added in this batch are not yet visible to repository lookups.
             Dictionary<string, DateTime> batchOccurrenceStarts = new(StringComparer.OrdinalIgnoreCase);
 
@@ -3712,6 +3754,24 @@ public class PrintJobManagementService(
                 }
 
                 bool hasValidStartTime = startTimeUtc > DateTime.UnixEpoch;
+                long startSecond = (long)historyJob.StartTime;
+                string externalJobId = await ResolveHistoryOccurrenceIdAsync(
+                    printer.Id, backend, historyJob.JobId, startTimeUtc, existingExternalJobIds, batchOccurrenceStarts, cancellationToken);
+                protection?.RecordImportKey(historyJob.JobId, externalJobId);
+                if (protection?.Protects(historyJob.JobId, startSecond) == true)
+                {
+                    if (protection.IsPending(historyJob.JobId, startSecond))
+                    {
+                        revisitPage = true;
+                    }
+                    else if (hasWatermark && startTimeUtc <= utcNow && startTimeUtc > latestJobTimestamp && hasValidStartTime)
+                    {
+                        latestJobTimestamp = startTimeUtc;
+                    }
+
+                    skipped++;
+                    continue;
+                }
 
                 PrintJobStatus? mappedStatus = MapHistoryStatusToPrintJobStatus(historyJob.Status, historyJob.EndTime.HasValue);
 
@@ -3723,8 +3783,6 @@ public class PrintJobManagementService(
                     continue;
                 }
 
-                string externalJobId = await ResolveHistoryOccurrenceIdAsync(
-                    printer.Id, backend, historyJob.JobId, startTimeUtc, existingExternalJobIds, batchOccurrenceStarts, cancellationToken);
                 if (externalJobId.Length > MaxExternalJobIdLength)
                 {
                     skipped++;
@@ -3732,6 +3790,14 @@ public class PrintJobManagementService(
                 }
 
                 bool isTerminalHistoryStatus = IsTerminalStatus(mappedStatus.Value);
+                protection?.RecordCreditReport(historyJob.JobId, startSecond, mappedStatus.Value);
+                if (protection?.DeferHistory(historyJob.JobId, externalJobId, historyJob.Filename, startSecond, mappedStatus.Value) == true)
+                {
+                    revisitPage = true;
+                    skipped++;
+                    continue;
+                }
+
                 if (options.ActiveOnly && isTerminalHistoryStatus)
                 {
                     PrintJob? knownExternalJob = await _repository.GetByExternalIdAsync(
@@ -3785,6 +3851,7 @@ public class PrintJobManagementService(
                         // Replaying history must not transfer a native job's established link.
                         if (knownJob is null || !CanRefreshHistoryOccurrence(knownJob, backend, startTimeUtc))
                         {
+                            skippedKnownIds.Add(externalJobId);
                             skipped++;
                             continue;
                         }
@@ -3799,8 +3866,9 @@ public class PrintJobManagementService(
                                 cancellationToken);
 
                             // Never delete an imported occurrence based on a fuzzy match to another job.
-                            if (matchingExisting != null && knownJob.Id != matchingExisting.Id
-                                && HasSameHistoryStart(matchingExisting, startTimeUtc))
+                            if (matchingExisting is { ExternalJobId: null, SourcePrinterId: null } && knownJob.Id != matchingExisting.Id
+                                && HasSameHistoryStart(matchingExisting, startTimeUtc)
+                                && protection?.CanLink(matchingExisting.Id, historyJob.JobId, startSecond, mappedStatus.Value) != false)
                             {
                                 matchingExisting.ExternalJobId = externalJobId;
                                 matchingExisting.SourcePrinterId = printer.Id;
@@ -3830,6 +3898,7 @@ public class PrintJobManagementService(
                         }
                         else
                         {
+                            skippedKnownIds.Add(externalJobId);
                             skipped++;
                         }
                     }
@@ -3858,6 +3927,7 @@ public class PrintJobManagementService(
                             }
                             else
                             {
+                                skippedKnownIds.Add(externalJobId);
                                 skipped++;
                             }
 
@@ -3873,8 +3943,9 @@ public class PrintJobManagementService(
                             endTimeUtc,
                             cancellationToken);
 
-                        if (matchingExisting != null
-                            && (!recoveringWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc)))
+                        if (matchingExisting is { ExternalJobId: null, SourcePrinterId: null }
+                            && (!recoveringWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc))
+                            && protection?.CanLink(matchingExisting.Id, historyJob.JobId, startSecond, mappedStatus.Value) != false)
                         {
                             matchingExisting.ExternalJobId = externalJobId;
                             matchingExisting.SourcePrinterId = printer.Id;
@@ -3925,16 +3996,77 @@ public class PrintJobManagementService(
                 }
             }
 
-            // Save all changes for this printer
-            if (added > 0 || updated > 0)
+            // Cap the proposed watermark before entering the locked write. Recovery
+            // retains its exact-only checkpoint until every deferred row can import.
+            if (retryBeforeUtc is DateTime retryStart && latestJobTimestamp >= retryStart)
+            {
+                DateTime precedingSecond = retryStart.AddSeconds(-1);
+                latestJobTimestamp = seedSinceUtc is DateTime cutoff && cutoff > precedingSecond
+                    ? cutoff
+                    : precedingSecond;
+            }
+
+            bool advance = !revisitPage && options.PersistHistoryWatermark &&
+                !(recoveringWatermark && retryBeforeUtc.HasValue) &&
+                latestJobTimestamp > (seedSinceUtc ?? DateTime.MinValue);
+            if (added > 0 || updated > 0 || advance || protection is { HasEarlyReports: true } or { HasPendingCreditReport: true })
             {
                 try
                 {
-                    await _repository.SaveChangesAsync(cancellationToken);
+                    bool observed = false;
+                    await using QueueOutboxTransactionScope? transaction = _appDbContext is null ? null :
+                        await QueueOutboxTransactionScope.BeginAsync(_appDbContext, cancellationToken);
+                    if (_appDbContext is not null && protection is not null)
+                    {
+                        var excluded = await BackendControlCommandConsumerService.ExcludeConcurrentAbortsAsync(
+                            _appDbContext, printer, skippedKnownIds, protection, _outboxSequenceAllocator, utcNow, cancellationToken);
+                        if (excluded.SourceChanged)
+                        {
+                            _repository.ClearTrackedChanges();
+                            _logger.LogWarning("Discarding history page: printer {PrinterId} changed during import", printer.Id);
+                            return (0, 0, skipped + added + updated);
+                        }
+
+                        added -= excluded.Added;
+                        updated -= excluded.Updated;
+                        skipped += excluded.Added + excluded.Updated;
+                        advance &= !excluded.PendingSkip && excluded.Added + excluded.Updated == 0;
+                        observed = excluded.Observed;
+                    }
+
+                    if (added > 0 || updated > 0 || observed)
+                    {
+                        await _repository.SaveChangesAsync(cancellationToken);
+                    }
+
+                    // Keep the printer lock until the watermark is committed, including
+                    // incremental pages with only known IDs and no staged mutations.
+                    if (advance && _appDbContext is not null)
+                    {
+                        foreach (string[] batch in skippedKnownIds.Chunk(1000))
+                        {
+                            var current = await _repository.GetExternalJobIdsForPrinterAsync(printer.Id, batch, cancellationToken);
+                            if (!batch.All(current.Contains))
+                            {
+                                advance = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (advance)
+                    {
+                        await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
+                    }
+
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
                 }
                 catch (DbUpdateException ex) when (IsLikelyDuplicateExternalJobConflict(ex))
                 {
-                    saveSucceeded = false;
+                    advance = false;
                     _logger.LogWarning(
                         ex,
                         "[{LogPrefix}] Ignoring duplicate history ingest conflict for printer {PrinterName} ({PrinterId}); overlapping ingest attempt detected",
@@ -3948,24 +4080,8 @@ public class PrintJobManagementService(
                 }
             }
 
-            // Keep a malformed row with a usable start in the incremental fetch range, even
-            // when newer neighbors have been saved. Providers filter at whole-second precision.
-            if (retryBeforeUtc is DateTime retryStart && latestJobTimestamp >= retryStart)
+            if (advance)
             {
-                DateTime precedingSecond = retryStart.AddSeconds(-1);
-                latestJobTimestamp = seedSinceUtc is DateTime cutoff && cutoff > precedingSecond
-                    ? cutoff
-                    : precedingSecond;
-            }
-
-            // Update the printer's last seed timestamp only when this sync mode owns the shared watermark.
-            // Recovery stays active until a deferred row imports, so it keeps exact-only linking.
-            if (saveSucceeded
-                && options.PersistHistoryWatermark
-                && !(recoveringWatermark && retryBeforeUtc.HasValue)
-                && latestJobTimestamp > (seedSinceUtc ?? DateTime.MinValue))
-            {
-                await _repository.UpdatePrinterLastHistorySeedAsync(printer.Id, latestJobTimestamp, cancellationToken);
                 _logger.LogDebug(
                     "[{LogPrefix}] Updated LastHistorySeedUtc for printer {PrinterName} to {Timestamp}",
                     options.LogPrefix,
@@ -4157,7 +4273,7 @@ public class PrintJobManagementService(
             return providerJobId;
         }
 
-        string qualifiedId = $"{providerJobId}@{new DateTimeOffset(historyStartUtc, TimeSpan.Zero).ToUnixTimeSeconds()}";
+        string qualifiedId = AbortHistoryProtection.QualifiedId(providerJobId, new DateTimeOffset(historyStartUtc, TimeSpan.Zero).ToUnixTimeSeconds());
         if (batchOccurrenceStarts.TryGetValue(providerJobId, out DateTime batchStartUtc))
         {
             return batchStartUtc == historyStartUtc ? providerJobId : qualifiedId;
@@ -5028,9 +5144,9 @@ public class PrintJobManagementService(
         }
         else
         {
-            long printerRevision = await _appDbContext.Printers
+            var printer = await _appDbContext.Printers
                 .Where(printer => printer.Id == job.AssignedPrinterId.Value)
-                .Select(printer => printer.ConfigurationRevision)
+                .Select(printer => new { printer.ConfigurationRevision, printer.Revision })
                 .SingleAsync(cancellationToken);
             int attemptNumber = await _appDbContext.QueueDispatchAttempts
                 .CountAsync(candidate => candidate.PrintJobId == job.Id, cancellationToken) + 1;
@@ -5040,7 +5156,8 @@ public class PrintJobManagementService(
                 Id = attemptId,
                 PrintJobId = job.Id,
                 PrinterId = job.AssignedPrinterId.Value,
-                PrinterConfigRevision = printerRevision,
+                PrinterConfigRevision = printer.ConfigurationRevision,
+                LegacyControlPrinterRevision = printer.Revision,
                 AttemptNumber = attemptNumber,
                 ActorSubject = actorSubject,
                 StartPathKind = "LegacyControlOwnership",

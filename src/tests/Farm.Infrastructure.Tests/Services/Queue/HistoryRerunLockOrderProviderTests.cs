@@ -146,8 +146,9 @@ public sealed class HistoryRerunLockOrderProviderTests
             await using var rerun = new AppDbContext(options);
             await using var editor = new AppDbContext(options);
             await using var rerunTransaction = await rerun.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            Assert.True(await HistoryRerunCommitGuard.TryLockPrinterAsync(rerun, printerId));
             _ = await new DbOutboxSequenceAllocator().AllocateAsync(rerun);
-            await HistoryRerunCommitGuard.LockReviewedRowsAsync(rerun, sourceJobId, fileId, printerId);
+            await HistoryRerunCommitGuard.LockSourceAsync(rerun, sourceJobId, fileId);
 
             // An edit that arrives after the guard waits, so the rerun's final recheck stays valid.
             Task<int> edit = editedRow switch

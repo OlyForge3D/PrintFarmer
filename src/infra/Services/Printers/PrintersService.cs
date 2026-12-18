@@ -3958,6 +3958,7 @@ public class PrintersService(
     public async Task<bool> PauseAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -3993,6 +3994,7 @@ public class PrintersService(
     public async Task<bool> ResumeAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -4029,6 +4031,7 @@ public class PrintersService(
     public async Task<bool> CancelPrintAsync(Guid id, CancellationToken ct)
     {
         Printer? p = await FindByIdAsync(id, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         if (p == null)
         {
             return false;
@@ -4050,27 +4053,82 @@ public class PrintersService(
     }
 
     /// <inheritdoc />
-    public async Task<BackendControlOutcome> ExecuteControlAsync(
+    public Task<BackendControlOutcome> ExecuteControlAsync(
         Guid id,
         BackendControlOperation operation,
-        CancellationToken ct)
+        CancellationToken ct) => ExecuteControlCoreAsync(id, operation, null, ct);
+
+    /// <inheritdoc />
+    public Task<BackendControlOutcome> ExecuteQueuedAbortAsync(Guid id, long expectedPrinterRevision, CancellationToken ct) =>
+        ExecuteControlCoreAsync(id, BackendControlOperation.Abort, expectedPrinterRevision, ct);
+
+    /// <inheritdoc />
+    public Task<BackendControlOutcome> ExecuteIncidentControlAsync(
+        Guid id, BackendControlOperation operation, Func<Printer, Task<bool>> isCurrent, CancellationToken ct)
     {
-        Printer? printer = await FindByIdAsync(id, ct).ConfigureAwait(false);
-        if (printer is null)
+        ArgumentNullException.ThrowIfNull(isCurrent);
+        if (operation is not (BackendControlOperation.Pause or BackendControlOperation.Resume or BackendControlOperation.Cancel))
         {
-            return BackendControlOutcome.Rejected(
-                "printer_not_found",
-                "The printer was not found.");
+            throw new ArgumentOutOfRangeException(nameof(operation));
         }
 
-        var backend = (PrinterBackend)printer.Backend;
-        if (!_capabilityFactory.TryGetControlOperationsClientTyped(
-                backend,
-                out ISupportsControlOperations? controlClient))
+        return ExecuteControlCoreAsync(id, operation, null, ct, isCurrent);
+    }
+
+    private async Task<BackendControlOutcome> ExecuteControlCoreAsync(
+        Guid id,
+        BackendControlOperation operation,
+        long? expectedPrinterRevision,
+        CancellationToken ct,
+        Func<Printer, Task<bool>>? isCurrent = null)
+    {
+        // Bound lookup separately from delivery: a late read must never continue into CancelAsync.
+        Printer? printer;
+        ISupportsControlOperations? controlClient;
+        try
         {
-            return BackendControlOutcome.Rejected(
-                "control_unsupported",
-                "The printer backend does not support lifecycle control.");
+            Task<Printer?> lookup = FindByIdAsync(id, ct);
+            printer = await (operation == BackendControlOperation.Abort ? lookup.WaitAsync(ct) : lookup).ConfigureAwait(false);
+            if (printer is null)
+            {
+                return BackendControlOutcome.Rejected(
+                    "printer_not_found",
+                    "The printer was not found.");
+            }
+
+            if (expectedPrinterRevision is { } revision && (revision <= 0 || printer.Revision != revision))
+            {
+                return BackendControlOutcome.Rejected("abort_not_sent", "Printer changed before queued Abort delivery.");
+            }
+
+            if (!_capabilityFactory.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out controlClient))
+            {
+                return BackendControlOutcome.Rejected(
+                    "control_unsupported",
+                    "The printer backend does not support lifecycle control.");
+            }
+        }
+        catch (Exception ex) when (operation == BackendControlOperation.Abort &&
+            ex is OperationCanceledException or TimeoutException or System.Data.Common.DbException or IOException or HttpRequestException
+                or PrinterControlException or PrinterBackendBusyException)
+        {
+            _logger.LogWarning(ex, "Printer lookup failed before Abort on {PrinterId}", id);
+            return BackendControlOutcome.Rejected("abort_not_sent", "Printer lookup failed before delivery.");
+        }
+
+        if (operation == BackendControlOperation.Abort && ct.IsCancellationRequested)
+        {
+            return BackendControlOutcome.Rejected("abort_not_sent", "Abort cancelled before delivery.");
+        }
+
+        if (isCurrent is not null && !await isCurrent(printer).ConfigureAwait(false))
+        {
+            return BackendControlOutcome.Rejected("incident_changed", "The incident's active print changed before delivery.");
+        }
+
+        if (operation != BackendControlOperation.Abort)
+        {
+            ct.ThrowIfCancellationRequested();
         }
 
         try
@@ -4087,7 +4145,10 @@ public class PrintersService(
                         printer.BackendUrl,
                         printer.Credential,
                         ct).ConfigureAwait(false),
-                BackendControlOperation.Cancel or BackendControlOperation.Abort =>
+                BackendControlOperation.Abort =>
+                    await PrinterDirectControl.TrackSenderAsync(id, () => controlClient!.CancelAsync(printer.BackendUrl, printer.Credential, ct))
+                        .WaitAsync(ct).ConfigureAwait(false),
+                BackendControlOperation.Cancel =>
                     await controlClient!.CancelAsync(
                         printer.BackendUrl,
                         printer.Credential,
@@ -4101,6 +4162,10 @@ public class PrintersService(
                 ? BackendControlOutcome.Accepted()
                 : BackendControlOutcome.Unknown(
                     "The provider did not prove whether the lifecycle command was accepted.");
+        }
+        catch (PrinterBackendBusyException) when (isCurrent is not null)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -4142,6 +4207,7 @@ public class PrintersService(
             var backend = (PrinterBackend)p.Backend;
             IBackendClient client = GetBackendClient(backend);
 
+            ct.ThrowIfCancellationRequested();
             return client is ISupportsEmergencyStop emergency &&
                 await emergency.EmergencyStopAsync(p.BackendUrl, p.Credential, ct).ConfigureAwait(false);
         }

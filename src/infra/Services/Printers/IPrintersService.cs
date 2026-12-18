@@ -540,11 +540,20 @@ public interface IPrintersService
     /// <summary>
     /// Executes a lifecycle command with a typed result suitable for durable queue control.
     /// A false provider response is unknown unless the command was rejected before I/O.
+    /// Abort bounds both lookup and provider waits by <paramref name="ct"/> and rejects
+    /// interrupted lookup as unsent, distinct from cancellation after provider invocation.
     /// </summary>
     Task<BackendControlOutcome> ExecuteControlAsync(
         Guid id,
         BackendControlOperation operation,
         CancellationToken ct);
+
+    /// <summary>Reject a queued Abort before delivery if the resolved printer changed since preflight.</summary>
+    Task<BackendControlOutcome> ExecuteQueuedAbortAsync(Guid id, long expectedPrinterRevision, CancellationToken ct);
+
+    /// <summary>Recheck the incident against the resolved printer immediately before Pause, Resume or Cancel.</summary>
+    Task<BackendControlOutcome> ExecuteIncidentControlAsync(
+        Guid id, BackendControlOperation operation, Func<Printer, Task<bool>> isCurrent, CancellationToken ct);
 
     /// <summary>
     /// Immediately stops and cancels the currently running print job using emergency stop (M112).

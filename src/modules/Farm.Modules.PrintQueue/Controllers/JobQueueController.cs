@@ -429,6 +429,7 @@ public class JobQueueController(
         List<QueueDispatchOutbox> candidates = rawCandidates.Where(evt =>
             evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
             evt.EventType != BackendControlCommandConsumerService.EventType &&
+            evt.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
             evt.EventType != BackendControlCommandConsumerService.ObservationEventType).ToList();
 
         Guid[] candidatePrinterIds = candidates
@@ -531,6 +532,13 @@ public class JobQueueController(
             }
         }
 
+        // If we exhausted the window, also consume its trailing internal receipts.
+        // A full response must stop at the last emitted event, not the end of the scan.
+        if (events.Count < limit && rawCandidates.Count > 0)
+        {
+            nextSequence = rawCandidates[^1].Sequence;
+        }
+
         bool hasMore = await db.QueueDispatchOutbox
             .AsNoTracking()
             .AnyAsync(
@@ -538,6 +546,7 @@ public class JobQueueController(
                 evt.Sequence > nextSequence &&
                 evt.EventType != BedClearAcknowledgementService.BackendStartCommandEventType &&
                 evt.EventType != BackendControlCommandConsumerService.EventType &&
+                evt.EventType != BackendControlCommandConsumerService.HistoryObservationEventType &&
                 evt.EventType != BackendControlCommandConsumerService.ObservationEventType,
                 ct);
         return Ok(new
