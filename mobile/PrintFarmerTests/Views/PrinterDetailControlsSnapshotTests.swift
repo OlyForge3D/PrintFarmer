@@ -1342,13 +1342,13 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         add(attachment)
     }
 
-    /// The selector's vertical scroll container, if the header had to scroll.
     /// Bottom-anchored scrolling aligns the target edge with the viewport edge;
     /// pixel-rounded offsets can overshoot by a fraction of a point.
     private static func isFullyVisible(_ frame: CGRect, in viewport: CGRect) -> Bool {
         viewport.insetBy(dx: -1, dy: -1).contains(frame)
     }
 
+    /// The selector's vertical scroll container, if the header had to scroll.
     private func enclosingScrollView(of view: UIView) -> UIScrollView? {
         var current = view.superview
         while let candidate = current {
