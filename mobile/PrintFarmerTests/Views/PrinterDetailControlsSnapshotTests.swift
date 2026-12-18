@@ -1343,6 +1343,12 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     }
 
     /// The selector's vertical scroll container, if the header had to scroll.
+    /// Bottom-anchored scrolling aligns the target edge with the viewport edge;
+    /// pixel-rounded offsets can overshoot by a fraction of a point.
+    private static func isFullyVisible(_ frame: CGRect, in viewport: CGRect) -> Bool {
+        viewport.insetBy(dx: -1, dy: -1).contains(frame)
+    }
+
     private func enclosingScrollView(of view: UIView) -> UIScrollView? {
         var current = view.superview
         while let candidate = current {
@@ -1481,6 +1487,15 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                     let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
                     let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
                     let selectedFrame = selected.convert(selected.bounds, to: window)
+                    if !Self.isFullyVisible(selectedFrame, in: headerFrame) {
+                        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                            _ = controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+                        }
+                        let attachment = XCTAttachment(image: image)
+                        attachment.name = "qualify3685-short-\(host.replacingOccurrences(of: " ", with: "-"))"
+                        attachment.lifetime = .keepAlways
+                        add(attachment)
+                    }
 
                     switch contract {
                     case .pinnedIdentity:
@@ -1489,10 +1504,16 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                             identityFrame.maxY, headerFrame.minY + 1,
                             "The pinned identity must remain above the selector viewport at \(host)"
                         )
-                        XCTAssertTrue(headerFrame.contains(selectedFrame), "Selected button must be fully visible at \(host)")
+                        XCTAssertTrue(
+                            Self.isFullyVisible(selectedFrame, in: headerFrame),
+                            "Selected button must be fully visible at \(host): \(selectedFrame) in \(headerFrame)"
+                        )
                     case .selectedVisible:
                         XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
-                        XCTAssertTrue(headerFrame.contains(selectedFrame), "Selected button must be fully visible at \(host)")
+                        XCTAssertTrue(
+                            Self.isFullyVisible(selectedFrame, in: headerFrame),
+                            "Selected button must be fully visible at \(host): \(selectedFrame) in \(headerFrame)"
+                        )
                     case .degraded:
                         XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
                         XCTAssertTrue(headerFrame.intersects(selectedFrame), "Selected button must be scrolled into view at \(host)")
@@ -1563,8 +1584,8 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
             let segmentedFrame = segmented.convert(segmented.bounds, to: window)
             XCTAssertTrue(
-                headerFrame.contains(segmentedFrame),
-                "The native selector must be fully visible for \(selection.title)"
+                Self.isFullyVisible(segmentedFrame, in: headerFrame),
+                "The native selector must be fully visible for \(selection.title): \(segmentedFrame) in \(headerFrame)"
             )
             let nameLabel = try XCTUnwrap(views(UILabel.self, in: controller.view).first { $0.text == printerName })
             let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
