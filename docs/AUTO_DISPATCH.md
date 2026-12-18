@@ -585,7 +585,9 @@ stateDiagram-v2
   1. For a standard job, the server checks the exact queue-head job. Filament mismatches are advisory; the current server does not require a filament override to dispatch it.
   2. **Compatibility with servers that return a filament challenge:** When submitting an override to the API client, the app checks the latest cached status, even if an update arrived after the click or the page has not rendered it yet. It checks the reviewed job, dispatch-state revision and the view's ready action. If they still match, it sends the reviewed dispatch-state, job and filament-check revisions.
 
-     A replacement job (even at the same revision), a new job revision, a requeue or a different dispatch-state revision retires consent. This includes changes received while waiting for a challenge, even if the original revision returns before the reply. The challenge's own dispatch-state revision and unrelated updates do not retire consent. Losing bed-clear acknowledgement or start permission, printing, recovery, disabling auto-dispatch, removing the printer or filtering it out also closes the challenge. Restoring the action does not reopen it. Use **Mark Ready** again to review the current job.
+     A replacement job (even at the same revision), a new job revision, a requeue or a different dispatch-state revision retires consent. This applies while waiting for the reply and before the dialog appears, even if the original revision returns. The challenge's own dispatch-state revision and unrelated updates do not retire consent.
+
+     Losing bed-clear acknowledgement or start permission, printing, recovery, disabling auto-dispatch, removing the printer or filtering it out also closes the challenge. Restoring the action does not reopen it. To review the current job, use **Mark Ready** on the dashboard, **Mark bed clear** on the Compact card or **Confirm bed clear** on the banner.
 
      A dashboard **Mark Ready** request sent without both permissions cannot open a challenge, even if permissions return before the answer. A warning asks the operator to use **Mark Ready** again once they have both. It is not shown after leaving the page.
 

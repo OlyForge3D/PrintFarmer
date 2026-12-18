@@ -1105,6 +1105,38 @@ describe('mounted dashboard filament consent follows its printer row', () => {
     expect(readyPost).toHaveBeenLastCalledWith('p', restored.dispatchStateETag);
   });
 
+  it.each(['independent', 'own'])('tracks the %s revision between the Ready reply and the dialog commit', async source => {
+    const challenged = { ...cedar, dispatchStateETag: 'AQAAAAAAAAAZ' };
+    const interim = source === 'own' ? challenged : { ...cedar, dispatchStateETag: 'AQAAAAAAAAAY' };
+    let answer!: (result: AutoDispatchReadyResult) => void;
+    readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    await mount();
+    fireEvent.click(markReady('Cedar'));
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
+    await act(async () => {
+      // Drain the reply continuation while act holds the dialog's first render.
+      answer(challengeFor(challenged));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(client.isMutating()).toBe(0);
+      expect(consent()).toBeNull();
+      for (const row of [interim, cedar]) {
+        client.setQueryData(['auto-dispatch', 'global-status'], { globalEnabled: true, printers: [row, birch] });
+      }
+    });
+    if (source === 'independent') {
+      expect(consent()).toBeNull();
+      expect(readyPost).toHaveBeenCalledOnce();
+      readyPost.mockResolvedValueOnce(challengeFor(challenged));
+      fireEvent.click(markReady('Cedar'));
+    }
+    readyPost.mockResolvedValueOnce({ status: printing(cedar), nextJob: challengeFor(cedar).nextJob, dispatchInitiated: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' }));
+    await waitFor(() => expect(readyPost).toHaveBeenLastCalledWith(
+      'p', challenged.dispatchStateETag, true, cedar.nextJobETag, 'AQAAAAAAAAAJ',
+    ));
+    expect(readyPost).toHaveBeenCalledTimes(source === 'own' ? 2 : 3);
+  });
+
   it('accepts a held challenge after its own revision and the sent revision alternate', async () => {
     const challenged = { ...cedar, dispatchStateETag: 'AQAAAAAAAAAZ' };
     let answer!: (result: AutoDispatchReadyResult) => void;

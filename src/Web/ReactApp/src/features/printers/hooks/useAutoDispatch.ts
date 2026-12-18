@@ -982,24 +982,34 @@ export function useAutoDispatchReadyFlow(
     observe();
     return scope;
   };
+  const consent = useRef<{ reviewed: FilamentOverrideChallenge; unsubscribe: () => void } | null>(null);
+  const closeChallenge = (reviewed = consent.current?.reviewed, fromCache = false) => {
+    if (!reviewed || consent.current?.reviewed !== reviewed) return;
+    consent.current.unsubscribe();
+    consent.current = null;
+    const dismiss = () => setChallenge(previous => previous === reviewed ? null : previous);
+    // A visible dialog closes with the query observers so focus follows the updated row.
+    // Withdraw queued consent immediately, before its first render.
+    if (fromCache && shown.current.live === reviewed) notifyManager.schedule(dismiss);
+    else dismiss();
+  };
+  const openChallenge = (reviewed: FilamentOverrideChallenge) => {
+    const id = reviewed.status.printerId;
+    const observe = () => {
+      if (!answerable(reviewed, currentOffer(id))) closeChallenge(reviewed, true);
+    };
+    // Subscribe before releasing the request's observer, not after React commits the dialog.
+    consent.current?.unsubscribe();
+    consent.current = { reviewed, unsubscribe: watchOffer(client, id, observe) };
+    setChallenge(reviewed);
+    observe();
+  };
   const retireScopes = useEffectEvent(() => {
     for (const id of scopes.current.keys()) observeOffer(id, offered.get(id));
-    setChallenge(previous => previous && !answerable(previous, offered.get(previous.status.printerId)) ? null : previous);
+    const reviewed = consent.current?.reviewed;
+    if (reviewed && !answerable(reviewed, offered.get(reviewed.status.printerId))) closeChallenge(reviewed);
   });
-  // A late answer installed against a row that has already moved on is retired at its own commit as well.
   useLayoutEffect(() => { retireScopes(); }, [offeredKey, challenge]);
-  const withdrawn = useRef<FilamentOverrideChallenge | null>(null);
-  const retireWithdrawn = useEffectEvent((reviewed: FilamentOverrideChallenge) => {
-    if (withdrawn.current === reviewed || answerable(reviewed, currentOffer(reviewed.status.printerId))) return;
-    // Block submission synchronously, but close with the query observers so focus follows the updated row.
-    withdrawn.current = reviewed;
-    notifyManager.schedule(() => setChallenge(previous => previous === reviewed ? null : previous));
-  });
-  useLayoutEffect(() => {
-    if (!live) return;
-    retireWithdrawn(live);
-    return watchOffer(client, live.status.printerId, () => retireWithdrawn(live));
-  }, [client, live]);
   // Signing out or switching account unmounts this page; a late answer must not warn the next session.
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -1007,6 +1017,8 @@ export function useAutoDispatchReadyFlow(
     const pending = scopes.current;
     return () => {
       mounted.current = false;
+      consent.current?.unsubscribe();
+      consent.current = null;
       for (const scope of pending.values()) scope.unsubscribe();
       pending.clear();
     };
@@ -1026,9 +1038,9 @@ export function useAutoDispatchReadyFlow(
     const dispatchInitiated = result.dispatchInitiated === true;
     if (result.requiresFilamentOverride && !dispatchInitiated) {
       if (scope && scope === scopes.current.get(printerId) && acceptsRevision(scope, result.status)) {
-        setChallenge({ status: result.status, printerName, result, job: scope.job, sent: scope.sent });
+        openChallenge({ status: result.status, printerName, result, job: scope.job, sent: scope.sent });
       } else if (scope) {
-        setChallenge(previous => previous?.status.printerId === printerId ? null : previous);
+        if (consent.current?.reviewed.status.printerId === printerId) closeChallenge();
       } else if (mounted.current) {
         // Accurate before or after a regrant: this request was sent while denied and can't be confirmed.
         toast.warning(
@@ -1040,7 +1052,7 @@ export function useAutoDispatchReadyFlow(
     }
 
     if (result.filamentCheckChanged) {
-      setChallenge(null);
+      closeChallenge();
       toast.warning(
         'Filament conditions changed after review. Check the current details and confirm again.',
         { duration: 8000 }
@@ -1058,7 +1070,7 @@ export function useAutoDispatchReadyFlow(
       return;
     }
 
-    setChallenge(null);
+    closeChallenge();
     if (result.dispatchReconciliationPending) {
       toast.warning(
         printerName
@@ -1131,7 +1143,7 @@ export function useAutoDispatchReadyFlow(
         confirmFilamentOverride: true,
         canSubmit: currentClient => {
           const view = shown.current;
-          if (!mounted.current || view.live !== reviewed || withdrawn.current === reviewed) return false;
+          if (!mounted.current || view.live !== reviewed || consent.current?.reviewed !== reviewed) return false;
           const row = cachedOffer(currentClient, id, view.visible);
           return !!row?.enabled && view.offersReady(row) && answerable(reviewed, readyOffer(row));
         },
@@ -1141,11 +1153,11 @@ export function useAutoDispatchReadyFlow(
           '',
         filamentCheckETag: reviewed.result.filamentCheckETag ?? '',
       }, reviewed.printerName, reviewed.job);
-      if (response.kind === 'retired') setChallenge(previous => previous === reviewed ? null : previous);
+      if (response.kind === 'retired') closeChallenge(reviewed);
     } catch (error) {
       // A rejected dispatch invalidates this consent; the operator must review
       // the refreshed printer state and confirm bed clear again.
-      setChallenge(null);
+      closeChallenge(reviewed);
       throw error;
     } finally {
       locks.current.delete(id);
@@ -1159,7 +1171,7 @@ export function useAutoDispatchReadyFlow(
     markBedClear,
     confirmReady,
     confirmFilamentOverride,
-    cancelFilamentOverride: () => setChallenge(null),
+    cancelFilamentOverride: () => closeChallenge(),
   };
 }
 
