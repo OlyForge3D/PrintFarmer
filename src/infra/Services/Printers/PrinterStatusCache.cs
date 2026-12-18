@@ -460,7 +460,9 @@ public class PrinterStatusCache :
 
     /// <summary>
     /// Whether the latest online observation was an active print (carried unchanged while the
-    /// printer is offline), and that print's last known job name.
+    /// printer is offline), and the job name of the most recently observed print. The name is
+    /// retained after that print ends so a stale name on a later non-printing BUSY is not
+    /// mistaken for a new print.
     /// </summary>
     private static (bool Active, string? JobName) ActivePrintTracking(
         PrinterStatusDto status,
@@ -473,7 +475,7 @@ public class PrinterStatusCache :
 
         if (!IsActivePrint(status, previous))
         {
-            return (false, null);
+            return (false, previous?.ActivePrintJobName);
         }
 
         string? jobName = string.IsNullOrWhiteSpace(status.JobName)
@@ -491,12 +493,18 @@ public class PrinterStatusCache :
 
     // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
     // active raw states. They mark the print that preceded a stop only when attributable to a
-    // print (a job name, or continuing an observed print): a jobless BUSY after a completion is
-    // a non-printing operation whose later error must not fail the finished job.
+    // print: continuing an observed print, or naming a job other than the print that already
+    // ended. A BUSY after a completion that is jobless, or still carries the finished job's stale
+    // name, is a non-printing operation whose later error must not fail the finished job.
     private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous) =>
         PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState)
         || (PrinterStateClassifier.IsActivePrintingJob(status.State)
-            && (!string.IsNullOrWhiteSpace(status.JobName) || previous?.ActivePrintObserved == true));
+            && (previous?.ActivePrintObserved == true
+                || (!string.IsNullOrWhiteSpace(status.JobName)
+                    && !string.Equals(
+                        status.JobName.Trim(),
+                        previous?.ActivePrintJobName?.Trim(),
+                        StringComparison.OrdinalIgnoreCase))));
 
     // Only a raw active state proves a new print started: a non-printing BUSY (filament unload,
     // homing) after a stop also normalizes to Printing and must not erase the stop evidence.

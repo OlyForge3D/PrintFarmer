@@ -212,18 +212,36 @@ public sealed class PrinterStatusCacheTerminalFailureTests
         _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED");
     }
 
-    [Fact]
-    public void JoblessBusyAfterFinishedPrint_ThenError_RecordsNoEvidence()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("part.gcode")]
+    [InlineData(" PART.GCODE ")]
+    public void BusyAfterFinishedPrint_ThenError_RecordsNoEvidence(string? busyJobName)
     {
         Observe("PRINTING", "Printing", "part.gcode");
-        Observe("FINISHED", "Complete", jobName: null);
+        Observe("FINISHED", "Complete", "part.gcode");
 
-        Observe("BUSY", "Printing", jobName: null);
-        Observe("ERROR", "Error", jobName: null);
+        Observe("BUSY", "Printing", busyJobName);
+        Observe("ERROR", "Error", busyJobName);
         Observe("READY", "Idle", jobName: null);
 
         _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
-            "a non-printing operation after a successful print must not fail that print");
+            "a non-printing operation after a successful print, even one still reporting the "
+            + "finished job's stale name, must not fail that print");
+    }
+
+    [Fact]
+    public void BusyNamingNewJobAfterFinishedPrint_ThenStop_RecordsEvidence()
+    {
+        Observe("PRINTING", "Printing", "a.gcode");
+        Observe("FINISHED", "Complete", "a.gcode");
+
+        Observe("BUSY", "Printing", "b.gcode");
+        Observe("STOPPED", "Complete", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be("STOPPED");
+        snapshot.TerminalFailureJobName.Should().Be("b.gcode");
     }
 
     [Fact]
