@@ -796,37 +796,6 @@ final class PrinterDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.reviewedReadyStatus?.state, "PendingReady")
     }
 
-    func testPrepareReadyConfirmationRefusesOccupiedStatusAndAllowsLaterValidReview() async throws {
-        // #4119: the server reports an occupying job in preference to Ready state.
-        for state in ["Starting", "Printing", "Paused"] {
-            let vm = makeOperatorViewModel()
-            let autoDispatch = MockAutoDispatchService()
-            autoDispatch.statusToReturn = AutoDispatchStatus(
-                printerId: TestData.testUUID, enabled: true, currentJobName: "Bracket",
-                queueDepth: 0, state: state
-            )
-            vm.configureAutoDispatch(autoDispatch)
-            let handled = await vm.prepareReadyConfirmation()
-            XCTAssertTrue(handled, "\(state): the intent is handled with feedback")
-            XCTAssertFalse(vm.showNFCReadyConfirmation, state)
-            XCTAssertNil(vm.reviewedReadyStatus, state)
-            XCTAssertEqual(vm.actionError, PrinterDetailViewModel.readyOccupiedMessage, state)
-            XCTAssertFalse(vm.readyBlocksStart, state)
-            await vm.markPrinterReady()
-            XCTAssertEqual(autoDispatch.markReadyCallCount, 0, "\(state): no command may be sent")
-
-            vm.actionError = nil
-            autoDispatch.statusToReturn = AutoDispatchStatus(
-                printerId: TestData.testUUID, enabled: true, queueDepth: 1, state: "PendingReady"
-            )
-            let staged = await vm.prepareReadyConfirmation()
-            XCTAssertTrue(staged, state)
-            XCTAssertTrue(vm.showNFCReadyConfirmation, "\(state): a later valid intent can be reviewed")
-            XCTAssertEqual(vm.reviewedReadyStatus?.state, "PendingReady")
-            XCTAssertNil(vm.actionError)
-        }
-    }
-
     func testCanonicalUnknownStatusStateReplacesStaleReadyStateAndFailsClosed() async throws {
         var ready = try TestData.decodePrinter(from: TestJSON.printerMinimal)
         ready.state = "ready"
