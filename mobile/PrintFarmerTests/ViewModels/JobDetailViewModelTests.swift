@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import KeychainSwift
 @testable import PrintFarmer
 
 @MainActor
@@ -472,7 +473,21 @@ final class JobDetailViewModelTests: XCTestCase {
         let service = MockJobService()
         service.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJobQueued.replacingOccurrences(
             of: "\"status\": \"Queued\"", with: "\"status\": \"\(status.rawValue)\""))
-        let services = ServiceContainer()
+        let suite = "JobDetailActions-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let services = ServiceContainer(
+            serverRegistry: ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false),
+            credentialsStore: ServerCredentialsStore(keychain: KeychainSwift(keyPrefix: suite)),
+            userDefaultsBox: AuthServiceUserDefaultsBox(defaults),
+            observeRegistry: false,
+            farmSnapshotRootURL: root,
+            synchronizeOfflineQueueOnStartup: false
+        )
         services.jobService = service
         let host = UIHostingController(rootView: NavigationStack {
             JobDetailView(jobId: testJobId)
