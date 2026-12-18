@@ -76,6 +76,28 @@ public sealed record PrinterStatusCacheSnapshot(
     string? ActivePrintJobName = null)
 {
     internal ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; } = [];
+
+    // A different backend can call completion before publishing its first cache update.
+    internal IdleCreditFence? PendingInterruption
+    {
+        get
+        {
+            if (Status.PollSource is not { } source)
+            {
+                return null;
+            }
+
+            if (TerminalFailureObservedAtUtc is DateTime stopped)
+            {
+                return new(source.Printer.EndpointHash, stopped, TerminalFailureJobName);
+            }
+
+            DateTime? lastRead = Status.IsOnline ? source.StartedAtUtc : LastOnlineObservationStartedAtUtc;
+            return ActivePrintObserved && lastRead is DateTime active && active <= UpdatedAtUtc
+                ? new(source.Printer.EndpointHash, active, ActivePrintJobName)
+                : null;
+        }
+    }
 }
 
 internal sealed record IdleCreditFence(string EndpointHash, DateTime ObservedAtUtc, string? JobName, bool Recovered = false);
@@ -440,20 +462,11 @@ public class PrinterStatusCache :
         if (prior?.Printer.EndpointHash != current?.Printer.EndpointHash ||
             prior?.Printer.Revision != current?.StartRevision)
         {
-            // A revision change can hide the stop before publication. Keep only a veto on
-            // idle credit, never authority to fail. Repeated edits cannot move its cutoff.
-            if (prior is not null && previous is not null &&
-                !interrupted.Any(f => !f.Recovered && f.EndpointHash == prior.Printer.EndpointHash))
+            // A named BUSY followed by STOPPED can establish another occurrence without
+            // raw PRINTING clearing the first. Keep the original observation, not edit time.
+            if (previous?.PendingInterruption is { } fence && !interrupted.Contains(fence))
             {
-                DateTime? lastRead = previous.Status.IsOnline ? prior.StartedAtUtc : previous.LastOnlineObservationStartedAtUtc;
-                if (previous.TerminalFailureObservedAtUtc is DateTime stopped)
-                {
-                    interrupted = interrupted.Add(new(prior.Printer.EndpointHash, stopped, previous.TerminalFailureJobName));
-                }
-                else if (previous.ActivePrintObserved && lastRead is DateTime active && active <= previous.UpdatedAtUtc)
-                {
-                    interrupted = interrupted.Add(new(prior.Printer.EndpointHash, active, previous.ActivePrintJobName));
-                }
+                interrupted = interrupted.Add(fence);
             }
 
             previous = null;
@@ -473,6 +486,7 @@ public class PrinterStatusCache :
     private static ImmutableArray<IdleCreditFence> RecoverEndpoint(
         ImmutableArray<IdleCreditFence> interrupted, string endpoint, DateTime started)
     {
+        ImmutableArray<IdleCreditFence>.Builder? remaining = null;
         for (int i = interrupted.Length - 1; i >= 0; i--)
         {
             var fence = interrupted[i];
@@ -483,21 +497,21 @@ public class PrinterStatusCache :
 
             // B's later interruption must not take over A's unleased print when A
             // recovers. Keep A's original boundary only while a later veto needs it.
-            if (i < interrupted.Length - 1)
+            remaining ??= interrupted.ToBuilder();
+            if (i < remaining.Count - 1)
             {
-                return interrupted.SetItem(i, fence with { Recovered = true });
+                remaining[i] = fence with { Recovered = true };
+                continue;
             }
 
-            int keep = i;
-            while (keep > 0 && interrupted[keep - 1].Recovered)
+            remaining.RemoveAt(i);
+            while (remaining.Count > 0 && remaining[^1].Recovered)
             {
-                keep--;
+                remaining.RemoveAt(remaining.Count - 1);
             }
-
-            return interrupted[..keep];
         }
 
-        return interrupted;
+        return remaining?.ToImmutable() ?? interrupted;
     }
 
     private static TerminalEvidence TrackTerminalFailure(

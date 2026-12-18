@@ -8857,13 +8857,24 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("foreign-idle")]
     [InlineData("foreign-finish")]
     [InlineData("foreign-stop")]
+    [InlineData("octo-idle")]
+    [InlineData("octo-error")]
+    [InlineData("octo-before-publication")]
     [Trait("Category", "DbHeavy")]
     public Task OrphanSync_PrusaLinkRepointedExternalPrinter_DoesNotCreditForeignPrint(string scenario) =>
         CheckInterruptedExternalPrintAsync(scenario);
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task OrphanSync_PrusaLinkRepointedExternalPrinter_AllowsLaterSameNamePrint()
+    public Task OrphanSync_PrusaLinkRepointedExternalPrinter_AllowsLaterSameNamePrint() =>
+        CheckLaterExternalPrintAsync(octo: false);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public Task OrphanSync_PrusaLinkRepointedExternalPrinter_AllowsLaterOctoPrint() =>
+        CheckLaterExternalPrintAsync(octo: true);
+
+    private async Task CheckLaterExternalPrintAsync(bool octo)
     {
         await using var db = CreateContext();
         Guid id = (await SeedCalibrationArtifactOnlyAsync(db, PrinterBackend.PrusaLink)).PrinterId;
@@ -8879,19 +8890,60 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await db.Entry(original).ReloadAsync();
         original.Status.Should().Be(PrintJobStatus.Failed);
 
-        (await db.Printers.SingleAsync()).ServerUrl = "http://other.invalid";
+        var printer = await db.Printers.SingleAsync();
+        printer.ServerUrl = "http://other.invalid";
+        if (octo)
+        {
+            printer.Backend = (int)PrinterBackend.OctoPrint;
+        }
+
         await db.SaveChangesAsync();
         poller.Invalidate();
         (await service.EnsureExternalPrintJobExistsAsync(id, FileName)).Should().BeTrue();
         var replacement = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint && j.Id != original.Id);
         replacement.ActualStartTime.Should().BeAfter(poller.Cache.GetSnapshot(id)!.TerminalFailureObservedAtUtc!.Value);
-        await poller.TickAsync("PRINTING", FileName);
-        await poller.TickAsync("FINISHED", FileName);
+        if (octo)
+        {
+            await NotifyOctoPrintAsync(id, poller.Cache, FileName, "Operational");
+        }
+        else
+        {
+            await poller.TickAsync("PRINTING", FileName);
+            await poller.TickAsync("FINISHED", FileName);
+        }
+
         await db.Entry(replacement).ReloadAsync();
         replacement.Status.Should().Be(PrintJobStatus.Completed);
         replacement.CompletedCopies.Should().Be(1);
         (await db.QueueDispatchOutbox.Where(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)
             .Select(e => e.AggregateId).SingleAsync()).Should().Be(replacement.Id);
+    }
+
+    private static IServiceCollection CompletionServices(PrinterStatusCache cache) =>
+        new ServiceCollection()
+            .AddSingleton<IPrinterStatusCacheReader>(cache)
+            .AddSingleton<ILogger<PrintJobCompletionService>>(NullLogger<PrintJobCompletionService>.Instance)
+            .AddSingleton(CreateHubContext())
+            .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+            .AddScoped<IPrintJobCompletionService, PrintJobCompletionService>();
+
+    private async Task NotifyOctoPrintAsync(
+        Guid id, PrinterStatusCache cache, string file, string terminal, bool publishActive = true)
+    {
+        await using var services = CompletionServices(cache)
+            .AddScoped(_ => CreateContext())
+            .BuildServiceProvider();
+        using var poller = new OctoPrintPollingService(CreateHubContext(),
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger<OctoPrintPollingService>.Instance, cache);
+        var callback = typeof(OctoPrintPollingService).GetMethod("CheckAndSyncJobCompletionAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (publishActive)
+        {
+            cache.UpdateStatus(new PrinterStatusDto(id, true, "Printing", JobName: file) { RawActivityState = "Printing" });
+        }
+
+        await (Task)callback.Invoke(poller, [id, "Printing", terminal, file, CancellationToken.None])!;
+        cache.UpdateStatus(new PrinterStatusDto(id, true, terminal) { RawActivityState = terminal });
     }
 
     private async Task CheckInterruptedExternalPrintAsync(string scenario)
@@ -8912,6 +8964,11 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         var printer = await db.Printers.SingleAsync();
         string url = printer.ServerUrl;
         bool repoint = scenario != "notes";
+        if (scenario.StartsWith("octo-", StringComparison.Ordinal))
+        {
+            printer.Backend = (int)PrinterBackend.OctoPrint;
+        }
+
         if (repoint)
         {
             printer.ServerUrl = "http://other.invalid";
@@ -8937,7 +8994,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         async Task AssertStillPrintingAsync(string state)
         {
-            await poller.TickAsync(state, state is "FINISHED" or "STOPPED" ? FileName : null);
+            if (printer.Backend == (int)PrinterBackend.OctoPrint)
+            {
+                await NotifyOctoPrintAsync(id, poller.Cache, FileName, scenario == "octo-error" ? "Error" : "Operational",
+                    publishActive: scenario != "octo-before-publication");
+            }
+            else
+            {
+                await poller.TickAsync(state, state is "FINISHED" or "STOPPED" ? FileName : null);
+            }
+
             await using var worker = CreateContext();
             await db.Entry(job).ReloadAsync();
             job.Status.Should().Be(PrintJobStatus.Printing, "the temporary printer's callback cannot settle the original job");
@@ -8962,6 +9028,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         if (repoint)
         {
             printer.ServerUrl = url;
+            printer.Backend = (int)PrinterBackend.PrusaLink;
             await db.SaveChangesAsync();
             poller.Invalidate();
             await AssertStillPrintingAsync("IDLE");
@@ -8975,6 +9042,111 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         job.Status.Should().Be(PrintJobStatus.Completed);
         job.CompletedCopies.Should().Be(1);
         (await db.QueueDispatchOutbox.CountAsync(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false, "first.gcode")]
+    [InlineData(false, "second.gcode")]
+    [InlineData(true, "first.gcode")]
+    [InlineData(true, "second.gcode")]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkLaterBusyStop_SurvivesEditWithEarlierGuard(bool leased, string file)
+    {
+        await using var db = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(db, withAck: false, backend: PrinterBackend.PrusaLink);
+        Guid id = fixture.PrinterId;
+        var printer = await db.Printers.SingleAsync();
+        string url = printer.ServerUrl;
+        var service = CreateCompletionService(db);
+        (await service.EnsureExternalPrintJobExistsAsync(id, "first.gcode")).Should().BeTrue();
+        var original = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint);
+        original.ExternalJobId = "earlier-occurrence";
+        await db.SaveChangesAsync();
+        await using var poller = new PrusaLinkPollerHarness(this, id, completionWriteInterceptor: null);
+        await poller.TickAsync("PRINTING", "first.gcode");
+        await poller.TickAsync("STOPPED", "first.gcode");
+        await db.Entry(original).ReloadAsync();
+        original.Status.Should().Be(PrintJobStatus.Failed);
+
+        async Task EditAsync(string endpoint, string notes, string state)
+        {
+            printer.ServerUrl = endpoint;
+            printer.Notes = notes;
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+            await poller.TickAsync(state, state == "PRINTING" ? "other.gcode" : null);
+        }
+
+        if (leased)
+        {
+            await EditAsync("http://other.invalid", "B active", "PRINTING");
+            await EditAsync("http://other.invalid", "B edited", "READY");
+        }
+
+        await EditAsync(url, "A edited", "READY");
+        Guid? attemptId = null;
+        PrintJob current;
+        if (leased)
+        {
+            await using var owner = CreateContext();
+            var claims = CreateClaim(owner, DispatchTestDoubles.OnlineIdleReader(id));
+            var claim = await claims.AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, id, "operator-1", "Manual", null, null, null));
+            claim.Success.Should().BeTrue(claim.ErrorDetail);
+            attemptId = claim.Attempt!.Id;
+            (await claims.RecordBackendAcceptedAsync(attemptId.Value, "second", file)).Should().BeTrue();
+            current = await db.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+            await db.Entry(current).ReloadAsync();
+            current.ActualStartTime = DateTime.UtcNow.AddMinutes(-10);
+            await db.SaveChangesAsync();
+        }
+        else
+        {
+            (await service.EnsureExternalPrintJobExistsAsync(id, file)).Should().BeTrue();
+            current = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint && j.Id != original.Id);
+        }
+
+        await poller.TickAsync("BUSY", file);
+        await poller.TickAsync("STOPPED", file);
+        poller.Cache.GetSnapshot(id)!.TerminalFailureJobName.Should().Be(file);
+        if (leased)
+        {
+            await EditAsync(url, "after second stop", "READY");
+            await using var worker = CreateContext();
+            (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+                poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
+            (await worker.PrinterDispatchStates.SingleAsync()).ActiveDispatchAttemptId.Should().Be(attemptId);
+        }
+        else
+        {
+            await EditAsync("http://other.invalid", "repoint", "READY");
+            await poller.TickAsync("PRINTING", file);
+            await poller.TickAsync("FINISHED", file);
+        }
+
+        await db.Entry(current).ReloadAsync();
+        current.Status.Should().Be(PrintJobStatus.Printing);
+        current.CompletedCopies.Should().Be(0);
+        (await db.QueueDispatchOutbox.AnyAsync(e => e.AggregateId == current.Id &&
+            (e.EventType == DispatchClaimService.EventTypeJobCompleted ||
+             e.EventType == DispatchClaimService.EventTypeJobOrphanSynced))).Should().BeFalse();
+        if (leased)
+        {
+            await poller.TickAsync("FINISHED", file);
+            await AssertOrphanFinishAsync(fixture, poller.Cache);
+        }
+        else
+        {
+            current.ActiveExternalPrinterId.Should().Be(id);
+            await EditAsync(url, "restored", "READY");
+            await poller.TickAsync("PRINTING", file);
+            await poller.TickAsync("FINISHED", file);
+            await db.Entry(current).ReloadAsync();
+            current.Status.Should().Be(PrintJobStatus.Completed);
+            current.CompletedCopies.Should().Be(1);
+            (await db.QueueDispatchOutbox.CountAsync(e => e.AggregateId == current.Id &&
+                e.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().Be(1);
+        }
     }
 
     [Theory]
@@ -9172,7 +9344,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                     await using var db = owner.CreateContext();
                     return await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId);
                 });
-            _services = new ServiceCollection()
+            _services = CompletionServices(Cache)
                 .AddSingleton(_client.Object)
                 .AddSingleton(Mock.Of<IUnitOfWork>(u => u.Printers == printers.Object))
                 .AddSingleton(new ManagedSpoolProviderHelper(
@@ -9181,8 +9353,6 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 .AddScoped(_ => completionWriteInterceptor is null
                     ? owner.CreateContext()
                     : owner.CreateContext(completionWriteInterceptor))
-                .AddScoped<IPrintJobCompletionService>(
-                    provider => CreateCompletionService(provider.GetRequiredService<AppDbContext>()))
                 .BuildServiceProvider();
 
             var clients = new Mock<IHubClients>();

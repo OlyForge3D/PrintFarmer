@@ -42,6 +42,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private readonly IServiceScopeFactory? _serviceScopeFactory;
     private readonly Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? _coverageBroadcaster;
     private readonly IDbOutboxSequenceAllocator? _sequenceAllocator;
+    private readonly IPrinterStatusCacheReader? _statusCache;
 
     /// <summary>
     /// Printer states that indicate a print has completed successfully.
@@ -107,7 +108,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         ICameraSnapshotService? cameraSnapshotService = null,
         IServiceScopeFactory? serviceScopeFactory = null,
         Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? coverageBroadcaster = null,
-        IDbOutboxSequenceAllocator? sequenceAllocator = null)
+        IDbOutboxSequenceAllocator? sequenceAllocator = null,
+        IPrinterStatusCacheReader? statusCache = null)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
@@ -125,6 +127,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         _serviceScopeFactory = serviceScopeFactory;
         _coverageBroadcaster = coverageBroadcaster;
         _sequenceAllocator = sequenceAllocator;
+        _statusCache = statusCache;
     }
 
     /// <summary>
@@ -1470,6 +1473,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             return new([], null);
         }
 
+        // Every backend uses this path, including filename-only callbacks after a
+        // backend change. Recheck under the printer lock after any filament I/O.
+        var snapshot = observation.IsHistoryJobId ? null : _statusCache?.GetSnapshot(printerId);
         if (state?.ActiveDispatchAttemptId is Guid activeAttemptId)
         {
             var rejection = observation.DurableAbort;
@@ -1499,8 +1505,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 state.ActiveJobId != attempt.PrintJobId ||
                 observation.PollStartedAtUtc < attempt.ClaimedAtUtc ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
-                (observation.PreviousPoll is { } prior && IsForeignInterruption(
-                    prior, observation.PollSource, attempt, attempt.ClaimedAtUtc,
+                (snapshot is not null && IsForeignInterruption(
+                    snapshot, observation.PollSource, attempt, attempt.ClaimedAtUtc,
                     [attempt.BackendFileName, attempt.BackendFileIdentity, attempt.BackendJobId, attempt.BackendCommandId])) ||
                 !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
@@ -1582,9 +1588,24 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             return new([], null);
         }
 
+        bool IsForeignLegacy(PrintJob job)
+        {
+            if (snapshot is null)
+            {
+                return false;
+            }
+
+            // An intermediate copy may already have staged a reset of ActualStartTime.
+            var entry = _db.Entry(job);
+            DateTime activeSince = entry.Property(j => j.ActualStartTime).OriginalValue ??
+                entry.Property(j => j.UpdatedAt).OriginalValue;
+            return IsForeignInterruption(snapshot, observation.PollSource, null, activeSince,
+                [job.GcodeFile?.Name, job.GcodeFile?.FileName, job.Name, job.ExternalJobId]);
+        }
+
         if (original is { } legacy)
         {
-            return new([legacy.Job], null);
+            return IsForeignLegacy(legacy.Job) ? new([], null) : new([legacy.Job], null);
         }
 
         // Backward compatibility for external/pre-upgrade active rows without a lease:
@@ -1605,9 +1626,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Name,
                 job.ExternalJobId));
         if (exactLegacy is null || observation.PollStartedAtUtc < (exactLegacy.ActualStartTime ?? exactLegacy.QueuedAt) ||
-            (observation.PreviousPoll is { } previous && IsForeignInterruption(
-                previous, observation.PollSource, null, exactLegacy.ActualStartTime ?? exactLegacy.UpdatedAt,
-                [exactLegacy.GcodeFile?.Name, exactLegacy.GcodeFile?.FileName, exactLegacy.Name, exactLegacy.ExternalJobId])))
+            IsForeignLegacy(exactLegacy))
         {
             return new([], null);
         }
@@ -1759,7 +1778,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             }
         }
 
-        return false;
+        return source is null && snapshot.PendingInterruption is { } pending &&
+            pending.ObservedAtUtc >= activeSince && CouldBeSamePrint(pending.JobName, jobIdentities);
     }
 
     private static bool CanCreditCachedCompletion(

@@ -993,11 +993,18 @@ editing B cannot replace A's guard. For work without an endpoint pin,
 the first interruption that fits the start time and file rules out
 other endpoints in both poll callbacks and orphan recovery. B cannot
 complete or fail A's external print, even with the same file name.
+The completion service checks the shared cache even for filename-only
+callbacks from another backend, including before its first cache update.
+A later named BUSY followed by STOPPED can establish a separate guard
+on A without an intervening PRINTING. Editing the row alone does not
+refresh a guard's time.
 A fresh raw active state or FINISHED/COMPLETE on A clears A's idle veto;
 BUSY, offline and idle polls do not. If B also has an outstanding guard,
 the cache remembers the earlier source boundary so B cannot block A's
 recovery or take over its print. Resolved boundaries are discarded when
-no later guards need them. A cold cache with no such evidence retains
+no later guards need them. Even a change of address for the same device
+can require restoring the original endpoint or operator resolution.
+A cold cache with no such evidence retains
 the existing idle recovery behavior.
 Both callbacks and orphan recovery use the original poll start, not the
 later publication or retry time, to exclude a replacement claim. They
