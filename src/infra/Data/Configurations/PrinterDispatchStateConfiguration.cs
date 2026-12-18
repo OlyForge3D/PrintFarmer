@@ -13,6 +13,7 @@ public class PrinterDispatchStateConfiguration : IEntityTypeConfiguration<Printe
     public void Configure(EntityTypeBuilder<PrinterDispatchState> builder)
     {
         builder.HasKey(e => e.PrinterId);
+        builder.Property(e => e.LastBedClearInvalidationAtUtc);
 
         builder.HasOne(e => e.Printer)
             .WithOne(p => p.DispatchState)

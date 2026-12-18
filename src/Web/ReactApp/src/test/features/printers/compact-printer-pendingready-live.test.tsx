@@ -15,7 +15,7 @@ import {
 } from '@/services/api/autoDispatchApi';
 import type {
   AutoDispatchDetailedStatus, AutoDispatchGlobalStatus, AutoDispatchReadyResult, AutoDispatchStatus,
-  DispatchReconciliationSnapshot, FailureDetectionEvent, FailureDetectionPrinterStatusDto, Printer, PrinterStatusUpdate,
+  DispatchReconciliationSnapshot, FailureDetectionEvent, Printer, PrinterStatusUpdate,
 } from '@/types/api';
 import { toast } from 'sonner';
 
@@ -280,49 +280,6 @@ describe('compact dispatch safety', () => {
     expect(confirmAutoDispatchReady).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('requires explicit consent and guards override feedback (newer printer: %s)', async changed => {
-    const reviewed = status();
-    const nextJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const, jobETag: 'job-revision' };
-    const challenge = {
-      status: { ...reviewed, dispatchStateETag: 'challenge-revision' }, nextJob, requiresFilamentOverride: true,
-      filamentCheckETag: 'material-revision', filamentCheck: {
-        outcome: 'Incompatible' as const, sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
-      },
-    };
-    bulk(reviewed);
-    let finish!: (result: AutoDispatchReadyResult) => void;
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge)
-      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    const { client } = renderCard();
-    client.setQueryData(['printers'], [p]);
-    client.setQueryData(['printers', p.id], p);
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    expect(within(dialog).getByText('PETG')).toBeInTheDocument();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
-    expect(client.getQueryData<Printer>(['printers', p.id])?.state).toBe('Idle');
-    // This update predates the second POST. Only updates after that POST invalidate its feedback.
-    const refreshed = { ...p, progress: 0 };
-    client.setQueryData(['printers'], [refreshed]);
-    client.setQueryData(['printers', p.id], refreshed);
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
-    const current = { ...p, state: 'Paused', jobName: 'newer.gcode', progress: 45 };
-    if (changed) client.setQueryData(['printers', p.id], current);
-    await act(async () => finish({ status: reviewed, nextJob, dispatchInitiated: true, filamentOverrideApplied: true }));
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
-    if (changed) {
-      expect(client.getQueryData(['printers', p.id])).toEqual(current);
-      expect(client.getQueryData(['printers'])).toEqual([refreshed]);
-      expect(toast.info).toHaveBeenCalledWith(
-        'Dispatch was requested for "gear.gcode" (filament override confirmed). Test Printer has a newer status.');
-      expect(toast.success).not.toHaveBeenCalled();
-      return;
-    }
-    await waitFor(() => expect(client.getQueryData(['printers', p.id])).toMatchObject({ state: 'Starting...', jobName: 'gear.gcode' }));
-    expect(client.getQueryData(['printers'])).toEqual([expect.objectContaining({ id: p.id, state: 'Starting...' })]);
-  });
-
   // The server pushes the answer's own status before replying, and live reports replace each other
   // with every temperature reading. Neither is newer than the request; another job, revision or run is,
   // even one sharing the answer's revision tags or a run that has already returned to idle. A newer printer
@@ -385,232 +342,6 @@ describe('compact dispatch safety', () => {
     expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
   });
 
-  it('retires a filament challenge when confirm permission is lost and does not reopen it on regrant', async () => {
-    const reviewed = status();
-    bulk(reviewed);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
-      status: reviewed, nextJob: { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' }, requiresFilamentOverride: true,
-      filamentCheckETag: 'material-revision', filamentCheck: {
-        outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
-      },
-    });
-    const { rerender } = renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    mocks.hasPermission.mockImplementation((resource, action) => resource !== 'queue' || action !== 'start');
-    // The card is memoized by printer fields; toggling the client-only reachability alias stands in
-    // for the auth context re-render without changing what the card shows.
-    rerender(<CompactPrinterCard printer={{ ...p, isReachable: true }} />);
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filament Mismatch' })).toBeNull());
-    expect(screen.getByRole('button', { name: 'Mark bed clear' })).toHaveAttribute('aria-disabled', 'true');
-    mocks.hasPermission.mockImplementation(() => true);
-    rerender(<CompactPrinterCard printer={p} />);
-    expect(screen.getByRole('button', { name: 'Mark bed clear' })).not.toHaveAttribute('aria-disabled');
-    expect(screen.queryByRole('dialog', { name: 'Filament Mismatch' })).toBeNull();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(1);
-  });
-
-  // Consent answers one queued job occurrence at one dispatch-state revision. A replacement (even at the same
-  // revision), a new job revision, a requeue or another dispatch-state revision retires an open challenge and
-  // keeps a late one closed, so its stale override is never sent; the challenge's own revision and other row
-  // updates leave it open and confirmable.
-  const challengedJob = { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard' as const, jobETag: 'job-revision' };
-  const filamentChallenge = (reviewed: AutoDispatchStatus): AutoDispatchReadyResult => ({
-    status: { ...reviewed, dispatchStateETag: 'challenge-revision' }, nextJob: challengedJob, requiresFilamentOverride: true,
-    filamentCheckETag: 'material-revision', filamentCheck: {
-      outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
-    },
-  });
-  const jobChanges = [
-    ['replaced job', { nextJobId: 'job-2' }],
-    ['job revision', { nextJobETag: 'job-revision-2' }],
-    ['requeue', { nextJobETag: 'job-revision-2', dispatchStateETag: 'dispatch-2', queueDepth: 3 }],
-    ['dispatch revision', { dispatchStateETag: 'dispatch-2' }],
-    ['unrelated update', { queueDepth: 3, attentionMessage: 'Check the spool' }],
-    ['own challenge revision', { dispatchStateETag: 'challenge-revision', queueDepth: 3 }],
-  ] as const;
-  const keepsConsent = (change: string) => change === 'unrelated update' || change === 'own challenge revision';
-  const mismatch = () => screen.queryByRole('dialog', { name: 'Filament Mismatch' });
-
-  it.each(jobChanges)('ties open filament consent to its queued job and dispatch revision: %s', async (change, fields) => {
-    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
-    bulk(reviewed);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
-    renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    const next = { ...reviewed, ...fields };
-    bulk(next);
-    emit(next);
-    await settle();
-    if (!keepsConsent(change)) {
-      await waitFor(() => expect(mismatch()).toBeNull());
-      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-      return;
-    }
-    vi.mocked(confirmAutoDispatchReady)
-      .mockResolvedValueOnce({ status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true });
-    await userEvent.click(within(mismatch()!).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
-  });
-
-  it.each(jobChanges)('keeps a late filament challenge closed unless its job and dispatch revision still apply: %s', async (change, fields) => {
-    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
-    bulk(reviewed);
-    let answer!: (result: AutoDispatchReadyResult) => void;
-    vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
-    renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await waitFor(() => expect(confirmAutoDispatchReady).toHaveBeenCalledOnce());
-    const next = { ...reviewed, ...fields };
-    bulk(next);
-    emit(next);
-    await settle();
-    await act(async () => answer(filamentChallenge(reviewed)));
-    await settle();
-    if (keepsConsent(change)) {
-      expect(mismatch()).toBeVisible();
-    } else {
-      expect(mismatch()).toBeNull();
-      expect(toast.warning).not.toHaveBeenCalled();
-    }
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-  });
-
-  it.each(jobChanges)('answers consent clicked before the card renders a %s only while it still applies', async (change, fields) => {
-    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
-    bulk(reviewed);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
-    renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    if (keepsConsent(change)) {
-      vi.mocked(confirmAutoDispatchReady)
-        .mockResolvedValueOnce({ status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true });
-    }
-    const confirm = within(mismatch()!).getByRole('button', { name: 'Confirm and Dispatch Anyway' });
-    // The new row is cached at once, but the card hears about it a task later: the click reaches the older consent.
-    const next = { ...reviewed, ...fields };
-    bulk(next);
-    emit(next);
-    expect(confirm).toBeInTheDocument();
-    fireEvent.click(confirm);
-    await settle();
-    await settle();
-    if (keepsConsent(change)) {
-      await waitFor(() => expect(confirmAutoDispatchReady)
-        .toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision'));
-    } else {
-      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-      expect(mismatch()).toBeNull();
-    }
-  });
-
-  it.each([
-    ['occupied', { state: 'Printing' }, false],
-    ['live job', {}, false],
-    ['failed bed gate', { state: 'None', readyGateChecks: redGate('Confirm the bed is clear') }, true],
-  ] as const)('rechecks the card bed action at override send: %s', async (change, fields, allowed) => {
-    const reviewed = status({ nextJobId: 'job-1', nextJobETag: 'job-revision' });
-    bulk(reviewed);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(filamentChallenge(reviewed));
-    renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    if (allowed) vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce({
-      status: reviewed, nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true,
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    if (change === 'live job') mocks.lastStatus.mockReturnValue({ id: p.id, isOnline: true, state: 'Printing' });
-    else emit({ ...reviewed, ...fields });
-    await settle();
-    await settle();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(allowed ? 2 : 1);
-    expect(mismatch()).toBeNull();
-  });
-
-  it.each([
-    'live offline', 'fleet offline', 'fleet occupied', 'out of service', 'removed', 'recovery', 'failed refresh',
-    'misconfigured detection', 'detection alert', 'live online over stale fleet', 'temperature', 'other printer detection',
-  ] as const)('checks current printer availability before sending consent: %s', async change => {
-    const reviewed = status({ nextJobId: challengedJob.id, nextJobETag: challengedJob.jobETag });
-    const challenge = filamentChallenge(reviewed);
-    const accepted = {
-      status: status({ state: 'Printing', dispatchStateETag: 'accepted' }),
-      nextJob: challengedJob, dispatchInitiated: true, filamentOverrideApplied: true,
-    };
-    bulk(reviewed);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockResolvedValueOnce(accepted);
-    const { client } = renderCard();
-    client.setQueryData(['printers'], [p]);
-    client.setQueryData(['printers', p.id], p);
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    const answerWrites = writes(client, p.id, row => row.dispatchStateETag === 'accepted');
-    const idle = { id: p.id, isOnline: true, state: 'Idle' };
-    if (change === 'live offline') mocks.lastStatus.mockReturnValue({ ...idle, isOnline: false });
-    if (change === 'failed refresh') {
-      vi.mocked(getAutoDispatchStatus).mockRejectedValueOnce(new Error('Refresh failed'));
-      await act(() => client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }));
-      expect(client.getQueryState(['auto-dispatch', 'global-status'])?.status).toBe('error');
-    }
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    // Mutation submission follows the click, before the next fleet render.
-    if (change === 'out of service' || change === 'live online over stale fleet') mocks.lastStatus.mockReturnValue(idle);
-    if (change === 'recovery') client.setQueryData(dispatchReconciliationQueryKey(p.id), {
-      reconciliation: { printerId: p.id, printerName: p.name, hasIndeterminateClaim: true, recoveryPermission: false },
-      etag: 'claim',
-    } satisfies DispatchReconciliationSnapshot);
-    if (change === 'misconfigured detection' || change === 'other printer detection') {
-      const detection: FailureDetectionPrinterStatusDto = {
-        printerId: change === 'other printer detection' ? 'other' : p.id, printerName: p.name,
-        state: 'misconfigured', reason: 'Check configuration', detectionSource: 'PrintGuard', isPrinting: false, lastOutcome: 'Unknown',
-      };
-      client.setQueryData(['failure-detection-status'], { printers: [detection] });
-    }
-    if (change === 'detection alert') await act(async () => {
-      mocks.onFailureDetected.mock.calls[0][0]({
-        provider: 'PrintGuard', printerId: p.id, printerName: p.name, confidence: 0.95,
-        detectedAt: '2026-03-25T00:00:00Z', autoPaused: false,
-      });
-    });
-    const fleet = change === 'removed' ? [] : [{
-      ...p, isEnabled: change !== 'out of service',
-      isOnline: change !== 'fleet offline' && change !== 'live online over stale fleet',
-      state: change === 'fleet occupied' ? 'Paused' : 'Idle',
-      hotendTemp: change === 'temperature' ? 35 : undefined,
-    }];
-    client.setQueryData(['printers'], fleet);
-    await waitFor(() => expect(mismatch()).toBeNull());
-    await settle();
-    if (change === 'live online over stale fleet' || change === 'temperature' || change === 'other printer detection') {
-      expect(confirmAutoDispatchReady).toHaveBeenNthCalledWith(2, p.id, 'challenge-revision', true, 'job-revision', 'material-revision');
-      expect(toast.success).toHaveBeenCalledOnce();
-      return;
-    }
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-    expect(answerWrites).toEqual([]);
-    expect(client.getQueryData(['printers'])).toEqual(fleet);
-    expect(client.getQueryData(['printers', p.id])).toEqual(p);
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.info).not.toHaveBeenCalled();
-
-    if (change === 'detection alert') return;
-    // Restoring the action releases the printer for a fresh review, never an automatic retry.
-    mocks.lastStatus.mockReturnValue(undefined);
-    client.setQueryData(['printers'], [p]);
-    client.setQueryData(dispatchReconciliationQueryKey(p.id), null);
-    client.setQueryData(['failure-detection-status'], { printers: [] });
-    await act(() => client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] }));
-    await waitFor(() => expect(bedAction()).toBeEnabled());
-    expect(mismatch()).toBeNull();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-    vi.mocked(confirmAutoDispatchReady).mockReset().mockResolvedValueOnce(challenge);
-    await userEvent.click(bedAction());
-    expect(await screen.findByRole('dialog', { name: 'Filament Mismatch' })).toBeVisible();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledExactlyOnceWith(p.id, 'dispatch-1');
-  });
-
   it('does not optimistically claim a job started while the backend is reconciling it', async () => {
     const reviewed = status();
     bulk(reviewed);
@@ -653,95 +384,16 @@ describe('compact dispatch safety', () => {
   });
 });
 
-describe('compact filament consent follows the visible bed action', () => {
+describe('compact late Mark Ready answers after auto-dispatch is switched off', () => {
   const reviewed = status();
-  const challenge: AutoDispatchReadyResult = {
+  const lateAnswer: AutoDispatchReadyResult = {
     status: reviewed, nextJob: { id: 'job-1', name: 'gear.gcode', jobKind: 'Standard', jobETag: 'job-revision' },
-    requiresFilamentOverride: true, filamentCheckETag: 'material-revision', filamentCheck: {
+    dispatchInitiated: false, filamentCheck: {
       outcome: 'Incompatible', sufficient: true, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
     },
   };
-  const dialog = () => screen.queryByRole('dialog', { name: 'Filament Mismatch' });
-  type View = ReturnType<typeof renderCard>;
-  // Each step waits until the card shows it, so no two updates can merge into one render.
-  const leave: [string, (view: View) => void | Promise<void>][] = [
-    ['starts printing', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, state: 'Printing' }} />)],
-    ['goes offline', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, isOnline: false }} />)],
-    ['is taken out of service', ({ rerender }) => rerender(<CompactPrinterCard printer={{ ...p, isEnabled: false }} />)],
-    ['no longer needs a clear bed', async () => {
-      emit(status({ state: 'None', readyGateChecks: redGate('No confirmation needed yet'), queueDepth: 0 }));
-      await waitFor(() => expect(header('Idle')).toBeInTheDocument());
-    }],
-    // A dispatch recovery or model defaults can leave a printer awaiting a clear bed with auto-dispatch off.
-    ['has auto-dispatch switched off while it awaits a clear bed', async () => {
-      emit(status({ enabled: false }));
-      // Open consent hides the card from the accessibility tree, and a pending request disables its action.
-      const off = () => screen.getByRole('button', { name: /toggle auto-dispatch/i, hidden: true });
-      await waitFor(() => expect(off()).toHaveAttribute('aria-pressed', 'false'));
-      expect(screen.getByRole('button', { name: 'Mark bed clear', hidden: true })).toBeInTheDocument();
-    }],
-  ];
-  const back = async ({ rerender }: View) => {
-    rerender(<CompactPrinterCard printer={p} />);
-    emit(reviewed);
-    await waitFor(() => expect(header('Pending ready')).toBeInTheDocument());
-  };
 
   beforeEach(() => bulk(reviewed));
-
-  it.each(leave)('closes open consent when the printer %s and does not reopen it on return', async (_, away) => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
-    const view = renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    await away(view);
-    await waitFor(() => expect(dialog()).toBeNull());
-    await back(view);
-    expect(await screen.findByRole('button', { name: 'Mark bed clear' })).not.toHaveAttribute('aria-disabled');
-    expect(dialog()).toBeNull();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
-    await userEvent.click(bedAction());
-    expect(await screen.findByRole('dialog', { name: 'Filament Mismatch' })).toBeVisible();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
-  });
-
-  it('closes open consent when the printer needs dispatch recovery', async () => {
-    const claim: DispatchReconciliationSnapshot = {
-      etag: 'claim-etag', reconciliation: { printerId: p.id, printerName: p.name, hasIndeterminateClaim: true,
-        recoveryPermission: true, dispatchAttemptId: 'attempt', claimRevision: 1, senderSettled: true },
-    };
-    vi.mocked(apiClient.getDispatchReconciliation).mockResolvedValue(claim);
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
-    const { client } = renderCard();
-    // No hover or focus dwell, which would keep the card showing its earlier action.
-    fireEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    // The claim arrives with the Starting state, so the bed action gives way straight to recovery.
-    act(() => client.setQueryData(dispatchReconciliationQueryKey(p.id), claim));
-    emit(status({ state: 'Starting' }));
-    await waitFor(() => expect(dialog()).toBeNull());
-    expect(await screen.findByRole('button', { name: /Resolve Test Printer/ })).toBeInTheDocument();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-  });
-
-  it.each(leave.flatMap(([name, away]) => [[name, false, away], [name, true, away]] as const))(
-    'drops a late challenge when the printer %s (returned before the answer: %s)', async (_, returned, away) => {
-      let answer!: (result: AutoDispatchReadyResult) => void;
-      vi.mocked(confirmAutoDispatchReady).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
-      const view = renderCard();
-      await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-      await away(view);
-      if (returned) await back(view);
-      await act(async () => answer(challenge));
-      expect(dialog()).toBeNull();
-      expect(toast.warning).not.toHaveBeenCalled();
-      await back(view);
-      await waitFor(() => expect(bedAction()).not.toHaveAttribute('aria-disabled'));
-      expect(dialog()).toBeNull();
-      expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-    });
 
   it.each([
     // Switching auto-dispatch off resets a printer awaiting a clear bed...
@@ -761,11 +413,10 @@ describe('compact filament consent follows the visible bed action', () => {
     // The refresh the answer requests never completes, so only the answer itself could switch the card back on.
     const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
     vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
-    await act(async () => answer(challenge));
+    await act(async () => answer(lateAnswer));
     await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
     await settle();
     expect(written).toEqual([]);
-    expect(dialog()).toBeNull();
     expect(toggle()).toHaveAttribute('aria-pressed', 'false');
     if (awaiting) {
       await userEvent.click(bedAction());
@@ -774,87 +425,6 @@ describe('compact filament consent follows the visible bed action', () => {
       expect(screen.queryByRole('button', { name: 'Mark bed clear' })).toBeNull();
     }
     expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-  });
-
-  it('moves keyboard focus to the next-action group when consent closes because printing started', async () => {
-    const user = userEvent.setup();
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
-    const { rerender } = renderCard();
-    const bed = await screen.findByRole('button', { name: 'Mark bed clear' });
-    act(() => bed.focus());
-    await user.keyboard('{Enter}');
-    const open = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    await waitFor(() => expect(open).toContainElement(document.activeElement as HTMLElement));
-    rerender(<CompactPrinterCard printer={{ ...p, state: 'Printing' }} />);
-    await waitFor(() => expect(screen.getByRole('group', { name: 'Test Printer next action' })).toHaveFocus());
-    expect(dialog()).toBeNull();
-  });
-
-  it.each([
-    // Switching auto-dispatch off resets a printer awaiting a clear bed, taking its bed action...
-    ['resets the printer', status({ enabled: false, state: 'None' }), () => screen.getByRole('group', { name: 'Test Printer next action' })],
-    // ...though a dispatch recovery or model defaults can leave it awaiting one, with the bed-clear record still offered.
-    ['leaves the printer awaiting a clear bed', status({ enabled: false }), bedAction],
-  ] as const)('keeps keyboard focus in the card when switching auto-dispatch off %s and closes consent', async (_, off, target) => {
-    const user = userEvent.setup();
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge);
-    renderCard();
-    const bed = await screen.findByRole('button', { name: 'Mark bed clear' });
-    act(() => bed.focus());
-    await user.keyboard('{Enter}');
-    const open = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    await waitFor(() => expect(open).toContainElement(document.activeElement as HTMLElement));
-    emit(off);
-    await waitFor(() => expect(dialog()).toBeNull());
-    await waitFor(() => expect(target()).toHaveFocus());
-    expect(confirmAutoDispatchReady).toHaveBeenCalledOnce();
-  });
-
-  it('reports a refused override when auto-dispatch was switched off before the card saw it', async () => {
-    const detail =
-      'Auto-dispatch is off for Test Printer, so no job was started. Start the next job manually, or turn auto-dispatch on for this printer.';
-    // The shared HTTP client rejects with a plain ApiError carrying the server body.
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockRejectedValueOnce({
-      message: detail, statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
-      data: { error: 'auto_dispatch_disabled', detail },
-    });
-    renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(detail));
-    await waitFor(() => expect(dialog()).toBeNull());
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
-    expect(confirmAutoDispatchReady).toHaveBeenLastCalledWith(p.id, 'dispatch-1', true, 'job-revision', 'material-revision');
-    expect(markPrinterBedClear).not.toHaveBeenCalled();
-    expect(toast.success).not.toHaveBeenCalled();
-  });
-
-  it('reads auto-dispatch status afresh after a refused override, not from a refresh already under way', async () => {
-    vi.mocked(confirmAutoDispatchReady).mockResolvedValueOnce(challenge).mockRejectedValueOnce({
-      message: 'Auto-dispatch is off for Test Printer.', statusCode: 400, details: 'auto_dispatch_disabled', isAxiosError: true,
-      data: { error: 'auto_dispatch_disabled', detail: 'Auto-dispatch is off for Test Printer.' },
-    });
-    const { client } = renderCard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark bed clear' }));
-    const confirm = await screen.findByRole('button', { name: 'Confirm and Dispatch Anyway' });
-    // A refresh that started before the server switched auto-dispatch off still answers with it on.
-    let earlier!: (value: AutoDispatchGlobalStatus) => void;
-    vi.mocked(getAutoDispatchStatus).mockReturnValueOnce(new Promise(resolve => { earlier = resolve; }));
-    const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
-    void client.refetchQueries({ queryKey: ['auto-dispatch', 'global-status'] });
-    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
-    bulk(status({ enabled: false }));
-    await userEvent.click(confirm);
-    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
-    await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 2));
-    await waitFor(() => expect(toggle()).toHaveAttribute('aria-pressed', 'false'));
-    await act(async () => earlier({ globalEnabled: true, printers: [reviewed] }));
-    await settle();
-    expect(toggle()).toHaveAttribute('aria-pressed', 'false');
-    expect(bedAction()).toBeInTheDocument();
-    expect(dialog()).toBeNull();
-    expect(confirmAutoDispatchReady).toHaveBeenCalledTimes(2);
-    expect(markPrinterBedClear).not.toHaveBeenCalled();
   });
 });
 

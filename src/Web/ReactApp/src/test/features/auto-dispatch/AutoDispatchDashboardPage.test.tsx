@@ -20,7 +20,7 @@ type MutationHookName =
 type ReadyFlow = ReturnType<AutoDispatchModule['useAutoDispatchReadyFlow']>;
 type ReadyFlowResult = Pick<
   ReadyFlow,
-  'challenge' | 'confirmReady' | 'confirmFilamentOverride' | 'cancelFilamentOverride'
+  'confirmReady'
 > & {
   confirmation: Pick<ReadyFlow['confirmation'], 'isPending'>;
   markBedClear: Pick<ReadyFlow['markBedClear'], 'isPending'>;
@@ -115,15 +115,10 @@ describe('AutoDispatchDashboardPage', () => {
   } satisfies AutoDispatchGlobalStatus;
 
   const mockConfirmReady = vi.fn<ReadyFlowResult['confirmReady']>().mockResolvedValue(undefined);
-  const mockConfirmFilamentOverride = vi.fn<ReadyFlowResult['confirmFilamentOverride']>().mockResolvedValue(undefined);
-  const mockCancelFilamentOverride = vi.fn<ReadyFlowResult['cancelFilamentOverride']>();
   const mockReadyFlow: ReadyFlowResult = {
-    challenge: null,
     confirmation: { isPending: false },
     markBedClear: { isPending: false },
     confirmReady: mockConfirmReady,
-    confirmFilamentOverride: mockConfirmFilamentOverride,
-    cancelFilamentOverride: mockCancelFilamentOverride,
   };
 
   const mockSkipMutation = {
@@ -384,54 +379,6 @@ describe('AutoDispatchDashboardPage', () => {
     for (const name of ['Mark Ready', 'Skip', 'Cancel']) {
       expect(screen.getByRole('button', { name })).toBeEnabled();
     }
-  });
-
-  it('shows and confirms a filament challenge on the dashboard', async () => {
-    const user = userEvent.setup();
-    autoDispatchHooks.useAutoDispatchGlobalStatus.mockReturnValue({
-      data: mockGlobalStatus,
-      isLoading: false,
-      error: null,
-    });
-    autoDispatchHooks.useAutoDispatchReadyFlow.mockReturnValue({
-      ...mockReadyFlow,
-      challenge: {
-        status: mockPrinterStatus,
-        printerName: 'Printer 1',
-        job: JSON.stringify(['job-1', 'job-v1']),
-        sent: mockPrinterStatus.dispatchStateETag ?? null,
-        result: {
-          status: mockPrinterStatus,
-          nextJob: {
-            id: 'job-1',
-            name: 'PETG part',
-            jobKind: 'Standard',
-            jobETag: 'job-v1',
-          },
-          dispatchInitiated: false,
-          requiresFilamentOverride: true,
-          filamentOverrideApplied: false,
-          filamentCheck: {
-            outcome: 'Incompatible',
-            sufficient: false,
-            materialMismatch: true,
-            loadedMaterial: 'PLA',
-            requiredMaterial: 'PETG',
-            message: 'Material mismatch: loaded PLA, job requires PETG',
-          },
-        },
-      },
-    });
-
-    render(
-      <TestWrapper>
-        <AutoDispatchDashboardPage />
-      </TestWrapper>
-    );
-
-    expect(screen.getByText('Material mismatch: loaded PLA, job requires PETG')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    expect(mockConfirmFilamentOverride).toHaveBeenCalledOnce();
   });
 
   it('skip button calls skip mutation', async () => {

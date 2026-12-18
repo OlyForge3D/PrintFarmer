@@ -893,6 +893,10 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             // Queue time does not establish that the job (for example, a rerun) ever printed.
             .Where(pj => pj.ActualStartTime > DateTime.UnixEpoch
                 && pj.ActualStartTime >= startMinUtc && pj.ActualStartTime <= startMaxUtc)
+
+            // A retired final copy retains its start for reporting, not for linking a later print.
+            .Where(pj => !_context.JobStateHistories.Any(h => h.JobId == pj.Id && h.RetiredPrinterId != null &&
+                h.ToState == nameof(PrintJobStatus.Completed)))
             .Where(pj =>
                 pj.Name == fileNameOnly ||
                 pj.Name == fileStem ||

@@ -89,7 +89,10 @@ public sealed class DatabaseMigrationTests
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
             "20261216214201_AddPrintJobRequestIdIndex",
-            "20261217224328_AddToolheadCurrentSpoolSource");
+            "20261217224328_AddToolheadCurrentSpoolSource",
+            "20261218003900_PreserveAbortedPrintIdentity",
+            "20261218003930_RetainAppliedAbortForBedClearance",
+            "20261218004000_ScopeAbortedHistoryToEndpoint");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1046,7 +1049,10 @@ public sealed class DatabaseMigrationTests
             "20261209211756_AddUserPageTourViews",
             "20261210060127_PersistCatalogUpdateKeptValues",
             "20261216214201_AddPrintJobRequestIdIndex",
-            "20261217224328_AddToolheadCurrentSpoolSource");
+            "20261217224328_AddToolheadCurrentSpoolSource",
+            "20261218003900_PreserveAbortedPrintIdentity",
+            "20261218003930_RetainAppliedAbortForBedClearance",
+            "20261218004000_ScopeAbortedHistoryToEndpoint");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1621,6 +1627,9 @@ public sealed class DatabaseMigrationTests
                 "20261210055837_PersistCatalogUpdateKeptValues",
                 "20261216214125_AddPrintJobRequestIdIndex",
                 "20261217224222_AddToolheadCurrentSpoolSource",
+                "20261218003910_PreserveAbortedPrintIdentity",
+                "20261218003940_RetainAppliedAbortForBedClearance",
+                "20261218004010_ScopeAbortedHistoryToEndpoint",
             ]
             :
             [
@@ -1678,6 +1687,9 @@ public sealed class DatabaseMigrationTests
                 "20261210055855_PersistCatalogUpdateKeptValues",
                 "20261216214143_AddPrintJobRequestIdIndex",
                 "20261217224301_AddToolheadCurrentSpoolSource",
+                "20261218003920_PreserveAbortedPrintIdentity",
+                "20261218003950_RetainAppliedAbortForBedClearance",
+                "20261218004020_ScopeAbortedHistoryToEndpoint",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

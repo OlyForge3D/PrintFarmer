@@ -286,16 +286,34 @@ status for the dispatch don't count as changes. A late reply cannot restore
 a printer removed from the shared list. Only when no shared status is loaded
 does the app use the printer's individual record instead. A late response
 leaves the newer status in place until auto-dispatch status is read again,
-and reports the earlier request, including any
-confirmed filament override, without resetting newer job progress.
+and reports the earlier request without resetting newer job progress.
+
+With an empty queue, a stale confirmation leaves the dispatch state
+unchanged. A valid confirmation resets readiness and notifies clients
+even if optional camera evidence cannot be saved.
 
 If the queue is empty when you confirm, a job added later (including a
 History rerun) waits for **Start**. The card keeps showing **Complete**
 without asking again while fresh, online telemetry still identifies the
 same uninterrupted completion. A new print, offline period, stale telemetry
-or state/file change invalidates that clearance. An accepted dispatch recovery
-also requires fresh clearance before **Start**, even if more copies remain queued. This does not grant
-auto-start permission or bypass other dispatch checks.
+or state/file change invalidates that clearance. An accepted dispatch recovery,
+an applied Abort or a completed copy with more copies queued requires fresh
+clearance before **Start**, even between two **Complete** polls. Abort and
+intermediate copies also retire earlier pre-clear and Ready permissions,
+even if the printer reports **Idle**. A job already waiting for a dispatch
+slot cannot start on the old approval. A delayed Ready check cannot
+confirm the bed for a later print. A clearance does not
+grant auto-start permission or bypass other dispatch checks.
+
+**History after a retry or another copy.** A printer job ID returned at
+Start lets PrintFarmer match a delayed completion to the retained
+dispatch when the printer, ID and start time identify one run. If a
+printer returns no job ID and the copy finishes before PrintFarmer can link it or
+record its completion report, a delayed report can appear separately
+in History and increase the completed-job count. That does not mean
+another copy was sent or credited. PrintFarmer keeps the separate row
+because the same file can be printed again. See
+[history reconciliation](JOB_QUEUE_ARCHITECTURE.md#history-after-redispatch).
 
 ### 3. Auto-Print (Future Hardware Feature — Bed Clearing)
 **Status:** Not yet implemented. Planned for future releases.
@@ -403,6 +421,7 @@ None → PendingReady → (exact-job dispatch) → None
 **Key Methods:**
 - `FindCandidatesAsync(jobId)` — Scores all printers for a job, returns ranked list
 - `DispatchJobAsync(jobId, printerId, userId)` — Assigns job to printer, logs dispatch, triggers print start
+- `DispatchAutoJobAsync(jobId, printerId, score, jobRevision, dispatchStateRevision)` — Checks that the scored job and Ready approval still match before automatic dispatch.
 
 **Audit Trail:**
 - Logs all dispatch decisions to `DispatchLogs` table
@@ -508,7 +527,10 @@ flowchart TD
     NotifySuggest --> ReleaseLock
     
     CheckMode2 -->|Auto| DispatchJob[Dispatch Job via<br/>JobDispatchService]
-    DispatchJob --> Success{Success?}
+    DispatchJob --> Stale{Selection superseded?}
+    Stale -->|Yes| Skip[Log and skip]
+    Skip --> ReleaseLock
+    Stale -->|No| Success{Success?}
     Success -->|Yes| LogSuccess[Log Auto Dispatch]
     LogSuccess --> NotifySuccess[SignalR: jobautodispatched]
     NotifySuccess --> ReleaseLock
@@ -547,7 +569,7 @@ flowchart TD
 
 9. **Mode: Suggest** — Log the suggestion to `DispatchLogs`. Send `dispatchsuggestion` SignalR event. Operator must manually dispatch via UI.
 
-10. **Mode: Auto** — Call `JobDispatchService.DispatchJobAsync()` to assign and start the job. Log success/failure. Send `jobautodispatched` or `dispatchfailed` SignalR event.
+10. **Mode: Auto** — Call `JobDispatchService.DispatchAutoJobAsync()` with the selected revisions. A stale selection is logged and skipped, not reported as a failed start. Otherwise send `jobautodispatched` on acceptance or `dispatchfailed` on failure.
 
 11. **Release Lock** — Exit the critical section. Another printer's dispatch cycle can now proceed.
 
@@ -583,17 +605,7 @@ stateDiagram-v2
 
 - **Confirm** — The operator confirms a clear bed on the banner or selects **Mark Ready** on the dashboard.
   1. For a standard job, the server checks the exact queue-head job. Filament mismatches are advisory; the current server does not require a filament override to dispatch it.
-  2. **Compatibility with servers that return a filament challenge:** When submitting an override to the API client, the app checks the latest cached status, even if an update arrived after the click or the page has not rendered it yet. It checks the reviewed job, dispatch-state revision and the view's ready action. If they still match, it sends the reviewed dispatch-state, job and filament-check revisions.
-
-     A replacement job (even at the same revision), a new job revision, a requeue or a different dispatch-state revision retires consent. This applies while waiting for the reply and before the dialog appears, even if the original revision returns. The challenge's own dispatch-state revision and unrelated updates do not retire consent.
-
-     Losing bed-clear acknowledgement or start permission, printing, recovery, disabling auto-dispatch, removing the printer or filtering it out also closes the challenge. Restoring the action does not reopen it. To review the current job, use **Mark Ready** on the dashboard, **Mark bed clear** on the Compact card or **Confirm bed clear** on the banner.
-
-     A dashboard **Mark Ready** request sent without both permissions cannot open a challenge, even if permissions return before the answer. A warning asks the operator to use **Mark Ready** again once they have both. It is not shown after leaving the page.
-
-     Compact and Focus also check that the printer is online, in service and not awaiting dispatch recovery. Compact checks whether **Review detection** has replaced the action. If shared dispatch status failed to refresh or the action is no longer available at submission, the dialog closes without an override or a success message. Review the current printer status before confirming again.
-
-     The app cannot account for changes it has not received or changes after submission. The [server rechecks filament at claim time](#auto-dispatch-ready-gate). Changed evidence requires fresh review. An unconfirmed start is shown as pending, not successful. If the server refuses because auto-dispatch is off, the client shows the reason, closes the challenge, records no clear bed and requests fresh status.
+  2. The web app does not prompt for a filament override. If the server reports that filament conditions changed after review, the app shows a warning and asks the operator to review and confirm again. If the server answered without starting the job, the app shows its reason and claims no dispatch. A legacy override challenge from an older server is reported as a conflict without dispatching; review the printer and confirm again. An unconfirmed start is shown as pending, not successful. The [server rechecks filament at claim time](#auto-dispatch-ready-gate).
 
 - **Skip** — Operator presses Skip button:
   1. Cancels next queued job (`Status = Cancelled`)
@@ -723,12 +735,16 @@ Job "Benchy-v2.gcode" suggested for Printer MK4-02 (Score: 92.4)
 **Trigger Response:**
 1. Score candidate jobs for the idle printer
 2. Find best match above minimum threshold
-3. Call `JobDispatchService.DispatchJobAsync()` to assign and start the job
-4. Log dispatch to `DispatchLogs`
-5. Send `jobautodispatched` SignalR event to UI
-6. Job begins printing immediately (subject to Ready Gate confirmation if enabled)
+3. Call `JobDispatchService.DispatchAutoJobAsync()` with the score and both revisions
+4. Log assignment to `DispatchLogs` and recheck the resulting revisions at claim
+5. Send `jobautodispatched` only after the backend accepts the start
 
-**Safety Net:** Even in Auto mode, the Ready Gate (if enabled on printer) requires operator confirmation between consecutive prints.
+The automatic claim records `ReadyConfirmation` with actor `system:auto-dispatch`
+and consumes the approval before upload. An upload failure, rejected Start
+or unknown outcome does not restore Ready. Resolve any uncertain outcome
+before confirming the bed again. A stale selection cannot start a print.
+An existing `Dispatched` log records the assignment, not proof that a
+print started. A skipped claim does not add a `Failed` row.
 
 ---
 
@@ -938,7 +954,13 @@ If-Match: AQIDBA==
 }
 ```
 
-**Confirmation challenge (`409`):**
+**Legacy confirmation challenge (`409`):**
+
+The current server does not issue this challenge: filament mismatches are
+advisory, so `requiresFilamentOverride` and `filamentOverrideApplied` are
+always `false`. The fields and the override request below remain in the API
+contract for compatibility with existing clients. The web app neither prompts
+for nor sends a filament override.
 
 ```json
 {
@@ -1185,6 +1207,13 @@ Fired when a job is suggested in Suggest mode (operator must manually dispatch).
 
 ### `dispatchfailed`
 Fired when auto-dispatch attempts fail (no compatible printers, assignment error, etc.).
+The worker skips a superseded selection without this event only when both
+current revisions are known and at least one differs from the expected
+job and Ready revisions. After assignment, it uses the revisions saved
+by that assignment. A claim write failure with unchanged or missing
+revision evidence still produces a failure record and notification.
+For these failures, check the queue and printer status. The worker
+cannot establish that another operation changed the selection.
 
 **Payload:**
 ```json

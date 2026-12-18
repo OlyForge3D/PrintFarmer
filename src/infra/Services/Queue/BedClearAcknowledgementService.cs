@@ -658,6 +658,12 @@ public sealed class BedClearAcknowledgementService(
         {
             await using QueueOutboxTransactionScope transaction =
                 await QueueOutboxTransactionScope.BeginAsync(_db, ct);
+            if (request.RequireAutoDispatchEnabled)
+            {
+                // The enabled-state fence writes the printer at SaveChanges.
+                await BackendControlCommandConsumerService.LockPrinterAsync(_db, request.PrinterId, ct);
+            }
+
             startCommand.Sequence = await _sequenceAllocator.AllocateAsync(_db, ct);
             await QueueLifecycleEventWriter.AddEventAsync(
                 db: _db,

@@ -1,4 +1,7 @@
-﻿namespace Farm.Infrastructure.Services.Printers;
+﻿using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Queue;
+
+namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
 /// Exact backend observation that caused a terminal callback. The identity is captured
@@ -6,7 +9,52 @@
 /// </summary>
 public sealed record PrinterTerminalObservation(
     string? BackendIdentity,
-    Guid? DispatchAttemptId = null);
+    Guid? DispatchAttemptId = null)
+{
+    /// <summary>A cancellation state, distinct from a generic backend failure.</summary>
+    public bool IsCancellation { get; init; }
+
+    /// <summary>History UIDs must match exactly, never by file name.</summary>
+    public bool IsHistoryJobId { get; init; }
+
+    /// <summary>Bind a terminal poll to its source revision and cache generation.</summary>
+    public static PrinterTerminalObservation FromPoll(Printer printer, string? identity, Func<bool> isCurrent) =>
+        new(identity)
+        {
+            PollSource = ControlPrinterSnapshot.FromPrinter(printer),
+            IsCurrentPoll = isCurrent,
+        };
+
+    internal ControlPrinterSnapshot? PollSource { get; private init; }
+
+    /// <summary>Start of the original terminal read, including when retrying a lost stop write.</summary>
+    public DateTime? PollStartedAtUtc { get; init; }
+
+    internal ControlPrinterSnapshot? ProbeSource { get; init; }
+
+    internal double? HistoryStart { get; init; }
+
+    internal Func<bool>? IsCurrentPoll { get; private init; }
+
+    /// <summary>The poller must refresh instead of consuming a transition from an obsolete row.</summary>
+    public bool PollSourceChanged { get; internal set; }
+
+    /// <summary>Includes a retained cancellation even when the print itself has not yet ended.</summary>
+    public bool PollCommitted { get; internal set; }
+
+    /// <summary>Exact owner of a staged STOPPED receipt. Staging alone does not prove cancellation.</summary>
+    public Guid? StagedCancellationAttemptId { get; internal set; }
+
+    // Restoring a retained callback is not authoritative history, even when matched by exact UID.
+    internal RetiringAbort? CancellationFallback { get; init; }
+
+    // Exact terminal history can disprove a durable Abort while that command still owns the barrier.
+    internal DurableAbortRejection? DurableAbort { get; init; }
+}
+
+internal sealed record RetiringAbort(Guid Id, long Revision, DateTime NowUtc);
+
+internal sealed record DurableAbortRejection(Guid Id, long Revision, TimeProvider Clock);
 
 /// <summary>
 /// Service for synchronizing print job completion status when printers finish printing.

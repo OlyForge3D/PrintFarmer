@@ -3167,6 +3167,26 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AbortedBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AbortedEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("AbortedLegacyPrinterRevision")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<Guid?>("AbortedPrinterId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("AbortedStartMax")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("AbortedStartMin")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -3199,6 +3219,8 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
+
+                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -6300,6 +6322,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<bool>("BedPreConfirmed")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("LastBedClearInvalidationAtUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("PhysicalControlActorSubject")
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");
@@ -7494,6 +7519,9 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<DateTime?>("LastReconciledAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<long?>("LegacyControlPrinterRevision")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER");
 
@@ -7502,6 +7530,10 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.Property<long>("PrinterConfigRevision")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("PrinterEndpointHashAtClaim")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
 
                     b.Property<Guid>("PrinterId")
                         .HasColumnType("TEXT");
@@ -7667,6 +7699,8 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.HasIndex("Sequence")
                         .IsUnique()
                         .HasDatabaseName("UX_QueueDispatchOutbox_Sequence");
+
+                    b.HasIndex("AttemptId", "EventType");
 
                     b.HasIndex("Status", "CompletedAtUtc")
                         .HasDatabaseName("IX_QueueDispatchOutbox_Status_CompletedAt");

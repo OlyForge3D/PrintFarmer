@@ -188,6 +188,32 @@ public sealed class JobDispatchServiceTests : IDisposable
             Times.Exactly(2));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DispatchAutoJobAsync_IncompleteClaimRevisions_AreNotProofOfAStalePlan(bool missingJob)
+    {
+        var state = new PrinterDispatchState { PrinterId = _printerId, AutoDispatchState = AutoDispatchState.Ready };
+        _db.PrinterDispatchStates.Add(state);
+        await _db.SaveChangesAsync();
+        PrintJob job = await _db.PrintJobs.SingleAsync();
+        var conflict = new QueueRevisionConflictException(
+            "Claim write failed",
+            missingJob ? null : RevisionETag.EncodeBytes(job.Revision + 10),
+            missingJob ? RevisionETag.EncodeBytes(state.Revision + 10) : [1, 2]);
+        var management = new Mock<IPrintJobManagementService>(MockBehavior.Strict);
+        management.Setup(m => m.DispatchReviewedJobAsync(
+                _jobId.ToString(), QueueActorIdentity.AutoDispatch, It.IsAny<string>(), It.IsAny<byte[]>(),
+                null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(conflict);
+        JobDispatchService service = CreateService(management, Broadcaster(() => { }), SpoolmanWithFilament(73));
+
+        Func<Task> act = () => service.DispatchAutoJobAsync(_jobId, _printerId, Score(), job.Revision, state.Revision);
+
+        (await act.Should().ThrowExactlyAsync<QueueRevisionConflictException>()).Which.Should().BeSameAs(conflict);
+        management.VerifyAll();
+    }
+
     [Fact]
     public async Task DispatchJobWithFilamentOverrideAsync_AssignsAndDispatchesOnlyReviewedJob()
     {

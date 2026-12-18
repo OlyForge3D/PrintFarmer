@@ -1,11 +1,10 @@
-import { useState, useMemo, useEffect, useEffectEvent, useId, useRef } from 'react';
+import { useState, useMemo, useEffect, useId } from 'react';
 import { PageTemplate } from '@/common/components/PageTemplate';
 import { getErrorMessage } from '@/common/utils/apiErrors';
 import { Spinner, Button, Toggle, Tooltip, Select, Toolbar } from '@/common/components/ui';
 import { PlayIcon, CheckIcon, SkipForwardIcon, StopIcon, CheckCircleIcon } from '@/common/components/icons/MdiIcons';
 import { Zap, Activity, AlertTriangle, Power, Pause, Layers, Check, X } from 'lucide-react';
 import {
-  GLOBAL_STATUS_STALE_TIME_MS,
   useAutoDispatchGlobalStatus,
   useAutoDispatchReadyFlow,
   useSkipNextJob,
@@ -16,7 +15,6 @@ import {
 } from '@/features/printers/hooks/useAutoDispatch';
 import type { AutoDispatchDetailedStatus, AutoDispatchStatus } from '@/types/api';
 import clsx from 'clsx';
-import { FilamentOverrideModal } from '@/features/printers/components/FilamentOverrideModal';
 import { StartCheckStatus, type StartCheckState } from '@/features/queue/components/StartCheckStatus';
 import { useAdminHubParent } from '@/features/admin/utils/adminHubParentState';
 import { useAuth } from '@/features/auth/hooks/useAuth';
@@ -181,7 +179,7 @@ function FarmStatusBar({ stats, globalEnabled }: { stats: FarmStats; globalEnabl
 
 export function AutoDispatchDashboardPage() {
   const adminHubParent = useAdminHubParent();
-  const { data: status, dataUpdatedAt, isLoading, isFetching, error } = useAutoDispatchGlobalStatus();
+  const { data: status, isLoading, error } = useAutoDispatchGlobalStatus();
   const { hasPermission } = useAuth();
   const canConfirmCalibration = hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start');
   const canCancelDispatch = hasPermission('queue', 'cancel');
@@ -222,97 +220,12 @@ export function AutoDispatchDashboardPage() {
     });
     return sorted;
   }, [status?.printers, stateFilter, sortMode]);
-  // Rows whose Mark Ready is offered; filament consent can only belong to one of them.
   const readyRows = useMemo(() => filteredPrinters.filter(printer => offersReady(printer, canConfirmCalibration)),
     [filteredPrinters, canConfirmCalibration]);
   const readyFlow = useAutoDispatchReadyFlow(
     undefined, !isLoading && !error ? readyRows : undefined,
     canConfirmCalibration,
-    row => matchesFilter(row, stateFilter) && offersReady(row, canConfirmCalibration),
   );
-
-  // Consent that closes because its printer's ready action went away also removes the control
-  // that opened it; keep keyboard focus on that printer's actions, on the printers region when a
-  // filter or removal took the row (or every printer) too, or on the error when a failed refresh
-  // replaced the dashboard, rather than the page.
-  const consentPrinterId = readyFlow.challenge?.status.printerId;
-  const consentShownFor = useRef<string | undefined>(undefined);
-  const pendingConsentFocus = useRef<{ printerId: string; dataUpdatedAt: number; expiresAt?: number } | null>(null);
-  const printersRegion = useRef<HTMLElement>(null);
-  const statusError = useRef<HTMLDivElement>(null);
-  // Read when consent closes; a later status update must not cancel that close's focus frame.
-  const statusRevision = useEffectEvent(() => dataUpdatedAt);
-  // Only a refused or failed override leaves recovery to a later read; any other close ends with its frame.
-  const failedOverrideFor = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const closedFor = consentShownFor.current;
-    consentShownFor.current = consentPrinterId;
-    if (consentPrinterId) failedOverrideFor.current = undefined;
-    if (!closedFor || consentPrinterId) return;
-    const pending = { printerId: closedFor, dataUpdatedAt: statusRevision() };
-    pendingConsentFocus.current = pending;
-    const frame = requestAnimationFrame(() => {
-      if (failedOverrideFor.current !== closedFor && pendingConsentFocus.current === pending) {
-        pendingConsentFocus.current = null;
-      }
-      const active = document.activeElement;
-      if (active && active !== document.body && !active.matches(':disabled')) return;
-      const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
-        .find(group => group.dataset.readyActions === closedFor);
-      (actions ?? printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [consentPrinterId]);
-
-  useEffect(() => {
-    const pending = pendingConsentFocus.current;
-    if (!pending) return;
-    // Let the refusal refresh finish, including read retries. An enabled answer may precede a
-    // prompt correction, but later polls must not inherit focus recovery or extend its window.
-    if (!isFetching) pending.expiresAt ??= Date.now() + GLOBAL_STATUS_STALE_TIME_MS;
-    if (pending.expiresAt !== undefined && Date.now() >= pending.expiresAt) {
-      pendingConsentFocus.current = null;
-      return;
-    }
-    if (error) {
-      pendingConsentFocus.current = null;
-      if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
-        statusError.current?.focus({ preventScroll: true });
-      }
-      return;
-    }
-    if (dataUpdatedAt <= pending.dataUpdatedAt) return;
-    const printer = status?.printers.find(row => row.printerId === pending.printerId);
-    if (printer?.enabled) return;
-    pendingConsentFocus.current = null;
-
-    const actions = Array.from(document.querySelectorAll<HTMLElement>('[data-ready-actions]'))
-      .find(group => group.dataset.readyActions === pending.printerId);
-    if (!actions) {
-      if (document.activeElement === document.body || document.activeElement?.matches(':disabled')) {
-        (printersRegion.current ?? statusError.current)?.focus({ preventScroll: true });
-      }
-      return;
-    }
-
-    const active = document.activeElement;
-    const activeActions = active instanceof HTMLElement ? active.closest<HTMLElement>('[data-ready-actions]') : null;
-    if (active === document.body || active?.matches(':disabled') && activeActions === actions) {
-      actions.focus({ preventScroll: true });
-    }
-  }, [consentPrinterId, dataUpdatedAt, status?.printers, isFetching, error]);
-
-  useEffect(() => {
-    const preserveOnlyForPrinterActions = (event: FocusEvent) => {
-      const pending = pendingConsentFocus.current;
-      if (!pending || !(event.target instanceof HTMLElement) || event.target === document.body) return;
-      const actions = event.target.closest<HTMLElement>('[data-ready-actions]');
-      const remainsInPrinterActions = actions?.dataset.readyActions === pending.printerId;
-      if (!remainsInPrinterActions) pendingConsentFocus.current = null;
-    };
-    document.addEventListener('focusin', preserveOnlyForPrinterActions);
-    return () => document.removeEventListener('focusin', preserveOnlyForPrinterActions);
-  }, []);
 
   const farmStats = useMemo(() => computeFarmStats(status?.printers ?? []), [status?.printers]);
   const queuedPrinterCount = useMemo(
@@ -376,7 +289,7 @@ export function AutoDispatchDashboardPage() {
   if (error) {
     return (
       <PageTemplate title="Auto-Dispatch" icon={PlayIcon} parent={adminHubParent}>
-        <div ref={statusError} tabIndex={-1} className="rounded-lg p-4 text-pf-error">Failed to load auto-dispatch status: {getErrorMessage(error, 'An unexpected error occurred')}</div>
+        <div className="rounded-lg p-4 text-pf-error">Failed to load auto-dispatch status: {getErrorMessage(error, 'An unexpected error occurred')}</div>
       </PageTemplate>
     );
   }
@@ -384,8 +297,7 @@ export function AutoDispatchDashboardPage() {
   const globalEnabled = status?.globalEnabled ?? false;
 
   return (
-    <>
-      <PageTemplate
+    <PageTemplate
       title="Auto-Dispatch"
       subtitle="Farm queue control and ready-gate monitoring"
       icon={PlayIcon}
@@ -411,7 +323,7 @@ export function AutoDispatchDashboardPage() {
       <style>{COMMAND_CENTER_STYLES}</style>
 
       {!status?.printers || status.printers.length === 0 ? (
-        <section ref={printersRegion} tabIndex={-1} aria-label="Printers" className="rounded-lg">
+        <section aria-label="Printers" className="rounded-lg">
           <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-12 text-center">
             <PlayIcon className="w-14 h-14 mx-auto mb-4 text-pf-text-muted opacity-30" />
             <p className="text-lg font-semibold text-pf-text-primary mb-1">No Printers Configured</p>
@@ -491,7 +403,7 @@ export function AutoDispatchDashboardPage() {
             </div>
           </Toolbar>
 
-          <section ref={printersRegion} tabIndex={-1} aria-label="Printers" className="rounded-lg">
+          <section aria-label="Printers" className="rounded-lg">
             {filteredPrinters.length === 0 ? (
               <div className="rounded-lg border border-pf-border bg-pf-bg-1/50 p-8 text-center">
                 <p className="text-sm text-pf-text-secondary">No printers match the current filter.</p>
@@ -526,21 +438,7 @@ export function AutoDispatchDashboardPage() {
           </section>
         </>
       )}
-      </PageTemplate>
-      <FilamentOverrideModal
-        isOpen={readyFlow.challenge !== null}
-        filamentCheck={readyFlow.challenge?.result.filamentCheck ?? null}
-        isPending={readyFlow.confirmation.isPending}
-        onCancel={readyFlow.cancelFilamentOverride}
-        onConfirm={() => {
-          const printerId = consentPrinterId;
-          void readyFlow.confirmFilamentOverride().catch(() => {
-            // The mutation's onError handler displays the typed server failure.
-            failedOverrideFor.current = printerId;
-          });
-        }}
-      />
-    </>
+    </PageTemplate>
   );
 }
 

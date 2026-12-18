@@ -290,16 +290,15 @@ describe.each(['detailed', 'focus'])('%s calibration banner', view => {
   });
 });
 
-describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is switched off', view => {
+describe.each(['detailed', 'focus'])('%s Mark Ready when auto-dispatch is switched off', view => {
   const standard: AutoDispatchDetailedStatus = { ...initial, nextJobKind: 'Standard', nextJobPrinterConfigRevision: null };
-  const challenge: AutoDispatchReadyResult = {
+  const notStarted: AutoDispatchReadyResult = {
     status: standard, nextJob: { id: 'j', name: 'PETG part', jobKind: 'Standard', jobETag: 'j1' },
-    dispatchInitiated: false, requiresFilamentOverride: true, filamentOverrideApplied: false, filamentCheckETag: 'f1',
+    dispatchInitiated: false,
     filamentCheck: {
       outcome: 'Incompatible', sufficient: false, materialMismatch: true, loadedMaterial: 'PLA', requiredMaterial: 'PETG',
     },
   };
-  const dialog = () => screen.queryByRole('dialog', { name: 'Filament Mismatch' });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -344,17 +343,16 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
   // A dispatch recovery or model defaults can leave a printer awaiting a clear bed with auto-dispatch off.
   const awaiting = { ...standard, enabled: false, dispatchStateETag: 'd5' };
 
-  it('closes open consent, and Confirm then records only a clear bed', async () => {
-    readyPost.mockResolvedValueOnce(challenge);
+  it('records only a clear bed once auto-dispatch is switched off after an unstarted answer', async () => {
+    readyPost.mockResolvedValueOnce(notStarted);
     bedClearPost.mockResolvedValueOnce({ printerId: printer.id, confirmed: false, dispatchInitiated: false });
     const { button, show } = await mount();
     fireEvent.click(button);
-    expect(await screen.findByRole('dialog', { name: 'Filament Mismatch' })).toBeVisible();
+    await waitFor(() => expect(readyPost).toHaveBeenCalledOnce());
     await show(awaiting);
-    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', confirm)).not.toHaveAttribute('aria-disabled'));
     fireEvent.click(screen.getByRole('button', confirm));
     await waitFor(() => expect(bedClearPost).toHaveBeenCalledExactlyOnceWith(printer.id));
-    expect(dialog()).toBeNull();
     expect(readyPost).toHaveBeenCalledOnce();
   });
 
@@ -368,13 +366,13 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
     document.body.removeAttribute('tabindex');
   }
 
-  it('returns keyboard focus to Confirm when switching auto-dispatch off closes consent', async () => {
+  it('keeps keyboard focus on Confirm while its request is pending', async () => {
     let answer!: (result: AutoDispatchReadyResult) => void;
     readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
-    const { button, show } = await mount();
+    const { button } = await mount();
     act(() => button.focus());
     fireEvent.click(button);
-    // Confirm keeps focus while its request is pending, so the consent it opens can return focus to it.
+    // Confirm keeps focus while its request is pending.
     await waitFor(() => expect(button).toHaveTextContent('Loading...'));
     fixUpFocus();
     expect(button).not.toBeDisabled();
@@ -383,17 +381,14 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
     expect(screen.queryByText(/needs bed-clear acknowledgement/)).toBeNull();
     fireEvent.click(button);
     expect(readyPost).toHaveBeenCalledOnce();
-    await act(async () => answer(challenge));
-    const open = await screen.findByRole('dialog', { name: 'Filament Mismatch' });
-    await waitFor(() => expect(open).toContainElement(document.activeElement as HTMLElement));
-    await show(awaiting);
-    await waitFor(() => expect(dialog()).toBeNull());
-    await waitFor(() => expect(screen.getByRole('button', confirm)).toHaveFocus());
+    await act(async () => answer(notStarted));
+    await settle();
+    expect(screen.getByRole('button', confirm)).toHaveFocus();
     expect(readyPost).toHaveBeenCalledOnce();
     expect(bedClearPost).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('drops a late challenge (switched back on before the answer: %s)', async returned => {
+  it.each([false, true])('ignores a late answer (switched back on before the answer: %s)', async returned => {
     let answer!: (result: AutoDispatchReadyResult) => void;
     readyPost.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
     const { button, show } = await mount();
@@ -406,9 +401,8 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
       await show(standard);
       expect(screen.getByRole('button', { name: 'Skip next queued job' })).toBeInTheDocument();
     }
-    await act(async () => answer(challenge));
+    await act(async () => answer(notStarted));
     await settle();
-    expect(dialog()).toBeNull();
     expect(readyPost).toHaveBeenCalledOnce();
   });
 
@@ -425,12 +419,11 @@ describe.each(['detailed', 'focus'])('%s filament consent when auto-dispatch is 
     // The refresh the answer requests never completes, so only the answer itself could switch Cedar back on.
     const reads = vi.mocked(getAutoDispatchStatus).mock.calls.length;
     vi.mocked(getAutoDispatchStatus).mockReturnValue(new Promise(() => {}));
-    await act(async () => answer(challenge));
+    await act(async () => answer(notStarted));
     await waitFor(() => expect(getAutoDispatchStatus).toHaveBeenCalledTimes(reads + 1));
     await settle();
     expect(written).toEqual([]);
     expect(screen.queryByRole('group', bannerName)).toBeNull();
-    expect(dialog()).toBeNull();
     expect(readyPost).toHaveBeenCalledOnce();
   });
 });
