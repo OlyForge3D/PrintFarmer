@@ -8756,6 +8756,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
     [InlineData("notes", "STOPPED")]
     [InlineData("notes", "Canceled")]
     [InlineData("repoint", "STOPPED")]
+    [InlineData("repoint-edit", "STOPPED")]
     [InlineData("before-stop", "STOPPED")]
     [InlineData("rename-before-stop", "STOPPED")]
     [InlineData("busy", "STOPPED")]
@@ -8790,6 +8791,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 printer.Name = "Renamed printer";
                 break;
             case "repoint":
+            case "repoint-edit":
                 printer.ServerUrl = "http://other.invalid";
                 break;
             default:
@@ -8800,8 +8802,16 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await db.SaveChangesAsync();
         printer.Revision.Should().BeGreaterThan(revision);
         poller.Invalidate();
-        if (edit == "repoint")
+        if (edit is "repoint" or "repoint-edit")
         {
+            if (edit == "repoint-edit")
+            {
+                await poller.TickAsync("PRINTING", file);
+                printer.Notes = "Edited on the temporary endpoint";
+                await db.SaveChangesAsync();
+                poller.Invalidate();
+            }
+
             await poller.TickAsync("READY", null);
             printer.ServerUrl = url;
             await db.SaveChangesAsync();
@@ -8838,7 +8848,53 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
-    public async Task OrphanSync_PrusaLinkEditedExternalPrinter_DoesNotCreditLostStop()
+    public Task OrphanSync_PrusaLinkEditedExternalPrinter_DoesNotCreditLostStop() =>
+        CheckInterruptedExternalPrintAsync("notes");
+
+    [Theory]
+    [InlineData("repoint")]
+    [InlineData("repoint-edit")]
+    [InlineData("foreign-idle")]
+    [InlineData("foreign-finish")]
+    [InlineData("foreign-stop")]
+    [Trait("Category", "DbHeavy")]
+    public Task OrphanSync_PrusaLinkRepointedExternalPrinter_DoesNotCreditForeignPrint(string scenario) =>
+        CheckInterruptedExternalPrintAsync(scenario);
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task OrphanSync_PrusaLinkRepointedExternalPrinter_AllowsLaterSameNamePrint()
+    {
+        await using var db = CreateContext();
+        Guid id = (await SeedCalibrationArtifactOnlyAsync(db, PrinterBackend.PrusaLink)).PrinterId;
+        const string FileName = "external.gcode";
+        var service = CreateCompletionService(db);
+        (await service.EnsureExternalPrintJobExistsAsync(id, FileName)).Should().BeTrue();
+        var original = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint);
+        original.ExternalJobId = "first-external-print";
+        await db.SaveChangesAsync();
+        await using var poller = new PrusaLinkPollerHarness(this, id, completionWriteInterceptor: null);
+        await poller.TickAsync("PRINTING", FileName);
+        await poller.TickAsync("STOPPED", FileName);
+        await db.Entry(original).ReloadAsync();
+        original.Status.Should().Be(PrintJobStatus.Failed);
+
+        (await db.Printers.SingleAsync()).ServerUrl = "http://other.invalid";
+        await db.SaveChangesAsync();
+        poller.Invalidate();
+        (await service.EnsureExternalPrintJobExistsAsync(id, FileName)).Should().BeTrue();
+        var replacement = await db.PrintJobs.SingleAsync(j => j.IsExternalPrint && j.Id != original.Id);
+        replacement.ActualStartTime.Should().BeAfter(poller.Cache.GetSnapshot(id)!.TerminalFailureObservedAtUtc!.Value);
+        await poller.TickAsync("PRINTING", FileName);
+        await poller.TickAsync("FINISHED", FileName);
+        await db.Entry(replacement).ReloadAsync();
+        replacement.Status.Should().Be(PrintJobStatus.Completed);
+        replacement.CompletedCopies.Should().Be(1);
+        (await db.QueueDispatchOutbox.Where(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)
+            .Select(e => e.AggregateId).SingleAsync()).Should().Be(replacement.Id);
+    }
+
+    private async Task CheckInterruptedExternalPrintAsync(string scenario)
     {
         await using var db = CreateContext();
         Guid id = (await SeedCalibrationArtifactOnlyAsync(db, PrinterBackend.PrusaLink)).PrinterId;
@@ -8852,19 +8908,65 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await poller.TickAsync("PRINTING", FileName);
         await poller.TickAsync("STOPPED", FileName);
         rollback.Attempts.Should().BePositive();
-        (await db.Printers.SingleAsync()).Notes = "Edited after external stop";
+        rollback.Enabled = false;
+        var printer = await db.Printers.SingleAsync();
+        string url = printer.ServerUrl;
+        bool repoint = scenario != "notes";
+        if (repoint)
+        {
+            printer.ServerUrl = "http://other.invalid";
+        }
+        else
+        {
+            printer.Notes = "Edited after external stop";
+        }
+
         await db.SaveChangesAsync();
         poller.Invalidate();
-        await poller.TickAsync("READY", null);
+        if (scenario == "repoint-edit" || scenario.StartsWith("foreign-", StringComparison.Ordinal))
+        {
+            await poller.TickAsync("PRINTING", FileName);
+        }
 
-        await using var worker = CreateContext();
-        (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
-            poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
-        await db.Entry(job).ReloadAsync();
-        job.Status.Should().Be(PrintJobStatus.Printing);
-        job.CompletedCopies.Should().Be(0);
-        (await db.QueueDispatchAttempts.AnyAsync()).Should().BeFalse();
-        (await db.QueueDispatchOutbox.AnyAsync(e => e.EventType == DispatchClaimService.EventTypeJobCompleted)).Should().BeFalse();
+        if (scenario == "repoint-edit")
+        {
+            printer.Notes = "Edited while repointed";
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+        }
+
+        async Task AssertStillPrintingAsync(string state)
+        {
+            await poller.TickAsync(state, state is "FINISHED" or "STOPPED" ? FileName : null);
+            await using var worker = CreateContext();
+            await db.Entry(job).ReloadAsync();
+            job.Status.Should().Be(PrintJobStatus.Printing, "the temporary printer's callback cannot settle the original job");
+            (await CreateCompletionService(worker).SyncOrphanedPrintingJobsAsync(
+                poller.Cache.GetSnapshot, QueueActorIdentity.Scheduler)).Should().Be(0);
+            await db.Entry(job).ReloadAsync();
+            job.Status.Should().Be(PrintJobStatus.Printing);
+            job.ActiveExternalPrinterId.Should().Be(id);
+            job.CompletedCopies.Should().Be(0);
+            (await db.QueueDispatchAttempts.AnyAsync()).Should().BeFalse();
+            (await db.QueueDispatchOutbox.AnyAsync(e => e.AggregateId == job.Id &&
+                (e.EventType == DispatchClaimService.EventTypeJobCompleted ||
+                 e.EventType == DispatchClaimService.EventTypeJobOrphanSynced))).Should().BeFalse();
+        }
+
+        await AssertStillPrintingAsync(scenario switch
+        {
+            "foreign-finish" => "FINISHED",
+            "foreign-stop" => "STOPPED",
+            _ => "READY",
+        });
+        if (repoint)
+        {
+            printer.ServerUrl = url;
+            await db.SaveChangesAsync();
+            poller.Invalidate();
+            await AssertStillPrintingAsync("IDLE");
+        }
+
         await poller.TickAsync("FINISHED", FileName);
         await using var finish = CreateContext();
         (await CreateCompletionService(finish).SyncOrphanedPrintingJobsAsync(
@@ -9157,11 +9259,18 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         public int Attempts => Volatile.Read(ref _attempts);
 
+        public bool Enabled { get; set; } = true;
+
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
+            if (!Enabled)
+            {
+                return base.SavingChangesAsync(eventData, result, cancellationToken);
+            }
+
             Interlocked.Increment(ref _attempts);
             throw new InvalidOperationException("Simulated rollback of the poller's terminal write.");
         }

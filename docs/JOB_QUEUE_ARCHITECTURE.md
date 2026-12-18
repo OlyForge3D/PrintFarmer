@@ -988,9 +988,17 @@ the cache keeps the original endpoint, observation time and known file
 name only to prevent a later READY/IDLE from crediting that print.
 This guard cannot fail a job or release a lease. It applies to dispatches
 and external prints already active at that time, not a later claim or a
-known different file. A fresh raw active state or FINISHED/COMPLETE on
-that endpoint clears it; BUSY, offline and idle polls do not. A cold
-cache with no such evidence retains the existing idle recovery behavior.
+known different file. Repointing the same printer row from A to B and
+editing B cannot replace A's guard. For work without an endpoint pin,
+the first interruption that fits the start time and file rules out
+other endpoints in both poll callbacks and orphan recovery. B cannot
+complete or fail A's external print, even with the same file name.
+A fresh raw active state or FINISHED/COMPLETE on A clears A's idle veto;
+BUSY, offline and idle polls do not. If B also has an outstanding guard,
+the cache remembers the earlier source boundary so B cannot block A's
+recovery or take over its print. Resolved boundaries are discarded when
+no later guards need them. A cold cache with no such evidence retains
+the existing idle recovery behavior.
 Both callbacks and orphan recovery use the original poll start, not the
 later publication or retry time, to exclude a replacement claim. They
 also check the current owner and print identity when comparable.

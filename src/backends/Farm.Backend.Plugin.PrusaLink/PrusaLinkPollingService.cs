@@ -537,7 +537,8 @@ public sealed class PrusaLinkPollingService(
                     if (status.IsOnline && status.State is not null && previousState is not null &&
                         status.State != previousState && IsCurrentPoll())
                     {
-                        var observation = PrinterTerminalObservation.FromPoll(printer, previousJobName, IsCurrentPoll) with
+                        var previous = (_statusCacheWriter as IPrinterStatusCacheReader)?.GetSnapshot(printerId);
+                        var observation = PrinterTerminalObservation.FromPoll(printer, previousJobName, IsCurrentPoll, previous) with
                         {
                             IsCancellation = stopped,
                             PollStartedAtUtc = terminalStartedAtUtc,

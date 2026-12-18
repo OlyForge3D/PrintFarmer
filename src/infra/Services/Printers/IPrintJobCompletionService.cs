@@ -25,6 +25,13 @@ public sealed record PrinterTerminalObservation(
             IsCurrentPoll = isCurrent,
         };
 
+    /// <summary>Carry the preceding poll's interruption evidence into the callback before cache publication.</summary>
+    public static PrinterTerminalObservation FromPoll(
+        Printer printer, string? identity, Func<bool> isCurrent, PrinterStatusCacheSnapshot? previous) =>
+        FromPoll(printer, identity, isCurrent) with { PreviousPoll = previous };
+
+    internal PrinterStatusCacheSnapshot? PreviousPoll { get; private init; }
+
     internal ControlPrinterSnapshot? PollSource { get; private init; }
 
     /// <summary>Start of the original terminal read, including when retrying a lost stop write.</summary>

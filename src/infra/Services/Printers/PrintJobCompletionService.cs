@@ -1019,6 +1019,14 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.Name,
                 job.ExternalJobId,
             ];
+            if (currentPrinterSnapshot is not null &&
+                IsForeignInterruption(currentPrinterSnapshot, currentPrinterSnapshot.Status.PollSource?.Printer,
+                    activeAttempt, activeSince, jobIdentities))
+            {
+                _logger.LogDebug("Ignoring foreign printer evidence for interrupted job {JobId}", job.Id);
+                continue;
+            }
+
             string? terminalFailureState = TerminalFailureStateDuringJob(
                 currentPrinterSnapshot, currentPrinterState, activeSince, jobIdentities);
 
@@ -1491,6 +1499,9 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 state.ActiveJobId != attempt.PrintJobId ||
                 observation.PollStartedAtUtc < attempt.ClaimedAtUtc ||
                 (original is { } captured && captured.Job.Id != attempt.PrintJobId) ||
+                (observation.PreviousPoll is { } prior && IsForeignInterruption(
+                    prior, observation.PollSource, attempt, attempt.ClaimedAtUtc,
+                    [attempt.BackendFileName, attempt.BackendFileIdentity, attempt.BackendJobId, attempt.BackendCommandId])) ||
                 !await ControlPrinterSnapshot.MatchesTerminalSourceAsync(_db, attempt, observation, ct) ||
                 !MatchesAttemptIdentity(attempt, observation))
             {
@@ -1593,7 +1604,10 @@ public class PrintJobCompletionService : IPrintJobCompletionService
                 job.GcodeFile?.FileName,
                 job.Name,
                 job.ExternalJobId));
-        if (exactLegacy is null || observation.PollStartedAtUtc < (exactLegacy.ActualStartTime ?? exactLegacy.QueuedAt))
+        if (exactLegacy is null || observation.PollStartedAtUtc < (exactLegacy.ActualStartTime ?? exactLegacy.QueuedAt) ||
+            (observation.PreviousPoll is { } previous && IsForeignInterruption(
+                previous, observation.PollSource, null, exactLegacy.ActualStartTime ?? exactLegacy.UpdatedAt,
+                [exactLegacy.GcodeFile?.Name, exactLegacy.GcodeFile?.FileName, exactLegacy.Name, exactLegacy.ExternalJobId])))
         {
             return new([], null);
         }
@@ -1726,6 +1740,28 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private static string NormalizeIdentity(string value) =>
         value.Trim().Replace('\\', '/').TrimStart('/');
 
+    private static bool IsForeignInterruption(
+        PrinterStatusCacheSnapshot snapshot, ControlPrinterSnapshot? source, QueueDispatchAttempt? attempt,
+        DateTime activeSince, string?[] jobIdentities)
+    {
+        // Pinned owners use the locked claim check. Without a pin the first applicable
+        // interruption vetoes other sources, even if they later print the same file.
+        if (attempt?.PrinterEndpointHashAtClaim is not null)
+        {
+            return false;
+        }
+
+        foreach (var fence in snapshot.InterruptedPrints)
+        {
+            if (fence.ObservedAtUtc >= activeSince && CouldBeSamePrint(fence.JobName, jobIdentities))
+            {
+                return source?.EndpointHash != fence.EndpointHash;
+            }
+        }
+
+        return false;
+    }
+
     private static bool CanCreditCachedCompletion(
         PrinterStatusCacheSnapshot snapshot, QueueDispatchAttempt? attempt, DateTime activeSince, string?[] jobIdentities)
     {
@@ -1735,10 +1771,13 @@ public class PrintJobCompletionService : IPrintJobCompletionService
             return false;
         }
 
-        if (snapshot.InterruptedPrint is { } interrupted && status.PollSource?.Printer.EndpointHash == interrupted.EndpointHash &&
-            interrupted.ObservedAtUtc >= activeSince && CouldBeSamePrint(interrupted.JobName, jobIdentities))
+        foreach (var fence in snapshot.InterruptedPrints)
         {
-            return false;
+            if (!fence.Recovered && status.PollSource?.Printer.EndpointHash == fence.EndpointHash &&
+                fence.ObservedAtUtc >= activeSince && CouldBeSamePrint(fence.JobName, jobIdentities))
+            {
+                return false;
+            }
         }
 
         return status.OfflineStopObservedAtUtc is not DateTime offlineStop || activeSince > offlineStop;
