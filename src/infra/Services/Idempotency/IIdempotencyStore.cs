@@ -113,7 +113,7 @@ public interface IIdempotencyStore
     Task AbandonProcessingAsync(Guid recordId, CancellationToken ct);
 
     /// <summary>
-    /// Delete all records older than the retention window from
+    /// Delete generic response-cache records older than the retention window from
     /// <paramref name="now"/>. Concurrency-safe: bulk delete by predicate so
     /// overlapping cleanup runs never conflict on individual rows. Returns the
     /// number of rows removed.

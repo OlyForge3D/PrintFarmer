@@ -323,8 +323,11 @@ uses the same printer-level bed-clear endpoint as "Mark bed clear". It records
 the confirmation, dismisses any leftover ready prompt, and starts no job; a
 later manual Start can use that confirmation. Skip and Cancel auto-dispatch
 are hidden while auto-dispatch is off. If the displayed status is stale, a
-typed `auto_dispatch_disabled` response redirects confirmation to the same
-printer-level action. With auto-dispatch on, the ready workflow is unchanged.
+typed `auto_dispatch_disabled` response redirects an ordinary confirmation to
+the same printer-level action. A filament override is not redirected: the
+client shows the server's reason, records nothing and reads auto-dispatch
+status again, so recording the clear bed takes a new confirmation. With
+auto-dispatch on, the ready workflow is unchanged.
 Calibration confirmations set `requireAutoDispatchEnabled: true` on the
 exact-job acknowledgement request. The server checks the current flag and
 fences its revision in the same transaction as the start command. Explicit
@@ -883,9 +886,35 @@ source. With no applicable alerts, that source still skips idle evaluation.
 
 #### History rerun
 
-Send the selected terminal entry's `rerunIdentity` unchanged as the JSON body
-of `POST /api/job-queue/{id}/rerun-from-history`, for example
-`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>"}`.
+Send the selected terminal entry's `rerunIdentity`, a client-generated UUID and the
+confirming account's user ID as the JSON body of
+`POST /api/job-queue/{id}/rerun-from-history`, for example
+`{"fileVersion":"<opaque file selection>","printerVersion":"<opaque printer selection>","intentId":"1ad6970d-0370-4b6a-9b41-4f7097199cd2","actorId":"6f1c1f4e-3a52-4c1e-9a43-0d6c3bb0e8a1"}`.
+Persist the intent and original selection until the outcome is known. A retry
+with the same actor, source job, intent and selection returns the existing copy
+with `replayedExistingCopy: true`; the web client then tells the operator that no
+new copy was added, so an intent that could not be cleared never passes silently
+for a new rerun.
+Each intent has exactly one outcome: a `400` or `412` is recorded under the intent,
+so a retry replays it and an earlier attempt still in flight cannot queue a copy
+afterwards. Clear the intent only after `200`, `400` or `412`; any other result may
+still have queued a copy. If the copy was removed or the operator can no longer
+access it, replay returns `400` without the copy's details instead of re-creating
+it. Reusing an intent with different selection data also returns `400`.
+A separate confirmation uses a new UUID. If `actorId` does not match the
+authenticated account (for example, after another tab switched accounts), the server
+returns `409` before doing any work and records nothing; the confirming operator can
+finish the same intent later. The web client stores unresolved confirmations in
+IndexedDB so a reload or another tab can resend the same intent, and refuses to send
+if that storage is unavailable. A settled intent is kept and marked rather than
+deleted. Each tab keeps its IndexedDB connection open so a confirmation creates its
+readwrite transaction as it starts; IndexedDB runs those transactions in creation order
+across tabs, so a confirmation that started before the answer reuses the intent, however
+long it waited, and a later one creates a new intent. Neither clocks nor counters are
+involved. If the connection is still opening, the order is unknown: a settled intent is
+then resent, the server replays it as `replayedExistingCopy`, and the next confirmation
+is new. History's compact receipts are
+retained independently of the seven-day generic response cache.
 These values bind the selection to the job, not to its editable notes or harvest
 state. They are not credentials or a client-supplied checksum. The printer
 selection uses ASP.NET Core Data Protection so History does not expose a
@@ -897,15 +926,25 @@ The server requires `queue:write` and submit access to the job, file and assigne
 printer. It rejects calibration jobs and artifacts. It verifies the stored bytes
 against the original job's `GcodeContentSha256`, rechecks the selection before
 insertion, then reopens and hashes the file before allocating the shared outbox
-sequence. The job and event commit together. The library and database are not
-one atomic store. Dispatch
-still checks the pinned digest and byte count to catch later replacements.
+sequence. Like accepted printer controls, History acquires the sequence before
+accessing printer dispatch state. The copy, receipt, event and any dispatch
+revision advance commit together under read-committed isolation. Serializable range
+locks from the queue-position scan would deadlock with an accepted control on SQL
+Server; the receipt's unique key, not isolation, gives each intent one outcome. After
+taking the sequence, History locks the source job, its file and printer rows until
+commit and rechecks the selection, so a job or printer edit committed after the earlier
+check returns `412` and a file change returns `400`. A retry of a settled intent is
+answered from its receipt before source access is checked, so revoking access to the
+History job cannot leave the intent unresolved; the copy itself must still be accessible. The library and database are not one atomic store.
+Dispatch still checks the pinned digest and byte count to catch later replacements.
 Success returns `200` with the queued copy.
 An unverifiable file or a missing, unassigned or out-of-service printer returns
 `400` without a stale-selection prompt. An unresolved actor returns `403`; a
-missing job or inaccessible resource returns `404`. A changed in-service printer,
-a job that is no longer terminal, or a serialization conflict that aborts the write
-returns `412` and requires fresh review. Unexpected server failures return `500`.
+missing job or inaccessible resource returns `404`. A changed in-service printer or
+a job that is no longer terminal returns `412` and requires fresh review. If a
+transaction conflict aborts the write and a concurrent result is not yet available,
+the server returns `409`; retry with the same intent. Unexpected server failures
+return `500`.
 
 #### Authoritative Job Read
 
