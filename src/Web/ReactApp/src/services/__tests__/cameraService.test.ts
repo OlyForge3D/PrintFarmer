@@ -160,7 +160,7 @@ describe("cameraService", () => {
         isEnabled: true,
       };
 
-      const mockCreatedCamera = createCamera({ id: "3", ...request });
+      const mockCreatedCamera = createCamera({ id: "3", name: request.name });
 
       vi.mocked(apiClient.createCamera).mockResolvedValue(
         mockCreatedCamera as never,
