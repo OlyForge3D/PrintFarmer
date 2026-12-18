@@ -175,15 +175,12 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
-                    guard previous != selected else {
-                        Self.scrollToSelection(selected, proxy: proxy)
-                        return
-                    }
-                    withAnimation {
-                        Self.scrollToSelection(selected, proxy: proxy)
-                    }
+                    Self.scrollToSelection(selected, animated: previous != selected, proxy: proxy)
                 }
                 .onChange(of: pinsIdentity) { _, _ in
+                    Self.scrollToSelection(selection, proxy: proxy)
+                }
+                .onChange(of: selectorRowHeight) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
                 }
             }
@@ -194,9 +191,18 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     /// The segmented picker is one row, so its container is the target; the
     /// button layouts override that with the selected button when present.
-    private static func scrollToSelection(_ selected: PrinterDetailPanel, proxy: ScrollViewProxy) {
-        proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
-        proxy.scrollTo(selected, anchor: .bottom)
+    /// Runs after the current layout pass: on first appearance and when the
+    /// identity moves into the scroll content, targets are not yet positioned.
+    private static func scrollToSelection(
+        _ selected: PrinterDetailPanel, animated: Bool = false, proxy: ScrollViewProxy
+    ) {
+        let transaction = Transaction(animation: animated ? .default : nil)
+        DispatchQueue.main.async {
+            withTransaction(transaction) {
+                proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
+                proxy.scrollTo(selected, anchor: .bottom)
+            }
+        }
     }
 
     @ViewBuilder

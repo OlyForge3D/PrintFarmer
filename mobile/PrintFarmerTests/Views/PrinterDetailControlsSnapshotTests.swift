@@ -1502,10 +1502,12 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         )
                     }
 
+                    // Every page shares this content; measure the page that is on screen.
                     let pageScroll = try XCTUnwrap(
                         scrollViews(in: controller.view)
                             .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
                             .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                            .filter { $0.convert($0.bounds, to: window).intersects(window.bounds) }
                             .max { $0.contentSize.height < $1.contentSize.height },
                         "The active detail page must remain scrollable at \(host)"
                     )
@@ -1574,10 +1576,20 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
                 "The full printer name must remain available to assistive technology"
             )
+            let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "qualify3685-native-\(Int(size.width))x\(Int(size.height))-accessibility5-\(selection.rawValue)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+
+            // Every page shares this content; measure the page that is on screen.
             let pageScroll = try XCTUnwrap(
                 views(UIScrollView.self, in: controller.view)
                     .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
                     .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                    .filter { $0.convert($0.bounds, to: window).intersects(window.bounds) }
                     .max { $0.contentSize.height < $1.contentSize.height }
             )
             let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
