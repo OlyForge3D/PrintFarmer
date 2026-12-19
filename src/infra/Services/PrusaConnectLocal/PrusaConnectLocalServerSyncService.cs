@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
@@ -188,7 +188,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         return new PrusaConnectLocalSyncResult(server.Id, true, null, listed.Count, enrolled, adopted, conflicts);
     }
 
-    private static void UpsertLedger(PrusaConnectLocalServer server, IReadOnlyList<PrusaConnectLocalDeviceInfo> listed, DateTime now)
+    private void UpsertLedger(PrusaConnectLocalServer server, IReadOnlyList<PrusaConnectLocalDeviceInfo> listed, DateTime now)
     {
         Dictionary<Guid, PrusaConnectLocalDevice> existing = server.Devices.ToDictionary(d => d.DeviceId);
         HashSet<Guid> seen = [];
@@ -209,6 +209,9 @@ public sealed class PrusaConnectLocalServerSyncService(
                     FirstSeenAtUtc = now,
                     State = PrusaConnectLocalDeviceState.Discovered,
                 };
+
+                // Add through the DbSet: a preset key reached only via navigation is treated as an existing row.
+                _ = db.PrusaConnectLocalDevices.Add(row);
                 server.Devices.Add(row);
             }
 

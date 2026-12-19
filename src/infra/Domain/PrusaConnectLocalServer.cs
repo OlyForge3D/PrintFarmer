@@ -1,4 +1,4 @@
-namespace Farm.Infrastructure.Domain;
+﻿namespace Farm.Infrastructure.Domain;
 
 /// <summary>
 /// A Prusa Connect Local server registered with PrintFarmer. PrintFarmer enumerates the server's

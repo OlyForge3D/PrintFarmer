@@ -289,6 +289,48 @@ public sealed class PrusaConnectLocalClientTests
     }
 
     [Fact]
+    public async Task DeviceDirectory_EnumeratesOverEmulatedTransportWithBearerKey()
+    {
+        using var handler = new RecordingHandler(_ =>
+            Json($$"""{"items":[{"kind":"printer","id":"{{DeviceId}}","name":"A","model":"MK4","serial":"SYNTHETIC0001","firmware":"6.2.0","connected":true}],"total":1}"""));
+        using var client = CreateClient(handler);
+        var directory = new PrusaConnectLocalDeviceDirectory(client);
+
+        IReadOnlyList<Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceInfo> devices =
+            await directory.ListDevicesAsync(new Uri(Origin), "synthetic-token", CancellationToken.None);
+
+        devices.Should().ContainSingle().Which.Should().Be(
+            new Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceInfo(
+                Guid.Parse(DeviceId), "A", "MK4", "SYNTHETIC0001", "6.2.0", true));
+        handler.Requests.Should().ContainSingle().Which.Method.Should().Be(HttpMethod.Get);
+        handler.Requests[0].Authorization.Should().Be(new AuthenticationHeaderValue("Bearer", "synthetic-token"));
+    }
+
+    [Fact]
+    public async Task DeviceDirectory_PropagatesServerFailures()
+    {
+        using var handler = new RecordingHandler(_ => Problem(HttpStatusCode.Unauthorized));
+        using var client = CreateClient(handler);
+        var directory = new PrusaConnectLocalDeviceDirectory(client);
+
+        Func<Task> act = async () => await directory.ListDevicesAsync(new Uri(Origin), null, CancellationToken.None);
+
+        await act.Should().ThrowAsync<Exception>();
+        handler.Requests[0].Authorization.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetPrinterInformationAsync_ReportsDeviceSerial()
+    {
+        using var handler = new RecordingHandler(request => Route(request));
+        using var client = CreateClient(handler);
+
+        StandardPrinterInfo info = await client.GetPrinterInformationAsync(DeviceUrl);
+
+        info.Serial.Should().Be("SYNTHETIC0001");
+    }
+
+    [Fact]
     public async Task GetCurrentJobThumbnailAsync_RejectsUrlsOutsideDeviceThumbnailEndpoint()
     {
         using var handler = new RecordingHandler(_ => throw new InvalidOperationException("No request expected."));
