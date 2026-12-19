@@ -40,8 +40,9 @@ set -uo pipefail
 
 # Paths whose modification requires the real iOS build. Canonical API corpus
 # inputs and the backend source files that define their serialized shape must
-# exercise the real APIClient decoders alongside direct mobile changes.
-IOS_RELEVANT_PATHS_RE='^(fixtures/wire-contracts/(manifest\.json|api/.*\.json)$|src/api/Program\.cs$|src/api/Startup/(Controller|SignalR)Startup\.cs$|src/infra/Infrastructure/PartsInventory/PartsInventoryProblemDetails\.cs$|src/infra/(Contracts|Domain|Dtos|Json|Models|Serialization)/.*\.cs$|src/infra/.*Contract\.cs$|\.github/workflows/(ios-pr-ci|ci|testflight-beta)\.yml$|scripts/ci/resolve-ios-simulator\.sh$|scripts/ci/test-resolve-ios-simulator\.sh$|scripts/ci/select-ios-build\.sh$|scripts/ci/tests/test-select-ios-build\.sh$|scripts/ci/tests/test-ios-distribution-workflows\.mjs$)'
+# exercise the real APIClient decoders alongside direct mobile changes. The
+# root .nvmrc and npm manifests configure the archive job's verification Node.
+IOS_RELEVANT_PATHS_RE='^(fixtures/wire-contracts/(manifest\.json|api/.*\.json)$|src/api/Program\.cs$|src/api/Startup/(Controller|SignalR)Startup\.cs$|src/infra/Infrastructure/PartsInventory/PartsInventoryProblemDetails\.cs$|src/infra/(Contracts|Domain|Dtos|Json|Models|Serialization)/.*\.cs$|src/infra/.*Contract\.cs$|\.github/workflows/(ios-pr-ci|ci|testflight-beta)\.yml$|scripts/ci/resolve-ios-simulator\.sh$|scripts/ci/boot-ios-simulator\.sh$|scripts/ci/test-resolve-ios-simulator\.sh$|scripts/ci/select-ios-build\.sh$|scripts/ci/tests/test-select-ios-build\.sh$|scripts/ci/tests/test-ios-distribution-workflows\.mjs$|scripts/ci/tests/test-ios-pr-ci-routing\.mjs$|\.nvmrc$|package\.json$|package-lock\.json$)'
 
 should_run=true
 reason="non-pull_request event — running full iOS build"
