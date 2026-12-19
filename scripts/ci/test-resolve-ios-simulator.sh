@@ -740,7 +740,10 @@ for name in ('ci', 'testflight-beta', 'ios-pr-ci'):
     text = (root / f'.github/workflows/{name}.yml').read_text()
     if name == 'ios-pr-ci':
         text = text.split('  test:\n', 1)[0]
-    assert text.count('runs-on: xcode-27') == 1, name
+    # The PR build falls back to xcode-27 unless its selector explicitly said
+    # `false`; scripts/ci/tests/test-ios-pr-ci-routing.mjs evaluates that expression.
+    runner = "|| 'xcode-27' }}\n" if name == 'ios-pr-ci' else 'runs-on: xcode-27'
+    assert text.count(runner) == 1, name
     assert text.count('XCODE_PATH="/Applications/Xcode_27.2.app"') == 1, name
     assert text.count('!= "Xcode 27.2"') == 1, name
     assert text.count('!= "27B52"') == 1, name
