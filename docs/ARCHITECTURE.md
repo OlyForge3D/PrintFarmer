@@ -690,7 +690,8 @@ App
      snapshot. Each snapshot reads the camera list and then the frame (two GETs); the list is
      not cached and `min_interval_ms` is not enforced yet. Snapshots use each printer's own
      credential and do not apply the duplicate-device ownership rule above, so a duplicate
-     printer can read frames only where the server authorizes its credential. Live view (MJPEG
+     printer can read frames only where the server authorizes its credential. The PCL bearer
+     token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
    - All printer control capabilities report `false`. Upload, dispatch, controls, G-code,
      live camera view and network discovery are deferred to later phases. Discover device URLs with
