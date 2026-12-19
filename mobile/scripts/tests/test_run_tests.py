@@ -223,7 +223,7 @@ class EventTests(unittest.TestCase):
         self.assertIn("needs: [select, test]", matrix)
         self.assertIn(
             "if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && "
-            "needs.select.outputs.should_run != 'false' }}",
+            "(needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}",
             matrix,
         )
         self.assertNotIn("needs.select.result == 'success'", matrix)
