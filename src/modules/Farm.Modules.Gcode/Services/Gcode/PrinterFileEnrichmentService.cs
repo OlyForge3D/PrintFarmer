@@ -338,10 +338,15 @@ public sealed class PrinterFileEnrichmentService(
                 row.ConsecutiveFailures = 0;
             }
 
-            row.NextAttemptAtUtc = transient
-                ? now + PrinterFileEnrichmentSchedule.RetryDelay(
-                    location.Id, outcome.PrinterBusy ? 1 : Math.Max(1, row.ConsecutiveFailures))
-                : now + PrinterFileEnrichmentLimits.RevalidationInterval;
+            row.NextAttemptAtUtc = !transient
+                ? now + PrinterFileEnrichmentSchedule.RevalidationDelay(location)
+                : outcome.PrinterBusy
+                    ? now + PrinterFileEnrichmentSchedule.RetryDelay(location.Id, 1)
+                    : IsBudgetExhausted(row)
+                        ? now + PrinterFileEnrichmentSchedule.BudgetExhaustionDelay(
+                            location.Id, Math.Max(1, row.ConsecutiveFailures))
+                        : now + PrinterFileEnrichmentSchedule.RetryDelay(
+                            location.Id, Math.Max(1, row.ConsecutiveFailures));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return true;
@@ -485,6 +490,11 @@ public sealed class PrinterFileEnrichmentService(
 
     private static bool IsTransient(PrinterFileEnrichmentState state) =>
         state is PrinterFileEnrichmentState.Deferred or PrinterFileEnrichmentState.Failed or PrinterFileEnrichmentState.Pending;
+
+    // Only when every unfinished part ran out of budget: a connectivity failure keeps the short retry ladder.
+    private static bool IsBudgetExhausted(PrinterFileEnrichment row) =>
+        (!IsTransient(row.MetadataState) || PrinterFileEnrichmentSchedule.IsBudgetExhaustion(row.MetadataReason)) &&
+        (!IsTransient(row.ThumbnailState) || PrinterFileEnrichmentSchedule.IsBudgetExhaustion(row.ThumbnailReason));
 
     // An attempt never leaves a hot "pending" outcome; that would bypass retry backoff.
     private static PrinterFileEnrichmentState Settle(PrinterFileEnrichmentState state) =>

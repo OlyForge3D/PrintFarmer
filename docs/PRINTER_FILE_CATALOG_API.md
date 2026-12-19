@@ -399,9 +399,15 @@ eligibility without holding a database transaction over network I/O.
 
 Never-attempted files run first, followed by the oldest due attempt. Transient
 failures retry after 1, 5, 15, then 60 minutes with up to 20% subtractive
-deterministic jitter. Settled outcomes revalidate after 24 hours; this is a
-revalidation interval, not image expiry. Old extractor versions and force
-refresh also make work due. Successful metadata remains useful when image
+deterministic jitter. When every unfinished part ran out of its per-file
+budget (`deadline`, `request_limit`, or `response_limit`), an unchanged source
+would fail the same way again, so the ladder continues to 6 hours, 1 day, and
+at most 7 days. These files stay `Deferred` and are not abandoned. Settled
+outcomes revalidate after 30 days when the catalog entry has a modified time,
+provider version, or digest, because a change to any of those resets
+enrichment on the next inventory. Without such evidence they revalidate after
+24 hours. This is a revalidation interval, not image expiry. Old extractor
+versions and force refresh also make work due. Successful metadata remains useful when image
 capture cannot proceed, and local-capacity retries do not repeatedly read
 already-settled metadata.
 
