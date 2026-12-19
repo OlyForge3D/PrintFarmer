@@ -1390,6 +1390,51 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
     }
 
+    /// #4119: a delayed Ready link must not ask the operator to clear the bed
+    /// when the fresh auto-dispatch status reports an occupying job.
+    func testDelayedReadyLinkForOccupiedPrinterShowsNoticeInsteadOfBedClearPrompt() async throws {
+        executionTimeAllowance = 60
+        for state in ["Starting", "Printing", "Paused"] {
+            let fixture = try detailHostFixture(printerState: "printing", autoDispatchState: state)
+            await fixture.services.awaitActiveServerSettled()
+            let router = AppRouter()
+            router.pendingNFCReadyPrinterId = fixture.printer.id
+            let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
+            let controller = DetailHostingController(rootView: try host(
+                PrinterDetailView(viewModel: detail), services: fixture.services,
+                registry: fixture.registry, router: router
+            ))
+            let window = show(controller)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            try await waitForHost("\(state): present the active-job notice", in: controller.view) {
+                detail.printer != nil && router.pendingNFCReadyPrinterId == nil
+                    && controller.presentedViewController?.view.window != nil
+                    && controller.presentedViewController?.isBeingPresented == false
+            }
+            await detail.waitForCanonicalLoadToBecomeIdle()
+            for _ in 0..<50 { await Task.yield() }
+            let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController, state)
+            XCTAssertEqual(alert.title, "Action Failed", state)
+            XCTAssertEqual(alert.message, PrinterDetailViewModel.readyOccupiedMessage, state)
+            XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"], state)
+            XCTAssertFalse(detail.showNFCReadyConfirmation, state)
+            XCTAssertNil(detail.reviewedReadyStatus, "\(state): no confirmable status is retained")
+            XCTAssertFalse(detail.readyBlocksStart, state)
+            XCTAssertNil(router.pendingNFCReadyPrinterId, "\(state): the intent is handled, not re-parked")
+            let dispatchRequests = fixture.api.capturedRequests.filter {
+                $0.url?.path.hasPrefix("/api/auto-dispatch/") == true
+            }
+            XCTAssertEqual(dispatchRequests.map(\.httpMethod), ["GET"], "\(state): one status read and no write")
+
+            // Dismissing the notice must not resurrect the bed-clear prompt.
+            detail.actionError = nil
+            await detail.markPrinterReady()
+            XCTAssertEqual(fixture.api.capturedRequests.filter {
+                $0.url?.path.hasPrefix("/api/auto-dispatch/") == true && $0.httpMethod != "GET"
+            }.count, 0, "\(state): no Ready command without a reviewed status")
+        }
+    }
+
     func testLeavingFailedVisitExpiresParkedReadyBeforeOrdinaryReturn() async throws {
         let failing = OSAllocatedUnfairLock(initialState: true)
         let fixture = try detailHostFixture(printerFailure: failing)
@@ -2316,7 +2361,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
         hotendTarget: Double? = nil,
         printerFailure: OSAllocatedUnfairLock<Bool>? = nil,
         heatDuringPrint: Bool = false,
-        isOnline: Bool = true
+        isOnline: Bool = true,
+        autoDispatchState: String = "PendingReady"
     ) throws -> (
         services: ServiceContainer, registry: ServerRegistry, printer: Printer,
         first: RegisteredServer, second: RegisteredServer, api: MockAPIClient,
@@ -2412,7 +2458,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
             } else if path.hasPrefix("/api/auto-dispatch/") {
                 data = Data("""
                 {"printerId":"\(printerID)","printerName":"Deep link printer","enabled":true,
-                 "isReady":false,"queueDepth":1,"readyGateChecks":[],"state":"PendingReady",
+                 "isReady":false,"queueDepth":1,"readyGateChecks":[],"state":"\(autoDispatchState)",
                  "bedPreConfirmed":false,"nextJobName":"Deep link bracket"}
                 """.utf8)
             } else if path.hasSuffix("/status") {

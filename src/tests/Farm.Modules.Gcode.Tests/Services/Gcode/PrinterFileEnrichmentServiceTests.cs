@@ -160,6 +160,190 @@ public sealed class PrinterFileEnrichmentServiceTests
         Assert.Empty(await fixture.ReservationsAsync());
     }
 
+    [Theory]
+    [InlineData("deadline", 1440d)]
+    [InlineData("response_limit", 1440d)]
+    [InlineData("transfer_failed", 60d)]
+    public async Task RunSliceAsync_RepeatedBudgetExhaustionBacksOffToDaysWithoutRefetchingTheThumbnail(
+        string reason, double maximumMinutes)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = reason == "transfer_failed"
+                ? PrinterFileEnrichmentState.Failed
+                : PrinterFileEnrichmentState.Deferred,
+            MetadataReason = reason,
+        });
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+        await fixture.MakeDueAsync(id, consecutiveFailures: 5);
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        Assert.Equal([true, false], fixture.Client.Calls.Select(x => x.Capture));
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal(reason, row.MetadataReason);
+        Assert.Equal(PrinterFileEnrichmentState.Ready, row.ThumbnailState);
+        Assert.Equal(6, row.ConsecutiveFailures);
+        TimeSpan delay = row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value;
+        Assert.InRange(delay, TimeSpan.FromMinutes(maximumMinutes * 0.8 - 1), TimeSpan.FromMinutes(maximumMinutes));
+    }
+
+    [Fact]
+    public async Task RunSliceAsync_BudgetExhaustionCapsAtSevenDays()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = PrinterFileEnrichmentState.Deferred,
+            MetadataReason = "deadline",
+        });
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+        await fixture.MakeDueAsync(id, consecutiveFailures: 29);
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal(PrinterFileEnrichmentState.Deferred, row.MetadataState);
+        TimeSpan delay = row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value;
+        Assert.InRange(delay, TimeSpan.FromDays(7 * 0.8) - TimeSpan.FromMinutes(1), TimeSpan.FromDays(7));
+    }
+
+    [Theory]
+    [InlineData("transfer_failed", "deadline")]
+    [InlineData("deadline", "transfer_failed")]
+    [InlineData("transfer_failed", "request_limit")]
+    public async Task RunSliceAsync_ChangingFailureClassKeepsTheShortLadderStepWithoutCarryingALongStreak(
+        string earlier, string later)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        string reason = earlier;
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = reason == "transfer_failed"
+                ? PrinterFileEnrichmentState.Failed
+                : PrinterFileEnrichmentState.Deferred,
+            MetadataReason = reason,
+        });
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+        await fixture.MakeDueAsync(id, consecutiveFailures: 29);
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+        Assert.Equal(30, (await fixture.EnrichmentAsync(id)).ConsecutiveFailures);
+        reason = later;
+        await fixture.MakeDueAsync(id);
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal(later, row.MetadataReason);
+        Assert.Equal(4, row.ConsecutiveFailures);
+        TimeSpan delay = row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value;
+        Assert.InRange(delay, TimeSpan.FromMinutes(47.9), TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task RunSliceAsync_AlternatingFailureClassesNeverFallBelowTheHourlyStepOnceReached()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        bool deadline = false;
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = deadline ? PrinterFileEnrichmentState.Deferred : PrinterFileEnrichmentState.Failed,
+            MetadataReason = deadline ? "deadline" : "transfer_failed",
+        });
+
+        List<TimeSpan> delays = [];
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await fixture.MakeDueAsync(id);
+            }
+
+            Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+            PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+            delays.Add(row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value);
+            deadline = !deadline;
+        }
+
+        Assert.All(delays.Skip(3), delay =>
+            Assert.InRange(delay, TimeSpan.FromMinutes(47.9), TimeSpan.FromHours(1)));
+    }
+
+    [Fact]
+    public async Task RunSliceAsync_DeadlineWithAnotherPartFailingForConnectivityKeepsTheShortLadder()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = PrinterFileEnrichmentState.Deferred,
+            MetadataReason = "deadline",
+            ThumbnailState = PrinterFileEnrichmentState.Failed,
+            ThumbnailReason = "transfer_failed",
+            Image = null,
+            ContentType = null,
+        });
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+        await fixture.MakeDueAsync(id, consecutiveFailures: 29);
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal("deadline", row.MetadataReason);
+        Assert.Equal(PrinterFileEnrichmentState.Failed, row.ThumbnailState);
+        TimeSpan delay = row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value;
+        Assert.InRange(delay, TimeSpan.FromMinutes(47.9), TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task RunSliceAsync_PartialMetadataCutShortByItsBudgetIsRevalidatedDaily()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            MetadataState = PrinterFileEnrichmentState.Partial,
+            MetadataReason = "deadline",
+        });
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal(PrinterFileEnrichmentState.Partial, row.MetadataState);
+        Assert.Equal(TimeSpan.FromHours(24), row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value);
+    }
+
+    [Theory]
+    [InlineData(true, 30 * 24d)]
+    [InlineData(false, 24d)]
+    public async Task RunSliceAsync_SettledSourceWithChangeEvidenceIsNotRevalidatedDaily(
+        bool hasChangeEvidence, double expectedHours)
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        if (!hasChangeEvidence)
+        {
+            await fixture.ClearChangeEvidenceAsync(id);
+        }
+
+        Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+
+        PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+        Assert.Equal(PrinterFileEnrichmentState.Ready, row.MetadataState);
+        Assert.Equal(TimeSpan.FromHours(expectedHours), row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value);
+        Assert.False(await fixture.Service.HasDueWorkAsync(fixture.Lease.Object, Ct));
+    }
+
     [Fact]
     public async Task RunSliceAsync_StopsWhenReportedResponseBytesExhaustTheSliceBudget()
     {
@@ -525,7 +709,8 @@ public sealed class PrinterFileEnrichmentServiceTests
         }
 
         /// <summary>Simulates elapsed revalidation (or a pending metadata retry) for the same source.</summary>
-        public async Task MakeDueAsync(Guid id, PrinterFileEnrichmentState? metadataState = null)
+        public async Task MakeDueAsync(
+            Guid id, PrinterFileEnrichmentState? metadataState = null, int? consecutiveFailures = null)
         {
             await using AppDbContext db = CreateContext();
             PrinterFileEnrichment row = await db.PrinterFileEnrichments.SingleAsync(x => x.LocationId == id);
@@ -536,6 +721,22 @@ public sealed class PrinterFileEnrichmentServiceTests
                 row.MetadataReason = "transfer_failed";
             }
 
+            if (consecutiveFailures is { } failures)
+            {
+                row.ConsecutiveFailures = failures;
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        /// <summary>A source whose catalog entry has no modified time, provider version or digest.</summary>
+        public async Task ClearChangeEvidenceAsync(Guid id)
+        {
+            await using AppDbContext db = CreateContext();
+            PrinterFileLocation location = await db.PrinterFileLocations.SingleAsync(x => x.Id == id);
+            location.ModifiedValue = null;
+            location.ProviderVersion = null;
+            location.ProviderDigest = null;
             await db.SaveChangesAsync();
         }
 

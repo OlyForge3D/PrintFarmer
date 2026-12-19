@@ -200,7 +200,12 @@ case_ios_support_paths_run_build() {
       ".github/workflows/ci.yml" \
       ".github/workflows/testflight-beta.yml" \
       "scripts/ci/tests/test-ios-distribution-workflows.mjs" \
+      "scripts/ci/tests/test-ios-pr-ci-routing.mjs" \
+      ".nvmrc" \
+      "package.json" \
+      "package-lock.json" \
       "scripts/ci/resolve-ios-simulator.sh" \
+      "scripts/ci/boot-ios-simulator.sh" \
       "scripts/ci/test-resolve-ios-simulator.sh" \
       "scripts/ci/select-ios-build.sh" \
       "scripts/ci/tests/test-select-ios-build.sh"; do
@@ -238,6 +243,8 @@ case_lookalike_paths_do_not_run_build() {
       "fixtures/wire-contracts/manifest.json.lock" \
       "fixtures/other/api/inventory/parts.populated.json" \
       "src/Web/ReactApp/src/mobile/useMobileLayout.ts" \
+      "src/Web/ReactApp/package.json" \
+      "src/Web/ReactApp/package-lock.json" \
       "tools/scripts/ci/select-ios-build.sh"; do
     repo="$(mktemp -d)"
     init_repo "$repo" || { rm -rf -- "$repo"; return 1; }
@@ -524,6 +531,27 @@ case_uppercase_mobile_lookalike_does_not_run_build() {
   assert_eq "reason" "$(get_output "$out" reason)" "no iOS-relevant paths changed" || return 1
 }
 
+# Regression (#4225): a web-frontend-only PR such as #4170 must select no iOS
+# work, so Build (iOS) posts from ubuntu-latest instead of waiting for xcode-27.
+case_web_frontend_only_pr_skips_build() {
+  local out="$1" repo base_sha
+  repo="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '$repo'" RETURN
+
+  init_repo "$repo" || return 1
+  base_sha="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" checkout -q -b pr-branch
+  commit_file "$repo" "src/Web/ReactApp/src/features/printers/components/ActiveJobsWidget.tsx" "web widget" || return 1
+  commit_file "$repo" "src/Web/ReactApp/src/features/printers/components/__tests__/ActiveJobsWidget.test.tsx" "web test" || return 1
+
+  run_selector "$repo" "$out" \
+    EVENT_NAME=pull_request PR_BASE_SHA="$base_sha" \
+    PR_HEAD_SHA="$(git -C "$repo" rev-parse HEAD)" || return 1
+  assert_eq "should_run" "$(get_output "$out" should_run)" "false" || return 1
+  assert_eq "reason" "$(get_output "$out" reason)" "no iOS-relevant paths changed" || return 1
+}
+
 # Guard against drift between the workflow and the extracted script: the
 # workflow must actually invoke this selector rather than reintroducing an
 # inline `git diff` that no test covers.
@@ -575,6 +603,15 @@ case_downstream_jobs_skip_only_on_explicit_false() {
     grep -n "if:.*should_run == 'true'" "$workflow" | grep -v 'needs\.select\.result' >&2
     return 1
   fi
+  # The simulator jobs must also ignore a stale `false` left by a selector that
+  # wrote its output and then failed (#4225).
+  local gate
+  for gate in "needs.build.result == 'success'" "needs.test.result == 'success'"; do
+    if ! grep -qF "$gate && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
+      echo "  downstream job gated on [$gate] trusts should_run without needs.select.result" >&2
+      return 1
+    fi
+  done
   if ! grep -q "needs.select.outputs.should_run != 'false'" "$workflow"; then
     echo "  no job gates on should_run != 'false' — downstream fail-safe lost" >&2
     return 1
@@ -602,6 +639,7 @@ TESTS=(
   case_rename_out_of_mobile_runs_build
   case_exotic_path_characters_still_match
   case_uppercase_mobile_lookalike_does_not_run_build
+  case_web_frontend_only_pr_skips_build
   case_workflow_invokes_selector_script
   case_downstream_jobs_skip_only_on_explicit_false
 )

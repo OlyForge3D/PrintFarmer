@@ -690,6 +690,40 @@ final class AutoDispatchViewModelTests: XCTestCase {
         }
     }
 
+    func testPrepareReadyConfirmationRefusesOccupiedStatusAndAllowsLaterValidReview() async throws {
+        // #4119: the server reports an occupying job in preference to Ready state.
+        let printer = try TestData.decodePrinter()
+        for state in ["Starting", "Printing", "Paused"] {
+            let dispatch = MockAutoDispatchService()
+            dispatch.statusToReturn = AutoDispatchStatus(
+                printerId: printer.id, enabled: true, currentJobName: "Bracket", queueDepth: 0, state: state
+            )
+            let detail = PrinterDetailViewModel(printerId: printer.id)
+            detail.configure(printerService: MockPrinterService())
+            detail.configureOperatorServices(jobService: MockJobService(), maintenanceService: MockMaintenanceService())
+            detail.configureAutoDispatch(dispatch)
+            let handled = await detail.prepareReadyConfirmation()
+            XCTAssertTrue(handled, "\(state): the intent is handled with feedback")
+            XCTAssertFalse(detail.showNFCReadyConfirmation, state)
+            XCTAssertNil(detail.reviewedReadyStatus, state)
+            XCTAssertEqual(detail.actionError, PrinterDetailViewModel.readyOccupiedMessage, state)
+            XCTAssertFalse(detail.readyBlocksStart, state)
+            await detail.markPrinterReady()
+            XCTAssertEqual(dispatch.markReadyCallCount, 0, "\(state): no command may be sent")
+
+            detail.actionError = nil
+            dispatch.statusToReturn = AutoDispatchStatus(
+                printerId: printer.id, enabled: true, queueDepth: 1, state: "PendingReady"
+            )
+            let staged = await detail.prepareReadyConfirmation()
+            XCTAssertTrue(staged, state)
+            XCTAssertTrue(detail.showNFCReadyConfirmation, "\(state): a later valid intent can be reviewed")
+            XCTAssertEqual(detail.reviewedReadyStatus?.state, "PendingReady")
+            XCTAssertNil(detail.actionError)
+            detail.isViewActive = false
+        }
+    }
+
     func testRejectedReadyPreservesErrorAndRefreshesWithoutResubmission() async throws {
         let printer = try TestData.decodePrinter()
         let service = MockPrinterService()
