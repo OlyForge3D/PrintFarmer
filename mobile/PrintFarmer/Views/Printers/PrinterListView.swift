@@ -48,6 +48,14 @@ struct PrinterListView: View {
     @State private var attentionViewModel = AttentionFeedViewModel()
     @State private var retryTask: Task<Void, Never>?
     @State private var isSearchPresented = false
+    @FocusState private var isInlineSearchFocused: Bool
+
+    private var usesInlineSearch: Bool {
+        // iOS 27.2 can leave the keyboard-up floating search bar hit region over Farm (#4240).
+        if #available(iOS 27.3, *) { return false }
+        guard #available(iOS 27.2, *) else { return false }
+        return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+    }
 
     private var iPadColumns: [GridItem] {
         sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
@@ -166,6 +174,11 @@ struct PrinterListView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if usesInlineSearch && isSearchPresented {
+                    inlineSearch
+                }
+            }
             .navigationTitle(navigationContext.navigationTitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -177,12 +190,16 @@ struct PrinterListView: View {
             .modifier(
                 PresentedFarmSearch(
                     text: $viewModel.searchText,
-                    isPresented: $isSearchPresented
+                    isPresented: $isSearchPresented,
+                    isEnabled: !usesInlineSearch
                 )
             )
             .rootNavigationChrome(for: navigationContext.appTab) {
                 Button {
                     isSearchPresented = true
+                    if usesInlineSearch {
+                        isInlineSearchFocused = true
+                    }
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Color.pfTextSecondary)
@@ -200,6 +217,54 @@ struct PrinterListView: View {
                 destinationView(for: destination)
             }
         }
+    }
+
+    private var inlineSearch: some View {
+        HStack(spacing: 4) {
+            TextField("Search printers", text: Bindable(viewModel).searchText)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isInlineSearchFocused)
+                .onSubmit { isInlineSearchFocused = false }
+                .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
+                .accessibilityIdentifier("farm.search.field")
+
+            if !viewModel.searchText.isEmpty {
+                inlineSearchButton("Clear text", icon: "delete.left") {
+                    viewModel.searchText = ""
+                }
+                .accessibilityIdentifier("farm.search.clear")
+            }
+
+            inlineSearchButton("Cancel search", icon: "xmark") {
+                isInlineSearchFocused = false
+                isSearchPresented = false
+                viewModel.searchText = ""
+            }
+            .accessibilityIdentifier("farm.search.cancel")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+        .background(Color.pfBackground)
+    }
+
+    private func inlineSearchButton(
+        _ title: LocalizedStringKey,
+        icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .frame(
+                    width: RootNavigationChrome.minimumTouchTarget,
+                    height: RootNavigationChrome.minimumTouchTarget
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var activeNavigationPathCount: Int {
@@ -344,10 +409,11 @@ struct PrinterListView: View {
 private struct PresentedFarmSearch: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
+    let isEnabled: Bool
 
     func body(content: Content) -> some View {
         Group {
-            if isPresented {
+            if isEnabled && isPresented {
                 content.searchable(
                     text: $text,
                     isPresented: $isPresented,
