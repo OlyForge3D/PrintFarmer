@@ -441,7 +441,8 @@ class RunnerTests(unittest.TestCase):
             "attempt=int(marker.read_text()) if marker.exists() else 0\n"
             "marker.write_text(str(attempt+1))\n"
             "def finalize():\n"
-            "    if not os.environ.get('RUNNER_TEST_UNFINALIZED'):\n"
+            "    unfinalized=os.environ.get('RUNNER_TEST_UNFINALIZED')\n"
+            "    if not unfinalized or (unfinalized=='first' and attempt>0):\n"
             "        (bundle/'Info.plist').write_text('finalized')\n"
             "def interrupt(sig, frame):\n"
             "    (bundle/'flushed').write_text('interrupted')\n"
@@ -603,6 +604,18 @@ class RunnerTests(unittest.TestCase):
                          self.OUTCOME_INVOCATION_TIMEOUT)
         self.assertEqual(summary["finalization_budget_seconds"],
                          self.OUTCOME_FINALIZATION_TIMEOUT)
+
+    def test_unfinalized_first_bundle_is_not_hidden_by_a_finalized_retry(self):
+        code, summary = self.invoke(
+            "retry-success", status="Failure", retry_failed_tests=True,
+            extra_environment={"RUNNER_TEST_UNFINALIZED": "first"},
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [attempt["result_bundle_finalized"] for attempt in summary["attempt_results"]],
+            [False, True],
+        )
+        self.assertFalse(summary["result_bundle_finalized"])
 
     def test_unexpected_full_shard_retry_is_rejected_and_retained(self):
         self.bundle = self.directory / "FullShard.xcresult"

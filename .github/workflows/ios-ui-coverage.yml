@@ -195,17 +195,17 @@ jobs:
           if [ "$OPERATOR_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/attachments)
             if [ "$operator_reason" = invocation-timeout ]; then
-              blockers+=("Run note: the operator capture exceeded its invocation budget, so its later scenarios did not run (see Candidates.timing.json); root-state scenarios are unaffected.")
+              blockers+=("Run note (operator capture only): it exceeded its invocation budget, so its later scenarios did not run; see Candidates.timing.json.")
             fi
           elif [ ! -f build/ui-coverage/Candidates.xcresult/Info.plist ]; then
-            blockers+=("Run note (infrastructure): the operator capture's result bundle was not finalized (no Candidates.xcresult/Info.plist; runner termination: ${operator_reason:-unknown}), so no operator-capture receipts could be exported; root-state scenarios are unaffected. Not an accessibility result.")
+            blockers+=("Run note (operator capture only, infrastructure): its result bundle was not finalized (no Candidates.xcresult/Info.plist; runner termination: ${operator_reason:-unknown}), so none of its receipts could be exported. Not an accessibility result.")
           else
-            blockers+=("Run note: operator-capture attachment export failed; inspect the export step log. Root-state scenarios are unaffected.")
+            blockers+=("Run note (operator capture only): attachment export failed; inspect the export step log.")
           fi
           if [ "$ROOT_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/root-attachments)
           else
-            blockers+=("Run note: root-state capture or export did not complete (inspect root-test.log); operator-capture scenarios are unaffected.")
+            blockers+=("Run note (root-state capture only): capture or export did not complete; inspect root-test.log.")
           fi
           blocked=()
           if [ "${#blockers[@]}" -gt 0 ]; then
