@@ -2136,12 +2136,6 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         var previous: Data?
         var matchingFrames = 0
         var settled: XCUIScreenshot?
-        defer {
-            let attachment = XCTAttachment(screenshot: latest)
-            attachment.name = "certificate-heading-contrast-\(appearance)"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
         while ProcessInfo.processInfo.systemUptime < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             let hittable = heading.exists && heading.isHittable
@@ -2154,6 +2148,10 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
                 break
             }
         }
+        let attachment = XCTAttachment(screenshot: latest)
+        attachment.name = "certificate-heading-contrast-\(appearance)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
         return try XCTUnwrap(settled, "The certificate heading did not settle in \(appearance) mode")
     }
 
