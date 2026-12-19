@@ -101,7 +101,11 @@ authentication failures instead follow the best-effort behavior above.
 Discovery requires fresh, explicitly idle backend telemetry. Normalized `Idle`
 alone is insufficient because legacy normalizers also map unknown states to
 idle. Offline, busy, stale, or unknown activity defers discovery without
-refreshing last-seen timestamps. Disabling the global index or one printer's
+refreshing last-seen timestamps. A printer also stays ineligible while it has an
+active dispatch attempt without a terminal outcome, because it reports idle
+while receiving the upload. Within one renewal period (10 seconds), a held idle
+lease is cancelled and its in-flight reads stop without recording a failure.
+Disabling the global index or one printer's
 index retains observations, origins, and owned local files; it does not disable
 explicit Force refresh, Copy, or Queue actions.
 
@@ -371,7 +375,8 @@ currently certified adapters.
 | PrusaLink | Native print metadata and thumbnail first; bounded exact-file reads fill unknown fields or embedded images | Unsupported until native streaming is certified |
 | FlashForge, SDCP, others | Unsupported; no G-code fallback | Unsupported until native streaming is certified |
 
-Acquisition runs only with fresh confirmed-idle telemetry under the renewable,
+Acquisition runs only with fresh confirmed-idle telemetry and no in-flight
+dispatch to that printer, under the renewable,
 exclusive per-printer lease and deployment I/O budget. Native facts win, and
 native thumbnails are acquired before optional metadata fallback so a slow
 G-code read cannot prevent an already-available preview from being captured.

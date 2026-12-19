@@ -58,6 +58,18 @@ public static class PrinterFileIndexPolicy
     }
 
     /// <summary>
+    /// A printer reports idle while it receives a dispatch upload, so idle-only file I/O must also
+    /// yield to any active start that has not reached a terminal outcome (issue #4219).
+    /// </summary>
+    public static Task<bool> HasDispatchInFlightAsync(
+        AppDbContext db, Guid printerId, CancellationToken ct = default) =>
+        db.PrinterDispatchStates.AsNoTracking().AnyAsync(
+            s => s.PrinterId == printerId &&
+                s.ActiveDispatchAttemptId != null &&
+                db.QueueDispatchAttempts.Any(a => a.Id == s.ActiveDispatchAttemptId && a.TerminalAtUtc == null),
+            ct);
+
+    /// <summary>
     /// UI-normalized Idle is insufficient: legacy normalization maps unknown to Idle.
     /// Require fresh, explicit raw activity evidence without any new printer requests.
     /// </summary>
