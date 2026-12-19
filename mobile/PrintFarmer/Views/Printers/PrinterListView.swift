@@ -49,12 +49,19 @@ struct PrinterListView: View {
     @State private var retryTask: Task<Void, Never>?
     @State private var isSearchPresented = false
     @FocusState private var isInlineSearchFocused: Bool
+    /// Set only by the Search button so the field does not refocus whenever Farm reappears.
+    @State private var focusesInlineSearchOnAppear = false
 
     private var usesInlineSearch: Bool {
         // From iOS 27.2 the floating search bar can keep its keyboard-up hit region over Farm
         // after Return (#4240). Keep this until a fixed iOS release is verified.
         guard #available(iOS 27.2, *) else { return false }
         return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+    }
+
+    /// An active query keeps the field visible, so Farm is never filtered without it.
+    private var showsInlineSearch: Bool {
+        usesInlineSearch && (isSearchPresented || !viewModel.searchText.isEmpty)
     }
 
     private var iPadColumns: [GridItem] {
@@ -175,17 +182,13 @@ struct PrinterListView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if usesInlineSearch && isSearchPresented {
+                if showsInlineSearch {
                     inlineSearch
                 }
             }
             .onChange(of: usesInlineSearch) {
-                // Switching search modes mid-query must not leave the Farm filtered without a visible field.
-                guard !viewModel.searchText.isEmpty else { return }
-                isSearchPresented = true
-                Task { @MainActor in
-                    if !viewModel.searchText.isEmpty { isSearchPresented = true }
-                }
+                // Keep native search presented for a query that started inline.
+                if !viewModel.searchText.isEmpty { isSearchPresented = true }
             }
             .navigationTitle(navigationContext.navigationTitle)
             #if os(iOS)
@@ -204,10 +207,14 @@ struct PrinterListView: View {
             )
             .rootNavigationChrome(for: navigationContext.appTab) {
                 Button {
-                    isSearchPresented = true
                     if usesInlineSearch {
-                        isInlineSearchFocused = true
+                        if showsInlineSearch {
+                            isInlineSearchFocused = true
+                        } else {
+                            focusesInlineSearchOnAppear = true
+                        }
                     }
+                    isSearchPresented = true
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Color.pfTextSecondary)
@@ -235,7 +242,11 @@ struct PrinterListView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($isInlineSearchFocused)
-                .onAppear { isInlineSearchFocused = true }
+                .onAppear {
+                    guard focusesInlineSearchOnAppear else { return }
+                    focusesInlineSearchOnAppear = false
+                    isInlineSearchFocused = true
+                }
                 .onSubmit { isInlineSearchFocused = false }
                 .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
                 .accessibilityIdentifier("farm.search.field")
@@ -244,6 +255,7 @@ struct PrinterListView: View {
                 inlineSearchButton("Clear text", icon: "xmark.circle.fill") {
                     viewModel.searchText = ""
                 }
+                .foregroundStyle(Color.pfTextSecondary)
                 .accessibilityIdentifier("farm.search.clear")
             }
 

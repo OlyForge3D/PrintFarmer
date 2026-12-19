@@ -1731,6 +1731,15 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
             .tap()
         let destination = app.staticTexts["printer.detail.destination.\(printerID)"]
         XCTAssertTrue(destination.waitForExistence(timeout: 8), "The tap inside the former band must open the printer")
+
+        // Returning to the filtered Farm must keep the query without reopening the keyboard.
+        let back = app.buttons["printer.detail.farm"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
+        XCTAssertFalse(app.keyboards.element.waitForExistence(timeout: 2), "Returning to Farm must not refocus search")
+        attachScreen("farm-search-after-back")
     }
 }
 
