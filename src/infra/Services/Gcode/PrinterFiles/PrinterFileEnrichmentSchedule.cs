@@ -16,6 +16,18 @@ public static class PrinterFileEnrichmentSchedule
         TimeSpan.FromMinutes(60),
     ];
 
+    // Must follow RetryDelays: static initializers run in declaration order.
+    private static readonly TimeSpan[] BudgetExhaustionDelays =
+    [
+        .. RetryDelays,
+        TimeSpan.FromHours(6),
+        TimeSpan.FromDays(1),
+        TimeSpan.FromDays(7),
+    ];
+
+    /// <summary>Failure count at which the short retry ladder reaches its final step.</summary>
+    public static int ShortRetrySteps => RetryDelays.Length;
+
     /// <summary>
     /// Current-authority, available locations needing work: legacy rows without enrichment, pending
     /// outcomes, older extractors, or elapsed retry/revalidation times.
@@ -97,10 +109,41 @@ public static class PrinterFileEnrichmentSchedule
         row.ExtractorVersion < PrinterFileEnrichmentLimits.ExtractorVersion ||
         row.NextAttemptAtUtc <= now;
 
-    /// <summary>Bounded 1/5/15/60 minute backoff with deterministic per-file jitter of up to 20 percent.</summary>
-    public static TimeSpan RetryDelay(Guid locationId, int consecutiveFailures)
+    /// <summary>
+    /// Reasons that an unchanged source reproduces on every attempt because it cannot be read within the per-file
+    /// deadline or request/byte budget, unlike connectivity failures.
+    /// </summary>
+    public static bool IsBudgetExhaustion(string? reason) =>
+        reason is "deadline" or "request_limit" or "response_limit";
+
+    /// <summary>
+    /// Settled outcomes for a source with change evidence (modified time, provider version or digest) are reacquired
+    /// when the catalog observes a change, the extractor version changes, or force refresh; the long interval is
+    /// only a safety net. Sources without such evidence keep the daily revalidation.
+    /// </summary>
+    public static TimeSpan RevalidationDelay(PrinterFileLocation location)
     {
-        TimeSpan delay = RetryDelays[Math.Clamp(consecutiveFailures, 1, RetryDelays.Length) - 1];
+        ArgumentNullException.ThrowIfNull(location);
+        return location.ModifiedValue is not null || location.ProviderVersion is not null ||
+            location.ProviderDigest is not null
+            ? PrinterFileEnrichmentLimits.StableRevalidationInterval
+            : PrinterFileEnrichmentLimits.RevalidationInterval;
+    }
+
+    /// <summary>Bounded 1/5/15/60 minute backoff with deterministic per-file jitter of up to 20 percent.</summary>
+    public static TimeSpan RetryDelay(Guid locationId, int consecutiveFailures) =>
+        Jitter(locationId, consecutiveFailures, RetryDelays);
+
+    /// <summary>
+    /// Backoff for repeated budget exhaustion: the transient ladder, then 6 hours, 1 day and at most 7 days, so an
+    /// unchanged file that cannot be read in budget stops consuming printer bandwidth without being abandoned.
+    /// </summary>
+    public static TimeSpan BudgetExhaustionDelay(Guid locationId, int consecutiveFailures) =>
+        Jitter(locationId, consecutiveFailures, BudgetExhaustionDelays);
+
+    private static TimeSpan Jitter(Guid locationId, int consecutiveFailures, TimeSpan[] delays)
+    {
+        TimeSpan delay = delays[Math.Clamp(consecutiveFailures, 1, delays.Length) - 1];
         byte[] bytes = locationId.ToByteArray();
         uint seed = BitConverter.ToUInt32(bytes, 0) ^ (uint)consecutiveFailures;
         double fraction = (seed % 1000) / 1000d;
