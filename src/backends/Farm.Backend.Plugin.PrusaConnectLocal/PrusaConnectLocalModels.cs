@@ -152,7 +152,7 @@ internal sealed class PclCamera
 
     public bool? Serving { get; set; }
 
-    public int? MinIntervalMs { get; set; }
+    public long? MinIntervalMs { get; set; }
 }
 
 /// <summary>An RFC 9457 problem document.</summary>

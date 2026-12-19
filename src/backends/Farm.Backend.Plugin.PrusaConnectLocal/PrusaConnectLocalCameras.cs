@@ -31,7 +31,7 @@ public enum PrusaConnectLocalCameraSnapshotStatus
     /// <summary>The camera is not associated with this device, or its name is invalid.</summary>
     NotFound,
 
-    /// <summary>The camera does not offer snapshots.</summary>
+    /// <summary>The camera does not offer snapshots, or the server refused the snapshot request (HTTP 422).</summary>
     Unsupported,
 
     /// <summary>The server does not serve the camera API.</summary>

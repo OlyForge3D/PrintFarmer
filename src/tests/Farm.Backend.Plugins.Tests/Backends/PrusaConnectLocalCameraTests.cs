@@ -60,6 +60,19 @@ public sealed class PrusaConnectLocalCameraTests
         handler.Requests[0].Authorization.Should().Be(new AuthenticationHeaderValue("Bearer", "synthetic-token"));
     }
 
+    [Fact]
+    public async Task ListCamerasAsync_OversizedMinInterval_IsClampedInsteadOfFailingTheList()
+    {
+        string json = $$"""{"items":[{"device_id":"{{DeviceId}}","name":"cam","snapshot":true,"min_interval_ms":99999999999}]}""";
+        using var handler = new RecordingHandler(_ => Json(json));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalCameraListResult result = await client.ListCamerasAsync(DeviceUrl, Credential);
+
+        result.Status.Should().Be(PrusaConnectLocalCameraListStatus.Available);
+        result.Cameras.Should().ContainSingle().Which.MinIntervalMs.Should().Be(int.MaxValue);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NotFound, PrusaConnectLocalCameraListStatus.ModuleUnavailable)]
     [InlineData(HttpStatusCode.Unauthorized, PrusaConnectLocalCameraListStatus.Unauthorized)]
@@ -168,7 +181,7 @@ public sealed class PrusaConnectLocalCameraTests
     [InlineData(HttpStatusCode.BadGateway, PrusaConnectLocalCameraSnapshotStatus.Unreachable)]
     [InlineData(HttpStatusCode.Unauthorized, PrusaConnectLocalCameraSnapshotStatus.Unauthorized)]
     [InlineData(HttpStatusCode.NotFound, PrusaConnectLocalCameraSnapshotStatus.NotFound)]
-    [InlineData(HttpStatusCode.UnprocessableEntity, PrusaConnectLocalCameraSnapshotStatus.Failed)]
+    [InlineData(HttpStatusCode.UnprocessableEntity, PrusaConnectLocalCameraSnapshotStatus.Unsupported)]
     [InlineData(HttpStatusCode.Accepted, PrusaConnectLocalCameraSnapshotStatus.Failed)]
     public async Task GetCameraSnapshotAsync_MapsSnapshotResponses(
         HttpStatusCode status,

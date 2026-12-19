@@ -167,7 +167,7 @@ public sealed partial class PrusaConnectLocalClient
                 item.Stream == true,
                 item.Watch == true,
                 item.Serving == true,
-                item.MinIntervalMs is >= 0 ? item.MinIntervalMs : null));
+                item.MinIntervalMs is >= 0 ? (int)Math.Min(item.MinIntervalMs.Value, int.MaxValue) : null));
             if (cameras.Count == MaxCameras)
             {
                 break;
@@ -194,6 +194,7 @@ public sealed partial class PrusaConnectLocalClient
             _logger.LogDebug("Prusa Connect Local camera snapshot failed ({Kind}, {Status})", ex.Kind, (int?)ex.StatusCode);
             return new PrusaConnectLocalCameraSnapshotResult(ex.Kind switch
             {
+                _ when ex.StatusCode == HttpStatusCode.UnprocessableEntity => PrusaConnectLocalCameraSnapshotStatus.Unsupported,
                 PrusaConnectLocalFailureKind.Auth => PrusaConnectLocalCameraSnapshotStatus.Unauthorized,
                 PrusaConnectLocalFailureKind.NotFound => PrusaConnectLocalCameraSnapshotStatus.NotFound,
                 PrusaConnectLocalFailureKind.Unreachable => PrusaConnectLocalCameraSnapshotStatus.Unreachable,

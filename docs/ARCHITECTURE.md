@@ -687,7 +687,11 @@ App
      snapshot from the first snapshot-capable camera (serving cameras first). Camera addresses
      are never stored or returned and no camera records are created. A server without the
      camera API (404), no camera, a camera without snapshots or no frame yet yields no
-     snapshot. Live view (MJPEG or WebRTC), camera setup and pairing are not supported.
+     snapshot. Each snapshot reads the camera list and then the frame (two GETs); the list is
+     not cached and `min_interval_ms` is not enforced yet. Snapshots use each printer's own
+     credential and do not apply the duplicate-device ownership rule above, so a duplicate
+     printer can read frames only where the server authorizes its credential. Live view (MJPEG
+     or WebRTC), camera setup and pairing are not supported.
    - All printer control capabilities report `false`. Upload, dispatch, controls, G-code,
      live camera view and network discovery are deferred to later phases. Discover device URLs with
      the server's device list, then add each printer manually.
