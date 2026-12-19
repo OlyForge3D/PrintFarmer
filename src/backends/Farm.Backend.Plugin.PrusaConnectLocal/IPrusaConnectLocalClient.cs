@@ -21,12 +21,35 @@ public sealed record PrusaConnectLocalDeviceSummary(
     string? Firmware,
     bool Connected);
 
+/// <summary>The delivery outcome of one lifecycle command submission.</summary>
+/// <param name="Outcome">Accepted, Rejected (proven not sent or refused by the printer) or Unknown (never replay).</param>
+/// <param name="CommandId">The server's command id, used to read physical completion; null when not issued.</param>
+/// <param name="Pending">Whether the printer reported it is still carrying the command out.</param>
+public sealed record PrusaConnectLocalCommandSubmission(BackendControlOutcome Outcome, string? CommandId, bool Pending);
+
+/// <summary>Physical completion of an accepted command, read from its durable server record.</summary>
+public enum PrusaConnectLocalCommandCompletion
+{
+    /// <summary>The command is still running.</summary>
+    Open,
+
+    /// <summary>The printer completed the command.</summary>
+    Succeeded,
+
+    /// <summary>The command failed, was refused or was unauthorized.</summary>
+    Failed,
+
+    /// <summary>The result is unknown (timed out, abandoned, server restarted, unrecognized or unreadable).</summary>
+    Unknown,
+}
+
 /// <summary>
-/// Read-only client for printers exposed through a Prusa Connect Local server.
+/// Client for printers exposed through a Prusa Connect Local server.
 /// </summary>
 /// <remarks>
-/// Deliberately implements no upload, start, control, G-code, temperature, movement or delete
-/// capability. All control capabilities are reported as unsupported.
+/// Reads are GET-only. The only writes are the pause, resume and stop lifecycle verbs, submitted
+/// once each with no retry. It implements no upload, start, G-code, temperature, movement or delete
+/// capability, and all motion/temperature control capabilities are reported as unsupported.
 /// </remarks>
 public interface IPrusaConnectLocalClient :
     IBackendClient,
@@ -40,8 +63,33 @@ public interface IPrusaConnectLocalClient :
     ISupportsFileList,
     ISupportsConnectionTest,
     ISupportsPrinterControlCapabilities,
+    ISupportsControlOutcomes,
     IDisposable
 {
+    /// <summary>Submits one lifecycle command exactly once and reports its typed delivery outcome.</summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="verb">The lifecycle verb.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The submission outcome; transport failures are Unknown, never retried.</returns>
+    Task<PrusaConnectLocalCommandSubmission> SendLifecycleCommandAsync(
+        string baseUrl,
+        PrusaConnectLocalLifecycleVerb verb,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default);
+
+    /// <summary>Reads the physical completion of a submitted command once (no polling).</summary>
+    /// <param name="baseUrl">The device URL (its server origin is used).</param>
+    /// <param name="commandId">The command id returned on submission.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The completion; Unknown when the record cannot be read.</returns>
+    Task<PrusaConnectLocalCommandCompletion> GetCommandCompletionAsync(
+        string baseUrl,
+        string commandId,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Enumerates devices on a Prusa Connect Local server (bounded offset pagination).
     /// </summary>

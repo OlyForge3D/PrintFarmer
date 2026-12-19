@@ -135,6 +135,55 @@ internal sealed class PclProblem
     public string? Detail { get; set; }
 
     public int? Status { get; set; }
+
+    /// <summary>The registered error code (for example <c>core.printer/NOT_CONNECTED</c>).</summary>
+    public string? Code { get; set; }
+}
+
+/// <summary>A lifecycle command request (<c>POST /api/v1/devices/{id}/commands</c>).</summary>
+internal sealed class PclPrinterCommand
+{
+    public string? Verb { get; set; }
+
+    /// <summary>Idempotency key; deduplicates only while a command under it is still running.</summary>
+    public string? Key { get; set; }
+}
+
+/// <summary>The printer's answer to a command.</summary>
+internal sealed class PclPrinterResult
+{
+    public bool? Ok { get; set; }
+
+    public string? CommandId { get; set; }
+
+    public bool? Duplicate { get; set; }
+
+    public bool? Pending { get; set; }
+
+    public string? FaultCode { get; set; }
+
+    public string? MachineReason { get; set; }
+}
+
+/// <summary>A durable command record (<c>GET /api/v1/commands/{command_id}</c>).</summary>
+internal sealed class PclHistoryCommand
+{
+    public string? CommandId { get; set; }
+
+    public string? Verb { get; set; }
+
+    public bool? Ok { get; set; }
+
+    /// <summary>Settled status; an open set, absent while the command is still running.</summary>
+    public string? Status { get; set; }
+
+    public bool? OutcomeUnknown { get; set; }
+
+    public DateTimeOffset? SettledAt { get; set; }
+
+    public string? FaultCode { get; set; }
+
+    public string? MachineReason { get; set; }
 }
 
 /// <summary>A CloudEvent envelope delivered over the event stream.</summary>

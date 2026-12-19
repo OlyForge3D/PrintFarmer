@@ -20,7 +20,7 @@ src/
 │   ├── Farm.Backend.Plugin.OctoPrint/ # OctoPrint
 │   ├── Farm.Backend.Plugin.Sdcp/      # Generic SDCP
 │   ├── Farm.Backend.Plugin.FlashForge/ # FlashForge
-│   └── Farm.Backend.Plugin.PrusaConnectLocal/ # Prusa Connect Local (read-only)
+│   └── Farm.Backend.Plugin.PrusaConnectLocal/ # Prusa Connect Local (monitoring + pause/resume/stop)
 ├── infra/
 │   ├── Domain/Entities.cs # Domain models
 │   ├── Models.cs          # DTOs

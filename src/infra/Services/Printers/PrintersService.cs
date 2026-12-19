@@ -4142,6 +4142,23 @@ public class PrintersService(
 
         try
         {
+            if (controlClient is ISupportsControlOutcomes typedClient && operation != BackendControlOperation.EmergencyStop)
+            {
+                return operation switch
+                {
+                    BackendControlOperation.Pause =>
+                        await typedClient.PauseWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false),
+                    BackendControlOperation.Resume =>
+                        await typedClient.ResumeWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false),
+                    BackendControlOperation.Abort =>
+                        await PrinterDirectControl.TrackSenderAsync(id, () => typedClient.CancelWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct))
+                            .WaitAsync(ct).ConfigureAwait(false),
+                    BackendControlOperation.Cancel =>
+                        await typedClient.CancelWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false),
+                    _ => BackendControlOutcome.Rejected("control_unsupported", "The lifecycle operation is not supported."),
+                };
+            }
+
             bool accepted = operation switch
             {
                 BackendControlOperation.Pause =>
