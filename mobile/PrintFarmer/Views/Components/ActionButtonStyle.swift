@@ -87,16 +87,37 @@ struct OpaqueDismissToolbarItem: ViewModifier {
             Text(title)
                 .font(.body)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Color.pfTextPrimary)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Color.pfBackgroundTertiary, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.pfBorderLight, lineWidth: 1))
-                .contentShape(Capsule())
         }
-        .buttonStyle(ActionButtonStyle())
+        .buttonStyle(OpaqueDismissButtonStyle())
+        .hoverEffect(.highlight)
         // iOS 27 otherwise proposes a 44 × 44 bar-item square, clipping the capsule.
         .fixedSize()
+    }
+}
+
+/// Keeps the capsule opaque while pressed, so content under the bar never shows
+/// through the label, and strengthens the edge under Increase Contrast.
+private struct OpaqueDismissButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        OpaqueDismissButtonBody(label: configuration.label, isPressed: configuration.isPressed)
+    }
+}
+
+private struct OpaqueDismissButtonBody<Label: View>: View {
+    let label: Label
+    let isPressed: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        label
+            .foregroundStyle(Color.pfTextPrimary)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(isPressed ? Color.pfBorder : Color.pfBackgroundTertiary, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(contrast == .increased ? Color.pfTextSecondary : Color.pfBorderLight, lineWidth: 1)
+            )
+            .contentShape(Capsule())
     }
 }
 
