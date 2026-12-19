@@ -16,8 +16,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
-- **Certificate Trust (#4224)** — The warning heading is easier to read on
-  the iOS 27 grouped form background and keeps its amber warning icon.
+- **Certificate Trust (#4224)** — The warning heading uses higher-contrast
+  text on iOS 27 and keeps its amber warning icon.
 
 - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
   without a second full-width Abort below the row.

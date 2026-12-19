@@ -109,6 +109,7 @@ struct CertificateTrustView: View {
   }
 
   private var warningTitleColor: Color {
+    // Limit the change to the iOS 27 series, where the shortfall was measured.
     if #available(iOS 27.0, *) {
       return .pfTextPrimary
     }
