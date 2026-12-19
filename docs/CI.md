@@ -667,12 +667,24 @@ classify.
 | `unclassified`: every other repository path | | | | | |
 
 Canonical API corpus inputs also drive the iOS selector. Changes to
-`fixtures/wire-contracts/manifest.json`, API fixture JSON, `src/api/Program.cs`,
+`fixtures/wire-contracts/manifest.json` or API fixture JSON run the real iOS
+unit-test job so `WireContractCorpusTests` exercises the payloads through
+`APIClient`. Corpus documentation and lock files remain inert.
+
+Backend API-shape sources (`src/api/Program.cs`,
 `src/api/Startup/{Controller,SignalR}Startup.cs`, serialization-source C# under
 `src/infra/{Contracts,Domain,Dtos,Json,Models,Serialization}`, the canonical
-parts-inventory `ProblemDetails` producer, or any `src/infra/**/*Contract.cs`
-run the real iOS unit-test job so `WireContractCorpusTests` exercises the
-payloads through `APIClient`. Corpus documentation and lock files remain inert.
+parts-inventory `ProblemDetails` producer, and any `src/infra/**/*Contract.cs`)
+do **not** run Xcode (issue #4226). The iOS jobs never build or run the backend;
+they only decode the committed corpus, which a backend-only PR leaves unchanged,
+so an Xcode run there adds no signal. Those paths are instead gated on Linux:
+they select `Farm.Web.Api.Tests` (see the issue #2033 `infra` paragraph below), whose producer
+assertions compare real backend serialization against the committed fixtures.
+`test-select-ios-build.sh` checks representative paths from each pattern: each
+must skip iOS and still be a dotnet-selector wire-contract input. The two path
+lists are maintained by hand, so keep them in step when editing either selector.
+The limit is the corpus itself: a DTO that no fixture exercises is unguarded by
+either gate, exactly as it was when Xcode ran on these paths.
 
 The required `Build (iOS)` check posts on every PR. When the selector succeeds
 and explicitly reports `should_run=false` (for example a web-frontend-only PR),
