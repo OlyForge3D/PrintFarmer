@@ -674,6 +674,17 @@ parts-inventory `ProblemDetails` producer, or any `src/infra/**/*Contract.cs`
 run the real iOS unit-test job so `WireContractCorpusTests` exercises the
 payloads through `APIClient`. Corpus documentation and lock files remain inert.
 
+The required `Build (iOS)` check posts on every PR. When the selector succeeds
+and explicitly reports `should_run=false` (for example a web-frontend-only PR),
+the job runs on `ubuntu-latest` and only reports the skip reason, so it never
+waits for the limited `xcode-27` pool. Any other outcome — iOS-relevant paths,
+a failed, skipped or cancelled selector, empty or unexpected output, or manual
+dispatch — requests `xcode-27` and runs the real archive (#4225). Root `.nvmrc`,
+`package.json` and `package-lock.json` are iOS-relevant because the archive job
+uses them. `scripts/ci/tests/test-ios-pr-ci-routing.mjs` evaluates this routing
+in CI tooling. An open PR picks up a workflow change only on a new head that
+includes it; re-running an older run reuses that run's workflow.
+
 **`infra` and the `Farm.Web.Api` test legs (issue #2033):** an `src/infra/**`-only
 change no longer selects the `Farm.Web.Api.Tests`/`Farm.Web.IntegrationTests` matrix
 legs. Those legs restore/build/test `Farm.Web.Api.csproj` (or its `Farm.Web.Api`

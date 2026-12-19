@@ -72,17 +72,26 @@ jobs:
     # a non-successful `select` the same as `should_run == 'true'`: fail safe
     # toward running the real build rather than silently passing unvalidated.
     if: ${{ !cancelled() }}
-    runs-on: xcode-27
+    # Only an explicit `false` from a successful selector posts this required
+    # check from an ubuntu runner; anything else (failed, skipped or cancelled
+    # selector, empty or unexpected output, manual dispatch) requests the
+    # limited xcode-27 pool and runs the real archive. A step-level skip alone
+    # still waited for an Xcode machine just to report success (#4225).
+    runs-on: ${{ (needs.select.result == 'success' && needs.select.outputs.should_run == 'false') && 'ubuntu-latest' || 'xcode-27' }}
     defaults:
       run:
         working-directory: mobile
     steps:
       - name: Checkout
+        if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
         uses: actions/checkout@v7.0.1
 
       - name: Report skip reason
         if: needs.select.result == 'success' && needs.select.outputs.should_run == 'false'
-        run: echo "Skipping iOS build — ${{ needs.select.outputs.reason }}"
+        working-directory: .
+        env:
+          SKIP_REASON: ${{ needs.select.outputs.reason }}
+        run: echo "Skipping iOS build on ubuntu-latest — $SKIP_REASON"
 
       - name: Verify marketing version consistency
         if: needs.select.result != 'success' || needs.select.outputs.should_run != 'false'
