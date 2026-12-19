@@ -58,7 +58,7 @@ public sealed class PrusaConnectLocalPrinterEnrollerTests : IAsyncLifetime
             printerId = await enroller.EnrollAsync(
                 new PrusaConnectLocalEnrollmentRequest(
                     new Uri("http://192.0.2.10:8080"),
-                    new PrusaConnectLocalDeviceInfo(deviceId, "Synthetic MK4", "MK4", "SN-A", "6.2.0", true),
+                    new PrusaConnectLocalDeviceInfo(deviceId, new string('M', 150), "MK4", "SN-A", "6.2.0", true),
                     "server-key"),
                 CancellationToken.None);
         }
@@ -67,6 +67,7 @@ public sealed class PrusaConnectLocalPrinterEnrollerTests : IAsyncLifetime
         AppDbContext db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
         Printer printer = await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId);
         printer.Backend.Should().Be((int)PrinterBackend.PrusaConnectLocal);
+        printer.Name.Should().Be(new string('M', 128), "names are clamped to the printer column limit");
         printer.IsEnabled.Should().BeTrue();
         printer.AutoDispatchEnabled.Should().BeFalse();
         printer.UseModelDispatchDefaults.Should().BeFalse();

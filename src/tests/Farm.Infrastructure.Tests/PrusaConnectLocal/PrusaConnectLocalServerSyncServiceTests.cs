@@ -125,6 +125,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
 
         unverified.State.Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
         unverified.ConflictPrinterId.Should().Be(prusaLink.Id);
+        unverified.StateDetail.Should().Contain(prusaLink.Name, "operators need to know which printer blocks enrolment");
         PrusaConnectLocalDevice enrolled = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
         enrolled.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
         _enroller.Requests.Should().ContainSingle();
@@ -221,6 +222,104 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         removed.State.Should().Be(PrusaConnectLocalDeviceState.Removed);
         _enroller.Requests.Should().HaveCount(2);
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+    }
+
+    [Fact]
+    public async Task Sync_SameServerNewDeviceIdWithSameSerial_IsNotAddedTwice()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, " sn-a ")];
+
+        _ = await CreateSync().SyncAsync(server.Id, default);
+
+        PrusaConnectLocalDevice row = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceB);
+        row.State.Should().Be(PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere);
+        row.Serial.Should().Be("SN-A");
+        (await _db.Printers.CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Sync_FailedPrinterInsert_DoesNotBlockOtherDevicesAndIsRetried()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _enroller.FailAfterAdd = DeviceA;
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Succeeded.Should().BeTrue();
+        result.Enrolled.Should().Be(1);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceA)).State
+            .Should().Be(PrusaConnectLocalDeviceState.EnrollmentFailed);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceB)).State
+            .Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        (await _db.Printers.CountAsync()).Should().Be(1, "the failed insert must not be saved by a later save");
+        (await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync()).LastSyncSucceededAtUtc.Should().NotBeNull();
+
+        _enroller.FailAfterAdd = null;
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        (await _db.Printers.CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Sync_UnexpectedFailure_RecordsErrorAndAttemptTime()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _ = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.50");
+        _serials.Failure = new InvalidOperationException("database exploded");
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Succeeded.Should().BeFalse();
+        result.Error.Should().Be(PrusaConnectLocalServerSyncService.UnexpectedFailure);
+        PrusaConnectLocalServer stored = await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync();
+        stored.LastSyncError.Should().Be(PrusaConnectLocalServerSyncService.UnexpectedFailure);
+        stored.LastSyncAttemptAtUtc.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Sync_UndecryptableKey_FailsWithoutContactingServer()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _db.ChangeTracker.Clear();
+        PrusaConnectLocalServer tracked = await _db.PrusaConnectLocalServers.SingleAsync();
+        tracked.EncryptedApiKey = "not-decryptable";
+        _ = await _db.SaveChangesAsync();
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Error.Should().Be(PrusaConnectLocalServerSyncService.KeyUnreadable);
+        _directory.ApiKeys.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Sync_AdoptsPrinterWhoseHostnameWasResolvedToAnIp()
+    {
+        const string hostOrigin = "http://pcl.example:8080";
+        PrusaConnectLocalServer server = await AddServerAsync(null, hostOrigin);
+        Printer created = await AddPrinterAsync(
+            PrinterBackend.PrusaConnectLocal,
+            $"http://192.0.2.10/api/v1/devices/{DeviceA:D}",
+            port: 8080,
+            originalServerUrl: $"{hostOrigin}/api/v1/devices/{DeviceA:D}");
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Adopted.Should().Be(1);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).PrinterId.Should().Be(created.Id);
+        _enroller.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void NormalizeBaseUrl_RejectsOriginsTooLongForDeviceUrls()
+    {
+        Action act = () => PrusaConnectLocalServerService.NormalizeBaseUrl($"http://{new string('a', 200)}.example");
+
+        act.Should().Throw<ArgumentException>();
     }
 
     [Fact]
@@ -337,7 +436,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         }
     }
 
-    private async Task<Printer> AddPrinterAsync(PrinterBackend backend, string serverUrl, int port = 80, string? apiKey = null)
+    private async Task<Printer> AddPrinterAsync(PrinterBackend backend, string serverUrl, int port = 80, string? apiKey = null, string? originalServerUrl = null)
     {
         await EnsureCatalogAsync();
         Printer printer = new()
@@ -345,6 +444,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             Id = Guid.NewGuid(),
             Name = $"{backend} {serverUrl}",
             ServerUrl = serverUrl,
+            OriginalServerUrl = originalServerUrl,
             BackendPort = port,
             Backend = (int)backend,
             ApiKey = apiKey,
@@ -386,13 +486,18 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     {
         public Dictionary<Guid, string?> Serials { get; } = [];
 
+        public Exception? Failure { get; set; }
+
         public Task<string?> TryReadSerialAsync(Printer printer, CancellationToken ct) =>
-            Task.FromResult(Serials.GetValueOrDefault(printer.Id));
+            Failure is null ? Task.FromResult(Serials.GetValueOrDefault(printer.Id)) : Task.FromException<string?>(Failure);
     }
 
     private sealed class FakeEnroller(PrusaConnectLocalServerSyncServiceTests owner) : IPrusaConnectLocalPrinterEnroller
     {
         public List<PrusaConnectLocalEnrollmentRequest> Requests { get; } = [];
+
+        /// <summary>Leaves an added printer tracked and throws, like a failed insert.</summary>
+        public Guid? FailAfterAdd { get; set; }
 
         public async Task<Guid> EnrollAsync(PrusaConnectLocalEnrollmentRequest request, CancellationToken ct)
         {
@@ -409,6 +514,11 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
                 ModelId = owner._modelId,
             };
             _ = owner._db.Printers.Add(printer);
+            if (FailAfterAdd == request.Device.DeviceId)
+            {
+                throw new DbUpdateException("synthetic insert failure");
+            }
+
             _ = await owner._db.SaveChangesAsync(ct);
             return printer.Id;
         }

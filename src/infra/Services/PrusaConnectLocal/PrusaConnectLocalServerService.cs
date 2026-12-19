@@ -107,6 +107,9 @@ public sealed class PrusaConnectLocalServerService(
 {
     private const int MaxNameLength = 200;
     private const int MaxApiKeyLength = 512;
+
+    /// <summary>Keeps the derived device URL (origin + 52-character device path) within the printer URL limit.</summary>
+    internal const int MaxBaseUrlLength = 200;
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
@@ -206,19 +209,27 @@ public sealed class PrusaConnectLocalServerService(
     /// <inheritdoc />
     public async Task<bool> DeleteAsync(Guid id, CancellationToken ct)
     {
-        PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
-            .Include(s => s.Devices)
-            .FirstOrDefaultAsync(s => s.Id == id, ct)
-            .ConfigureAwait(false);
-        if (server is null)
+        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return false;
-        }
+            PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+                .Include(s => s.Devices)
+                .FirstOrDefaultAsync(s => s.Id == id, ct)
+                .ConfigureAwait(false);
+            if (server is null)
+            {
+                return false;
+            }
 
-        db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
-        _ = db.PrusaConnectLocalServers.Remove(server);
-        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        return true;
+            db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
+            _ = db.PrusaConnectLocalServers.Remove(server);
+            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
+        }
     }
 
     /// <inheritdoc />
@@ -242,24 +253,32 @@ public sealed class PrusaConnectLocalServerService(
     /// <inheritdoc />
     public async Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct)
     {
-        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
-            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
-            .ConfigureAwait(false);
-        if (device is null)
+        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return null;
-        }
+            PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+                .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+                .ConfigureAwait(false);
+            if (device is null)
+            {
+                return null;
+            }
 
-        if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.PrinterId is null)
+            if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.PrinterId is null)
+            {
+                device.State = PrusaConnectLocalDeviceState.Discovered;
+                device.StateDetail = "Will be re-evaluated on the next sync.";
+                device.ConflictPrinterId = null;
+                device.PrinterId = null;
+                _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            }
+
+            return ToDto(device);
+        }
+        finally
         {
-            device.State = PrusaConnectLocalDeviceState.Discovered;
-            device.StateDetail = "Will be re-evaluated on the next sync.";
-            device.ConflictPrinterId = null;
-            device.PrinterId = null;
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
         }
-
-        return ToDto(device);
     }
 
     /// <summary>Normalizes a server URL to its origin, rejecting anything but a plain http(s) origin.</summary>
@@ -279,7 +298,13 @@ public sealed class PrusaConnectLocalServerService(
             throw new ArgumentException("Server URL must be an http(s) origin such as http://10.0.0.70:8080, without a path, credentials or query.");
         }
 
-        return uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+        string origin = uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+        if (origin.Length > MaxBaseUrlLength)
+        {
+            throw new ArgumentException($"Server URL must be at most {MaxBaseUrlLength} characters.");
+        }
+
+        return origin;
     }
 
     private static string ValidateName(string? name)

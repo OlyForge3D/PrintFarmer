@@ -9,6 +9,12 @@ namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 /// <summary>Creates enrolled printers through the standard printer creation path.</summary>
 public sealed class PrusaConnectLocalPrinterEnroller(IPrintersService printersService) : IPrusaConnectLocalPrinterEnroller
 {
+    /// <summary>Matches the <c>Printer.Name</c> column limit.</summary>
+    internal const int MaxPrinterNameLength = 128;
+
+    /// <summary>Matches the <c>Printer.ServerUrl</c> column limit.</summary>
+    internal const int MaxPrinterUrlLength = 256;
+
     /// <inheritdoc />
     public async Task<Guid> EnrollAsync(PrusaConnectLocalEnrollmentRequest request, CancellationToken ct)
     {
@@ -17,10 +23,21 @@ public sealed class PrusaConnectLocalPrinterEnroller(IPrintersService printersSe
         string name = !string.IsNullOrWhiteSpace(device.Name)
             ? device.Name.Trim()
             : $"Prusa {device.Serial ?? device.DeviceId.ToString("D")[..8]}";
+        if (name.Length > MaxPrinterNameLength)
+        {
+            name = name[..MaxPrinterNameLength].TrimEnd();
+        }
+
+        string serverUrl = PrusaConnectLocalDeviceUrl.Build(request.Origin, device.DeviceId);
+        if (serverUrl.Length > MaxPrinterUrlLength)
+        {
+            throw new InvalidOperationException("The device URL exceeds the printer URL limit.");
+        }
+
         CreatePrinterFromDiscoveryDto dto = new()
         {
             Name = name,
-            ServerUrl = PrusaConnectLocalDeviceUrl.Build(request.Origin, device.DeviceId),
+            ServerUrl = serverUrl,
             Backend = PrinterBackend.PrusaConnectLocal,
             BackendPort = request.Origin.Port,
             Manufacturer = "Prusa",

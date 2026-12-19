@@ -694,15 +694,22 @@ App
      - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
        in-place backend switch is a follow-up.
      - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
-       server or another PCL address.
-     - `IdentityUnverified`: an existing PrusaLink or unlinked PCL printer's serial could not be
-       read (or the device has no serial), so a duplicate cannot be ruled out. Retried each sync.
+       server, another PCL address, or (same serial) another device identifier on the same
+       server. Serials are compared trimmed and upper-cased.
+     - `IdentityUnverified`: an existing PrusaLink or unlinked PCL printer's serial (or an
+       enrolled printer whose ledger row has no serial) could not be read, or the device has no
+       serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
+       blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
      - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
        printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
      A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
-     are untouched. Devices missing from a successful enumeration are flagged
-     `presentOnServer: false`; printers are never deleted. Syncs are serialized per API process;
-     running several API instances against one database can race on enrolment.
+     are untouched. An unexpected failure during a pass (for example a database error) also
+     records `lastSyncError`. A stored key that cannot be decrypted fails the sync and must be
+     re-entered. Server origins are limited to 200 characters so device URLs fit the printer
+     URL column. Devices missing from a successful enumeration are flagged
+     `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
+     retries are serialized per API process; running several API instances against one
+     database can race on enrolment.
 
 ### Catalog Integration
 
