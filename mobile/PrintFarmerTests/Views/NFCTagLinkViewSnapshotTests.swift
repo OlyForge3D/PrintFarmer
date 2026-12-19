@@ -49,6 +49,43 @@ final class NFCTagLinkViewSnapshotTests: XCTestCase {
         }
     }
 
+    func testChoosingASpoolConfirmsTheLinkBeforeRequestingIt() async throws {
+        let spool = try TestData.decodeSpoolmanSpool()
+        let service = MockSpoolService()
+        service.spoolsPageToReturn = SpoolmanPagedResult(items: [spool], totalCount: 1)
+        var confirmedBeforeRequest: [Bool] = []
+        let linked = expectation(description: "Tag linked")
+        let host = UIHostingController(rootView: NFCTagLinkView(
+            uid: "E0040108662F6FBC",
+            scannedData: nil,
+            spoolService: service,
+            onLinked: { _ in linked.fulfill() },
+            onLinkConfirmed: { confirmedBeforeRequest.append(service.linkedTag == nil) }
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        var row: NSObject?
+        for _ in 0..<200 where row == nil {
+            host.view.layoutIfNeeded()
+            row = VisibleText.elements(in: host.view).first {
+                $0.accessibilityTraits.contains(.button) && $0.accessibilityLabel?.contains("Spool #\(spool.id)") == true
+            }
+            if row == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        let spoolRow = try XCTUnwrap(row, "Spool row is listed")
+        XCTAssertTrue(spoolRow.accessibilityActivate())
+        _ = spoolRow.accessibilityActivate()
+        // Nothing has yielded yet, so only the tap itself can have confirmed.
+        XCTAssertEqual(confirmedBeforeRequest, [true], "The tap confirms the choice once, before the link request")
+        await fulfillment(of: [linked], timeout: 2)
+
+        XCTAssertEqual(confirmedBeforeRequest, [true], "The choice is confirmed once, before the link request")
+        XCTAssertEqual(service.linkedTag?.spoolID, spool.id)
+    }
+
     func testSpoolLoadFailureCreatesReviewAttachment() async throws {
         let service = MockSpoolService()
         service.errorToThrow = NetworkError.serverError(503)

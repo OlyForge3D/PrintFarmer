@@ -214,7 +214,11 @@ final class DashboardViewModel {
         }
         lastObservedConnectionState = connectionRegistration.initial
         signalRSubscriptions.append(connectionRegistration.subscription)
-        synchronizePrinterSubscriptions(for: printers)
+        // A first glimpse of Farm during a swipe must not clear the fleet
+        // already subscribed by ConnectionMonitor while the initial load runs.
+        if farmSource == .live || !printers.isEmpty {
+            synchronizePrinterSubscriptions(for: printers)
+        }
     }
 
     private func tearDownSignalR() {
@@ -237,7 +241,9 @@ final class DashboardViewModel {
     }
 
     private func applyPrinterUpdate(_ update: PrinterStatusUpdate) {
-        guard let idx = printers.firstIndex(where: { $0.id == update.id }) else { return }
+        // A partial event must not change a last-confirmed snapshot before
+        // the canonical load has established a live fleet.
+        guard !isReadOnly, let idx = printers.firstIndex(where: { $0.id == update.id }) else { return }
         printers[idx].isOnline = update.isOnline
         if let s = update.state { printers[idx].state = s }
         if let prog = update.progress { printers[idx].progress = prog / 100.0 }

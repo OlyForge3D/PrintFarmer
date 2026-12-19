@@ -1,8 +1,28 @@
 import XCTest
+import UIKit
 
 @MainActor
-final class OperatorShellUITests: PrintFarmerUITestCase {
+final class OperatorShellUITests: QueueUITestBase {
     override var waitsForNavigationReadiness: Bool { true }
+
+    override func setUp() {
+        MainActor.assumeIsolated {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
+        super.setUp()
+    }
+
+    override func tearDown() {
+        // XCTest can interrupt a failing assertion without unwinding defer.
+        MainActor.assumeIsolated {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                XCUIDevice.shared.orientation = .portrait
+            }
+        }
+        super.tearDown()
+    }
 
     func testAppLaunchesOnFarmWithExactlyThreeDestinations() {
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
@@ -39,8 +59,302 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
             XCTAssertTrue(scan.waitForExistence(timeout: 8))
             XCTAssertGreaterThanOrEqual(scan.frame.height, 44)
             XCTAssertTrue(app.buttons["navigation.account"].waitForExistence(timeout: 8))
+            XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
             XCTAssertFalse(app.buttons["navigation.serverSwitcher"].exists)
         }
+    }
+
+    func testQueueAndInventoryRowsClearScanFooter() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"
+        ])
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        }
+        let scan = app.buttons["navigation.scan"]
+        shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8).tap()
+        let job = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
+        XCTAssertTrue(job.waitForExistence(timeout: 8))
+        XCTAssertTrue(job.isHittable)
+        XCTAssertLessThanOrEqual(job.frame.maxY, scan.frame.minY - 8)
+
+        shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8).tap()
+        let rows = app.descendants(matching: .any)
+        let spool = rows["inventory.spool.6"]
+        XCTAssertTrue(spool.waitForExistence(timeout: 8))
+        XCTAssertTrue(spool.label.contains("Hatchbox ABS"))
+        XCTAssertLessThanOrEqual(spool.frame.maxY, scan.frame.minY - 8)
+        let last = rows["inventory.spool.8"]
+        let list = rows["inventory.spoolList"]
+        for _ in 0..<4 where !last.exists || last.frame.maxY > scan.frame.minY - 8 {
+            list.swipeUp()
+        }
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThanOrEqual(last.frame.maxY, scan.frame.minY - 8)
+    }
+
+    func testLandscapeQueueRowClearsScanFooterAfterScrolling() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"
+        ])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        shellDestinationButton(tabIdentifier: "tab.queue", timeout: 8).tap()
+        let list = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let scan = app.buttons["navigation.scan"]
+        let job = app.buttons["job.row.32590000-0000-0000-0000-000000000106"]
+        capture("landscape-queue")
+        for _ in 0..<8 where !job.exists || job.frame.maxY > scan.frame.minY - 8 {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(job.isHittable)
+        XCTAssertLessThanOrEqual(job.frame.maxY, scan.frame.minY - 8)
+        capture("landscape-queue-row")
+    }
+
+    func testCompactRootSwipeUpdatesSelectedDestination() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        verifySingleRootSwipe()
+    }
+
+    func testCompactLandscapeSwipeUpdatesSelectedDestination() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if app.buttons["sidebar.farm"].exists {
+            XCTAssertTrue(app.buttons["sidebar.farm"].isSelected)
+            return
+        }
+        verifySingleRootSwipe()
+    }
+
+    private func verifySingleRootSwipe() {
+        let printing = app.buttons["farm.filter.Printing"]
+        XCTAssertTrue(printing.waitForExistence(timeout: 8))
+        printing.tap()
+        XCTAssertTrue(printing.isSelected)
+        let list = app.scrollViews["farm.printerList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        list.swipeLeft()
+        let queue = app.buttons["tab.queue"]
+        XCTAssertTrue(queue.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        let root = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8))
+        XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertTrue(app.buttons["navigation.account"].isHittable)
+        XCTAssertFalse(list.exists)
+        capture(app.frame.width > app.frame.height ? "landscape-swipe" : "portrait-swipe")
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["tab.farm"].isSelected)
+        XCTAssertTrue(printing.isSelected)
+    }
+
+    func testReadyLinkDismissesQueueHistoryBeforePresentingConfirmation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        openJobHistoryMenuAndSelect()
+        try verifyReadyLinkFromHistory()
+    }
+
+    func testReadyLinkDismissesNestedHistoryDetailBeforePresentingConfirmation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openCompletedHistoryJob()
+        try verifyReadyLinkFromHistory()
+        XCTAssertFalse(detail.exists)
+    }
+
+    func testExplicitFarmClosesHistoryPrinterBeforeAnotherReadyLink() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openHistoryPrinter()
+        let farm = app.buttons["printer.detail.farm"]
+        XCTAssertTrue(farm.waitForExistence(timeout: 8))
+        farm.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["jobList.history"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.scrollViews["farm.printerList"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["tab.farm"].isSelected)
+        XCTAssertTrue(app.buttons["navigation.account"].isHittable)
+        XCTAssertFalse(detail.exists)
+        capture("history-explicit-farm")
+        try verifyReadyLinkFromHistory()
+    }
+
+    private func openHistoryPrinter() -> XCUIElement {
+        let detail = openCompletedHistoryJob()
+        let printer = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Prusa MK4 #2")).firstMatch
+        XCTAssertTrue(printer.waitForExistence(timeout: 8))
+        printer.tap()
+        return detail
+    }
+
+    func testHistoryPrinterPickerDefersReadyUntilAssignmentFeedbackIsAcknowledged() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let detail = openHistoryPrinter()
+        let selector = app.descendants(matching: .any)["printer.detail.panel.selector"]
+        XCTAssertTrue(selector.waitForExistence(timeout: 8))
+        selector.buttons["Filament"].tap()
+        let assign = app.buttons.matching(NSPredicate(format: "identifier ENDSWITH %@", "/printer/set")).firstMatch
+        XCTAssertTrue(assign.waitForExistence(timeout: 8))
+        assign.tap()
+        let material = app.buttons["spoolPicker.material.PLA"]
+        XCTAssertTrue(material.waitForExistence(timeout: 8))
+        material.tap()
+        let spool = app.buttons["spoolPicker.spool.2"]
+        XCTAssertTrue(spool.waitForExistence(timeout: 8))
+        try verifyReadyLinkFromHistory {
+            XCTAssertTrue(spool.isHittable)
+            spool.tap()
+            // The demo printer intentionally has no reviewed row version.
+            let failure = app.alerts["Action Failed"]
+            XCTAssertTrue(failure.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.alerts["Mark Printer Ready?"].exists)
+            capture("history-assignment-before-ready")
+            failure.buttons["OK"].tap()
+        }
+        XCTAssertFalse(detail.exists)
+    }
+
+    private func openCompletedHistoryJob() -> XCUIElement {
+        openJobHistoryMenuAndSelect()
+        let completed = "30000000-0003-0000-0000-000000000007"
+        let row = app.buttons["job.row.\(completed)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let detail = app.descendants(matching: .any)["job.detail.destination.\(completed)"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        return detail
+    }
+
+    private func verifyReadyLinkFromHistory(beforeReady: () -> Void = {}) throws {
+        let history = app.descendants(matching: .any)["jobList.history"]
+        let printer = "10000000-0001-0000-0000-000000000003"
+        let link = try XCTUnwrap(URL(string: "printfarmer://printer/\(printer)/ready"))
+        XCUIDevice.shared.system.open(link)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Open"]
+        if open.waitForExistence(timeout: 2) { open.tap() }
+        beforeReady()
+        let alert = app.alerts["Mark Printer Ready?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        XCTAssertTrue(alert.buttons["Mark Ready"].isHittable)
+        capture("history-to-ready")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(history.exists)
+        XCTAssertTrue(app.staticTexts["printer.detail.destination.\(printer)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["printer.detail.farm"].isHittable)
+    }
+
+    func testCompactTabsKeepFarmSearchAndLoadedSpools() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"
+        ])
+        let search = app.buttons["farm.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Prusa")
+
+        app.buttons["tab.filament"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let loaded = app.buttons["inventory.filter.loaded"]
+        XCTAssertTrue(loaded.waitForExistence(timeout: 8))
+        let rows = app.descendants(matching: .any)
+        let unassigned = rows["inventory.spool.2"]
+        XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
+        loaded.tap()
+        XCTAssertTrue(unassigned.waitForNonExistence(timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Prusa")
+        app.buttons["tab.filament"].tap()
+        XCTAssertTrue(rows["inventory.spool.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(rows["inventory.spool.3"].exists)
+        XCTAssertFalse(unassigned.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "navigation.account").count, 1)
+    }
+
+    func testCompactQueueStaysSelectedAcrossRotation() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let queue = app.buttons["tab.queue"]
+        queue.tap()
+        let root = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(root.waitForExistence(timeout: 8))
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertEqual(app.frame.width > app.frame.height, orientation == .landscapeLeft)
+            XCTAssertTrue(app.buttons["navigation.account"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(root.exists)
+            let sidebarQueue = app.buttons["sidebar.queue"]
+            if orientation == .landscapeLeft && sidebarQueue.exists {
+                XCTAssertTrue(sidebarQueue.isSelected)
+                XCTAssertFalse(queue.exists)
+                XCTAssertFalse(root.frame.intersects(sidebarQueue.frame))
+            } else {
+                XCTAssertTrue(queue.isSelected)
+                XCTAssertEqual(root.frame.midX, app.frame.midX, accuracy: 1)
+                if orientation == .landscapeLeft { capture("landscape-rotation") }
+            }
+        }
+    }
+
+    func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-retry-scanned-spool", "--uitesting-scan-code", "printfarmer://spool/2"
+        ])
+        let filament = app.buttons["tab.filament"]
+        filament.tap()
+        let rows = app.descendants(matching: .any)
+        XCTAssertTrue(rows["inventory.spool.1"].waitForExistence(timeout: 8))
+        XCTAssertFalse(rows["inventory.spool.2"].exists)
+        app.buttons["inventory.filter.low"].tap()
+        let reset = app.buttons["Reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        app.buttons["navigation.scan"].tap()
+        let scan = app.buttons["scan.primary"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        scan.tap()
+        let alert = app.alerts["Scan Error"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(app.buttons["farm.filter.All"].waitForExistence(timeout: 8))
+        filament.tap()
+        XCTAssertTrue(rows["inventory.spool.2"].waitForExistence(timeout: 8))
+        XCTAssertFalse(reset.exists)
+        XCTAssertFalse(alert.exists)
+    }
+
+    func testCompactQueueKeepsRetryDisabledAcrossTabChanges() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-hold-queue-rerun"
+        ])
+        let queue = app.buttons["tab.queue"]
+        queue.tap()
+        let list = app.descendants(matching: .any)["jobList.root"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let retry = list.buttons["job.retry.30000000-0003-0000-0000-000000000009"]
+        for _ in 0..<8 where !retry.isHittable { list.swipeUp() }
+        XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        retry.tap()
+        XCTAssertTrue(retry.wait(for: \.isEnabled, toEqual: false, timeout: 5))
+        app.buttons["tab.farm"].tap()
+        XCTAssertTrue(app.buttons["farm.filter.All"].waitForExistence(timeout: 8))
+        queue.tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.isEnabled)
     }
 
     func testAvatarOpensSettingsAndServers() {
@@ -53,5 +367,59 @@ final class OperatorShellUITests: PrintFarmerUITestCase {
         app.buttons["account.destination.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["settings.navigation"].exists)
+    }
+
+    func testTabletAccountWithFilamentSelectedPassesNativeAudit() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-pf_theme_mode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ])
+        app.buttons["sidebar.queue"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["jobList.section.queued"].waitForExistence(timeout: 8))
+        let filament = app.buttons["sidebar.filament"]
+        filament.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["inventory.spool.1"].waitForExistence(timeout: 8))
+        app.buttons["navigation.account"].tap()
+        XCTAssertTrue(app.buttons["account.destination.settings"].waitForExistence(timeout: 8))
+        XCTAssertTrue(filament.isSelected)
+        try app.performAccessibilityAudit(for: .all)
+    }
+
+    func testSettingsRespondToLiveTextSizeChangesInLightAppearance() throws {
+        try verifyLightSettings(landscape: false)
+    }
+
+    func testLandscapeLightSettingsRespondToLiveTextSizeChanges() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        try verifyLightSettings(landscape: true)
+    }
+
+    private func verifyLightSettings(landscape: Bool) throws {
+        relaunchAppForTest(additionalArguments: ["-pf_theme_mode", "light"])
+        if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertEqual(app.frame.width > app.frame.height, landscape)
+        }
+        app.buttons["navigation.account"].tap()
+        app.buttons["account.destination.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        capture(landscape ? "settings-light-landscape" : "settings-light")
+        try app.performAccessibilityAudit(for: .all)
+        XCTAssertTrue(app.staticTexts["Theme"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Write Format"].exists)
+    }
+
+    private func capture(_ name: String) {
+        // The app crop can discard half of a rotated screen before EXIF is applied.
+        let raw = XCUIScreen.main.screenshot().image
+        let upright = UIGraphicsImageRenderer(size: raw.size).image { _ in
+            raw.draw(in: CGRect(origin: .zero, size: raw.size))
+        }
+        let attachment = XCTAttachment(image: upright)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

@@ -9,6 +9,8 @@ struct AddSpoolView: View {
 
     var scannedData: ScannedSpoolData?
     var onSpoolCreated: ((SpoolmanSpool) async throws -> Void)?
+    /// Called when the operator taps Save or Retry Link, before any request.
+    var onSaveRequested: (() -> Void)?
 
     var body: some View {
         NavigationStack {
@@ -126,6 +128,7 @@ struct AddSpoolView: View {
     private var saveButton: some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onSaveRequested?()
             saveTask = Task { await viewModel.saveSpool(afterCreate: onSpoolCreated) }
         } label: {
             Text(viewModel.createdSpool == nil ? "Save" : "Retry Link")

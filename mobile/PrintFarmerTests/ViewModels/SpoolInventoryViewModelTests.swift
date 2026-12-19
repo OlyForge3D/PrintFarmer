@@ -56,6 +56,274 @@ final class SpoolInventoryViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    func testInventoryRefreshKeepsLoadedFilterButUpdatesAssignments() async throws {
+        let printers = MockPrinterService()
+        var printer = try TestData.decodePrinter()
+        printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: 1)
+        printers.printersToReturn = [printer]
+        viewModel.configure(printerService: printers)
+        viewModel.selectedStatus = .inUse
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA", inUse: true)], totalCount: 1
+        )
+        await viewModel.loadSpools()
+        XCTAssertEqual(viewModel.assignedPrinterName(for: 1), printer.name)
+        XCTAssertEqual(viewModel.filteredSpools.map(\.id), [1])
+
+        printers.printersToReturn = []
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA", inUse: false)], totalCount: 1
+        )
+        await viewModel.loadSpools()
+        XCTAssertNil(viewModel.assignedPrinterName(for: 1))
+        XCTAssertEqual(viewModel.selectedStatus, .inUse)
+        XCTAssertTrue(viewModel.filteredSpools.isEmpty)
+    }
+
+    func testCachedScanKeepsSnapshotWhenRouteOvertakesOrdinaryPrinterRead() async throws {
+        let model = try XCTUnwrap(viewModel)
+        let router = AppRouter()
+        router.selectedTab = .filament
+        let cached = makeSpool(id: 2, material: "PETG", inUse: true)
+        let printers = MockPrinterService()
+        var printer = try TestData.decodePrinter()
+        printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: cached.id)
+        printers.printersToReturn = [printer]
+        model.configure(printerService: printers)
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [cached], totalCount: 1)
+        await SpoolInventoryView.reloadInventory(viewModel: model, router: router)
+
+        let ordinaryRead = AsyncBarrier()
+        let routeRead = AsyncBarrier()
+        let expiry = AsyncBarrier()
+        defer { ordinaryRead.close(); routeRead.close(); model.clearHighlight(); expiry.close() }
+        model._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: cached.id, material: "ABS")], totalCount: 2
+        )
+        printers.listHandler = { _ in await ordinaryRead.arriveAndWait(); return [] }
+        let refresh = Task { await SpoolInventoryView.reloadInventory(viewModel: model, router: router) }
+        await ordinaryRead.waitUntilArrived()
+        @MainActor func checkSnapshot() {
+            XCTAssertEqual(model.spools.map(\.id), [cached.id])
+            XCTAssertEqual(model.spools.first?.material, cached.material)
+            XCTAssertEqual(model.spools.first?.inUse, true)
+            XCTAssertTrue(model.printerAssignmentsLoaded)
+            XCTAssertEqual(model.assignedPrinterName(for: cached.id), printer.name)
+        }
+        checkSnapshot()
+        router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+        mockService.beforeListSpools = { await routeRead.arriveAndWait() }
+        let route = Task { await SpoolInventoryView.reloadInventory(viewModel: model, router: router) }
+        await routeRead.waitUntilArrived()
+        mockScanner.scanResultToReturn = .spoolId(cached.id)
+        let scan = try XCTUnwrap(model.handleNFCScan())
+        let completed = expectation(description: "Cached scan completed before either obsolete read")
+        Task {
+            await scan.value
+            completed.fulfill()
+        }
+        await fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(model.highlightedSpoolId, cached.id)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        checkSnapshot()
+        ordinaryRead.release()
+        await refresh.value
+        checkSnapshot()
+        routeRead.release()
+        await route.value
+        await scan.value
+        checkSnapshot()
+        XCTAssertEqual(model.highlightedSpoolId, cached.id)
+        XCTAssertEqual(model.highlightGeneration, 1)
+
+        mockService.beforeListSpools = nil
+        printers.listHandler = nil
+        printers.printersToReturn = []
+        await SpoolInventoryView.reloadInventory(viewModel: model, router: router)
+        XCTAssertEqual(model.findSpool(byId: cached.id)?.material, "ABS")
+        XCTAssertTrue(model.printerAssignmentsLoaded)
+        XCTAssertNil(model.assignedPrinterName(for: cached.id))
+    }
+
+    func testCancelledRefreshAndListFailureKeepSnapshotButPrinterFailureClearsNames() async throws {
+        let model = try XCTUnwrap(viewModel)
+        let printers = MockPrinterService()
+        var printer = try TestData.decodePrinter()
+        printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: 2)
+        printers.printersToReturn = [printer]
+        model.configure(printerService: printers)
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [makeSpool(id: 2, material: "PLA", inUse: true)], totalCount: 1)
+        await model.loadSpools()
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [makeSpool(id: 2, material: "ABS")], totalCount: 1)
+        let read = AsyncBarrier()
+        defer { read.close() }
+        printers.listHandler = { _ in await read.arriveAndWait(); return [] }
+        let refresh = Task { await model.loadSpools() }
+        await read.waitUntilArrived()
+        refresh.cancel()
+        read.release()
+        await refresh.value
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.spools.first?.material, "PLA")
+        XCTAssertTrue(model.printerAssignmentsLoaded)
+        XCTAssertEqual(model.assignedPrinterName(for: 2), printer.name)
+
+        printers.listHandler = nil
+        mockService.errorToThrow = NetworkError.timeout
+        await model.loadSpools()
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(printers.listPrintersCallCount, 2)
+        XCTAssertEqual(model.spools.first?.material, "PLA")
+        XCTAssertTrue(model.printerAssignmentsLoaded)
+        XCTAssertEqual(model.assignedPrinterName(for: 2), printer.name)
+
+        mockService.errorToThrow = nil
+        printers.errorToThrow = NetworkError.timeout
+        await model.loadSpools()
+        XCTAssertEqual(model.spools.first?.material, "ABS")
+        XCTAssertFalse(model.printerAssignmentsLoaded)
+        XCTAssertNil(model.assignedPrinterName(for: 2))
+    }
+
+    func testStagedRouteRespectsOnlySuccessfulDeletesAndLaterRefresh() async throws {
+        let model = try XCTUnwrap(viewModel)
+        let router = AppRouter()
+        router.selectedTab = .filament
+        let target = makeSpool(id: 1, material: "PLA", inUse: true)
+        let removed = makeSpool(id: 2, material: "PETG")
+        let retained = makeSpool(id: 3, material: "ABS")
+        let printers = MockPrinterService()
+        var printer = try TestData.decodePrinter()
+        printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: target.id)
+        model.configure(printerService: printers)
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [removed, retained], totalCount: 2)
+        await SpoolInventoryView.reloadInventory(viewModel: model, router: router)
+        let read = AsyncBarrier()
+        defer { read.close(); model.clearHighlight() }
+        printers.listHandler = { [printer] _ in await read.arriveAndWait(); return [printer] }
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [target, removed, retained], totalCount: 3)
+        router.navigate(to: .spoolDetail(id: target.id), capabilities: .defaults)
+        let route = Task { await SpoolInventoryView.reloadInventory(viewModel: model, router: router) }
+        await read.waitUntilArrived()
+        await model.deleteSpool(removed)
+        mockService.errorToThrow = NetworkError.timeout
+        await model.deleteSpool(retained)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(model.spools.map(\.id), [retained.id])
+        read.release()
+        await route.value
+        XCTAssertEqual(model.spools.map(\.id), [target.id, retained.id])
+        XCTAssertEqual(model.highlightedSpoolId, target.id)
+        XCTAssertEqual(model.assignedPrinterName(for: target.id), printer.name)
+        XCTAssertTrue(model.printerAssignmentsLoaded)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertNotNil(model.errorMessage)
+
+        mockService.errorToThrow = nil
+        printers.listHandler = nil
+        await SpoolInventoryView.reloadInventory(viewModel: model, router: router)
+        XCTAssertEqual(model.spools.map(\.id), [target.id, removed.id, retained.id])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.assignedPrinterName(for: target.id))
+        XCTAssertEqual(model.highlightGeneration, 1)
+    }
+
+    func testOrdinaryRefreshPreservesInterveningTagUpdateAndLinkedSpool() async throws {
+        for priorTag: Bool? in [false, nil] {
+            let model = SpoolInventoryViewModel()
+            model.configure(spoolService: mockService)
+            let cached = makeSpool(id: 1, material: "PLA", hasNfcTag: false)
+            let linked = makeSpool(id: 2, material: "PETG", name: "Ocean PETG", hasNfcTag: priorTag)
+            let untagged = makeSpool(id: 3, material: "PLA", hasNfcTag: false)
+            model.spools = [cached, untagged]
+            let read = AsyncBarrier()
+            let expiry = AsyncBarrier()
+            defer { read.close(); model.clearHighlight(); expiry.close() }
+            model._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+            let printers = MockPrinterService()
+            printers.listHandler = { _ in await read.arriveAndWait(); return [] }
+            model.configure(printerService: printers)
+            mockService.spoolsPageToReturn = SpoolmanPagedResult(
+                items: [makeSpool(id: 1, material: "ABS", hasNfcTag: false), untagged], totalCount: 2
+            )
+            let refresh = Task { await model.loadSpools() }
+            await read.waitUntilArrived()
+            model.completeNFCTagLink(to: cached)
+            model.completeNFCTagLink(to: linked)
+            let immediateTag = model.findSpool(byId: linked.id)?.hasNfcTag
+            let immediateHighlight = model.highlightedSpoolId
+            model.showOnlyMissingNFC = true
+            let immediatelyMissing = model.filteredSpools.map(\.id)
+            model.showOnlyMissingNFC = false
+            read.release()
+            await refresh.value
+
+            let published = try XCTUnwrap(model.findSpool(byId: linked.id))
+            let state = priorTag == nil ? "nil" : "false"
+            XCTAssertEqual(immediateTag, true, "Immediate tag: \(state)")
+            XCTAssertEqual(immediatelyMissing, [untagged.id], "Immediate filter: \(state)")
+            XCTAssertEqual(immediateHighlight, linked.id)
+            XCTAssertEqual(model.spools.map(\.id), [linked.id, cached.id, untagged.id])
+            XCTAssertEqual(model.findSpool(byId: cached.id)?.hasNfcTag, true)
+            XCTAssertEqual(model.findSpool(byId: cached.id)?.material, "ABS")
+            XCTAssertEqual(published.hasNfcTag, true, "Published tag: \(state)")
+            XCTAssertEqual(model.highlightedSpoolId, linked.id)
+            XCTAssertTrue(model.printerAssignmentsLoaded)
+            model.showOnlyMissingNFC = true
+            XCTAssertEqual(model.filteredSpools.map(\.id), [untagged.id], "Published filter: \(state)")
+        }
+    }
+
+    func testFailedTargetLookupRetainsRouteUntilFilteredSpoolIsRevealedOnRetry() async {
+        let router = AppRouter()
+        let loaded = makeSpool(id: 1, material: "PLA", inUse: true)
+        let scanned = makeSpool(id: 501, material: "PETG", inUse: false)
+        router.navigate(to: .spoolDetail(id: scanned.id), capabilities: .defaults)
+        let firstPage = SpoolmanPagedResult(items: [loaded], totalCount: 2)
+        mockService.spoolsPagesToReturn = [
+            firstPage, firstPage, firstPage,
+            SpoolmanPagedResult(items: [loaded, scanned], totalCount: 2)
+        ]
+        mockService.onListSpools = { [weak service = mockService] in
+            if service?.listSpoolsCallHistory.count == 1 { service?.errorToThrow = NetworkError.timeout }
+        }
+        viewModel.selectedStatus = .inUse
+        viewModel.selectedMaterial = "PETG"
+        viewModel.searchText = "pet"
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNotNil(viewModel.scanError)
+        XCTAssertEqual(viewModel.spools.map(\.id), [loaded.id])
+        XCTAssertEqual(router.pendingSpoolHighlightId, scanned.id)
+        XCTAssertNil(viewModel.highlightedSpoolId)
+
+        mockService.errorToThrow = nil
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertNil(viewModel.scanError)
+        XCTAssertEqual(viewModel.highlightedSpoolId, scanned.id)
+        XCTAssertEqual(viewModel.filteredSpools.map(\.id), [scanned.id])
+        XCTAssertEqual(viewModel.selectedMaterial, "PETG")
+        XCTAssertEqual(viewModel.searchText, "pet")
+        viewModel.clearHighlight()
+    }
+
+    func testFailedSpoolRouteDoesNotReplayAfterAnotherDestination() async {
+        let router = AppRouter()
+        router.navigate(to: .spoolDetail(id: 501), capabilities: .defaults)
+        mockService.errorToThrow = NetworkError.timeout
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 501)
+        router.navigate(to: .farm, capabilities: .defaults)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        router.navigate(to: .spoolDetail(id: 502), capabilities: .defaults)
+        mockService.errorToThrow = nil
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.scanError, "Spool #502 not found in inventory.")
+    }
+
     func testLoadSpoolsEmpty() async {
         mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [], totalCount: 0)
 
@@ -677,6 +945,286 @@ final class SpoolInventoryViewModelTests: XCTestCase {
     }
 
     // MARK: - NFC Scanning
+
+    func testHighlightExpiringOffscreenRestartsOnceUnlessSuperseded() async throws {
+        let router = AppRouter()
+        router.selectedTab = .filament
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "PETG")], totalCount: 2
+        )
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        for supersede in [false, true] {
+            let expiry = AsyncBarrier()
+            defer { expiry.close() }
+            viewModel._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+            viewModel.setHighlight(spoolId: 1)
+            let task = try XCTUnwrap(viewModel._currentHighlightExpiryTask)
+            router.selectedTab = .farm
+            expiry.release()
+            await task.value
+            XCTAssertNil(viewModel.highlightedSpoolId)
+            viewModel._highlightExpirySleepOverride = nil
+            router.selectedTab = .filament
+            if supersede { viewModel.setHighlight(spoolId: 2) }
+            await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+            XCTAssertEqual(viewModel.highlightedSpoolId, supersede ? 2 : 1)
+            viewModel.clearHighlight()
+        }
+    }
+
+    func testLinkBehindScanSheetRevealsOnlyAfterDismissalAndOutlivesOldExpiry() async throws {
+        let router = AppRouter()
+        router.selectedTab = .filament
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "PETG")], totalCount: 2
+        )
+        let oldExpiry = AsyncBarrier()
+        let newExpiry = AsyncBarrier()
+        defer { oldExpiry.close(); newExpiry.close(); viewModel.clearHighlight() }
+        viewModel._highlightExpirySleepOverride = { _, spool in
+            await (spool == 1 ? oldExpiry : newExpiry).arriveAndWait()
+        }
+        router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+        let expiring = try XCTUnwrap(viewModel._currentHighlightExpiryTask)
+
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1, "Nothing new is revealed behind the scanner")
+
+        router.scanSheetDismissed(scan)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 2)
+        oldExpiry.release()
+        await expiring.value
+        XCTAssertEqual(viewModel.highlightedSpoolId, 2, "The superseded expiry cannot clear the revealed link")
+    }
+
+    func testResultRoutedDuringDismissalWaitsForRetriedScanAndOutlivesOldExpiry() async throws {
+        try await checkRoutedResultWaitsForRetriedScan(retryRoutes: false)
+    }
+
+    func testRetriedScanResultSupersedesResultWaitingBehindIt() async throws {
+        try await checkRoutedResultWaitsForRetriedScan(retryRoutes: true)
+    }
+
+    /// The scanner's own result and an external link arriving while it
+    /// dismisses route the same way. A queued retry then presents Scan again
+    /// from ContentView's onDismiss, so no route is deferred.
+    private func checkRoutedResultWaitsForRetriedScan(retryRoutes: Bool) async throws {
+        let router = AppRouter()
+        router.selectedTab = .filament
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(
+            items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "PETG"), makeSpool(id: 3, material: "ABS")],
+            totalCount: 3
+        )
+        let oldExpiry = AsyncBarrier()
+        let newExpiry = AsyncBarrier()
+        defer { oldExpiry.close(); newExpiry.close(); viewModel.clearHighlight() }
+        viewModel._highlightExpirySleepOverride = { _, spool in
+            await (spool == 1 ? oldExpiry : newExpiry).arriveAndWait()
+        }
+        router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+        let expiring = try XCTUnwrap(viewModel._currentHighlightExpiryTask)
+        let reads = mockService.listSpoolsCallHistory.count
+
+        let scan = UUID()
+        router.scanSheetPresented(scan)
+        router.beginScanFlowDismissal(queuedExternalRequestID: UUID())
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(mockService.listSpoolsCallHistory.count, reads, "Nothing loads while the scanner dismisses")
+
+        router.completeScanFlowDismissal(capabilities: .defaults)
+        XCTAssertTrue(router.consumeExternalScanRequest())
+        router.scanSheetPresented(scan)
+        XCTAssertFalse(router.hasDeferredRoute)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(mockService.listSpoolsCallHistory.count, reads, "Nothing loads behind the retried scanner")
+        XCTAssertEqual(router.pendingSpoolHighlightId, 2)
+        XCTAssertEqual(viewModel.highlightedSpoolId, 1)
+
+        var revealed = 2
+        if retryRoutes {
+            router.beginScanFlowDismissal(queuedExternalRequestID: nil)
+            router.navigate(to: .spoolDetail(id: 3), capabilities: .defaults)
+            router.completeScanFlowDismissal(capabilities: .defaults)
+            revealed = 3
+        }
+        router.scanSheetDismissed(scan)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertGreaterThan(mockService.listSpoolsCallHistory.count, reads)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, revealed)
+        oldExpiry.release()
+        await expiring.value
+        XCTAssertEqual(viewModel.highlightedSpoolId, revealed, "The superseded expiry cannot clear the revealed result")
+    }
+
+    func testNewScanDoesNotWaitForSupersededMissingSpoolLookup() async throws {
+        try await checkScanSupersedesLookup(routed: false)
+    }
+
+    func testNewScanSupersedesSuspendedSpoolRoute() async throws {
+        try await checkScanSupersedesLookup(routed: true)
+    }
+
+    private func checkScanSupersedesLookup(routed: Bool) async throws {
+        for stage in ["spools", "printers"] {
+            let router = AppRouter()
+            router.selectedTab = .filament
+            let model = SpoolInventoryViewModel()
+            let service = MockSpoolService()
+            let scanner = MockScannerService()
+            let printers = MockPrinterService()
+            let current = makeSpool(id: 2, material: "PETG", inUse: true)
+            var printer = try TestData.decodePrinter()
+            printer.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: current.id)
+            printers.printersToReturn = [printer]
+            service.spoolsPageToReturn = SpoolmanPagedResult(items: [current], totalCount: 1)
+            model.configure(spoolService: service)
+            model.configure(printerService: printers)
+            model.configureNFC(scanner: scanner)
+            await SpoolInventoryView.reloadInventory(viewModel: model, router: router)
+            let lookup = AsyncBarrier()
+            let expiry = AsyncBarrier()
+            defer { lookup.close(); model.clearHighlight(); expiry.close() }
+            model._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+            service.spoolsPageToReturn = SpoolmanPagedResult(
+                items: [makeSpool(id: 1, material: "PLA"), makeSpool(id: 2, material: "ABS")], totalCount: 2
+            )
+            if stage == "spools" { service.beforeListSpools = { await lookup.arriveAndWait() } }
+            printers.listHandler = { _ in
+                if stage == "printers" { await lookup.arriveAndWait() }
+                return []
+            }
+            let first: Task<Void, Never>
+            if routed {
+                router.navigate(to: .spoolDetail(id: 1), capabilities: .defaults)
+                first = Task { await SpoolInventoryView.reloadInventory(viewModel: model, router: router) }
+            } else {
+                scanner.scanResultToReturn = .spoolId(1)
+                first = try XCTUnwrap(model.handleNFCScan())
+            }
+            await lookup.waitUntilArrived()
+            scanner.scanResultToReturn = .spoolId(current.id)
+            let second = try XCTUnwrap(model.handleNFCScan())
+            let completed = expectation(description: "Cached scan finished while \(stage) suspended")
+            Task {
+                await second.value
+                completed.fulfill()
+            }
+            await fulfillment(of: [completed], timeout: 5)
+            @MainActor func checkCurrent() {
+                XCTAssertNil(router.pendingSpoolHighlightId, stage)
+                XCTAssertFalse(model.isScanning, stage)
+                XCTAssertFalse(model.isLoading, stage)
+                XCTAssertNil(model.scanError, stage)
+                XCTAssertEqual(model.highlightedSpoolId, current.id, stage)
+                XCTAssertEqual(model.highlightGeneration, 1, stage)
+                XCTAssertEqual(model.spools.map(\.id), [current.id], stage)
+                XCTAssertEqual(model.spools.first?.material, current.material, stage)
+                XCTAssertTrue(model.printerAssignmentsLoaded, stage)
+                XCTAssertEqual(model.assignedPrinterName(for: current.id), printer.name, stage)
+            }
+            checkCurrent()
+            lookup.release()
+            await first.value
+            await second.value
+            checkCurrent()
+            XCTAssertEqual(scanner.scanCallCount, routed ? 1 : 2)
+            XCTAssertEqual(service.listSpoolsCallHistory.count, 2)
+        }
+    }
+
+    func testNewScanReplacesFailedSpoolRouteButYieldsToNextLink() async throws {
+        let router = AppRouter()
+        let routed = makeSpool(id: 1, material: "PLA")
+        let cached = makeSpool(id: 2, material: "PETG")
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [cached], totalCount: 1)
+        router.selectedTab = .filament
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        router.navigate(to: .spoolDetail(id: routed.id), capabilities: .defaults)
+        mockService.errorToThrow = NetworkError.timeout
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNotNil(viewModel.scanError)
+        XCTAssertEqual(router.pendingSpoolHighlightId, routed.id)
+        viewModel.scanError = nil
+        mockService.errorToThrow = nil
+
+        let expiry = AsyncBarrier()
+        defer { viewModel.clearHighlight(); expiry.close() }
+        viewModel._highlightExpirySleepOverride = { _, _ in await expiry.arriveAndWait() }
+        mockScanner.scanResultToReturn = .spoolId(cached.id)
+        let scan = try XCTUnwrap(viewModel.handleNFCScan())
+        await scan.value
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, cached.id)
+        mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [routed, cached], totalCount: 2)
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertEqual(viewModel.highlightedSpoolId, cached.id)
+        XCTAssertEqual(viewModel.highlightGeneration, 1)
+
+        router.navigate(to: .spoolDetail(id: routed.id), capabilities: .defaults)
+        router.selectedTab = .queue
+        XCTAssertNil(viewModel.handleNFCScan())
+        XCTAssertEqual(router.pendingSpoolHighlightId, routed.id)
+        router.selectedTab = .filament
+        await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertEqual(viewModel.highlightedSpoolId, routed.id)
+        XCTAssertEqual(viewModel.highlightGeneration, 2)
+    }
+
+    func testHiddenNFCMatchWaitsForVisibleInventoryAndYieldsToNewerRoutes() async throws {
+        for reroute in [false, true] {
+            let router = AppRouter()
+            router.selectedTab = .filament
+            let scanned = makeSpool(id: 1, material: "PLA")
+            let newer = makeSpool(id: 2, material: "PETG")
+            mockService.spoolsPageToReturn = SpoolmanPagedResult(items: [scanned, newer], totalCount: 2)
+            await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+            mockScanner.scanResultToReturn = .nfcTag(ScannedNFCTag(
+                uid: "test-tag", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
+            ))
+            let lookup = AsyncBarrier()
+            defer { lookup.close() }
+            mockService.beforeScanTag = { await lookup.arriveAndWait() }
+            mockService.tagScanToReturn = SpoolmanTagScanResponse(
+                matchedSpoolId: scanned.id, matchedFilamentId: nil, spool: nil, filament: nil, created: false
+            )
+            let scan = try XCTUnwrap(viewModel.handleNFCScan())
+            await lookup.waitUntilArrived()
+            router.selectedTab = .queue
+            if reroute {
+                router.navigate(to: .spoolDetail(id: newer.id), capabilities: .defaults)
+                router.selectedTab = .queue
+            }
+            lookup.release()
+            await scan.value
+            XCTAssertFalse(viewModel.isScanning)
+            XCTAssertNil(viewModel.highlightedSpoolId)
+            XCTAssertNil(viewModel._currentHighlightExpiryTask)
+            XCTAssertNil(viewModel.scanError)
+            router.selectedTab = .filament
+            await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+            XCTAssertEqual(viewModel.highlightedSpoolId, reroute ? newer.id : scanned.id)
+            XCTAssertNotNil(viewModel._currentHighlightExpiryTask)
+            viewModel.clearHighlight()
+            await SpoolInventoryView.reloadInventory(viewModel: viewModel, router: router)
+            XCTAssertNil(viewModel.highlightedSpoolId, "The result must only be consumed once")
+        }
+    }
 
     func testHandleNFCScanNotAvailable() {
         mockScanner.mockIsAvailable = false
