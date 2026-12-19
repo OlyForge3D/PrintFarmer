@@ -323,6 +323,12 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
     // Job Management
     public async Task<Job?> GetJobAsync(string baseUrl, PrinterCredential? credentials = null, CancellationToken ct = default)
+        => (await GetJobObservationAsync(baseUrl, credentials, ct)).Job;
+
+    public async Task<PrusaLinkJobObservation> GetJobObservationAsync(
+        string baseUrl,
+        PrinterCredential? credentials = null,
+        CancellationToken ct = default)
     {
         BackendHttpTransport client = GetClientForCredentials(credentials);
         using HttpRequestMessage request = CreateRequest(HttpMethod.Get, new Uri(EnsureBaseUri(baseUrl), "api/v1/job").ToString(), credentials);
@@ -330,12 +336,14 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
-            return null;
+            return new PrusaLinkJobObservation(null, NoCurrentJobConfirmed: true);
         }
 
         _ = response.EnsureSuccessStatusCode();
         string json = await response.Content.ReadAsStringAsync(ct);
-        return JsonSerializer.Deserialize<Job>(json, _jsonOptions);
+        return new PrusaLinkJobObservation(
+            JsonSerializer.Deserialize<Job>(json, _jsonOptions),
+            NoCurrentJobConfirmed: false);
     }
 
     public async Task<bool> StopJobAsync(string baseUrl, int jobId, PrinterCredential? credentials = null, CancellationToken ct = default)
@@ -465,7 +473,7 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
         request.Content = new StreamContent(fileStream);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        request.Content.Headers.ContentLength = fileStream.Length;
+        request.Content.Headers.ContentLength = fileStream.CanSeek ? fileStream.Length - fileStream.Position : fileStream.Length;
 
         request.Headers.Add("Print-After-Upload", printAfterUpload ? "?1" : "?0");
         request.Headers.Add("Overwrite", overwrite ? "?1" : "?0");
@@ -492,12 +500,22 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
 
     public async Task<bool> StartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
     {
+        HttpStatusCode status = await SendStartPrintAsync(baseUrl, storagePath, filePath, credentials, ct);
+        return (int)status is >= 200 and < 300;
+    }
+
+    /// <summary>
+    /// Sends the start-print request and returns the printer's status code so callers can tell an
+    /// explicit rejection from an ambiguous failure. Transport failures propagate.
+    /// </summary>
+    public async Task<HttpStatusCode> SendStartPrintAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
+    {
         BackendHttpTransport client = GetClientForCredentials(credentials);
         using HttpRequestMessage request = CreateRequest(HttpMethod.Post, new Uri(EnsureBaseUri(baseUrl), $"api/v1/files{storagePath}{filePath}").ToString(), credentials);
         request.Content = new StringContent(string.Empty);
 
         using HttpResponseMessage response = await client.SendAsync(request, ct);
-        return response.IsSuccessStatusCode;
+        return response.StatusCode;
     }
 
     public async Task<FileStatus> CheckFileStatusAsync(string baseUrl, string storagePath, string filePath, PrinterCredential? credentials = null, CancellationToken ct = default)
@@ -973,6 +991,15 @@ public partial class PrusaLinkApiClient : IPrusaLinkApiClient, IDisposable
         using HttpRequestMessage request =
             CreateRequest(HttpMethod.Get, requestUrl, credentials);
         using HttpResponseMessage response = await client.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Firmware without the history endpoint (e.g. Prusa Core One) answers 404 on the
+            // first page. A 404 for a later page of a working endpoint is non-contiguous data.
+            throw start == 0
+                ? new HistoryUnsupportedException("PrusaLink firmware does not expose /api/history.")
+                : new InvalidDataException("PrusaLink history page disappeared during an authoritative scan.");
+        }
+
         response.EnsureSuccessStatusCode();
         string content = await ReadBoundedStringAsync(
             response.Content,

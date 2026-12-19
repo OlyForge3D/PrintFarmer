@@ -4,11 +4,10 @@
 
 Before spawning an agent, determine which model to use. Check these layers in order — first match wins:
 
-**Vasquez user override:** The user explicitly authorizes `gemini-3.8-flash` for every Vasquez
-review. Resolve this exact configured ID from `.squad/config.json` →
-`agentModelOverrides.vasquez` before the normal layers. Do not pass `latest`, infer a Gemini Pro
-ID, or substitute another model. If this exact model is unavailable, do not dispatch Vasquez;
-report the reviewer blocked.
+**Vasquez exception:** Instead of the layers below (including `defaultModel`),
+follow the [charter](../.squad/agents/vasquez/charter.md#model) at dispatch.
+Prefer available Gemini where permitted; otherwise omit `model` for runtime
+selection. Do not infer availability from the catalog below.
 
 **Layer 0 — Persistent Config (`.squad/config.json`):** On session start, read `.squad/config.json`. If `agentModelOverrides.{agentName}` exists, use that model for this specific agent. Otherwise, if `defaultModel` exists, use it for ALL agents. This layer survives across sessions — the user set it once and it sticks.
 
@@ -95,7 +94,7 @@ If the fallback chain is exhausted, omit the `model` parameter entirely.
 🎨 Redfoot (claude-opus-4.8 · visual) — designing color system
 📋 Scribe (gpt-5.6-luna · fast) — logging session
 ⚡ Keaton (gpt-5.6-sol · architecture) — reviewing proposal
-🧪 Vasquez (gemini-3.8-flash · user-authorized) — independently reviewing implementation
+🧪 Vasquez (unknown · runtime selection not reported) — independently reviewing implementation
 ```
 
 Include a tier annotation only when the model was bumped or a specialist was chosen. Default-tier spawns just show the model name.
@@ -111,7 +110,7 @@ Reasoning effort is resolved independently **after** the model is selected. Chec
 - **Code reviewers:**
   - Bishop (`claude-opus-5.5`): reasoning effort `medium`
   - Hicks (`gpt-5.6-sol`): reasoning effort `medium`
-  - Vasquez (`gemini-3.8-flash`, user-authorized): reasoning effort `medium`
+  - Vasquez: reasoning effort `medium` where supported and permitted
 
 These overrides are automatically resolved when spawning. Work continues until verified and mandatory gates pass. Unavoidable platform/provider hard limits still apply.
 

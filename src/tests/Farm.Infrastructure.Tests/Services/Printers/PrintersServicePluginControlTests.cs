@@ -14,6 +14,105 @@ namespace Farm.Infrastructure.Tests.Services.Printers;
 public sealed class PrintersServicePluginControlTests
 {
     [Theory]
+    [InlineData(BackendControlOperation.Resume)]
+    [InlineData(BackendControlOperation.EmergencyStop)]
+    [InlineData(BackendControlOperation.Pause)]
+    [InlineData(BackendControlOperation.Cancel)]
+    public async Task CancelledLookup_DoesNotStartLateControl(BackendControlOperation operation)
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var lookup = new TaskCompletionSource<Printer?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        var control = client.As<ISupportsControlOperations>();
+        var emergency = client.As<ISupportsEmergencyStop>();
+        PrintersService service = CreateService(db, printer, client.Object, lookup: lookup);
+        using var cancellation = new CancellationTokenSource();
+        Task send = operation switch
+        {
+            BackendControlOperation.EmergencyStop => service.EmergencyStopAsync(printer.Id, cancellation.Token),
+            BackendControlOperation.Pause => service.PauseAsync(printer.Id, cancellation.Token),
+            BackendControlOperation.Cancel => service.CancelPrintAsync(printer.Id, cancellation.Token),
+            _ => service.ExecuteControlAsync(printer.Id, operation, cancellation.Token),
+        };
+        cancellation.Cancel();
+        lookup.SetResult(printer);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+        control.VerifyNoOtherCalls();
+        emergency.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task BusyPause_PreservesIncidentConflictWithoutChangingDirectControl()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        var control = client.As<ISupportsControlOperations>();
+        control.Setup(c => c.PauseAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default))
+            .ThrowsAsync(new PrinterBackendBusyException("busy"));
+        PrintersService service = CreateService(db, printer, client.Object);
+        await Assert.ThrowsAsync<PrinterBackendBusyException>(() =>
+            service.ExecuteIncidentControlAsync(printer.Id, BackendControlOperation.Pause, p => Task.FromResult(p.Id == printer.Id), default));
+        (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default)).Status.Should().Be(BackendControlStatus.Unknown);
+        control.Verify(c => c.PauseAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task Abort_CancelledWait_DoesNotHideUnfinishedProviderCall()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        var control = client.As<ISupportsControlOperations>();
+        using var cancellation = new CancellationTokenSource();
+        control.Setup(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), cancellation.Token))
+            .Returns(pending.Task);
+        PrintersService service = CreateService(db, printer, client.Object);
+        Task send = service.ExecuteControlAsync(printer.Id, BackendControlOperation.Abort, cancellation.Token);
+        cancellation.Cancel();
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+            PrinterDirectControl.HasLiveSender(printer.Id).Should().BeTrue();
+        }
+        finally
+        {
+            pending.SetResult(true);
+        }
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (PrinterDirectControl.HasLiveSender(printer.Id))
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        control.Verify(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), cancellation.Token), Times.Once);
+    }
+
+    [Fact]
+    public async Task QueuedAbort_RechecksResolvedPrinterWithoutBlockingFreshDirectControl()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOperations> control = client.As<ISupportsControlOperations>();
+        control.Setup(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default)).ReturnsAsync(true);
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        long original = printer.Revision;
+        printer.Revision++;
+        BackendControlOutcome rejected = await service.ExecuteQueuedAbortAsync(printer.Id, original, default);
+        rejected.Status.Should().Be(BackendControlStatus.Rejected);
+        rejected.ErrorCode.Should().Be("abort_not_sent");
+        control.VerifyNoOtherCalls();
+        (await service.ExecuteQueuedAbortAsync(printer.Id, printer.Revision, default)).Status.Should().Be(BackendControlStatus.Accepted);
+        (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Abort, default)).Status.Should().Be(BackendControlStatus.Accepted);
+        control.Verify(c => c.CancelAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default), Times.Exactly(2));
+    }
+
+    [Theory]
     [InlineData("home")]
     [InlineData("xy")]
     [InlineData("z")]
@@ -335,10 +434,11 @@ public sealed class PrintersServicePluginControlTests
 
     private static PrintersService CreateService(
         AppDbContext db, Printer printer, IBackendClient client, IPrinterStatusClientFactory? statusClientFactory = null,
-        Farm.Infrastructure.Services.Interfaces.ISpoolmanService? spoolmanService = null)
+        Farm.Infrastructure.Services.Interfaces.ISpoolmanService? spoolmanService = null, TaskCompletionSource<Printer?>? lookup = null)
     {
         var printers = new Mock<IPrintersRepository>();
-        printers.Setup(repository => repository.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        printers.Setup(repository => repository.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>()))
+            .Returns(() => lookup?.Task ?? Task.FromResult<Printer?>(printer));
         printers.Setup(repository => repository.FindByIdWithToolheadsAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
         var unitOfWork = new Mock<IUnitOfWork>();
         unitOfWork.Setup(unit => unit.Printers).Returns(printers.Object);
@@ -347,8 +447,15 @@ public sealed class PrintersServicePluginControlTests
         var protector = new Mock<ISensitiveDataProtector>();
         protector.Setup(value => value.Unprotect(It.IsAny<string>())).Returns((string value) => value);
 
+        var capabilities = new Mock<IBackendCapabilityFactory>();
+        if (client is ISupportsControlOperations control)
+        {
+            ISupportsControlOperations? operations = control;
+            capabilities.Setup(c => c.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out operations)).Returns(true);
+        }
+
         return new PrintersService(
-            unitOfWork.Object, db, factory.Object, Mock.Of<IBackendCapabilityFactory>(),
+            unitOfWork.Object, db, factory.Object, capabilities.Object,
             Mock.Of<Farm.Infrastructure.Services.Catalog.ICatalogService>(),
             Mock.Of<IHttpClientFactory>(), NullLogger<PrintersService>.Instance,
             Mock.Of<IPrinterStatusBroadcaster>(), Mock.Of<IMultiPrinterStatusCoordinator>(),

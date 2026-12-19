@@ -4,6 +4,45 @@ import SnapshotTesting
 @testable import PrintFarmer
 
 @MainActor
+private struct PrinterDetailPanelReentryHarness: View {
+    @State private var selection: PrinterDetailPanel = .control
+    @State private var isDetailPresented = true
+    let printer: Printer
+
+    private var controlPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Control page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ControlActionButton(
+                title: isDetailPresented ? "Close detail" : "Reopen detail",
+                identifier: "printer.detail.test.reentry",
+                compact: true
+            ) {
+                isDetailPresented.toggle()
+            }
+
+            if isDetailPresented {
+                PrinterDetailPanelsHost(
+                    selection: $selection, controlsAvailable: true, printer: printer,
+                    status: { Color.clear }, control: { controlPage },
+                    filament: { Color.clear }, queue: { Color.clear }
+                )
+            }
+        }
+    }
+}
+
+@MainActor
 final class PrinterCardSnapshotTests: XCTestCase {
     func testCardSnapshotsAdaptToPhoneTabletAppearanceAndLargestType() throws {
         let printer = try TestData.decodePrinter()
@@ -529,6 +568,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     /// `PrinterControlsAccess.isEntryVisible(for:)` returns `true`.
     private func makePrinter(
         backend: PrinterBackend,
+        name: String? = nil,
         isOnline: Bool = true,
         state: String? = "idle"
     ) throws -> Printer {
@@ -545,10 +585,16 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             case .unknown: return "Unknown"
             }
         }()
-        let json = TestJSON.printer.replacingOccurrences(
+        var json = TestJSON.printer.replacingOccurrences(
             of: "\"backend\": \"Moonraker\"",
             with: "\"backend\": \"\(backendString)\""
         )
+        if let name {
+            json = json.replacingOccurrences(
+                of: "\"name\": \"Prusa MK4\"",
+                with: "\"name\": \"\(name)\""
+            )
+        }
         var printer = try TestData.decodePrinter(from: json)
         printer.isOnline = isOnline
         printer.state = state
@@ -693,6 +739,12 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         let required = (try XCTUnwrap(label.text) as NSString).size(withAttributes: [.font: font])
                         XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(required.width), label.text ?? "")
                         XCTAssertGreaterThanOrEqual(label.bounds.height + 1, ceil(font.lineHeight), label.text ?? "")
+                        // A wide-enough title can still be drawn past the window edge.
+                        let frame = label.convert(label.bounds, to: window)
+                        XCTAssertTrue(
+                            window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                            "\(label.text ?? "") at \(frame) leaves the \(Int(width))pt window at \(textSize)"
+                        )
                     }
                     for control in nativeControls(in: controller.view) {
                         XCTAssertGreaterThanOrEqual(control.bounds.height, 44)
@@ -1288,6 +1340,354 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         attachment.name = "review-only-production-PrinterInstrumentPanelControls-mock-\(scenario)-\(Int(size.width))x\(Int(size.height))-\(UIDevice.current.userInterfaceIdiom)"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// Bottom-anchored scrolling aligns the target edge with the viewport edge;
+    /// pixel-rounded offsets can overshoot by a fraction of a point.
+    private static func isFullyVisible(_ frame: CGRect, in viewport: CGRect) -> Bool {
+        viewport.insetBy(dx: -1, dy: -1).contains(frame)
+    }
+
+    /// The selector's vertical scroll container, if the header had to scroll.
+    private func enclosingScrollView(of view: UIView) -> UIScrollView? {
+        var current = view.superview
+        while let candidate = current {
+            if let scroll = candidate as? UIScrollView, scroll.contentSize.height > 0,
+               scroll.contentSize.width <= scroll.bounds.width + 1 {
+                return scroll
+            }
+            current = candidate.superview
+        }
+        return nil
+    }
+
+    func test_accessibilitySelectorRevealsRetainedSelectionWithUsablePageViewport() async throws {
+        let printer = try makePrinter(backend: .moonraker)
+        let content = PrinterDetailPanelReentryHarness(printer: printer)
+        .environment(\.dynamicTypeSize, .accessibility5)
+        .frame(width: 320, height: 430)
+        let (window, controller) = install(content)
+        defer { window.isHidden = true }
+        controller.safeAreaRegions = []
+        window.frame.size = CGSize(width: 320, height: 430)
+        controller.view.frame = window.bounds
+        try await settle(controller)
+
+        let toggle = try panelControl("printer.detail.test.reentry", in: controller)
+        toggle.sendActions(for: .touchUpInside)
+        try await settle(controller)
+        XCTAssertFalse(
+            nativeControls(in: controller.view).contains {
+                $0.accessibilityIdentifier == "printer.detail.panel.select.control"
+            },
+            "The detail host must unmount before reentry"
+        )
+        try panelControl("printer.detail.test.reentry", in: controller)
+            .sendActions(for: .touchUpInside)
+        try await settle(controller)
+
+        let control = try panelControl("printer.detail.panel.select.control", in: controller)
+        XCTAssertTrue(control.isSelected, "The retained Controls selection must remain selected")
+        let controlFrame = control.convert(control.bounds, to: window)
+        XCTAssertTrue(window.bounds.contains(controlFrame), "The selected panel must be visible after reentry")
+
+        func scrollViews(in view: UIView) -> [UIScrollView] {
+            ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        let headerScroll = try XCTUnwrap(
+            enclosingScrollView(of: control),
+            "Accessibility-size overflow must use the scrollable header"
+        )
+        XCTAssertTrue(
+            headerScroll.convert(headerScroll.bounds, to: window).contains(controlFrame),
+            "The selected panel must scroll into the header viewport"
+        )
+
+        let pageScroll = try XCTUnwrap(
+            scrollViews(in: controller.view)
+                .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                .max { $0.contentSize.height < $1.contentSize.height },
+            "The active Controls page must remain vertically scrollable"
+        )
+        let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+        XCTAssertTrue(pageScroll.isScrollEnabled, "Overflowing page content must remain scrollable")
+        XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The header must leave a usable page viewport")
+        XCTAssertLessThanOrEqual(controlFrame.maxY, pageViewport.minY, "The header must not cover the selected control")
+    }
+
+    func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
+        let printerName = "North Farm Printer Station Distinct Unit 02"
+        let printer = try makePrinter(backend: .moonraker, name: printerName)
+        XCTAssertEqual(printer.name, printerName)
+        let page = ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Printer detail page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+
+        enum Contract { case pinnedIdentity, selectedVisible, degraded }
+        // PrinterDetailView hides the navigation bar and insets the host by its
+        // detailHeader (~116pt at AX5: "Farm" stacked over "Open in web") and, on
+        // Control, the E-Stop bar (~75pt). Landscape iPhone SE (375pt) therefore
+        // leaves ~184pt. With a 100pt page, the ~63pt compact identity and a ~63pt
+        // selector row cannot both fit there, so the identity scrolls with the
+        // selector. Below one row the page still keeps 100pt.
+        let hosts: [(height: CGFloat, contract: Contract)] = [
+            (280, .pinnedIdentity), (184, .selectedVisible), (150, .degraded)
+        ]
+        for (hostHeight, contract) in hosts {
+            for width: CGFloat in [320, 667] {
+                for selection in [PrinterDetailPanel.status, .control] {
+                    let host = "\(Int(width))x\(Int(hostHeight)) \(selection.title)"
+                    let content = PrinterDetailPanelsHost(
+                        selection: .constant(selection), controlsAvailable: true, printer: printer,
+                        status: { page }, control: { page }, filament: { page }, queue: { page }
+                    )
+                    .environment(\.dynamicTypeSize, .accessibility5)
+                    .frame(width: width, height: hostHeight)
+                    let (window, controller) = install(content)
+                    defer { window.isHidden = true }
+                    controller.safeAreaRegions = []
+                    window.frame.size = CGSize(width: width, height: hostHeight)
+                    controller.view.frame = window.bounds
+                    // The pinning decision depends on measured heights from the first pass.
+                    try await settle(controller)
+                    try await settle(controller)
+
+                    func scrollViews(in view: UIView) -> [UIScrollView] {
+                        ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+                    }
+                    func labels(in view: UIView) -> [UILabel] {
+                        ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
+                    }
+                    let nameLabel = try XCTUnwrap(
+                        labels(in: controller.view).first { $0.text == printerName },
+                        "The printer name must be backed by a rendered label at \(host)"
+                    )
+                    XCTAssertEqual(nameLabel.numberOfLines, 1)
+                    XCTAssertEqual(nameLabel.lineBreakMode, .byTruncatingMiddle)
+                    XCTAssertGreaterThan(nameLabel.bounds.width, 0)
+                    XCTAssertLessThanOrEqual(nameLabel.bounds.width, width - 32 + 1)
+                    XCTAssertTrue(
+                        VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
+                        "The full printer name must remain available to assistive technology at \(host)"
+                    )
+
+                    let selected = try panelControl(
+                        "printer.detail.panel.select.\(selection.rawValue)", in: controller
+                    )
+                    let headerScroll = try XCTUnwrap(
+                        enclosingScrollView(of: selected),
+                        "The short accessibility-size host must scroll the selector at \(host)"
+                    )
+                    let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+                    let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
+                    let selectedFrame = selected.convert(selected.bounds, to: window)
+                    if !Self.isFullyVisible(selectedFrame, in: headerFrame) {
+                        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                            _ = controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+                        }
+                        let attachment = XCTAttachment(image: image)
+                        attachment.name = "qualify3685-short-\(host.replacingOccurrences(of: " ", with: "-"))"
+                        attachment.lifetime = .keepAlways
+                        add(attachment)
+                    }
+
+                    switch contract {
+                    case .pinnedIdentity:
+                        XCTAssertTrue(window.bounds.contains(identityFrame), "Identity must stay visible at \(host)")
+                        XCTAssertLessThanOrEqual(
+                            identityFrame.maxY, headerFrame.minY + 1,
+                            "The pinned identity must remain above the selector viewport at \(host)"
+                        )
+                        XCTAssertTrue(
+                            Self.isFullyVisible(selectedFrame, in: headerFrame),
+                            "Selected button must be fully visible at \(host): \(selectedFrame) in \(headerFrame)"
+                        )
+                    case .selectedVisible:
+                        XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
+                        XCTAssertTrue(
+                            Self.isFullyVisible(selectedFrame, in: headerFrame),
+                            "Selected button must be fully visible at \(host): \(selectedFrame) in \(headerFrame)"
+                        )
+                    case .degraded:
+                        XCTAssertTrue(nameLabel.isDescendant(of: headerScroll), "Identity must scroll with the selector at \(host)")
+                        XCTAssertTrue(headerFrame.intersects(selectedFrame), "Selected button must be scrolled into view at \(host)")
+                        XCTAssertGreaterThan(
+                            headerScroll.contentSize.height, headerScroll.bounds.height,
+                            "Clipped selector content must remain scrollable at \(host)"
+                        )
+                    }
+
+                    // Every page shares this content; measure the page that is on screen.
+                    let pageScroll = try XCTUnwrap(
+                        scrollViews(in: controller.view)
+                            .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
+                            .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                            .filter { $0.convert($0.bounds, to: window).intersects(window.bounds) }
+                            .max { $0.contentSize.height < $1.contentSize.height },
+                        "The active detail page must remain scrollable at \(host)"
+                    )
+                    let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+                    XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The page must keep its minimum viewport at \(host)")
+                    XCTAssertTrue(pageScroll.isScrollEnabled, "Overflowing page content must remain scrollable at \(host)")
+                }
+            }
+        }
+    }
+
+    func test_shortAccessibilityHostKeepsNativeSelectorVisible() async throws {
+        let printerName = "North Farm Printer Station Distinct Unit 02"
+        let printer = try makePrinter(backend: .moonraker, name: printerName)
+        let page = ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Printer detail page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+        // Wide enough at AX5 for the one-row segmented picker, at the 184pt
+        // landscape production minimum used by the button-layout fixture.
+        let size = CGSize(width: 1000, height: 184)
+        for selection in [PrinterDetailPanel.status, .queue] {
+            let content = PrinterDetailPanelsHost(
+                selection: .constant(selection), controlsAvailable: true, printer: printer,
+                status: { page }, control: { page }, filament: { page }, queue: { page }
+            )
+            .environment(\.dynamicTypeSize, .accessibility5)
+            .frame(width: size.width, height: size.height)
+            let (window, controller) = install(content)
+            defer { window.isHidden = true }
+            controller.safeAreaRegions = []
+            window.frame.size = size
+            controller.view.frame = window.bounds
+            try await settle(controller)
+            try await settle(controller)
+
+            func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
+                ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
+            }
+            let segmented = try XCTUnwrap(
+                views(UISegmentedControl.self, in: controller.view).first,
+                "AX5 at \(Int(size.width))pt must use the native segmented picker"
+            )
+            XCTAssertEqual(segmented.selectedSegmentIndex, PrinterDetailPanel.allCases.firstIndex(of: selection))
+            let headerScroll = try XCTUnwrap(
+                enclosingScrollView(of: segmented), "The short host must scroll the native selector"
+            )
+            let headerFrame = headerScroll.convert(headerScroll.bounds, to: window)
+            let segmentedFrame = segmented.convert(segmented.bounds, to: window)
+            XCTAssertTrue(
+                Self.isFullyVisible(segmentedFrame, in: headerFrame),
+                "The native selector must be fully visible for \(selection.title): \(segmentedFrame) in \(headerFrame)"
+            )
+            let nameLabel = try XCTUnwrap(views(UILabel.self, in: controller.view).first { $0.text == printerName })
+            let identityFrame = nameLabel.convert(nameLabel.bounds, to: window)
+            XCTAssertTrue(
+                nameLabel.isDescendant(of: headerScroll) || identityFrame.maxY <= headerFrame.minY + 1,
+                "The identity must be pinned above the selector or scroll with it"
+            )
+            XCTAssertTrue(
+                VisibleText.collect(in: controller.view).contains { $0.contains(printerName) },
+                "The full printer name must remain available to assistive technology"
+            )
+            let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "qualify3685-native-\(Int(size.width))x\(Int(size.height))-accessibility5-\(selection.rawValue)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+
+            // Every page shares this content; measure the page that is on screen.
+            let pageScroll = try XCTUnwrap(
+                views(UIScrollView.self, in: controller.view)
+                    .filter { !$0.isDescendant(of: headerScroll) && $0 !== headerScroll }
+                    .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                    .filter { $0.convert($0.bounds, to: window).intersects(window.bounds) }
+                    .max { $0.contentSize.height < $1.contentSize.height }
+            )
+            let pageViewport = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+            XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The page must keep its minimum viewport")
+        }
+    }
+
+    func test_accessibilitySelectorAndPageFitAcrossCompactHosts() async throws {
+        let printer = try makePrinter(backend: .moonraker)
+        let hosts: [(CGFloat, CGFloat)] = [(320, 568), (375, 667), (390, 844)]
+        for (width, height) in hosts {
+            for textSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
+                let page = ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(1...12, id: \.self) { row in
+                            Text("Status page row \(row)")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .background(Color.pfBackgroundTertiary, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    .padding(16)
+                }
+                let content = PrinterDetailPanelsHost(
+                    selection: .constant(.status), controlsAvailable: true, printer: printer,
+                    status: { page }, control: { Color.clear },
+                    filament: { Color.clear }, queue: { Color.clear }
+                )
+                .environment(\.dynamicTypeSize, textSize)
+                .frame(width: width, height: height)
+                let (window, controller) = install(content)
+                defer { window.isHidden = true }
+                controller.safeAreaRegions = []
+                window.frame.size = CGSize(width: width, height: height)
+                controller.view.frame = window.bounds
+                try await settle(controller)
+                func isVisible(_ view: UIView) -> Bool {
+                    var current: UIView? = view
+                    while let candidate = current {
+                        if candidate.isHidden || candidate.alpha <= 0.01 { return false }
+                        current = candidate.superview
+                    }
+                    return view.window === window && view.convert(view.bounds, to: window).intersects(window.bounds)
+                }
+                func scrollViews(in view: UIView) -> [UIScrollView] {
+                    ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+                }
+                let host = "\(Int(width))x\(Int(height)) \(textSize)"
+                let selectorFrames = nativeControls(in: controller.view)
+                    .filter { isVisible($0) && ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select") }
+                    .map { $0.convert($0.bounds, to: window) }
+                XCTAssertFalse(selectorFrames.isEmpty, "No visible panel selector at \(host)")
+                let selectorBottom = selectorFrames.map(\.maxY).max() ?? 0
+                // The active page's vertical scroll view; the paging TabView scrolls horizontally.
+                let pageScroll = scrollViews(in: controller.view)
+                    .filter { isVisible($0) && $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                    .max { $0.contentSize.height < $1.contentSize.height }
+                let scroll = try XCTUnwrap(pageScroll, "No visible status page scroll view at \(host)")
+                let viewport = scroll.convert(scroll.bounds, to: window).intersection(window.bounds)
+                XCTAssertGreaterThanOrEqual(viewport.minY + 0.5, selectorBottom, "The page starts under the selector at \(host)")
+                // Only the header's 12pt bottom padding and the stacked selector's 3pt
+                // container padding may separate the selector buttons from the page.
+                XCTAssertLessThanOrEqual(viewport.minY, selectorBottom + 15.5, "Empty band between selector and page at \(host)")
+                // Matches the XCUI contract in PrinterDetailPanelsUITests (page.frame.height >= 100).
+                XCTAssertGreaterThanOrEqual(viewport.height, 100, "The pinned header leaves less than a 100pt page viewport at \(host)")
+                if scroll.contentSize.height > viewport.height + 1 {
+                    XCTAssertTrue(scroll.isScrollEnabled, "Overflowing page content cannot scroll at \(host)")
+                }
+                let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+                    XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true))
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "qualify3685-fullhost-\(Int(width))x\(Int(height))-\(textSize)-\(UIDevice.current.userInterfaceIdiom)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
     }
 
     func test_snapshot_printerDetailBorderedDestructiveControls_darkMode() {

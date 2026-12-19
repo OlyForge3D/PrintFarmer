@@ -399,8 +399,14 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         DateTime? dateEnd = null,
         DateTime? deadlineStartUtc = null,
         DateTime? deadlineEndUtc = null,
+        Func<IReadOnlyCollection<Guid>, CancellationToken, Task<IReadOnlySet<Guid>>>? filterVisibleJobIds = null,
         CancellationToken ct = default)
     {
+        // Keep visibility, counts, and page rows consistent if a job's scope changes during the read.
+        await using ProviderSafeSerializableTransactionScope? transaction = filterVisibleJobIds is null
+            ? null
+            : await ProviderSafeSerializableTransaction.BeginAsync(_context, ct);
+
         IQueryable<PrintJob> query = _context.PrintJobs
             .AsNoTracking()
             .Include(pj => pj.GcodeFile)
@@ -452,6 +458,19 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             query = query.Where(pj => pj.DeadlineAtUtc.HasValue && pj.DeadlineAtUtc.Value <= deadlineEndUtc.Value);
         }
 
+        if (filterVisibleJobIds is not null)
+        {
+            List<Guid> candidateIds = await query.Select(pj => pj.Id).ToListAsync(ct);
+            IReadOnlySet<Guid> visibleIds = await filterVisibleJobIds(candidateIds, ct);
+            if (visibleIds.Count == 0)
+            {
+                return ([], 0, 0, 0, 0, 0L);
+            }
+
+            Guid[] visibleJobIds = visibleIds.ToArray();
+            query = query.Where(pj => EF.Parameter(visibleJobIds).Contains(pj.Id));
+        }
+
         // Calculate statistics for the entire filtered result set (before pagination)
         int totalCount = await query.CountAsync(ct);
         int completedCount = await query.CountAsync(pj => pj.Status == PrintJobStatus.Completed, ct);
@@ -491,6 +510,7 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             _ => query.OrderByDescending(pj => pj.ActualEndTime ?? pj.QueuedAt)
         };
 
+        List<PrintJob> jobs;
         if (mode is "filament" or "filament_desc" or "cost" or "cost_desc")
         {
             // Match the table's toolhead-first totals and actual/estimate fallback before paging.
@@ -514,12 +534,18 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
                 "cost" => values.OrderBy(value => value.Cost <= 0).ThenBy(value => value.Cost),
                 _ => values.OrderBy(value => value.Cost <= 0).ThenByDescending(value => value.Cost)
             };
-            List<PrintJob> sortedJobs = await sortedValues.ThenBy(value => value.Job.Id)
+            jobs = await sortedValues.ThenBy(value => value.Job.Id)
                 .Skip(offset).Take(limit).Select(value => value.Job).ToListAsync(ct);
-            return (sortedJobs, totalCount, completedCount, failedCount, cancelledCount, totalPrintTimeSeconds);
+        }
+        else
+        {
+            jobs = await ordered.ThenBy(pj => pj.Id).Skip(offset).Take(limit).ToListAsync(ct);
         }
 
-        List<PrintJob> jobs = await ordered.ThenBy(pj => pj.Id).Skip(offset).Take(limit).ToListAsync(ct);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(ct);
+        }
 
         return (jobs, totalCount, completedCount, failedCount, cancelledCount, totalPrintTimeSeconds);
     }
@@ -680,14 +706,26 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
 
     public async Task UpdatePrinterLastHistorySeedAsync(Guid printerId, DateTime lastSeedUtc, CancellationToken ct = default)
     {
-        // Keep history-watermark updates isolated from concurrent user edits to Printer.
         await _context.PrinterServiceStates
-            .Where(s => s.PrinterId == printerId)
+            .Where(s => s.PrinterId == printerId
+                && (!s.LastHistorySeedUtc.HasValue || s.LastHistorySeedUtc < lastSeedUtc))
             .ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(state => state.LastHistorySeedUtc, lastSeedUtc)
                     .SetProperty(state => state.Revision, state => state.Revision + 1),
                 ct);
+    }
+
+    public async Task<bool> TryReplacePrinterLastHistorySeedAsync(
+        Guid printerId, DateTime observedSeedUtc, DateTime replacementSeedUtc, CancellationToken ct = default)
+    {
+        return await _context.PrinterServiceStates
+            .Where(state => state.PrinterId == printerId && state.LastHistorySeedUtc == observedSeedUtc)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(state => state.LastHistorySeedUtc, replacementSeedUtc)
+                    .SetProperty(state => state.Revision, state => state.Revision + 1),
+                ct) == 1;
     }
 
     public async Task<HashSet<string>> GetExternalJobIdsForPrinterAsync(Guid printerId, CancellationToken ct = default)
@@ -748,19 +786,19 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
             return new HashSet<DateTime>();
         }
 
-        // Scope the query to the [min, max+1s) range covering every candidate whole-second time,
+        // Scope the query through the last tick of the latest candidate second,
         // rather than loading the printer's entire start-time history. The exact truncate-then-match
         // semantics below are preserved so this is behaviorally identical to the unbounded load for
         // any row within range, just cheaper to fetch.
         DateTime rangeStartUtc = candidateStartTimesUtc.Min();
-        DateTime rangeEndUtc = candidateStartTimesUtc.Max().AddSeconds(1);
+        DateTime rangeEndUtc = ShiftHistoryTimeWithinBounds(candidateStartTimesUtc.Max(), TimeSpan.TicksPerSecond - 1);
 
         List<DateTime> rawStartTimes = await _context.PrintJobs
             .AsNoTracking()
             .Where(pj => (pj.SourcePrinterId == printerId || pj.AssignedPrinterId == printerId)
                 && pj.ActualStartTime.HasValue
                 && pj.ActualStartTime.Value >= rangeStartUtc
-                && pj.ActualStartTime.Value < rangeEndUtc)
+                && pj.ActualStartTime.Value <= rangeEndUtc)
             .Select(pj => pj.ActualStartTime!.Value)
             .ToListAsync(ct);
 
@@ -804,22 +842,61 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         DateTime? endTimeUtc,
         CancellationToken ct = default)
     {
+        if (startTimeUtc <= DateTime.UnixEpoch)
+        {
+            return null;
+        }
+
+        // Even an exact second can identify the wrong run when the provider clock is skewed.
+        List<PrintJob> candidates = await BuildHistoryMatchQuery(printerId, filename, startTimeUtc, endTimeUtc)
+            .Include(pj => pj.GcodeFile)
+            .Take(2)
+            .ToListAsync(ct);
+
+        // EF returns a tracked entity linked earlier in this batch even though the stored row is unlinked.
+        return candidates is [PrintJob { ExternalJobId: null, SourcePrinterId: null } candidate] ? candidate : null;
+    }
+
+    public async Task<bool> HasCompetingHistoryMatchesAsync(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc,
+        CancellationToken ct = default)
+    {
+        return startTimeUtc > DateTime.UnixEpoch
+            && await BuildHistoryMatchQuery(printerId, filename, startTimeUtc, endTimeUtc).Take(2).CountAsync(ct) > 1;
+    }
+
+    private IQueryable<PrintJob> BuildHistoryMatchQuery(
+        Guid printerId,
+        string filename,
+        DateTime startTimeUtc,
+        DateTime? endTimeUtc)
+    {
         string fileNameOnly = Path.GetFileName(filename);
         string fileStem = Path.GetFileNameWithoutExtension(filename);
 
         // Allow some clock drift and differences in how providers report start times.
-        DateTime startMinUtc = startTimeUtc.AddMinutes(-15);
-        DateTime startMaxUtc = startTimeUtc.AddMinutes(15);
+        const long toleranceTicks = 15 * TimeSpan.TicksPerMinute;
+        DateTime startMinUtc = ShiftHistoryTimeWithinBounds(startTimeUtc, -toleranceTicks);
+        DateTime startMaxUtc = ShiftHistoryTimeWithinBounds(startTimeUtc, toleranceTicks);
 
         IQueryable<PrintJob> query = _context.PrintJobs
-            .Include(pj => pj.GcodeFile)
             .Where(pj => pj.AssignedPrinterId == printerId)
 
             // If ExternalJobId is already set, it will be deduped by GetExternalJobIdsForPrinterAsync.
             // We only want to match jobs that were created by PrintFarmer but not yet linked to a printer history ID.
             .Where(pj => pj.ExternalJobId == null && pj.SourcePrinterId == null)
             .Where(pj => !pj.WasSeededFromHistory)
-            .Where(pj => (pj.ActualStartTime ?? pj.QueuedAt) >= startMinUtc && (pj.ActualStartTime ?? pj.QueuedAt) <= startMaxUtc)
+
+            // Queue time does not establish that the job (for example, a rerun) ever printed.
+            .Where(pj => pj.ActualStartTime > DateTime.UnixEpoch
+                && pj.ActualStartTime >= startMinUtc && pj.ActualStartTime <= startMaxUtc)
+
+            // A retired final copy retains its start for reporting, not for linking a later print.
+            .Where(pj => !_context.JobStateHistories.Any(h => h.JobId == pj.Id && h.RetiredPrinterId != null &&
+                h.ToState == nameof(PrintJobStatus.Completed)))
             .Where(pj =>
                 pj.Name == fileNameOnly ||
                 pj.Name == fileStem ||
@@ -828,16 +905,17 @@ public class EfPrintJobManagementRepository(AppDbContext context, TimeProvider? 
         // If we have an end time, prefer a tighter match.
         if (endTimeUtc.HasValue)
         {
-            DateTime endMinUtc = endTimeUtc.Value.AddMinutes(-15);
-            DateTime endMaxUtc = endTimeUtc.Value.AddMinutes(15);
+            DateTime endMinUtc = ShiftHistoryTimeWithinBounds(endTimeUtc.Value, -toleranceTicks);
+            DateTime endMaxUtc = ShiftHistoryTimeWithinBounds(endTimeUtc.Value, toleranceTicks);
             query = query.Where(pj => (pj.ActualEndTime ?? pj.UpdatedAt) >= endMinUtc && (pj.ActualEndTime ?? pj.UpdatedAt) <= endMaxUtc);
         }
 
-        // Pick the most recently-started candidate within the match window.
-        // (We avoid provider-specific date diff functions to keep this working across SQLite/PostgreSQL/MySQL/SQL Server.)
-        return await query
-            .OrderByDescending(pj => pj.ActualStartTime ?? pj.QueuedAt)
-            .FirstOrDefaultAsync(ct);
+        return query;
+    }
+
+    private static DateTime ShiftHistoryTimeWithinBounds(DateTime timestamp, long ticks)
+    {
+        return new DateTime(Math.Clamp(timestamp.Ticks + ticks, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks), timestamp.Kind);
     }
 
     public async Task<GcodeFile?> FindGcodeFileByFilenameAsync(string filename, CancellationToken ct = default)

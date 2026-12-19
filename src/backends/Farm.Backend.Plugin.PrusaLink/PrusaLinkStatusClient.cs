@@ -117,7 +117,10 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                 BedTarget: status.BedTarget,
                 PrintTimeLeftSeconds: status.TimeRemainingSeconds,
                 SpeedMultiplier: status.SpeedMultiplier,
-                ThumbnailCacheIdentity: status.ThumbnailCacheIdentity);
+                ThumbnailCacheIdentity: status.ThumbnailCacheIdentity)
+            {
+                ProviderConfirmedNoCurrentJob = status.IsOnline && status.NoCurrentJobConfirmed,
+            };
             return status.Sensors is null ? dto : dto with { Sensors = status.Sensors };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

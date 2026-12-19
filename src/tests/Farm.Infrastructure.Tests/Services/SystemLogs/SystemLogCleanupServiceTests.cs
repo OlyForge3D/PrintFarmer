@@ -161,13 +161,18 @@ public class SystemLogCleanupServiceTests : IDisposable
     {
         await SeedAsync(DateTime.UtcNow.AddDays(-RetentionDays - 1), 10);
 
-        using ServiceProvider sp = BuildProvider(repo => repo);
+        // The worker and this test share one SqliteConnection, which is not thread-safe, so the
+        // test must not query the database until the worker has finished using it (#4134).
+        TaskCompletionSource passCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ServiceProvider sp = BuildProvider(repo => new PassCompletionRepository(repo, passCompleted));
         using SystemLogCleanupService service = CreateService(sp);
         await service.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(async () => await CountAsync() == 0);
+        await passCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await service.StopAsync(CancellationToken.None);
 
         _ = service.ExecuteTask!.IsCompletedSuccessfully.Should().BeTrue();
+        _ = _observer.DeletedPerStatement.Should().Equal(10);
+        _ = (await CountAsync()).Should().Be(0);
         VerifyErrorLogged(Times.Never());
     }
 
@@ -214,16 +219,6 @@ public class SystemLogCleanupServiceTests : IDisposable
         return await db.SystemLogs.CountAsync(CancellationToken.None);
     }
 
-    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
-    {
-        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!await condition())
-        {
-            _ = DateTime.UtcNow.Should().BeBefore(deadline, "cleanup should finish promptly");
-            await Task.Delay(20);
-        }
-    }
-
     private sealed class DeleteObserver : DbCommandInterceptor
     {
         public List<int> DeletedPerStatement { get; } = [];
@@ -242,6 +237,42 @@ public class SystemLogCleanupServiceTests : IDisposable
 
             return base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// Completes <paramref name="passCompleted"/> when the worker's drain loop observes an empty
+    /// batch, or faults it with the delete failure so the test reports the worker's real error.
+    /// </summary>
+    private sealed class PassCompletionRepository(ISystemLogRepository inner, TaskCompletionSource passCompleted) : ISystemLogRepository
+    {
+        public async Task<int> DeleteLogsOlderThanBatchAsync(DateTime cutoff, CancellationToken ct)
+        {
+            try
+            {
+                int deleted = await inner.DeleteLogsOlderThanBatchAsync(cutoff, ct);
+                if (deleted == 0)
+                {
+                    _ = passCompleted.TrySetResult();
+                }
+
+                return deleted;
+            }
+            catch (Exception ex)
+            {
+                _ = passCompleted.TrySetException(ex);
+                throw;
+            }
+        }
+
+        public IAsyncEnumerable<SystemLog> QueryAsync(string? correlationId, string? level, DateTime? from, DateTime? to, string? metadata) =>
+            inner.QueryAsync(correlationId, level, from, to, metadata);
+
+        public IAsyncEnumerable<SystemLog> QueryAllAsync(string? correlationId, string? level, DateTime? from, DateTime? to, string? metadata, CancellationToken ct) =>
+            inner.QueryAllAsync(correlationId, level, from, to, metadata, ct);
+
+        public Task AddAsync(SystemLog log, CancellationToken ct) => inner.AddAsync(log, ct);
+
+        public Task<int> GetRowCountAsync(CancellationToken ct) => inner.GetRowCountAsync(ct);
     }
 
     /// <summary>Runs <paramref name="beforeSecondBatch"/> once the first batch has committed.</summary>

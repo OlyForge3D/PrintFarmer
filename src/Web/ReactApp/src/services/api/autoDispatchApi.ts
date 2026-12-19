@@ -49,35 +49,17 @@ export async function getPrinterDispatchStatus(printerId: string): Promise<AutoD
 
 export async function confirmAutoDispatchReady(
   printerId: string,
-  dispatchStateETag: string,
-  confirmFilamentOverride = false,
-  overrideJobETag?: string | null,
-  filamentCheckETag?: string | null
+  dispatchStateETag: string
 ): Promise<AutoDispatchReadyResult> {
   const etag = autoDispatchIfMatch(dispatchStateETag);
-  const overrideQuery = confirmFilamentOverride
-    ? '?confirmFilamentOverride=true'
-    : '';
   const response = await client.post(
-    `${AUTO_DISPATCH_API_BASE}/${printerId}/ready${overrideQuery}`,
+    `${AUTO_DISPATCH_API_BASE}/${printerId}/ready`,
     undefined,
     {
       allowAuthReplay: false,
       timeout: MANUAL_START_WAIT_MS,
       headers: {
         'If-Match': etag,
-        ...(confirmFilamentOverride
-          ? {
-              'X-Job-If-Match': reviewedEtag(
-                overrideJobETag as string,
-                'The reviewed filament override job'
-              ),
-              'X-Filament-Check-If-Match': reviewedEtag(
-                filamentCheckETag as string,
-                'The reviewed filament check'
-              ),
-            }
-          : {}),
       },
       validateStatus: (status) =>
         status === 200 || status === 202 || status === 409,
@@ -86,10 +68,7 @@ export async function confirmAutoDispatchReady(
   if (
     response.status === 409 &&
     (
-      (
-        response.data?.requiresFilamentOverride !== true &&
-        response.data?.filamentCheckChanged !== true
-      ) ||
+      response.data?.filamentCheckChanged !== true ||
       typeof response.data?.status !== 'object' ||
       response.data?.status === null
     )

@@ -21,7 +21,7 @@ permissions:
 env:
   # Preferences only order devices/runtimes; the resolver enforces build approval.
   IOS_SIMULATOR_DEVICE_PREFERENCE: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 26.5
+  IOS_SIMULATOR_RUNTIME_PREFERENCE: iOS 27.2
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ jobs:
 
   test:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator unit tests (not part of archive qualification)' || matrix.name }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     needs: [select, build]
     strategy:
@@ -229,46 +229,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Select Xcode 26.6
+      - name: Select and verify Xcode 27.2
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
-          if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
-          XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          printf '%s\n' "$XCODE_VERSION"
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
 
-      - name: Install approved iOS 26.5 simulator runtime
-        timeout-minutes: 30
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
         run: |
-          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
           DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
-          has_approved_runtime() {
-            xcrun simctl list runtimes -j | jq -e \
-              --arg runtime "$RUNTIME_ID" \
-              '.runtimes[] | select(.identifier == $runtime and .buildversion == "23F77" and .isAvailable)' \
-              >/dev/null
-          }
-          if ! has_approved_runtime; then
-            # Request the exact build: "-buildVersion 26.5" is resolved
-            # server-side and has served both 23F77 and 23F73 (#3286).
-            sudo xcodebuild -downloadPlatform iOS \
-              -buildVersion 23F77 \
-              -architectureVariant arm64
-            if ! has_approved_runtime; then
-              echo "::error::iOS 26.5 runtime build 23F77 remained unavailable after download; inspect the download output and install the exact approved runtime."
-              exit 1
-            fi
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
           fi
           if ! xcrun simctl list devices available -j | jq -e \
             --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
@@ -288,7 +267,9 @@ jobs:
           fi
 
       - name: Resolve pinned iOS simulator destination
-        run: ../scripts/ci/resolve-ios-simulator.sh
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Test bounded XCTest runner
         run: python3 -m unittest discover -s scripts/tests -p 'test_run_tests.py' -v
@@ -317,7 +298,7 @@ jobs:
 
       - name: Run unit tests
         # Preserve the bounded runner's 1440s ceiling, one minute inside
-        # this step limit, across the containment toolchain rollback.
+        # this step limit.
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -353,6 +334,11 @@ jobs:
               "$SIMULATOR_FAMILY" "$SIMULATOR_NAME" "$SIMULATOR_RUNTIME" "$SIMULATOR_UDID"
           } > build/FilamentAttachments/destination.txt
 
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -368,7 +354,7 @@ jobs:
 
   xcui-shards:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     needs: [select, test]
     # Avoid allocating eight macOS runners until unit coverage passes; retain
@@ -464,24 +450,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Select Xcode 26.6
+      - name: Select and verify Xcode 27.2
         run: |
-          XCODE_PATH="/Applications/Xcode_26.6.app"
-          if [ ! -d "$XCODE_PATH" ]; then
-            echo "::error::Xcode 26.6 is missing from the macos-26 runner at $XCODE_PATH."
-            exit 1
-          fi
-          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
-          XCODE_VERSION="$(xcodebuild -version)"
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | head -n 1)" != "Xcode 26.6" ]; then
-            echo "::error::Expected Xcode 26.6 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          if [ "$(printf '%s\n' "$XCODE_VERSION" | sed -n '2s/^Build version //p')" != "17F113" ]; then
-            echo "::error::Expected Xcode build 17F113 at $XCODE_PATH, found: $XCODE_VERSION"
-            exit 1
-          fi
-          printf '%s\n' "$XCODE_VERSION"
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain
 
       - name: Test simulator resolver
         if: matrix.key == 'iphone-1'
@@ -494,31 +466,24 @@ jobs:
             -resolvePackageDependencies \
             -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages"
 
-      - name: Install approved iOS 26.5 simulator runtime
-        timeout-minutes: 30
+      - name: Verify preinstalled iOS 27.2 simulator runtime
+        timeout-minutes: 10
         env:
           IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
           IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.prefix }}
           IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
         run: |
-          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
           DEVICE_PREFIX="${IOS_SIMULATOR_DEVICE_PREFIX:-${IOS_SIMULATOR_DEVICE_FAMILY} }"
-          has_approved_runtime() {
-            xcrun simctl list runtimes -j | jq -e \
-              --arg runtime "$RUNTIME_ID" \
-              '.runtimes[] | select(.identifier == $runtime and .buildversion == "23F77" and .isAvailable)' \
-              >/dev/null
-          }
-          if ! has_approved_runtime; then
-            # Request the exact build: "-buildVersion 26.5" is resolved
-            # server-side and has served both 23F77 and 23F73 (#3286).
-            sudo xcodebuild -downloadPlatform iOS \
-              -buildVersion 23F77 \
-              -architectureVariant arm64
-            if ! has_approved_runtime; then
-              echo "::error::iOS 26.5 runtime build 23F77 remained unavailable after download; inspect the download output and install the exact approved runtime."
-              exit 1
-            fi
+          # The xcode-27 image preinstalls this exact runtime. Never download or
+          # substitute one: iOS-27-2-iPhone19-4 (24B91016s) shares name/version.
+          if ! xcrun simctl list runtimes -j | jq -e \
+            --arg runtime "$RUNTIME_ID" \
+            '.runtimes[] | select(.identifier == $runtime and .version == "27.2" and .buildversion == "24B8117" and .isAvailable == true)' \
+            >/dev/null; then
+            echo "::error::Preinstalled iOS 27.2 runtime $RUNTIME_ID build 24B8117 is unavailable on this runner; no download or fallback is attempted."
+            xcrun simctl list runtimes -j | jq -c '.runtimes[] | {identifier, version, buildversion, isAvailable}'
+            exit 1
           fi
           if ! xcrun simctl list devices available -j | jq -e \
             --arg runtime "$RUNTIME_ID" --arg prefix "$DEVICE_PREFIX" \
@@ -542,7 +507,9 @@ jobs:
           IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
           IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.prefix }}
           IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
-        run: ../scripts/ci/resolve-ios-simulator.sh
+        run: |
+          ../scripts/ci/resolve-ios-simulator.sh
+          xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Boot ${{ matrix.family }} simulator
         run: ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
@@ -633,6 +600,11 @@ jobs:
             -disable-concurrent-destination-testing \
             -resultBundlePath "build-${{ matrix.key }}/XCUIShard.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/XCUIShard.log"
+
+      - name: Diagnose simulator runtime loss
+        if: failure()
+        timeout-minutes: 1
+        run: xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
       - name: Upload XCUI shard results
         if: always()

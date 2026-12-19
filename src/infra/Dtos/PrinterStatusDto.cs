@@ -1,5 +1,7 @@
 ﻿using System.Text.Json.Serialization;
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Queue;
 
 namespace Farm.Infrastructure;
 
@@ -48,6 +50,26 @@ public record PrinterStatusDto(
     [JsonIgnore]
     public string? RawActivityState { get; init; }
 
+    [JsonIgnore]
+    internal PollEvidence? PollSource { get; private init; }
+
+    internal sealed record PollEvidence(ControlPrinterSnapshot Printer, long StartRevision, DateTime? StartedAtUtc);
+
+    /// <summary>Keep terminal attribution separate from the freshness of a live retry poll.</summary>
+    public PrinterStatusDto WithPollSource(Printer printer, long startRevision, DateTime? retryStartedAtUtc) =>
+        this with
+        {
+            PollSource = new PollEvidence(ControlPrinterSnapshot.FromPrinter(printer), startRevision, retryStartedAtUtc ?? ObservationStartedAtUtc),
+        };
+
+    /// <summary>Cached idle or STOPPED cannot prove completion of this dispatch attempt.</summary>
+    [JsonIgnore]
+    public Guid? UncommittedStopAttemptId { get; init; }
+
+    /// <summary>Offline STOPPED makes subsequent idle ambiguous only for work claimed before the poll.</summary>
+    [JsonIgnore]
+    public DateTime? OfflineStopObservedAtUtc { get; init; }
+
     /// <summary>Producer evidence captured before a live backend observation, never on cache replay.</summary>
     [JsonIgnore]
     public DateTime? ObservationStartedAtUtc { get; init; }
@@ -61,6 +83,15 @@ public record PrinterStatusDto(
     /// </summary>
     [JsonIgnore]
     public double? ActiveJobElapsedSeconds { get; init; }
+
+    /// <summary>
+    /// True only when a live provider read in this same observation explicitly reported that no
+    /// job is current (PrusaLink: <c>/api/v1/job</c> returned HTTP 204). Never set from cache.
+    /// Queue reconciliation uses it as one sample of an idle-absence window when the firmware
+    /// has no history endpoint.
+    /// </summary>
+    [JsonIgnore]
+    public bool ProviderConfirmedNoCurrentJob { get; init; }
 
     /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by

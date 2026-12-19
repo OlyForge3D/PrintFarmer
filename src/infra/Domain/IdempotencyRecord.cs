@@ -31,7 +31,8 @@ public enum IdempotencyRecordStatus
 /// Retention is 7 days measured from <see cref="CreatedAt"/> (UTC). Records older
 /// than the window are ignored on read and pruned by
 /// <c>IdempotencyRecordCleanupService</c>; they must never be mistaken for a
-/// successful replay.
+/// successful replay. History rerun receipts are retained separately from that
+/// replay window so deleting a queued copy cannot make an old intent reusable.
 /// </summary>
 public class IdempotencyRecord
 {

@@ -2,6 +2,35 @@
 
 ### Fixed
 
+- Show a **Take a tour** label on web page help and enlarge the touch targets
+  for tour help and **Retry loading objects** (#4022, #4088).
+
+- Limit Queue History pages and totals to jobs the caller can view (#4122).
+
+- Restore **Mark Ready** after Abort returns a calibration job to the queue
+  and fresh printer and job reads confirm it needs clearance again. Dashboard
+  **Skip** and **Cancel** now say when queue cancel permission is missing
+  instead of failing after a click, and the dashboard says which permissions
+  a hidden calibration **Mark Ready** needs. Switching auto-dispatch off
+  closes an open filament warning, and closing one on a printer card returns
+  keyboard focus to its bed-clear action while that action is still shown.
+  Printer cards show that action instead of a stale calibration status; a
+  late answer no longer shows auto-dispatch back on, and a filament override
+  refused because auto-dispatch is off now says so and shows it off instead
+  of closing silently. After an observed print, missing dispatch evidence
+  keeps the calibration read-only. Late dispatch replies no longer reset
+  newer printer progress to zero, show an older auto-dispatch status or
+  bring back a removed printer. A filament warning closes when its queued
+  job is replaced, revised or requeued, or its dispatch state changes.
+  Returning to an earlier revision cannot revive a pending warning.
+  The dashboard now distinguishes **Dispatch off** from printer
+  connectivity and keeps the pending status,
+  diagnostics and disabled **Mark Ready** legible (#4163).
+
+- Require authentication by default for OctoPrint-compatible slicer uploads
+  and queue submissions (#4004). Saved operator overrides are preserved; see
+  [slicer authentication and upgrade guidance](docs/SLICER_CONFIGURATION.md#1-choose-the-authentication-mode).
+
 - Keep cancelled Moonraker and SDCP status checks from making a healthy
   printer appear offline and changing an accepted ad-hoc print to an unknown
   outcome, while status checks that timed out before the caller cancelled
@@ -23,6 +52,18 @@
 
 - Keep the printer card from asking for bed clearance twice when a History
   rerun is queued after confirmation. The rerun waits for Start (#4139).
+
+- Requeue the same print when Abort overlaps Pause or a Moonraker or
+  PrusaLink cancellation arrives before exact Abort history. Preserve that
+  outcome across history sync without hiding later prints. Don't count an
+  offline PrusaLink stop as success or reuse bed clearance or automatic
+  start approval after an Abort or a completed copy, even when a job
+  is waiting for a dispatch slot. Don't overwrite a previous print with
+  undated or new history under a reused ID while Abort is pending.
+  Keep active prints leased after a rejected Abort,
+  bound status and history waits, keep Abort exclusions on the original
+  endpoint after printer edits and retain PrusaLink stop
+  and completion reports through nozzle or MMU updates (#4100).
 
 - Keep camera previews available across RTSP edits and failed saves. Saving
   the same Buddy host restores the preview after go2rtc recovers without

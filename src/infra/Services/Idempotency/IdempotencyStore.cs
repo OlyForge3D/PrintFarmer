@@ -27,6 +27,9 @@ namespace Farm.Infrastructure.Services.Idempotency;
 /// </summary>
 public sealed class IdempotencyStore : IIdempotencyStore
 {
+    /// <summary>Route prefix for permanent History receipts written within the queue transaction.</summary>
+    public const string HistoryRerunRoutePrefix = "history-rerun:";
+
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly ILogger<IdempotencyStore> _logger;
     private readonly IdempotencyOptions _options;
@@ -314,7 +317,7 @@ public sealed class IdempotencyStore : IIdempotencyStore
         // Bulk delete-by-predicate: concurrency-safe because it does not enumerate
         // and each row is deleted in a single statement using the same predicate.
         int removed = await db.IdempotencyRecords
-            .Where(r => r.CreatedAt < cutoff)
+            .Where(r => r.CreatedAt < cutoff && !r.RouteKey.StartsWith(HistoryRerunRoutePrefix))
             .ExecuteDeleteAsync(ct);
         if (removed > 0)
         {
@@ -369,7 +372,7 @@ public sealed class IdempotencyStore : IIdempotencyStore
     /// infrastructure assembly.</description></item>
     /// </list>
     /// </summary>
-    internal static bool IsUniqueViolation(DbUpdateException ex)
+    public static bool IsUniqueViolation(DbUpdateException ex)
     {
         ArgumentNullException.ThrowIfNull(ex);
 

@@ -101,6 +101,27 @@ beforeEach(() => {
   mocks.importFilaments.mockResolvedValue({ createdCount: 1, updatedCount: 0, errorCount: 0 });
 });
 
+describe('camera source indicators', () => {
+  it.each([
+    { streamConfigured: true, snapshotConfigured: true, indicators: ['Stream: ✓', 'Snapshot: ✓'] },
+    { streamConfigured: true, snapshotConfigured: false, indicators: ['Stream: ✓'] },
+    { streamConfigured: false, snapshotConfigured: true, indicators: ['Snapshot: ✓'] },
+    { streamConfigured: false, snapshotConfigured: false, indicators: [] },
+  ])('renders the redacted list response with indicators $indicators', async ({ streamConfigured, snapshotConfigured, indicators }) => {
+    mocks.getCameras.mockResolvedValue([camera('Linked camera', {
+      printerId: 'p-a', isStandalone: false, streamConfigured, snapshotConfigured,
+    })]);
+    render(<CameraManagementPanel />);
+
+    const row = await screen.findByRole('row', { name: /Linked camera/ });
+    const urlsCell = within(row).getAllByRole('cell')[1];
+    expect(urlsCell.textContent).toBe(indicators.join(''));
+    for (const indicator of indicators) {
+      expect(within(urlsCell).getByText(indicator)).not.toHaveAttribute('title');
+    }
+  });
+});
+
 describe('independent-row table sorting', () => {
   it.each(['Camera', 'Location', 'Printer'])('cycles camera %s and preserves the fetched order', async label => {
     render(<CameraManagementPanel />);

@@ -420,6 +420,7 @@ public enum PrinterBackend
 - Can be cast from int: `(PrinterBackend)1` → `Moonraker`
 
 ### CameraDto - Printer Links and Location
+- `CameraDto` responses report `streamConfigured` and `snapshotConfigured` without returning source URLs. Camera Management uses those flags to show which sources are configured, not whether they are reachable.
 - A camera links to many printers through `CameraPrinter` (`isPrimary`, `sortOrder`); each printer has exactly one primary camera
 - `printerIds` (visible representative first) and `printers` (`id`, `name`, `isPrimary`) list every visible linked printer; legacy `printerId`/`printerName` remain for compatibility
 - `locationId` is the camera's own location; `effectiveLocationId`/`effectiveLocationName` resolve to the single linked printer's location when `isLocationDerived` is true, otherwise to `locationId`

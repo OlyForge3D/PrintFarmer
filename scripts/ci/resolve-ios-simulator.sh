@@ -9,8 +9,8 @@ readonly SCRIPT_DIR
 source "$SCRIPT_DIR/../common-utils.sh"
 
 OUTPUT_MODE="${1:-}"
-if [[ $# -gt 1 || ( -n "$OUTPUT_MODE" && "$OUTPUT_MODE" != "--udid" && "$OUTPUT_MODE" != "--local-exploratory-udid" ) ]]; then
-  log_error "Usage: $0 [--udid|--local-exploratory-udid]" >&2
+if [[ $# -gt 1 || ! "$OUTPUT_MODE" =~ ^(--udid|--verify-toolchain|--local-exploratory-udid)?$ ]]; then
+  log_error "Usage: $0 [--udid|--verify-toolchain|--local-exploratory-udid]" >&2
   exit 2
 fi
 readonly OUTPUT_MODE
@@ -20,13 +20,10 @@ if [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
     log_error "The local exploratory simulator mode cannot be used in CI or with GITHUB_ENV." >&2
     exit 1
   fi
-  EXPECTED_XCODE_VERSION="27.2"
-  EXPECTED_XCODE_BUILD="27B52"
-else
-  EXPECTED_XCODE_VERSION="26.6"
-  EXPECTED_XCODE_BUILD="17F113"
 fi
-readonly EXPECTED_XCODE_VERSION EXPECTED_XCODE_BUILD
+
+readonly EXPECTED_XCODE_VERSION="27.2"
+readonly EXPECTED_XCODE_BUILD="27B52"
 
 XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
 XCODE_VERSION="${XCODE_VERSION_OUTPUT%%$'\n'*}"
@@ -47,24 +44,18 @@ if [[ ! "$MACOS_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   exit 1
 fi
 readonly MACOS_VERSION
-MACOS_MAJOR="${MACOS_VERSION%%.*}"
-MACOS_REMAINDER="${MACOS_VERSION#*.}"
-if [[ "$MACOS_REMAINDER" == "$MACOS_VERSION" ]]; then
-  MACOS_MINOR=0
-else
-  MACOS_MINOR="${MACOS_REMAINDER%%.*}"
-fi
-readonly MACOS_MAJOR MACOS_MINOR
+readonly MACOS_MAJOR="${MACOS_VERSION%%.*}"
 
-if [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
-  if (( 10#$MACOS_MAJOR != 27 )); then
-    log_error "The local exploratory Xcode 27.2 workflow requires macOS 27.x; found macOS $MACOS_VERSION." >&2
-    exit 1
-  fi
-  log_warn "LOCAL EXPLORATORY ONLY: Xcode 27.2 on macOS $MACOS_VERSION is not pinned CI, release, or snapshot-acceptance evidence." >&2
-elif (( 10#$MACOS_MAJOR != 26 || 10#$MACOS_MINOR < 2 )); then
-  log_error "Xcode 26.6 build 17F113 is not supported on macOS $MACOS_VERSION. Run the pinned simulator workflow on macOS 26.2-26.x; macOS 27 can reject DTServiceHub before XCTest connects." >&2
+if (( 10#$MACOS_MAJOR != 27 )); then
+  log_error "Xcode 27.2 build 27B52 is not supported on macOS $MACOS_VERSION by this test policy; it requires macOS 27.x." >&2
   exit 1
+fi
+
+if [[ "$OUTPUT_MODE" == "--verify-toolchain" ]]; then
+  log_info "Verified macOS $MACOS_VERSION, $XCODE_VERSION ($XCODE_BUILD)" >&2
+  exit 0
+elif [[ "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
+  log_warn "LOCAL EXPLORATORY ONLY: a run using --local-exploratory-udid is not pinned CI, release, or snapshot-acceptance evidence." >&2
 fi
 
 readonly DEVICE_FAMILY="${IOS_SIMULATOR_DEVICE_FAMILY:-iPhone}"
@@ -90,7 +81,7 @@ if [[ "$DEVICE_PREFIX" != "$DEVICE_FAMILY"* ]]; then
 fi
 
 readonly DEVICE_PREFERENCE="${IOS_SIMULATOR_DEVICE_PREFERENCE:-$DEFAULT_DEVICE_PREFERENCE}"
-readonly RUNTIME_PREFERENCE="${IOS_SIMULATOR_RUNTIME_PREFERENCE:-iOS 26.5}"
+readonly RUNTIME_PREFERENCE="${IOS_SIMULATOR_RUNTIME_PREFERENCE:-iOS 27.2}"
 
 SIMCTL_DEVICES_JSON="$(xcrun simctl list devices available -j)"
 readonly SIMCTL_DEVICES_JSON
@@ -106,10 +97,12 @@ import re
 import sys
 
 
-# A preference is ordering, not approval. Pin the build too: a beta can share
-# the final runtime version/identifier. Extend only with unchanged-image evidence.
+# A preference is ordering, not approval. Pin identifier and build too: a beta
+# can share the final version/identifier, and a device-specific variant
+# (iOS-27-2-iPhone19-4, 24B91016s) shares the display name and version.
+# Extend only with unchanged-image evidence.
 APPROVED_RUNTIMES = {
-    ('com.apple.CoreSimulator.SimRuntime.iOS-26-5', '26.5', '23F77'),
+    ('com.apple.CoreSimulator.SimRuntime.iOS-27-2', '27.2', '24B8117'),
 }
 
 
@@ -158,12 +151,17 @@ for runtime_identifier, devices in data.get('devices', {}).items():
 
 if not candidates:
     print(f'No available {device_family} simulator found on an approved runtime.', file=sys.stderr)
-    print('Approved runtime: iOS 26.5 (23F77); beta/unapproved builds are excluded.', file=sys.stderr)
     print(
-        'Install iOS 26.5 (23F77) in Xcode Settings > Components, select that Xcode '
-        'with DEVELOPER_DIR or xcode-select, and create an available matching device '
-        'in Window > Devices and Simulators. Inspect xcrun simctl list runtimes and '
-        'xcrun simctl list devices available. Runtime preferences cannot approve a build.',
+        'Approved runtime: iOS 27.2 (24B8117, com.apple.CoreSimulator.SimRuntime.iOS-27-2); '
+        'beta, device-specific and other builds are excluded.',
+        file=sys.stderr,
+    )
+    print(
+        'Install the iOS 27.2 (24B8117) simulator runtime in Xcode Settings > Components, '
+        'select Xcode 27.2 with DEVELOPER_DIR or xcode-select, and create an available '
+        'matching device in Window > Devices and Simulators. Inspect xcrun simctl list '
+        'runtimes and xcrun simctl list devices available. Runtime preferences cannot '
+        'approve a build.',
         file=sys.stderr,
     )
     print(f'Installed runtimes: {[(r.get("name"), r.get("buildversion"), r.get("isAvailable")) for r in runtimes]}', file=sys.stderr)
@@ -220,6 +218,6 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
 fi
 
 log_info "Using iOS simulator: $SIMULATOR_NAME ($SIMULATOR_RUNTIME, $SIMULATOR_RUNTIME_BUILD; $DEVICE_FAMILY) [$SIMULATOR_UDID]" >&2
-if [[ "$OUTPUT_MODE" == "--udid" || "$OUTPUT_MODE" == "--local-exploratory-udid" ]]; then
+if [[ "$OUTPUT_MODE" == *-udid ]]; then
   printf '%s\n' "$SIMULATOR_UDID"
 fi

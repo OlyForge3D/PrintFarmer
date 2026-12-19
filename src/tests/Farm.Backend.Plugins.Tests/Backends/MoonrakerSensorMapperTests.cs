@@ -404,6 +404,31 @@ public sealed class MoonrakerSensorMapperTests
     }
 
     [Fact]
+    public void Apply_KlippyUnavailablePartialUpdate_KeepsDisplayReadingsButNeverRestoresTemperatureEvidence()
+    {
+        const string id = "temperature_sensor chamber";
+        MoonrakerSensorTracker tracker = DiscoverAndApply();
+        tracker.MarkAllUnavailable();
+        using JsonDocument humidity = JsonDocument.Parse("""{"temperature_sensor chamber":{"humidity":54.2}}""");
+
+        tracker.Apply(humidity.RootElement, T0.AddSeconds(5), klippyUnavailable: true).Should().BeTrue();
+
+        PrinterSensorDto unavailable = ById(tracker)[id];
+        unavailable.Available.Should().BeFalse();
+        unavailable.LastUpdated.Should().Be(T0);
+        Readings(unavailable).Should().Contain((PrinterSensorQuantity.Temperature, 34.5d, PrinterSensorUnit.Celsius));
+        Readings(unavailable).Should().Contain((PrinterSensorQuantity.Humidity, 54.2d, PrinterSensorUnit.Percent));
+        tracker.ReadScalar(id, "temperature").Should().Be((null, null));
+
+        tracker.Discover(AllObjects);
+        tracker.Apply(humidity.RootElement, T0.AddSeconds(10), eventTime: 1, subscriptionSnapshot: true).Should().BeTrue();
+        PrinterSensorDto ready = ById(tracker)[id];
+        ready.Available.Should().BeTrue();
+        Readings(ready).Should().Equal((PrinterSensorQuantity.Humidity, 54.2d, PrinterSensorUnit.Percent));
+        tracker.ReadScalar(id, "temperature").Should().Be((null, null));
+    }
+
+    [Fact]
     public void Apply_TargetOnlyUpdate_ChangesOnlyTarget()
     {
         MoonrakerSensorTracker tracker = DiscoverAndApply();

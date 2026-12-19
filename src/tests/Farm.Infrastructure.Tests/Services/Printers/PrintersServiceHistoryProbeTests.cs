@@ -92,6 +92,36 @@ public sealed class PrintersServiceHistoryProbeTests
         await legacyRead.Should().ThrowAsync<HttpRequestException>();
     }
 
+    [Fact]
+    public async Task ProbeHistoryListAsync_FirmwareWithoutHistoryEndpointIsUnsupported()
+    {
+        await using AppDbContext db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaLink);
+        Mock<ISupportsHistory> historyClient = CreateHistoryClient();
+        historyClient
+            .Setup(client => client.GetHistoryListAsync(
+                It.IsAny<string>(),
+                It.IsAny<int?>(),
+                It.IsAny<int?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<DateTime?>(),
+                It.IsAny<string?>(),
+                It.IsAny<PrinterCredential?>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HistoryUnsupportedException());
+        PrintersService service = CreateService(db, printer, historyClient);
+
+        HistoryListProbeResult result = await service.ProbeHistoryListAsync(
+            printer.Id, 100, null, null, null, "desc", CancellationToken.None);
+
+        result.Status.Should().Be(HistoryProbeStatus.Unsupported);
+        result.History.Should().BeNull();
+        result.FailureCode.Should().Be(HistoryProbeFailureCodes.EndpointUnsupported);
+        Func<Task> legacyRead = async () => await service.GetHistoryListAsync(
+            printer.Id, 100, null, null, null, "desc", CancellationToken.None);
+        await legacyRead.Should().ThrowAsync<NotSupportedException>();
+    }
+
     [Theory]
     [InlineData(typeof(SocketException), typeof(HttpRequestException), HistoryProbeFailureCodes.TransportUnavailable)]
     [InlineData(typeof(TimeoutException), typeof(TimeoutException), HistoryProbeFailureCodes.Timeout)]

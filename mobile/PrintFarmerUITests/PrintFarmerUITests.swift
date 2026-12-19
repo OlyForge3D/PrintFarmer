@@ -1,6 +1,28 @@
 import XCTest
 import notify
 
+extension XCUIElement {
+    @MainActor
+    func waitForKeyboardFocus() -> XCTWaiter.Result {
+        let focused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+            object: self
+        )
+        return XCTWaiter.wait(for: [focused], timeout: 3)
+    }
+
+    @MainActor
+    func tapAndWaitForKeyboardFocus() -> XCTWaiter.Result {
+        var result: XCTWaiter.Result = .timedOut
+        for _ in 0..<3 {
+            tap()
+            result = waitForKeyboardFocus()
+            if result == .completed { break }
+        }
+        return result
+    }
+}
+
 /// Stops starting remote work after one monotonic deadline. An in-flight XCUI
 /// query still needs XCTest's enabled per-test watchdog to interrupt a stall.
 @MainActor

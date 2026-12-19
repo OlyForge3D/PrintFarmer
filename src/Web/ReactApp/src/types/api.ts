@@ -3037,6 +3037,8 @@ export interface GcodeUploadProgressDto {
 
 export interface QueuedPrintJobDto {
   id: string;
+  /** Set when a History rerun retry returned the copy an earlier attempt already queued. */
+  replayedExistingCopy?: boolean;
   rowVersion?: string | null;
   name: string;
   gcodeFileId?: string | null;
@@ -3456,8 +3458,6 @@ export interface CameraDto {
   description?: string;
   streamConfigured: boolean;
   snapshotConfigured: boolean;
-  streamUrl?: string;
-  snapshotUrl?: string;
   accessMode?: CameraAccessMode;
   streamFormat?: CameraStreamFormat;
   snapshotStrategy?: CameraSnapshotStrategy;

@@ -35,18 +35,20 @@ class CoverageReportTests(unittest.TestCase):
             "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
             "appearance": profile["appearance"], "themeMode": profile["themeMode"],
             "contentSize": profile["contentSize"],
-            "runtime": "26.5", "device": "iPhone17,3",
+            "runtime": "27.2", "device": "iPhone17,3",
             "locale": "en_US", "orientation": profile["orientation"],
         }), encoding="utf-8")
         return {f"catalog.{scenario}.json": receipt, f"catalog.{scenario}.png": image}
 
     def metadata(self):
         (self.root / "source-sha.txt").write_text("a" * 40)
-        (self.root / "xcode.txt").write_text("Xcode 26.6\nBuild version 17F113\n")
+        (self.root / "xcode.txt").write_text("Xcode 27.2\nBuild version 27B52\n")
         (self.root / "simulator-udid.txt").write_text("fixture-udid")
-        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
         (self.root / "runtimes.json").write_text(json.dumps({"runtimes": [
-            {"identifier": runtime, "isAvailable": True, "buildversion": "23F77"},
+            {"identifier": runtime, "isAvailable": True, "version": "27.2", "buildversion": "24B8117"},
+            {"identifier": runtime + "-iPhone19-4", "isAvailable": True, "version": "27.2",
+             "buildversion": "24B91016s"},
         ]}))
         (self.root / "devices.json").write_text(json.dumps({"devices": {runtime: [
             {"udid": "fixture-udid", "isAvailable": True, "name": "iPhone 17"},
@@ -362,14 +364,29 @@ class CoverageReportTests(unittest.TestCase):
     def test_native_toolchain_and_destination_metadata_is_required(self):
         directory = self.metadata()
         observed = MODULE.native_profile(directory, self.catalog, "iPhone", "a" * 40)
-        self.assertEqual(observed["runtimeBuild"], "23F77")
+        self.assertEqual(observed["runtimeBuild"], "24B8117")
         with self.assertRaisesRegex(ValueError, "source SHA"):
             MODULE.native_profile(directory, self.catalog, "iPhone", "b" * 40)
         with self.assertRaisesRegex(ValueError, "wrong-family"):
             MODULE.native_profile(directory, self.catalog, "iPad", "a" * 40)
-        (self.root / "xcode.txt").write_text("Xcode 26.6\nBuild version WRONG\n")
-        with self.assertRaisesRegex(ValueError, "Xcode"):
+        runtimes = json.loads((self.root / "runtimes.json").read_text())
+        variant = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+        devices = {"devices": {variant: [{"udid": "fixture-udid", "isAvailable": True, "name": "iPhone 17"}]}}
+        (self.root / "devices.json").write_text(json.dumps(devices))
+        with self.assertRaisesRegex(ValueError, "wrong-family"):
             MODULE.native_profile(directory, self.catalog, "iPhone", "a" * 40)
+        self.metadata()
+        for build in ("24B91016s", "23F77"):
+            runtimes["runtimes"][0]["buildversion"] = build
+            (self.root / "runtimes.json").write_text(json.dumps(runtimes))
+            with self.assertRaisesRegex(ValueError, "simulator runtime"):
+                MODULE.native_profile(directory, self.catalog, "iPhone", "a" * 40)
+        self.metadata()
+        for xcode in ("Xcode 27.2\nBuild version WRONG\n", "Xcode 26.6\nBuild version 17F113\n",
+                      "Xcode 27.3\nBuild version 27C47\n"):
+            (self.root / "xcode.txt").write_text(xcode)
+            with self.assertRaisesRegex(ValueError, "Xcode"):
+                MODULE.native_profile(directory, self.catalog, "iPhone", "a" * 40)
 
     def test_app_store_and_catalog_test_plans_are_isolated(self):
         store = MODULE.read_json(MOBILE / "AppStoreScreenshots.xctestplan")

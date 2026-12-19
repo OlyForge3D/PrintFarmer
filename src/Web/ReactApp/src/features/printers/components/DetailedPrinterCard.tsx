@@ -3,6 +3,7 @@ import './DetailedPrinterCard.css';
 import { Zap } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSpoolmanConfigured } from '@/common/hooks/useSpoolmanConfigured';
+import { useAuth } from '@/features/auth/hooks/useAuth';
 import { apiClient } from '@/services/api';
 import {
   mutationErrorMessage,
@@ -53,7 +54,7 @@ import {
 } from '@/common/components/icons/MdiIcons';
 import { usePrinterDetails } from '@/common/hooks/useApi';
 import type { PrinterDisplay } from '@/common/hooks/usePrinterDisplay';
-import { getPrinterDisplayState, requiresBedClearConfirmation } from '@/common/utils/printerStateDisplay';
+import { getPrinterDisplayState } from '@/common/utils/printerStateDisplay';
 import { FailureDetectionBadge } from '@/features/printers/components/FailureDetectionBadge';
 import { FailureDetectionMonitoringBadge } from '@/features/printers/components/FailureDetectionMonitoringBadge';
 import { FailureDetectionMonitoringSummary } from '@/features/printers/components/FailureDetectionMonitoringSummary';
@@ -206,7 +207,7 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
     autoDispatchStatus,
     isOnline,
   });
-  const isPendingReady = requiresBedClearConfirmation(autoDispatchStatus, state);
+  const { hasPermission } = useAuth();
   const bedClear = useMarkBedClearControl(printer.id, printer.name, isOnline, state);
 
   const canOpenHistoryNow = canOpenHistory({ isOnline, isEnabled, support });
@@ -414,16 +415,16 @@ export const DetailedPrinterCard = React.memo(function DetailedPrinterCard({ pri
       </div>
 
       {/* Bed clear confirmation banner */}
-      {autoDispatchStatus && isPendingReady && (
-        <div className="mb-3">
-          <BedClearBanner
-            printerId={printer.id}
-            printerName={printer.name ?? 'Printer'}
-            autoDispatchStatus={autoDispatchStatus}
-            printerState={state}
-          />
-        </div>
-      )}
+      <div className="mb-3 empty:hidden">
+        <BedClearBanner
+          printerId={printer.id}
+          printerName={printer.name ?? 'Printer'}
+          autoDispatchStatus={autoDispatchStatus}
+          printerState={state}
+          canConfirmBedClear={hasPermission('queue', 'acknowledge-bed-clear') && hasPermission('queue', 'start')}
+          canCancelDispatch={hasPermission('queue', 'cancel')}
+        />
+      </div>
 
       {bedClear.check && (
         <div className="mb-3">

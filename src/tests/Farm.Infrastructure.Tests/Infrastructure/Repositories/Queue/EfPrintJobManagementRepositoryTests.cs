@@ -12,6 +12,51 @@ namespace Farm.Infrastructure.Tests.Infrastructure.Repositories.Queue;
 
 public class EfPrintJobManagementRepositoryTests
 {
+    [Fact]
+    public async Task GetHistoryAsync_ConcurrentJobUpdate_KeepsScopedStatisticsAndPageOnSameSnapshot()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"history-snapshot-{Guid.NewGuid():N}.db");
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite($"Data Source={path};Pooling=False;Default Timeout=5")
+            .Options;
+        try
+        {
+            await using var reader = new AppDbContext(options);
+            await reader.Database.EnsureCreatedAsync();
+            _ = await reader.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+            var job = new PrintJob
+            {
+                Id = Guid.NewGuid(),
+                Name = "Snapshot fixture",
+                Status = PrintJobStatus.Completed,
+                ActualPrintTime = TimeSpan.FromMinutes(10),
+            };
+            reader.PrintJobs.Add(job);
+            await reader.SaveChangesAsync();
+            reader.ChangeTracker.Clear();
+
+            var repository = new EfPrintJobManagementRepository(reader);
+            var history = await repository.GetHistoryAsync(filterVisibleJobIds: async (jobIds, ct) =>
+            {
+                Assert.Equal(job.Id, Assert.Single(jobIds));
+                await using var writer = new AppDbContext(options);
+                int updated = await writer.PrintJobs.Where(row => row.Id == job.Id)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Status, PrintJobStatus.Failed), ct);
+                Assert.Equal(1, updated);
+                return jobIds.ToHashSet();
+            });
+
+            Assert.Equal(1, history.completedCount);
+            Assert.Equal(0, history.failedCount);
+            Assert.Equal(PrintJobStatus.Completed, Assert.Single(history.jobs).Status);
+            Assert.Equal(PrintJobStatus.Failed, await reader.PrintJobs.Select(row => row.Status).SingleAsync());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Theory]
     [InlineData("name", false)]
     [InlineData("name_desc", true)]
@@ -419,7 +464,7 @@ public class EfPrintJobManagementRepositoryTests
     }
 
     [Fact]
-    public async Task UpdatePrinterLastHistorySeedAsync_IncrementsServiceStateRevision()
+    public async Task HistoryWatermarkWrites_AdvanceOrReplaceOnlyWhenEligibleAsync()
     {
         await using SqliteConnection connection = new("Data Source=:memory:");
         await connection.OpenAsync();
@@ -427,7 +472,7 @@ public class EfPrintJobManagementRepositoryTests
             .UseSqlite(connection)
             .Options;
         Guid printerId = Guid.NewGuid();
-        DateTime watermarkUtc = DateTime.UtcNow.AddMinutes(-5);
+        DateTime watermarkUtc = new(2026, 12, 17, 15, 0, 0, DateTimeKind.Utc);
 
         await using (AppDbContext seedContext = new(options))
         {
@@ -463,16 +508,30 @@ public class EfPrintJobManagementRepositoryTests
             await seedContext.SaveChangesAsync();
         }
 
-        await using (AppDbContext updateContext = new(options))
+        await using AppDbContext updateContext = new(options);
+        EfPrintJobManagementRepository repository = new(updateContext);
+        async Task AssertWatermarkAsync(DateTime expected, long revision)
         {
-            EfPrintJobManagementRepository repository = new(updateContext);
-            await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+            PrinterServiceState state = await updateContext.PrinterServiceStates.AsNoTracking().SingleAsync();
+            Assert.Equal(expected, state.LastHistorySeedUtc);
+            Assert.Equal(revision, state.Revision);
         }
 
-        await using AppDbContext verifyContext = new(options);
-        PrinterServiceState state = await verifyContext.PrinterServiceStates.SingleAsync();
-        Assert.Equal(watermarkUtc, state.LastHistorySeedUtc);
-        Assert.Equal(2, state.Revision);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        await AssertWatermarkAsync(watermarkUtc, 2);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc.AddSeconds(-1));
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        await AssertWatermarkAsync(watermarkUtc, 2);
+
+        DateTime observedFuture = watermarkUtc.AddSeconds(1);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, observedFuture);
+        await AssertWatermarkAsync(observedFuture, 3);
+        // The observed value is now past; recovery still succeeds if it has not changed.
+        Assert.True(await repository.TryReplacePrinterLastHistorySeedAsync(printerId, observedFuture, DateTime.UnixEpoch));
+        await AssertWatermarkAsync(DateTime.UnixEpoch, 4);
+        await repository.UpdatePrinterLastHistorySeedAsync(printerId, watermarkUtc);
+        Assert.False(await repository.TryReplacePrinterLastHistorySeedAsync(printerId, observedFuture, DateTime.UnixEpoch));
+        await AssertWatermarkAsync(watermarkUtc, 5);
     }
 
     private static DbContextOptions<AppDbContext> CreateInMemoryOptions(string testName) =>

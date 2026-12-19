@@ -84,9 +84,9 @@ sensor contracts only. It has no reference directory.
 
 ## Regenerating
 
-Baselines are SDK-sensitive. Generate them with Xcode 26.6 build 17F113 and the approved
-iOS 26.5 (23F77) simulator runtime. CI uses the `macos-26` arm64 runner image and
-installs iOS 26.5 when it is not preinstalled. Select the simulator with the
+Baselines are SDK-sensitive. Generate them with Xcode 27.2 build 27B52 and the approved
+standard iOS 27.2 (24B8117) simulator runtime. PR CI uses the `xcode-27` arm64 runner
+image, where that runtime is preinstalled. Select the simulator with the
 same workflow steps and preference variables used by
 `.github/workflows/ios-pr-ci.yml`, then run only the affected snapshot test
 class (`PrinterDetailControlsSnapshotTests`).
@@ -202,6 +202,20 @@ These are component renderings of explicit test fixtures, not backend or
 physical-printer command evidence. Capability assertions and command tests
 remain the behavioral evidence; strict image comparison is unchanged.
 
+## Xcode 27.2 destructive-control baseline (#4087)
+
+Only the iPhone and iPad references for
+`test_snapshot_printerDetailBorderedDestructiveControls_darkMode` changed.
+The archived R5 actuals were inspected against the existing iOS 26.5
+references before acceptance; the differences were 820 pixels on iPhone and
+468 pixels on iPad. Design review and Hicks accepted both family recordings
+for preparation, and the strict class passed 16/16 with recording disabled on
+each R5 host.
+
+Generation used Xcode 27.2 (27B52), the standard iOS 27.2 runtime (24B8117),
+dark appearance, the unchanged `.iPhone13` component configuration and the
+default locale. Snapshot precision and every other reference remain unchanged.
+
 ## Xcode 27.0 toolchain baseline (#3285)
 
 The six Controls snapshots were re-baselined against Xcode 27.0 build 27A266a and
@@ -213,9 +227,9 @@ destructive-button reference is independent and remains unchanged.
 
 ## Xcode 26.6 containment rollback
 
-The active toolchain is again Xcode 26.6 (17F113), iOS 26.5 (23F77).
-The six iPad PNGs changed by #3286 are retained pending matching-environment
-validation; this rollback does not certify those PNGs under Xcode 26.6.
+The historical rollback restored Xcode 26.6 (17F113), iOS 26.5 (23F77).
+It retained the six iPad PNGs changed by #3286 pending matching-environment
+validation; the rollback did not certify those PNGs under Xcode 26.6.
 Do not restore historical images or re-record without comparing actual output
 at the exact approved Xcode/runtime, host family, scale, locale and appearance.
 Strict assertions, iPhone references and the destructive-button reference stay

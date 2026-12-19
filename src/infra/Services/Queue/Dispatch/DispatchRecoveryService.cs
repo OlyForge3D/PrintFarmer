@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Printers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -18,6 +19,9 @@ public sealed class DispatchRecoveryRequest
     public long? ClaimRevision { get; set; }
 
     public bool? PhysicalCheckConfirmed { get; set; }
+
+    /// <summary>For a disconnected claim, the check was on the original device, not its replacement.</summary>
+    public bool OriginalPrinterCheckConfirmed { get; set; }
 
     /// <summary>
     /// Required when the server has no evidence that the start sender has settled: the operator
@@ -64,6 +68,8 @@ public sealed class DispatchRecoveryAuditDto
 
     public bool PhysicalCheckConfirmed { get; set; }
 
+    public bool OriginalPrinterCheckConfirmed { get; set; }
+
     public bool SenderIsolationConfirmed { get; set; }
 
     public DateTime? SenderSettledAtUtc { get; set; }
@@ -75,7 +81,7 @@ public sealed class DispatchRecoveryAuditDto
     public string Transition { get; set; } = string.Empty;
 }
 
-/// <summary>Operator escape hatch for indeterminate pre-start dispatch claims (issue #2859).</summary>
+/// <summary>Operator recovery for indeterminate starts and disconnected active print owners.</summary>
 public interface IDispatchRecoveryService
 {
     /// <summary>Reads the printer-scoped reconciliation resource.</summary>
@@ -121,6 +127,8 @@ public sealed class DispatchRecoveryService(
     /// <summary>Version of the operator assertion text accepted by this server.</summary>
     public const int AssertionVersion = 1;
     private const int FinishedCopyAssertionVersion = 2;
+    private const int OriginalPrinterAssertionVersion = 3;
+    private const int OriginalPrinterFinishedCopyAssertionVersion = 4;
 
     /// <summary>Maximum operator note length.</summary>
     public const int MaxNoteLength = 1000;
@@ -129,6 +137,7 @@ public sealed class DispatchRecoveryService(
     public const string TransitionRejectedStale = "rejected_stale";
     public const string TransitionRejectedNotIndeterminate = "rejected_not_indeterminate";
     public const string TransitionRejectedSenderLive = "rejected_sender_live";
+    private const string OriginalPrinterCheckRequired = "rejected_original_printer_check_required";
     public const string TransitionRejectedSenderIsolationRequired =
         "rejected_sender_isolation_required";
 
@@ -169,7 +178,8 @@ public sealed class DispatchRecoveryService(
                 .FirstOrDefaultAsync(candidate => candidate.Id == attemptId, ct)
             : null;
         Guid? lastAuditId = await LatestAcceptedAuditIdAsync(printerId, ct);
-        object body = BuildResource(printer, state, IsIndeterminate(state, attempt) ? attempt : null, recoveryPermission, lastAuditId);
+        bool recoverable = IsIndeterminate(state, attempt) || IsDisconnectedOwner(printer, state, attempt);
+        object body = BuildResource(printer, state, recoverable ? attempt : null, recoveryPermission, lastAuditId);
         return new DispatchRecoveryResult(200, StateETag(state), Serialize(body));
     }
 
@@ -215,6 +225,8 @@ public sealed class DispatchRecoveryService(
         string reportedToken = clientReportedAtUtc is DateTime reportedAt
             ? reportedAt.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : string.Empty;
+        string assertions = (request.CompletedPrintConfirmed ? "\ncompleted=true" : string.Empty) +
+            (request.OriginalPrinterCheckConfirmed ? "\noriginalPrinter=true" : string.Empty);
         string fingerprint = Sha256Hex(string.Join(
             '\n',
             attemptId.ToString("D"),
@@ -222,7 +234,7 @@ public sealed class DispatchRecoveryService(
             "physical=true",
             senderIsolationConfirmed ? "isolation=true" : "isolation=false",
             note ?? string.Empty,
-            "reported=" + reportedToken + (request.CompletedPrintConfirmed ? "\ncompleted=true" : string.Empty)));
+            "reported=" + reportedToken + assertions));
 
         DispatchRecoveryResult? replay = await TryReplayAsync(scopeHash, fingerprint, ct);
         if (replay is not null)
@@ -240,6 +252,7 @@ public sealed class DispatchRecoveryService(
                 claimRevision,
                 senderIsolationConfirmed,
                 request.CompletedPrintConfirmed,
+                request.OriginalPrinterCheckConfirmed,
                 note,
                 clientReportedAtUtc,
                 correlationId,
@@ -358,6 +371,7 @@ public sealed class DispatchRecoveryService(
         long claimRevision,
         bool senderIsolationConfirmed,
         bool completedPrintConfirmed,
+        bool originalPrinterCheckConfirmed,
         string? note,
         DateTime? clientReportedAtUtc,
         string? correlationId,
@@ -369,12 +383,14 @@ public sealed class DispatchRecoveryService(
             await QueueOutboxTransactionScope.BeginAsync(db, ct);
         DateTime now = timeProvider.GetUtcNow().UtcDateTime;
 
+        await BackendControlCommandConsumerService.LockPrinterAsync(db, printerId, ct);
         Printer? printer = await db.Printers
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == printerId, ct);
         PrinterDispatchState? state = await db.PrinterDispatchStates
             .FirstOrDefaultAsync(candidate => candidate.PrinterId == printerId, ct);
         QueueDispatchAttempt? attempt = await db.QueueDispatchAttempts
+            .Include(candidate => candidate.PrintJob)
             .FirstOrDefaultAsync(candidate => candidate.Id == attemptId, ct);
 
         var journal = new DispatchRecoveryJournalEntry
@@ -388,7 +404,13 @@ public sealed class DispatchRecoveryService(
             ActorSubject = Truncate(actorSubject, 256),
             ActorRecordedAtUtc = now,
             ClientReportedAtUtc = clientReportedAtUtc,
-            AssertionVersion = completedPrintConfirmed ? FinishedCopyAssertionVersion : AssertionVersion,
+            AssertionVersion = (originalPrinterCheckConfirmed, completedPrintConfirmed) switch
+            {
+                (true, true) => OriginalPrinterFinishedCopyAssertionVersion,
+                (true, false) => OriginalPrinterAssertionVersion,
+                (false, true) => FinishedCopyAssertionVersion,
+                _ => AssertionVersion,
+            },
             PhysicalCheckConfirmed = true,
             SenderIsolationConfirmed = senderIsolationConfirmed,
             SenderSettledAtUtc = attempt?.PrinterId == printerId ? attempt.BackendSenderSettledAtUtc : null,
@@ -398,8 +420,9 @@ public sealed class DispatchRecoveryService(
             RequestFingerprint = fingerprint,
         };
 
+        bool disconnected = IsDisconnectedOwner(printer, state, attempt);
         if (printer is null || state is null || attempt is null ||
-            attempt.PrinterId != printerId || !IsIndeterminate(state, attempt))
+            attempt.PrinterId != printerId || (!disconnected && !IsIndeterminate(state, attempt)))
         {
             return await CommitDecisionAsync(
                 transaction,
@@ -426,6 +449,12 @@ public sealed class DispatchRecoveryService(
         }
 
         string? liveSender = await FindLiveSenderAsync(state, attempt, ct);
+        if (disconnected && (PrinterDirectControl.HasLiveSender(printerId) ||
+            await BackendControlCommandConsumerService.HasRecentSenderAsync(db, attempt, now, ct)))
+        {
+            liveSender = "direct_control_in_flight";
+        }
+
         if (liveSender is not null)
         {
             return await CommitDecisionAsync(
@@ -439,7 +468,14 @@ public sealed class DispatchRecoveryService(
                 ct);
         }
 
-        if (attempt.BackendSenderSettledAtUtc is null && !senderIsolationConfirmed)
+        if (disconnected && !originalPrinterCheckConfirmed)
+        {
+            return await CommitDecisionAsync(transaction, journal, OriginalPrinterCheckRequired, 409, StateETag(state),
+                new { error = OriginalPrinterCheckRequired, detail = "Check the original printer, not its replacement.", recoveryAuditId = journal.Id },
+                evidence: null, ct);
+        }
+
+        if ((disconnected || attempt.BackendSenderSettledAtUtc is null) && !senderIsolationConfirmed)
         {
             return await CommitDecisionAsync(
                 transaction,
@@ -447,15 +483,13 @@ public sealed class DispatchRecoveryService(
                 TransitionRejectedSenderIsolationRequired,
                 409,
                 StateETag(state),
-                new { error = TransitionRejectedSenderIsolationRequired, detail = "No evidence proves the start sender has settled; confirm the sender is stopped or isolated.", recoveryAuditId = journal.Id },
+                new { error = TransitionRejectedSenderIsolationRequired, detail = "Confirm all senders are stopped or isolated from the original printer.", recoveryAuditId = journal.Id },
                 evidence: null,
                 ct);
         }
 
-        PrintJob? job = attempt.PrintJobId is Guid jobId
-            ? await db.PrintJobs.FirstOrDefaultAsync(candidate => candidate.Id == jobId, ct)
-            : null;
-        if (completedPrintConfirmed && !CanMarkFinished(job, printerId))
+        PrintJob? job = attempt.PrintJob;
+        if (completedPrintConfirmed && !CanMarkFinished(job, printerId, disconnected))
         {
             return await CommitDecisionAsync(transaction, journal, TransitionRejectedStale, 412, StateETag(state),
                 new { error = TransitionRejectedStale, detail = "This copy is no longer waiting for completion.", recoveryAuditId = journal.Id },
@@ -480,11 +514,12 @@ public sealed class DispatchRecoveryService(
             : "Operator asserted the job is not printing; PrintFarmer did not independently verify printer state.";
         attempt.UpdatedAtUtc = now;
 
-        if (job is not null && job.Status == PrintJobStatus.Starting)
+        if (job is not null && (job.Status == PrintJobStatus.Starting || disconnected))
         {
-            // AssignedPrinterId and QueuePosition are intentionally unchanged (Lead ruling):
-            // calibration jobs keep their immutable printer, and the operator block prevents
-            // any automatic redispatch until an explicit clear.
+            PrintJobStatus priorStatus = job.Status;
+            DateTime? priorStart = job.ActualStartTime;
+
+            // Keep the immutable assignment and any still-available queue position.
             if (completedPrintConfirmed)
             {
                 job.CompletedCopies++;
@@ -501,6 +536,11 @@ public sealed class DispatchRecoveryService(
             }
             else
             {
+                if (disconnected)
+                {
+                    await QueuePositionAllocator.EnsureAvailableAsync(db, job, printerId, ct);
+                }
+
                 job.Status = PrintJobStatus.Queued;
                 job.ActualStartTime = null;
                 job.BlockedReasonCode = JobBlockedReasonCode.OperatorRecoveryRequired;
@@ -510,16 +550,22 @@ public sealed class DispatchRecoveryService(
             }
 
             job.UpdatedAt = now;
-            db.JobStateHistories.Add(new JobStateHistory
+            var transition = new JobStateHistory
             {
                 Id = Guid.NewGuid(),
                 JobId = job.Id,
-                FromState = nameof(PrintJobStatus.Starting),
+                FromState = priorStatus.ToString(),
                 ToState = job.Status.ToString(),
                 TransitionedAtUtc = now,
                 CreatedAt = now,
                 Notes = $"Operator recovery {journal.Id:D}: {(completedPrintConfirmed ? "copy confirmed finished" : "job reported not printing")} (not independently verified).",
-            });
+            };
+            if (disconnected)
+            {
+                AbortHistoryProtection.RetireOccurrence(transition, job, attempt, priorStart, null, attempt.PrinterEndpointHashAtClaim);
+            }
+
+            db.JobStateHistories.Add(transition);
         }
 
         state.ActiveJobId = null;
@@ -529,6 +575,11 @@ public sealed class DispatchRecoveryService(
         // The physical check closes this claim; it is not clearance to start the next job.
         ClearAcknowledgement(state);
         state.BedPreConfirmed = false;
+        if (disconnected)
+        {
+            state.InvalidateBedClearance(now);
+        }
+
         state.AutoDispatchState = AutoDispatchState.PendingReady;
         state.QueueRevision++;
 
@@ -753,9 +804,19 @@ public sealed class DispatchRecoveryService(
             .Select(entry => (Guid?)entry.Id)
             .FirstOrDefaultAsync(ct);
 
-    private static bool CanMarkFinished(PrintJob? job, Guid printerId) =>
-        job is { Status: PrintJobStatus.Starting } && job.AssignedPrinterId == printerId &&
+    private static bool CanMarkFinished(PrintJob? job, Guid printerId, bool disconnected) =>
+        job is not null && (job.Status == PrintJobStatus.Starting || disconnected) && job.AssignedPrinterId == printerId &&
         job.CompletedCopies < job.Copies;
+
+    private static bool IsDisconnectedOwner(Printer? printer, PrinterDispatchState? state, QueueDispatchAttempt? attempt) =>
+        printer is not null && state is { PhysicalControlCommandId: null } &&
+        attempt is { Outcome: DispatchAttemptOutcome.Accepted, PrintJob.Status: PrintJobStatus.Printing or PrintJobStatus.Paused } &&
+        attempt.BackendCallPhase != DispatchBackendCallPhase.Terminal &&
+        attempt.PrinterId == printer.Id && state.PrinterId == printer.Id && attempt.PrintJob.AssignedPrinterId == printer.Id &&
+        state.ActiveDispatchAttemptId == attempt.Id && state.ActiveJobId == attempt.PrintJobId &&
+        !new ControlPrinterSnapshot(printer.Name, printer.ConfigurationRevision,
+            ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision)
+            .MatchesTerminalSource(attempt);
 
     internal static bool IsIndeterminate(PrinterDispatchState? state, QueueDispatchAttempt? attempt) =>
         state is not null &&
@@ -802,14 +863,16 @@ public sealed class DispatchRecoveryService(
             age = TimeSpan.Zero;
         }
 
+        bool disconnected = IsDisconnectedOwner(printer, state, indeterminate);
         return new
         {
             printerId = printer?.Id ?? indeterminate.PrinterId,
             printerName = printer?.Name,
-            hasIndeterminateClaim = true,
+            hasIndeterminateClaim = !disconnected,
+            requiresOriginalPrinterCheck = disconnected,
             jobId = indeterminate.PrintJobId,
             jobName = indeterminate.PrintJob?.AssignedPrinterId == indeterminate.PrinterId ? indeterminate.PrintJob.Name : null,
-            canMarkFinished = CanMarkFinished(indeterminate.PrintJob, indeterminate.PrinterId),
+            canMarkFinished = CanMarkFinished(indeterminate.PrintJob, indeterminate.PrinterId, disconnected),
             dispatchAttemptId = indeterminate.Id,
             claimRevision = indeterminate.Revision,
             claimAgeSeconds = (long)age.TotalSeconds,
@@ -851,7 +914,8 @@ public sealed class DispatchRecoveryService(
             ActorRecordedAtUtc = entry.ActorRecordedAtUtc,
             ServerRecordedAtUtc = entry.ServerRecordedAtUtc,
             AssertionVersion = entry.AssertionVersion,
-            CompletedPrintConfirmed = entry.AssertionVersion == FinishedCopyAssertionVersion,
+            CompletedPrintConfirmed = entry.AssertionVersion is FinishedCopyAssertionVersion or OriginalPrinterFinishedCopyAssertionVersion,
+            OriginalPrinterCheckConfirmed = entry.AssertionVersion is OriginalPrinterAssertionVersion or OriginalPrinterFinishedCopyAssertionVersion,
             PhysicalCheckConfirmed = entry.PhysicalCheckConfirmed,
             SenderIsolationConfirmed = entry.SenderIsolationConfirmed,
             SenderSettledAtUtc = entry.SenderSettledAtUtc,
