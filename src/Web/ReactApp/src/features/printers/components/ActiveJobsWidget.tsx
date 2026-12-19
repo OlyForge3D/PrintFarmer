@@ -58,7 +58,10 @@ export function ActiveJobsWidget({ maxJobs = 5, className = '' }: ActiveJobsWidg
         <div className="space-y-2 max-h-64 overflow-y-auto">
           {globalQueue?.slice(0, maxJobs).map((item) => {
             const thumbUrl = item.gcodeFile?.thumbnailUrl;
-            const jobName = item.gcodeFile?.name ?? item.job.fileName ?? item.job.name ?? 'Unknown Job';
+            const jobName = item.gcodeFile?.name?.trim()
+              || item.gcodeFile?.fileName?.trim()
+              || item.job.name?.trim()
+              || 'Unknown Job';
 
             return (
               <div key={item.job.id} className="flex items-start gap-3 p-3 bg-pf-bg-1 rounded-lg border border-pf-border">
@@ -68,7 +71,7 @@ export function ActiveJobsWidget({ maxJobs = 5, className = '' }: ActiveJobsWidg
                     variant="unstyled"
                     onClick={() => setPreviewImage({ src: thumbUrl, alt: jobName })}
                     className="shrink-0 w-10 h-10 rounded overflow-hidden border border-pf-border hover:border-pf-accent transition-colors cursor-pointer !p-0"
-                    aria-label={jobName ? `Preview thumbnail for ${jobName}` : 'Preview thumbnail'}
+                    aria-label={`Preview thumbnail for ${jobName}`}
                   >
                     <img
                       src={thumbUrl}

@@ -717,6 +717,9 @@ final class PrinterDetailViewModel {
 
     // MARK: - Mark Ready (NFC Deep Link)
 
+    static let readyOccupiedMessage =
+        "This printer has an active job. Wait until it ends before marking the printer ready."
+
     private func invalidateReadyFlow() {
         readyRequestID = nil
         readyBaseline = nil
@@ -742,6 +745,10 @@ final class PrinterDetailViewModel {
             )
             guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             guard status.printerId == printerId else { throw NetworkError.invalidResponse }
+            guard !status.reportsOccupyingJob else {
+                setOperationError(Self.readyOccupiedMessage, source: .prepareReadyConfirmation)
+                return true
+            }
             let baseline = try await ReadyDispatchFollowUp.baseline(for: status, using: jobService)
             guard readyRequestID == requestID, !Task.isCancelled, !isShowingCachedPrinter, isCurrent() else { return false }
             readyBaseline = baseline

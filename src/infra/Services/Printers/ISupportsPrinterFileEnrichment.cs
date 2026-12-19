@@ -57,4 +57,7 @@ public static class PrinterFileEnrichmentLimits
     public const int MaximumBytesPerSlice = 16 * 1024 * 1024;
     public static readonly TimeSpan FileDeadline = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan RevalidationInterval = TimeSpan.FromHours(24);
+
+    /// <summary>Safety-net revalidation for settled sources whose change is detectable from catalog observations.</summary>
+    public static readonly TimeSpan StableRevalidationInterval = TimeSpan.FromDays(30);
 }
