@@ -205,6 +205,7 @@ case_ios_support_paths_run_build() {
       "package.json" \
       "package-lock.json" \
       "scripts/ci/resolve-ios-simulator.sh" \
+      "scripts/ci/boot-ios-simulator.sh" \
       "scripts/ci/test-resolve-ios-simulator.sh" \
       "scripts/ci/select-ios-build.sh" \
       "scripts/ci/tests/test-select-ios-build.sh"; do
@@ -551,7 +552,8 @@ case_web_frontend_only_pr_skips_build() {
   assert_eq "reason" "$(get_output "$out" reason)" "no iOS-relevant paths changed" || return 1
 }
 
-# Guard against drift between the workflow and the extracted script: the# workflow must actually invoke this selector rather than reintroducing an
+# Guard against drift between the workflow and the extracted script: the
+# workflow must actually invoke this selector rather than reintroducing an
 # inline `git diff` that no test covers.
 case_workflow_invokes_selector_script() {
   local out="$1" workflow="$REPO_ROOT/.github/workflows/ios-pr-ci.yml" var
@@ -601,6 +603,15 @@ case_downstream_jobs_skip_only_on_explicit_false() {
     grep -n "if:.*should_run == 'true'" "$workflow" | grep -v 'needs\.select\.result' >&2
     return 1
   fi
+  # The simulator jobs must also ignore a stale `false` left by a selector that
+  # wrote its output and then failed (#4225).
+  local gate
+  for gate in "needs.build.result == 'success'" "needs.test.result == 'success'"; do
+    if ! grep -qF "$gate && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
+      echo "  downstream job gated on [$gate] trusts should_run without needs.select.result" >&2
+      return 1
+    fi
+  done
   if ! grep -q "needs.select.outputs.should_run != 'false'" "$workflow"; then
     echo "  no job gates on should_run != 'false' — downstream fail-safe lost" >&2
     return 1

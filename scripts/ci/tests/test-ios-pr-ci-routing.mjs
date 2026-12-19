@@ -164,7 +164,6 @@ test('uncertain selector outcomes fail closed to the real Xcode build and simula
   const outcomes = [
     { selectResult: 'failure' },
     { selectResult: 'failure', shouldRun: 'false' },
-    { selectResult: 'cancelled', shouldRun: 'false' },
     { selectResult: 'skipped' },
     { selectResult: 'success' },
     { selectResult: 'success', shouldRun: '' },
@@ -178,9 +177,8 @@ test('uncertain selector outcomes fail closed to the real Xcode build and simula
     assert.equal(result.runsOn, 'xcode-27', label);
     assert.deepEqual(result.steps, realBuildSteps, label);
     for (const step of XCODE_ONLY_STEPS) assert.ok(result.steps.includes(step), label);
-    if (outcome.shouldRun !== 'false') {
-      assert.deepEqual(downstream(result, 'success'), { testRuns: true, xcuiRuns: true }, label);
-    }
+    // A failed selector's stale `false` must not skip the simulator jobs either.
+    assert.deepEqual(downstream(result, 'success'), { testRuns: true, xcuiRuns: true }, label);
   }
 });
 
@@ -206,6 +204,8 @@ test('manual distribution qualification still archives on xcode-27 without simul
 });
 
 test('a cancelled run does not start the build job on any runner', () => {
-  const result = simulate({ selectResult: 'cancelled', cancelled: true });
+  // Cancelling the selector cancels the run, so cancelled() is true for build.
+  const result = simulate({ selectResult: 'cancelled', shouldRun: 'false', cancelled: true });
   assert.equal(result.conclusion, 'skipped');
+  assert.equal(result.runsOn, undefined);
 });

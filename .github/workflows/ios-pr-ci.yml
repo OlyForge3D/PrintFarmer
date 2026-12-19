@@ -228,9 +228,9 @@ jobs:
     # Skip ONLY when the selector explicitly said `false`. If `select` itself
     # failed, `should_run` is empty — and a skipped job reports "Success" to
     # branch protection, so a bare `== 'true'` would turn a selector crash into
-    # a silent green. Gated on `build` succeeding so a real build failure isn't
-    # reported twice.
-    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.build.result == 'success' && needs.select.outputs.should_run != 'false' }}
+    # a silent green. A failed selector's stale `false` output is ignored too.
+    # Gated on `build` succeeding so a real build failure isn't reported twice.
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.build.result == 'success' && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}
     defaults:
       run:
         working-directory: mobile
@@ -368,7 +368,7 @@ jobs:
     needs: [select, test]
     # Avoid allocating eight macOS runners until unit coverage passes; retain
     # the selector's fail-safe behavior by skipping only explicit false.
-    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && needs.select.outputs.should_run != 'false' }}
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}
     # Retired Attention/Tasks/Two-modes screens have no shipping destinations.
     # Shell, Scan and offline suites cover retained flows.
     strategy:

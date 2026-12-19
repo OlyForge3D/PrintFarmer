@@ -678,12 +678,18 @@ The required `Build (iOS)` check posts on every PR. When the selector succeeds
 and explicitly reports `should_run=false` (for example a web-frontend-only PR),
 the job runs on `ubuntu-latest` and only reports the skip reason, so it never
 waits for the limited `xcode-27` pool. Any other outcome — iOS-relevant paths,
-a failed, skipped or cancelled selector, empty or unexpected output, or manual
-dispatch — requests `xcode-27` and runs the real archive (#4225). Root `.nvmrc`,
+a failed or skipped selector (even with a stale `false` output), empty or
+unexpected output, or manual dispatch — requests `xcode-27` and runs the real
+archive, and the simulator jobs still run (#4225). A cancelled run does not start
+the build on any runner. Root `.nvmrc`,
 `package.json` and `package-lock.json` are iOS-relevant because the archive job
-uses them. `scripts/ci/tests/test-ios-pr-ci-routing.mjs` evaluates this routing
-in CI tooling. An open PR picks up a workflow change only on a new head that
-includes it; re-running an older run reuses that run's workflow.
+uses them, as is `scripts/ci/boot-ios-simulator.sh` for the simulator jobs.
+`scripts/ci/tests/test-ios-pr-ci-routing.mjs` evaluates this routing in CI
+tooling. `pull_request` runs read the workflow from the PR's merge ref,
+so an open PR picks up a workflow change on its next `synchronize` or
+`reopened` event after the change lands on its base branch (a new push, or a
+close and reopen); re-running an existing run reuses that run's merge commit and
+workflow.
 
 **`infra` and the `Farm.Web.Api` test legs (issue #2033):** an `src/infra/**`-only
 change no longer selects the `Farm.Web.Api.Tests`/`Farm.Web.IntegrationTests` matrix
