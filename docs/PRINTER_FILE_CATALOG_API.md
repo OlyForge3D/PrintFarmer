@@ -402,9 +402,10 @@ failures retry after 1, 5, 15, then 60 minutes with up to 20% subtractive
 deterministic jitter. When every unfinished part ran out of its per-file
 budget (`deadline`, `request_limit`, or `response_limit`), an unchanged source
 would fail the same way again, so the ladder continues to 6 hours, 1 day, and
-at most 7 days. These files stay `Deferred` and are not abandoned. The failure
-count tracks only the current failure class: switching between budget
-exhaustion and any other transient failure restarts the ladder at 1 minute.
+at most 7 days. These files stay `Deferred` and are not abandoned. Only an
+uninterrupted run of budget exhaustion climbs past 60 minutes: switching
+between budget exhaustion and any other transient failure keeps the current
+step of the 1/5/15/60-minute ladder.
 Settled outcomes revalidate after 30 days when the catalog entry has a modified
 time, provider version, or digest, because a change to any of those resets
 enrichment on the next inventory. Without such evidence, when a partial result

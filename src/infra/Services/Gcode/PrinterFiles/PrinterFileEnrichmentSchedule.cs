@@ -25,6 +25,9 @@ public static class PrinterFileEnrichmentSchedule
         TimeSpan.FromDays(7),
     ];
 
+    /// <summary>Failure count at which the short retry ladder reaches its final step.</summary>
+    public static int ShortRetrySteps => RetryDelays.Length;
+
     /// <summary>
     /// Current-authority, available locations needing work: legacy rows without enrichment, pending
     /// outcomes, older extractors, or elapsed retry/revalidation times.

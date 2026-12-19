@@ -217,7 +217,8 @@ public sealed class PrinterFileEnrichmentServiceTests
     [InlineData("transfer_failed", "deadline")]
     [InlineData("deadline", "transfer_failed")]
     [InlineData("transfer_failed", "request_limit")]
-    public async Task RunSliceAsync_ChangingFailureClassRestartsTheRetryLadder(string earlier, string later)
+    public async Task RunSliceAsync_ChangingFailureClassKeepsTheShortLadderStepWithoutCarryingALongStreak(
+        string earlier, string later)
     {
         await using Fixture fixture = await Fixture.CreateAsync();
         Guid id = (await fixture.AddLocationsAsync(1))[0];
@@ -241,9 +242,40 @@ public sealed class PrinterFileEnrichmentServiceTests
 
         PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
         Assert.Equal(later, row.MetadataReason);
-        Assert.Equal(1, row.ConsecutiveFailures);
+        Assert.Equal(4, row.ConsecutiveFailures);
         TimeSpan delay = row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value;
-        Assert.InRange(delay, TimeSpan.FromSeconds(47.9), TimeSpan.FromMinutes(1));
+        Assert.InRange(delay, TimeSpan.FromMinutes(47.9), TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task RunSliceAsync_AlternatingFailureClassesNeverFallBelowTheHourlyStepOnceReached()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        Guid id = (await fixture.AddLocationsAsync(1))[0];
+        bool deadline = false;
+        fixture.Client.Handler = (_, capture, _) => Task.FromResult(Fixture.ReadyContent(capture) with
+        {
+            Metadata = null,
+            MetadataState = deadline ? PrinterFileEnrichmentState.Deferred : PrinterFileEnrichmentState.Failed,
+            MetadataReason = deadline ? "deadline" : "transfer_failed",
+        });
+
+        List<TimeSpan> delays = [];
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await fixture.MakeDueAsync(id);
+            }
+
+            Assert.Equal(1, await fixture.Service.RunSliceAsync(fixture.Lease.Object, Ct));
+            PrinterFileEnrichment row = await fixture.EnrichmentAsync(id);
+            delays.Add(row.NextAttemptAtUtc - row.LastAttemptAtUtc!.Value);
+            deadline = !deadline;
+        }
+
+        Assert.All(delays.Skip(3), delay =>
+            Assert.InRange(delay, TimeSpan.FromMinutes(47.9), TimeSpan.FromHours(1)));
     }
 
     [Fact]

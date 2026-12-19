@@ -333,11 +333,12 @@ public sealed class PrinterFileEnrichmentService(
             bool budgetExhausted = transient && IsBudgetExhausted(row);
             if (transient && !outcome.PrinterBusy)
             {
-                // The counter tracks only the current failure class, so one deadline after a run of
-                // connectivity or capacity failures starts the long ladder from its first step.
+                // A change of failure class keeps the short-ladder step (at most 60 minutes) but never
+                // carries a long budget streak, so one deadline cannot jump to days and alternating
+                // causes cannot drop back to one-minute retries.
                 row.ConsecutiveFailures = budgetExhausted == previousBudgetExhausted
                     ? Math.Min(30, row.ConsecutiveFailures + 1)
-                    : 1;
+                    : Math.Min(PrinterFileEnrichmentSchedule.ShortRetrySteps, row.ConsecutiveFailures + 1);
             }
             else if (!transient)
             {
