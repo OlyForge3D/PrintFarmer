@@ -1687,8 +1687,11 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
         XCTAssertTrue(farm.waitForExistence(timeout: 8))
         farm.tap()
+        var keyboardUpField = CGRect.null
         searchFarm("Prusa MK4 #1") {
             XCTAssertTrue(self.app.keyboards.element.waitForExistence(timeout: 8))
+            let inline = self.app.textFields["farm.search.field"]
+            keyboardUpField = (inline.exists ? inline : self.app.searchFields.element).frame
             self.attachScreen("farm-search-editing")
         }
         XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
@@ -1698,10 +1701,10 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         XCTAssertTrue(card.waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
 
-        // The stale iOS 27.2 floating bar intercepted this part of the first card (#4240).
+        // iOS 27.2's native floating bar kept intercepting touches at its keyboard-up frame (#4240).
         let window = app.windows.element(boundBy: 0).frame
-        let formerBand = CGRect(x: window.minX + 30, y: window.minY + 316, width: 340, height: 58)
-        let overlap = formerBand.insetBy(dx: 8, dy: 8).intersection(card.frame.insetBy(dx: 8, dy: 8))
+        XCTAssertFalse(keyboardUpField.isNull, "The keyboard-up search field frame must be recorded")
+        let overlap = keyboardUpField.insetBy(dx: 8, dy: 8).intersection(card.frame.insetBy(dx: 8, dy: 8))
         XCTAssertFalse(overlap.isEmpty, "The regression tap must hit the card inside the former band")
         attachScreen("farm-search-submitted")
         app.coordinate(withNormalizedOffset: .zero)

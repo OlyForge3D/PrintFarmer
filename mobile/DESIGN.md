@@ -93,7 +93,7 @@ compact navigation and Scan are implemented in
 [`ContentView.swift`](PrintFarmer/Views/ContentView.swift). Follow native
 navigation and gestures rather than introducing a web-style shell.
 
-At accessibility text sizes in compact width, Farm on iOS 27.2 places its
+At accessibility text sizes in compact width, Farm on iOS 27.2 and later places its
 search field above the bottom navigation instead of using the system floating
 search bar. This avoids an invisible hit region after keyboard dismissal
 ([#4240](https://github.com/OlyForge3D/PrintFarmer/issues/4240)). Submitting

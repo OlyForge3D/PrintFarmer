@@ -51,8 +51,8 @@ struct PrinterListView: View {
     @FocusState private var isInlineSearchFocused: Bool
 
     private var usesInlineSearch: Bool {
-        // iOS 27.2 can leave the keyboard-up floating search bar hit region over Farm (#4240).
-        if #available(iOS 27.3, *) { return false }
+        // From iOS 27.2 the floating search bar can keep its keyboard-up hit region over Farm
+        // after Return (#4240). Keep this until a fixed iOS release is verified.
         guard #available(iOS 27.2, *) else { return false }
         return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
     }
