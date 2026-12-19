@@ -47,6 +47,25 @@ final class DashboardViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    func testFarmDoesNotClearStartupSubscriptionsUntilLiveFleetIsEmpty() async {
+        let signalR = MockSignalRService()
+        let startupIDs = [UUID()]
+        await signalR.replacePrinterSubscriptions(startupIDs)
+        let gate = ShiftTaskResultGate<[Printer]>()
+        let script = ScriptedCanonicalResult<[Printer]>([.gated(gate)])
+        mockPrinterService.listHandler = { _ in try await script.next() }
+
+        viewModel.configureSignalR(signalR)
+        let load = Task { await viewModel.loadDashboard() }
+        await script.waitForCallCount(1)
+        XCTAssertEqual(signalR.printerSubscriptionCalls, [startupIDs])
+
+        await gate.succeed([])
+        await load.value
+        await signalR.waitForPrinterSubscriptionCallCount(2)
+        XCTAssertEqual(signalR.printerSubscriptionCalls, [startupIDs, []])
+    }
+
     func testPrinterUpdateWithoutThumbnailClearsTheCurrentJobThumbnail() async throws {
         let callbackQueue = ShiftTaskCallbackQueue()
         let printer = try TestData.decodePrinter()
@@ -630,6 +649,35 @@ final class DashboardViewModelSnapshotTests: XCTestCase {
         XCTAssertTrue(viewModel.isReadOnly)
         XCTAssertFalse(viewModel.hasNoCachedData)
         XCTAssertEqual(viewModel.lastUpdatedAt, Date(timeIntervalSince1970: 1_699_999_000))
+    }
+
+    func testStatusEventsOnlyUpdateCachedCardsAfterLiveRecovery() async throws {
+        let callbacks = ShiftTaskCallbackQueue()
+        let vm = DashboardViewModel(callbackEnqueuer: callbacks.enqueuer)
+        let signalR = MockSignalRService()
+        var printer = try TestData.decodePrinter()
+        printer.progress = 0.67
+        store.hydration = .snapshot(cachedEnvelope(printers: [printer], millis: 1_699_999_000_000))
+        vm.configure(printerService: mockPrinterService)
+        vm.configureSnapshot(store: store, autoPrintService: mockAutoDispatch)
+        vm.configureSignalR(signalR)
+        await vm.hydrateFromCache()
+
+        let update = try JSONDecoder().decode(PrinterStatusUpdate.self, from: Data("""
+        {"id":"\(printer.id)","isOnline":true,"progress":42}
+        """.utf8))
+        let cachedRevision = vm.farmDataRevision
+        signalR.simulatePrinterUpdate(update)
+        await callbacks.runNext()
+        XCTAssertEqual(vm.printers.first?.progress, 0.67)
+        XCTAssertEqual(vm.farmDataRevision, cachedRevision)
+
+        mockPrinterService.printersToReturn = [printer]
+        await vm.loadDashboard()
+        XCTAssertEqual(vm.farmSource, .live)
+        signalR.simulatePrinterUpdate(update)
+        await callbacks.runNext()
+        XCTAssertEqual(vm.printers.first?.progress, 0.42)
     }
 
     func testHydratePresentEmptyIsDistinctFromAbsent() async {

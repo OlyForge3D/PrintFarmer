@@ -11,6 +11,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
     var actionErrorToThrow: Error?
     var dispatchResultToReturn: JobDispatchResult?
     var beforePause: (@Sendable () async -> Void)?
+    var beforeResume: (@Sendable () async -> Void)?
     var beforeAbort: (@Sendable () async -> Void)?
 
     // Call tracking
@@ -165,6 +166,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
 
     func resume(id: UUID) async throws -> CommandResult {
         resumeCalledWith = id
+        if let beforeResume { await beforeResume() }
         if let error = actionErrorToThrow ?? errorToThrow { throw error }
         return CommandResult(success: true, message: nil)
     }
@@ -206,6 +208,7 @@ final class MockJobService: JobServiceProtocol, @unchecked Sendable {
         actionErrorToThrow = nil
         dispatchResultToReturn = nil
         beforePause = nil
+        beforeResume = nil
         beforeAbort = nil
         listJobsCalled = false
         listAllJobsCalled = false

@@ -24,7 +24,11 @@ final class JobDetailViewModel {
     var showCancelConfirmation = false
     var isViewActive = true {
         didSet {
-            if !isViewActive { invalidatePrintControls() }
+            if !isViewActive {
+                invalidatePrintControls()
+                hasCurrentRead = false
+                showCancelConfirmation = false
+            }
         }
     }
 
@@ -32,6 +36,20 @@ final class JobDetailViewModel {
     private var jobService: (any JobServiceProtocol)?
     private var sessionGeneration = 0
     private var loadGeneration = 0
+    private var retainedForPendingControl = false
+    /// Only a successful read on the selected tab authorizes the cached row.
+    private var hasCurrentRead = true
+    /// An accepted control may have changed the print, so Abort can no longer
+    /// overlap a pending Pause or Resume until a current read lands.
+    private var acceptedControlAwaitingRead = false
+    var isTabSelected = true {
+        didSet {
+            if !isTabSelected {
+                hasCurrentRead = false
+                showCancelConfirmation = false
+            }
+        }
+    }
 
     init(jobId: UUID) {
         self.jobId = jobId
@@ -49,34 +67,55 @@ final class JobDetailViewModel {
     private func invalidatePrintControls() {
         sessionGeneration += 1
         loadGeneration += 1
+        retainedForPendingControl = false
+        hasCurrentRead = true
+        acceptedControlAwaitingRead = false
         isLoading = false
         printControls = PrintControlState()
     }
 
     func loadJob() async {
+        await loadJob(afterAcceptedControl: false)
+    }
+
+    private func loadJob(afterAcceptedControl: Bool) async {
         guard let jobService, isViewActive else { return }
         // Concurrent commands can finish and start refreshes in either order.
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
-        errorMessage = nil
+        // Return and post-control reads may supersede each other; only a
+        // successful current read restores the authority either one suspends.
+        hasCurrentRead = false
+        if !afterAcceptedControl { showCancelConfirmation = false }
+        if job == nil { errorMessage = nil }
+        defer {
+            if generation == loadGeneration { isLoading = false }
+        }
 
         do {
             let result = try await jobService.get(id: jobId)
-            guard generation == loadGeneration else { return }
+            guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
+            retainedForPendingControl = false
+            hasCurrentRead = isTabSelected
+            if hasCurrentRead { acceptedControlAwaitingRead = false }
+            errorMessage = nil
             job = result
         } catch {
-            guard generation == loadGeneration else { return }
+            guard isViewActive, generation == loadGeneration, !Task.isCancelled else { return }
+            // Retain the command response without promoting the cached row.
+            retainedForPendingControl = canAbort && !afterAcceptedControl && !printControls.pendingKinds.isEmpty
+            if !canAbort || (!afterAcceptedControl && !retainedForPendingControl) {
+                job = nil
+            }
             errorMessage = error.localizedDescription
         }
-
-        isLoading = false
     }
 
     // MARK: - Actions
 
     func dispatchJob() async {
-        guard isViewActive else { return }
+        guard canSendQueueAction, canDispatch else { return }
         guard let jobService,
               let reviewedRowVersion = job?.rowVersion,
               !reviewedRowVersion.isEmpty else {
@@ -157,6 +196,11 @@ final class JobDetailViewModel {
         return [.queued, .assigned].contains(status)
     }
 
+    var canSendQueueAction: Bool {
+        isViewActive && isTabSelected && job?.id == jobId && hasCurrentRead
+            && !isLoading && !isPerformingAction
+    }
+
     var canAbort: Bool {
         guard let status = job?.status else { return false }
         return [.printing, .starting, .paused].contains(status)
@@ -168,6 +212,21 @@ final class JobDetailViewModel {
 
     var canResume: Bool {
         job?.status == .paused
+    }
+
+    func canSend(_ kind: JobPrintControlKind) -> Bool {
+        guard isViewActive, isTabSelected, job?.id == jobId,
+              !printControls.pendingKinds.contains(kind) else { return false }
+        switch kind {
+        case .pause: return canPause && hasCurrentRead
+        case .resume: return canResume && hasCurrentRead
+        case .abort(let id):
+            // A failed or cancelled follow-up read leaves no current identity:
+            // the server may resolve this ID to the printer's next print.
+            let overlapsPendingControl = !acceptedControlAwaitingRead
+                && (printControls.pendingKinds.contains(.pause) || printControls.pendingKinds.contains(.resume))
+            return id == jobId && canAbort && (hasCurrentRead || overlapsPendingControl)
+        }
     }
 
     /// The single arrangement of print controls the action section renders.
@@ -200,7 +259,7 @@ final class JobDetailViewModel {
         _ kind: JobPrintControlKind,
         _ action: (any JobServiceProtocol) async throws -> CommandResult
     ) async {
-        guard isViewActive, let jobService, let job, job.id == jobId,
+        guard canSend(kind), let jobService,
               printControls.begin(kind) else { return }
         let generation = sessionGeneration
         let result: Result<CommandResult, Error>
@@ -213,13 +272,20 @@ final class JobDetailViewModel {
         let feedback = PrintControlFeedback(kind, result: result)
         printControls.record(feedback)
         printControls.finish(kind)
-        if feedback.accepted { await loadJob() }
+        if feedback.accepted {
+            retainedForPendingControl = false
+            acceptedControlAwaitingRead = true
+            await loadJob(afterAcceptedControl: true)
+        } else if retainedForPendingControl && printControls.pendingKinds.isEmpty {
+            retainedForPendingControl = false
+            self.job = nil
+        }
     }
 
     private func performAction(
         _ action: @escaping (any JobServiceProtocol, String) async throws -> Void
     ) async {
-        guard isViewActive else { return }
+        guard canSendQueueAction, canCancel else { return }
         guard let jobService,
               let reviewedRowVersion = job?.rowVersion,
               !reviewedRowVersion.isEmpty else {

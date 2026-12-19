@@ -16,6 +16,17 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
+  without a second full-width Abort below the row.
+
+- **Retained tabs (#4089)** — Late swipes no longer discard a link waiting
+  for assignment acknowledgement. Job controls wait for refreshed status
+  on return, and Filament holds offscreen NFC results until visible.
+  After Pause, Resume or Abort, Abort stays disabled until the job's status
+  refreshes. Links opened while Scan is showing wait until you close it,
+  even when Scan reopens for a queued request, and a scan that finishes
+  after a newer link no longer replaces it.
+
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.
 
@@ -26,6 +37,10 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   requeueing a job as cancellation. Accepted Cancel and Abort requests warn
   when a print may still start.
 
+- **Delayed Ready links (#4119)** — If the server reports a job starting,
+  printing or paused, the app now asks you to wait instead of offering
+  to mark the printer ready.
+
 - **Mark Ready (#3945)** — Status and Queue now follow a pending start for
   up to a minute. They show the job's latest failure or explain when the
   outcome is uncertain. Start next job waits for fresh printer and queue
@@ -35,6 +50,15 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   server can use supported live controls on visible printers without
   `queue:start` or administrator access. Saving Z-offset calibration and
   starting queued jobs still require their existing permissions.
+
+- **Text size and visibility (#4075, #4076, #4077)** — Printer controls
+  and account screens respond to text-size changes without relaunching.
+  Heat presets stack at accessibility sizes to keep material names and
+  temperature pairs together.
+  On iPhone, the camera header, queue and spool rows use less vertical
+  space at standard text sizes. On iPad, the queued count and Settings
+  caption use larger type. Offline Farm cards now keep their last confirmed
+  values until the live fleet loads.
 
 - **Unknown scan filament selection (#3783)** — Choose an existing filament
   through alphabetically sorted material, matching vendor, and matching

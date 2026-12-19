@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(ThemeManager.self) private var themeManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     private let ownsNavigationStack: Bool
     @AppStorage("nfcTagFormat") private var nfcTagFormat: NFCTagFormat = .openPrintTag
     @State private var showLogoutConfirmation = false
@@ -33,24 +34,30 @@ struct SettingsView: View {
     private var screenContent: some View {
         @Bindable var themeManager = themeManager
 
-        let themePicker = Picker("Theme", selection: $themeManager.themeMode) {
+        let themePicker = Picker(selection: $themeManager.themeMode) {
             ForEach(ThemeMode.allCases) { mode in
                 Label(mode.displayName, systemImage: mode.icon)
                     .tag(mode)
             }
+        } label: {
+            DynamicTypeText(text: "Theme")
         }
-        let formatPicker = Picker("Write Format", selection: $nfcTagFormat) {
+        let formatPicker = Picker(selection: $nfcTagFormat) {
             ForEach(NFCTagFormat.allCases) { format in
                 Text(format.rawValue).tag(format)
             }
+        } label: {
+            DynamicTypeText(text: "Write Format")
         }
         return List {
-                Section("Appearance") {
+                Section {
                     if dynamicTypeSize.isAccessibilitySize {
                         themePicker.pickerStyle(.navigationLink)
                     } else {
                         themePicker
                     }
+                } header: {
+                    Text("Appearance").foregroundStyle(Color.pfTextSecondary)
                 }
 
                 Section {
@@ -60,42 +67,48 @@ struct SettingsView: View {
                         formatPicker
                     }
 
-                    Text(nfcTagFormat.description)
-                        .font(.body)
-                        .foregroundStyle(Color.pfTextPrimary)
+                    DynamicTypeText(text: nfcTagFormat.description, textColor: UIColor(Color.pfTextPrimary))
                 } header: {
-                    Text("NFC Tags")
+                    Text("NFC Tags").foregroundStyle(Color.pfTextSecondary)
                 }
 
-                Section("Account") {
+                Section {
                     if let user = authViewModel.currentUser {
-                        LabeledContent("Username", value: user.username)
-                        LabeledContent("Email", value: user.email)
+                        setting("Username", value: user.username)
+                        setting("Email", value: user.email)
 
                         if !user.roles.isEmpty {
-                            LabeledContent("Roles", value: user.roles.joined(separator: ", "))
+                            setting("Roles", value: user.roles.joined(separator: ", "))
                         }
                     }
 
                     Button("Sign Out", role: .destructive) {
                         showLogoutConfirmation = true
                     }
+                    .foregroundStyle(Color.pfError)
+                } header: {
+                    Text("Account").foregroundStyle(Color.pfTextSecondary)
                 }
 
-                Section("Server") {
+                Section {
                     if let activeServer = serverRegistry.activeServer {
-                        LabeledContent("Active", value: activeServer.displayName)
-                        LabeledContent("API URL", value: activeServer.normalizedURLString)
+                        setting("Active", value: activeServer.displayName)
+                        setting("API URL", value: activeServer.normalizedURLString)
                     } else {
-                        LabeledContent("API URL", value: "Not configured")
+                        setting("API URL", value: "Not configured")
                     }
-
+                } header: {
+                    Text("Server").foregroundStyle(Color.pfTextSecondary)
                 }
 
-                Section("About") {
-                    LabeledContent("Version", value: AppConfig.appVersion)
-                    LabeledContent("Build", value: AppConfig.buildNumber)
-                    Link("Privacy Policy", destination: URL(string: "https://olyforge3d.github.io/PrintFarmer/privacy/")!)
+                Section {
+                    setting("Version", value: AppConfig.appVersion)
+                    setting("Build", value: AppConfig.buildNumber)
+                    Link(destination: URL(string: "https://olyforge3d.github.io/PrintFarmer/privacy/")!) {
+                        DynamicTypeText(text: "Privacy Policy", textColor: UIColor(Color.pfTabSelected))
+                    }
+                } header: {
+                    Text("About").foregroundStyle(Color.pfTextSecondary)
                 }
 
                 if DemoMode.shared.isActive {
@@ -111,8 +124,10 @@ struct SettingsView: View {
                 }
         }
         .font(.body)
+        .tint(Color.pfTabSelected)
         .navigationTitle("Settings")
         #if os(iOS)
+        .contentMargins(.top, 20, for: .scrollContent)
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
         #endif
         .task {
@@ -127,5 +142,19 @@ struct SettingsView: View {
             Text("You will need to sign in again to access your print farm.")
         }
         .onDisappear { logoutTask?.cancel() }
+    }
+
+    private func setting(_ title: String, value: String) -> some View {
+        LabeledContent {
+            DynamicTypeText(
+                text: value, textColor: UIColor(Color.pfTextSecondary),
+                alignment: dynamicTypeSize.isAccessibilitySize ? .natural : (layoutDirection == .rightToLeft ? .left : .right)
+            )
+        } label: {
+            DynamicTypeText(text: title)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }

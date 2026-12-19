@@ -177,6 +177,8 @@ final class PrinterDetailViewModel {
             guard oldValue != isViewActive else { return }
             actionLifecycleEpoch &+= 1
             if oldValue && !isViewActive {
+                if printer != nil || !assignedQueue.isEmpty { queueNeedsRefresh = true }
+                assignedQueueRequestID = nil
                 printControls = PrintControlState()
                 invalidateCanonicalLoad()
                 invalidateReadyFlow()
@@ -196,6 +198,7 @@ final class PrinterDetailViewModel {
     /// Next jobs explicitly assigned to this printer (current + queued), capped
     /// downstream to three for the operator queue section.
     var assignedQueue: [QueuedPrintJobResponse] = []
+    private(set) var queueNeedsRefresh = false
     /// Cumulative odometer reading for the maintenance section.
     var printerStatistics: PrinterMaintenanceStatistics?
     /// Upcoming/overdue maintenance tasks scoped to this printer.
@@ -249,7 +252,7 @@ final class PrinterDetailViewModel {
     var pendingNFCTagLink: ScannedNFCTag?
     var nfcTagLinkData: ScannedSpoolData?
     var showNFCReadyConfirmation = false
-    var reviewedReadyStatus: AutoDispatchStatus?
+    private(set) var reviewedReadyStatus: AutoDispatchStatus?
     let readyFollowUp = ReadyDispatchFollowUp()
     private var readyBaseline: ReadyDispatchFollowUp.Baseline?
     private var readyRequestID: UUID?
@@ -274,7 +277,7 @@ final class PrinterDetailViewModel {
     /// Issue #2522, Hicks review finding 24 — see `isViewActive`'s `didSet`
     /// and `configure(printerService:)` for where this is bumped, and
     /// `bindToolheadSpool` for the authority check that consumes it.
-    @ObservationIgnored private var actionLifecycleEpoch: UInt64 = 0
+    @ObservationIgnored private(set) var actionLifecycleEpoch: UInt64 = 0
     @ObservationIgnored private var lastObservedConnectionState: SignalRConnectionState?
     @ObservationIgnored private let callbackEnqueuer: CallbackEnqueuer
     @ObservationIgnored private var canonicalLifecycleEpoch: UInt64 = 0
@@ -354,6 +357,8 @@ final class PrinterDetailViewModel {
         spoolService: (any SpoolServiceProtocol)? = nil
     ) {
         if !Self.identical(self.printerService, printerService) {
+            pendingNFCTagLink = nil
+            nfcTagLinkData = nil
             printControls = PrintControlState()
             if pendingAction != nil {
                 pendingAction = nil
@@ -425,7 +430,7 @@ final class PrinterDetailViewModel {
     /// on cancelling promptly — `activeTasks.forEach { $0.cancel() }` is
     /// cooperative and this method has an uncancellable network await in
     /// the middle of it.
-    func bindToolheadSpool(_ spool: SpoolmanSpool, at toolheadIndex: Int) async {
+    func bindToolheadSpool(_ spool: SpoolmanSpool, at toolheadIndex: Int, onAccepted: () -> Void = {}) async {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
         guard let printerService else {
@@ -436,13 +441,18 @@ final class PrinterDetailViewModel {
         clearOperationError(source: .bindToolheadSpool)
         defer { endBusyToken(authority.busyToken) }
         do {
-            _ = try await printerService.bindToolheadSpool(
+            let result = try await printerService.bindToolheadSpool(
                 printerId: printerId,
                 toolheadIndex: toolheadIndex,
                 request: ToolheadSpoolBindRequest(spoolId: spool.id),
                 idempotencyKey: UUID().uuidString
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .bindToolheadSpool)
+                return
+            }
+            onAccepted()
             await loadPrinter()
         } catch {
             guard hasActionAuthority(authority) else { return }
@@ -722,10 +732,14 @@ final class PrinterDetailViewModel {
 
     private func invalidateReadyFlow() {
         readyRequestID = nil
+        dismissReadyConfirmation()
+        readyFollowUp.reset()
+    }
+
+    func dismissReadyConfirmation() {
         readyBaseline = nil
         reviewedReadyStatus = nil
         showNFCReadyConfirmation = false
-        readyFollowUp.reset()
     }
 
     /// Only the same active visit may retry an unstaged intent. A server
@@ -872,49 +886,49 @@ final class PrinterDetailViewModel {
 
     // MARK: - NFC Scan to Load
 
-    func handleNFCScanToLoad() {
-        guard !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
+    func handleNFCScanToLoad() async -> Int? {
+        guard !isShowingCachedPrinter, isViewActive else { return nil }
         guard let nfcScanner, nfcScanner.isAvailable else {
             nfcScanError = "NFC scanning is not available on this device."
-            return
+            return nil
         }
 
-        Task {
-            let result = await nfcScanner.scan()
-            guard self.isViewActive else { return }
-            switch result {
-            case .printerId:
-                nfcScanError = "This is a printer tag, not a filament spool."
-            case .spoolId(let id):
-                await loadSpoolById(id)
-            case .newSpoolData(let data):
-                nfcScannedData = data
-                showScannedDataSheet = true
-            case .nfcTag(let tag):
-                await resolveNFCTagForLoad(tag)
-            case .cancelled:
-                break
-            case .error(let error):
-                nfcScanError = error.localizedDescription
-            }
+        let epoch = actionLifecycleEpoch
+        let result = await nfcScanner.scan()
+        guard !Task.isCancelled, isViewActive, epoch == actionLifecycleEpoch else { return nil }
+        switch result {
+        case .printerId:
+            nfcScanError = "This is a printer tag, not a filament spool."
+        case .spoolId(let id):
+            return id
+        case .newSpoolData(let data):
+            nfcScannedData = data
+            showScannedDataSheet = true
+        case .nfcTag(let tag):
+            return await resolveNFCTagForLoad(tag)
+        case .cancelled:
+            break
+        case .error(let error):
+            nfcScanError = error.localizedDescription
         }
+        return nil
     }
 
-    private func resolveNFCTagForLoad(_ tag: ScannedNFCTag) async {
+    private func resolveNFCTagForLoad(_ tag: ScannedNFCTag) async -> Int? {
         guard let spoolService else {
             nfcScanError = "Spool service not available"
-            return
+            return nil
         }
+        let epoch = actionLifecycleEpoch
         do {
             let response = try await spoolService.scanTag(
                 uid: tag.uid,
                 format: tag.openPrintTagPayload == nil ? nil : "openprinttag",
                 payloadB64: tag.openPrintTagPayload?.base64EncodedString()
             )
-            guard isViewActive else { return }
+            guard !Task.isCancelled, isViewActive, epoch == actionLifecycleEpoch else { return nil }
             if let spoolID = response.matchedSpoolId {
-                await loadSpoolById(spoolID)
+                return spoolID
             } else if let filament = response.filament {
                 nfcScannedData = ScannedSpoolData(
                     material: filament.material,
@@ -935,7 +949,7 @@ final class PrinterDetailViewModel {
             } else {
                 switch tag.legacyContent {
                 case .spoolId(let id):
-                    await loadSpoolById(id)
+                    return id
                 case .newSpoolData(let data):
                     pendingNFCTagLink = tag
                     nfcTagLinkData = data
@@ -947,21 +961,16 @@ final class PrinterDetailViewModel {
                 }
             }
         } catch {
-            guard isViewActive else { return }
+            guard !Task.isCancelled, isViewActive, epoch == actionLifecycleEpoch else { return nil }
             nfcScanError = error.localizedDescription
         }
+        return nil
     }
 
-    func completeNFCTagLink(to spool: SpoolmanSpool) {
-        pendingNFCTagLink = nil
-        nfcTagLinkData = nil
-        Task { await loadSpoolById(spool.id) }
-    }
-
-    private func loadSpoolById(_ id: Int) async {
-        guard isViewActive else { return }
+    func loadSpoolById(_ id: Int, onAccepted: () -> Void) async {
+        guard isViewActive, !isShowingCachedPrinter else { return }
         guard let printerService else {
-            print("⚠️ loadSpoolById: printerService is nil")
+            setOperationError("Printer service not available.", source: .loadSpoolById)
             return
         }
         let authority = beginActionAuthority(for: printerService)
@@ -970,12 +979,17 @@ final class PrinterDetailViewModel {
         do {
             let rowVersion = try reviewedPrinterRowVersion()
             print("📡 loadSpoolById: printer=\(printerId) spool=\(id)")
-            _ = try await printerService.setActiveSpool(
+            let result = try await printerService.setActiveSpool(
                 printerId: printerId,
                 spoolId: id,
                 reviewedRowVersion: rowVersion
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .loadSpoolById)
+                return
+            }
+            onAccepted()
             print("✅ loadSpoolById: success")
             lastSetSpoolInfo = PrinterSpoolInfo(
                 hasActiveSpool: true,
@@ -1159,12 +1173,12 @@ final class PrinterDetailViewModel {
         }
     }
 
-    func setActiveSpool(_ spool: SpoolmanSpool) async {
+    func setActiveSpool(_ spool: SpoolmanSpool, onAccepted: () -> Void = {}) async {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
         showSpoolPicker = false
         guard let printerService else {
-            print("⚠️ setActiveSpool: printerService is nil")
+            setOperationError("Printer service not available.", source: .setActiveSpool)
             return
         }
         let authority = beginActionAuthority(for: printerService)
@@ -1173,12 +1187,17 @@ final class PrinterDetailViewModel {
         do {
             let rowVersion = try reviewedPrinterRowVersion()
             print("📡 setActiveSpool: printer=\(printerId) spool=\(spool.id)")
-            _ = try await printerService.setActiveSpool(
+            let result = try await printerService.setActiveSpool(
                 printerId: printerId,
                 spoolId: spool.id,
                 reviewedRowVersion: rowVersion
             )
             guard hasActionAuthority(authority) else { return }
+            guard result.success else {
+                setOperationError(result.message ?? "Spool assignment failed.", source: .setActiveSpool)
+                return
+            }
+            onAccepted()
             print("✅ setActiveSpool: success")
             lastSetSpoolInfo = PrinterSpoolInfo(
                 hasActiveSpool: true,
@@ -1224,6 +1243,15 @@ final class PrinterDetailViewModel {
         guard detailSource == .cached else { return }
         printer = nil
         detailSource = .none
+    }
+
+    func refreshAfterTabReturn() {
+        guard canLoadPrinter else { return }
+        // The global Queue may have changed while this detail was offscreen.
+        // Only a successful queue read can reauthorize the retained Start row.
+        assignedQueueRequestID = nil
+        queueNeedsRefresh = true
+        requestCanonicalLoad(isRecovery: true)
     }
 
     func loadPrinter() async {
@@ -1572,6 +1600,7 @@ final class PrinterDetailViewModel {
         failureDetectionStatus = snapshot.failureDetectionStatus
         if let details = snapshot.details { applyPrinterDetails(details) }
         assignedQueue = snapshot.assignedQueue
+        if snapshot.printer.id == printerId, snapshot.queueRefreshed { queueNeedsRefresh = false }
         printerStatistics = snapshot.printerStatistics
         upcomingMaintenance = snapshot.upcomingMaintenance
         history = snapshot.history
@@ -2387,6 +2416,10 @@ final class PrinterDetailViewModel {
         guard !isShowingCachedPrinter else { return }
         guard !isDispatching, !isPerformingAction, !readyBlocksStart else {
             dispatchError = "Wait for the current printer action to finish before starting a job."
+            return
+        }
+        guard !queueNeedsRefresh else {
+            dispatchError = "Refresh the queue and review the new head before starting a job."
             return
         }
         guard isOnline else {

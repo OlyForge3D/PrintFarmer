@@ -1680,7 +1680,8 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(selector.waitForExistence(timeout: 8))
         selector.buttons["Filament"].tap()
         let change = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "/printer/change")).firstMatch
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.filament"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 8))
         for _ in 0..<40 where !change.isHittable {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
@@ -1727,7 +1728,62 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(app.descendants(matching: .any)["printer.detail.panel.filament"].waitForExistence(timeout: 10))
     }
 
-    func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
+    func testHeatPresetsAndEditorsStayReachableAtEveryAccessibilitySize() throws {
+        let sizes: [UIContentSizeCategory] = [
+            .accessibilityExtraExtraExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraLarge,
+            .accessibilityLarge, .accessibilityMedium
+        ]
+        let index = try XCTUnwrap(app.launchArguments.firstIndex(of: "-UIPreferredContentSizeCategoryName"))
+        for size in sizes {
+            if app.launchArguments[index + 1] != size.rawValue {
+                app.launchArguments[index + 1] = size.rawValue
+                relaunchAppForTest(additionalArguments: [])
+            }
+            let scroll = openIdleControl()
+            let heat = app.buttons["printer.controls.segment.heat"]
+            XCTAssertTrue(heat.waitForExistence(timeout: 8) && heat.isHittable)
+            heat.tap()
+            XCTAssertTrue(app.buttons["Preheat for PLA"].waitForExistence(timeout: 8) && heat.isSelected)
+            let stop = app.buttons["printer.detail.control.emergencyStop"]
+            XCTAssertTrue(stop.waitForExistence(timeout: 8) && stop.isHittable)
+            attachScreen("heat-\(size.rawValue)-initial")
+            let stopFrame = stop.frame
+            let viewport = scroll.frame
+            // Heat shares PrinterInstrumentPanelControls.maximumJogPadWidth on wide screens.
+            let presetColumnWidth = min(viewport.width, 480)
+            let bottom = min(stopFrame.minY, viewport.maxY)
+            let controls = [
+                app.buttons["Preheat for PLA"], app.buttons["Preheat for PETG"], app.buttons["Preheat for ABS"],
+                app.buttons["printer.controls.preheat.more"], app.buttons["Cool down"],
+                app.textFields["printer.controls.hotend.target"], app.textFields["printer.controls.bed.target"]
+            ]
+            for (slot, control) in controls.enumerated() {
+                // Drag in the panel's outer gutter, never on a command or a field.
+                let start = scroll.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: 10, dy: (bottom - viewport.minY) * 0.75))
+                let end = start.withOffset(CGVector(dx: 0, dy: -min(110, (bottom - viewport.minY) / 4)))
+                var moved = false
+                for _ in 0..<20 {
+                    if control.isHittable && control.frame.maxY <= bottom { break }
+                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+                    moved = true
+                }
+                let name = "heat-\(size.rawValue)-\(slot)"
+                if moved { attachScreen(name) }
+                XCTAssertTrue(control.isEnabled && control.isHittable, name)
+                XCTAssertGreaterThanOrEqual(control.frame.minY, viewport.minY, name)
+                XCTAssertLessThanOrEqual(control.frame.maxY, bottom, name)
+                XCTAssertGreaterThanOrEqual(control.frame.height, 44, name)
+                if slot < 5 {
+                    XCTAssertGreaterThan(control.frame.width, presetColumnWidth * 0.75, name)
+                }
+                XCTAssertTrue(stop.isHittable, name)
+                XCTAssertEqual(stop.frame, stopFrame, name)
+            }
+        }
+    }
+
+    private func openIdleControl() -> XCUIElement {
         openFarmCard("10000000-0001-0000-0000-000000000001")
         let control = app.buttons["printer.detail.panel.select.control"]
         if control.waitForExistence(timeout: 3) {
@@ -1737,8 +1793,14 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
             XCTAssertTrue(selector.waitForExistence(timeout: 8))
             selector.buttons["Control"].tap()
         }
-        let scroll = app.scrollViews.containing(.other, identifier: "printer.controls.instrument-panel").firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.control"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 8))
+        XCTAssertTrue(scroll.otherElements["printer.controls.instrument-panel"].waitForExistence(timeout: 8))
+        return scroll
+    }
+
+    func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
+        let scroll = openIdleControl()
         func scrollDown() {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
