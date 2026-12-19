@@ -555,6 +555,41 @@ public sealed class PrinterFileCatalogTests
     }
 
     [Fact]
+    public async Task ForceRefreshAsync_DispatchInFlightReturnsNonRetryableDeferral()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        fixture.ArrangeForceRefresh("ready", Result([], []));
+        await using (AppDbContext db = fixture.Factory.CreateDbContext())
+        {
+            var attempt = new QueueDispatchAttempt
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = fixture.PrinterId,
+                AttemptNumber = 1,
+                ClaimedAtUtc = DateTime.UtcNow,
+                Outcome = DispatchAttemptOutcome.Unknown,
+                BackendCallPhase = DispatchBackendCallPhase.AwaitingReconciliation,
+                UpdatedAtUtc = DateTime.UtcNow,
+            };
+            db.QueueDispatchAttempts.Add(attempt);
+            db.PrinterDispatchStates.Add(new PrinterDispatchState
+            {
+                PrinterId = fixture.PrinterId,
+                ActiveDispatchAttemptId = attempt.Id,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        PrinterFileForceRefreshResult result = await fixture.Service.ForceRefreshAsync(fixture.PrinterId);
+
+        Assert.Equal(PrinterFileForceRefreshStatus.NotIdle, result.Status);
+        Assert.Equal(PrinterFileIndexPolicy.DispatchInFlightReasonCode, result.ReasonCode);
+        fixture.Leases.Verify(x => x.TryAcquireForRefreshAsync(It.IsAny<Guid>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        fixture.Inventory.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task ForceRefreshAsync_BusyDoesNotReadPrinter()
     {
         await using Fixture fixture = await Fixture.CreateAsync();

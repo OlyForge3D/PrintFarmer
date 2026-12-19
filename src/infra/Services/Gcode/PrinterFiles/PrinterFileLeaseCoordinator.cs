@@ -145,7 +145,10 @@ public sealed class PrinterFileLeaseCoordinator(
         }
 
         bool occupied = state.LeaseOwner.HasValue && state.LeaseExpiresAtUtc > now;
-        bool confirmedIdle = !requireIdle || PrinterFileIndexPolicy.IsConfirmedIdle(statusCache.GetSnapshot(printerId), now);
+        bool idleTelemetry = !requireIdle || PrinterFileIndexPolicy.IsConfirmedIdle(statusCache.GetSnapshot(printerId), now);
+        bool dispatchInFlight = requireIdle && idleTelemetry &&
+            await PrinterFileIndexPolicy.HasDispatchInFlightAsync(db, printerId, ct);
+        bool confirmedIdle = idleTelemetry && !dispatchInFlight;
 
         // Due per-file enrichment may claim an idle background lease before the next inventory scan.
         bool scheduled = state.NextScanAtUtc <= now ||
@@ -163,7 +166,9 @@ public sealed class PrinterFileLeaseCoordinator(
             {
                 state.NextScanAtUtc = now + TimeSpan.FromSeconds(30) +
                     PrinterFileIndexPolicy.InitialJitter(printerId, settings);
-                state.ReasonCode = "waiting_for_confirmed_idle";
+                state.ReasonCode = dispatchInFlight
+                    ? PrinterFileIndexPolicy.DispatchInFlightReasonCode
+                    : "waiting_for_confirmed_idle";
             }
 
             await db.SaveChangesAsync(ct);
@@ -335,6 +340,12 @@ public sealed class PrinterFileLeaseCoordinator(
                 !slot.LeaseExpiresAtUtc.HasValue || slot.LeaseExpiresAtUtc <= now ||
                 (!_interactive && (!settings.Enabled || !state.Enabled)) ||
                 (_requireIdle && !PrinterFileIndexPolicy.IsConfirmedIdle(_statusCache.GetSnapshot(PrinterId), now)))
+            {
+                return null;
+            }
+
+            // Renewal re-runs this check, so a held idle lease is cancelled once a dispatch claims the printer.
+            if (_requireIdle && await PrinterFileIndexPolicy.HasDispatchInFlightAsync(db, PrinterId, ct))
             {
                 return null;
             }

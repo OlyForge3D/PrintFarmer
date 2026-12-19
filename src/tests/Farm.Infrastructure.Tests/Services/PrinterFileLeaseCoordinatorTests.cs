@@ -283,6 +283,71 @@ public sealed class PrinterFileLeaseCoordinatorTests
     }
 
     [Fact]
+    public async Task AcquireAsync_ActiveDispatchDefersIdleLeasesUntilTerminal()
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+        await fixture.PrepareFutureScanAsync();
+        fixture.SetIdle(fixture.Second);
+        await using (AppDbContext due = fixture.Factory.CreateDbContext())
+        {
+            await due.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
+        Guid attemptId = await fixture.StartDispatchAsync(fixture.First);
+
+        Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, false));
+        await using (AppDbContext deferred = fixture.Factory.CreateDbContext())
+        {
+            PrinterFileScanState state = await deferred.PrinterFileScanStates.AsNoTracking().SingleAsync();
+            Assert.Equal(PrinterFileIndexPolicy.DispatchInFlightReasonCode, state.ReasonCode);
+            Assert.Empty(await deferred.PrinterFileIoSlots.ToArrayAsync());
+            await deferred.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
+        Assert.Null(await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.First));
+        await using (IPrinterFileLease? other = await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.Second))
+        {
+            Assert.NotNull(other);
+        }
+
+        await using (IPrinterFileLease? interactive = await fixture.Coordinator.TryAcquireAsync(fixture.First, true))
+        {
+            Assert.NotNull(interactive);
+        }
+
+        await using (AppDbContext db = fixture.Factory.CreateDbContext())
+        {
+            await db.QueueDispatchAttempts.Where(x => x.Id == attemptId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.TerminalAtUtc, DateTime.UtcNow));
+            await db.PrinterFileScanStates.Where(x => x.SourcePrinterId == fixture.First).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1))
+                .SetProperty(x => x.InteractiveRequestedAtUtc, (DateTime?)null));
+        }
+
+        await using IPrinterFileLease? resumed = await fixture.Coordinator.TryAcquireAsync(fixture.First, false);
+        Assert.NotNull(resumed);
+    }
+
+    [Fact]
+    public async Task AcquireAsync_DispatchClaimCancelsHeldIdleLease()
+    {
+        await using var fixture = await Fixture.CreateAsync(1);
+        fixture.SetIdle(fixture.First);
+        await using IPrinterFileLease? lease = await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.First);
+        Assert.NotNull(lease);
+        TaskCompletionSource lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration registration = lease.Token.Register(() => lost.TrySetResult());
+
+        await fixture.StartDispatchAsync(fixture.First);
+
+        Assert.False(await lease.IsCurrentAsync());
+        await lost.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(lease.Token.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task AcquireAsync_UnknownRawActivityNeverCountsAsIdle()
     {
         await using var fixture = await Fixture.CreateAsync(2);
@@ -495,6 +560,30 @@ public sealed class PrinterFileLeaseCoordinatorTests
             await using AppDbContext db = Factory.CreateDbContext();
             await db.PrinterFileScanStates.ExecuteUpdateAsync(s =>
                 s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddHours(1)));
+        }
+
+        /// <summary>Claims the printer for a dispatch whose backend outcome is not yet terminal.</summary>
+        public async Task<Guid> StartDispatchAsync(Guid printerId)
+        {
+            await using AppDbContext db = Factory.CreateDbContext();
+            var attempt = new QueueDispatchAttempt
+            {
+                Id = Guid.NewGuid(),
+                PrinterId = printerId,
+                AttemptNumber = 1,
+                ClaimedAtUtc = DateTime.UtcNow,
+                Outcome = DispatchAttemptOutcome.InProgress,
+                BackendCallPhase = DispatchBackendCallPhase.BackendCall,
+                UpdatedAtUtc = DateTime.UtcNow,
+            };
+            db.QueueDispatchAttempts.Add(attempt);
+            db.PrinterDispatchStates.Add(new PrinterDispatchState
+            {
+                PrinterId = printerId,
+                ActiveDispatchAttemptId = attempt.Id,
+            });
+            await db.SaveChangesAsync();
+            return attempt.Id;
         }
 
         public async Task<PrinterFileLocation> AddLocationAsync(Guid printerId)
