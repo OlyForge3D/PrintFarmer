@@ -23,14 +23,14 @@ Source-only review does not replace simulator, accessibility or device evidence.
 ## Simulator Testing
 
 Use the shared resolver, not a name-only destination. The approved default is
-**iOS 26.5 (23F77)** under **Xcode 26.6 build 17F113**; runtime preferences
+the standard **iOS 27.2** runtime (`com.apple.CoreSimulator.SimRuntime.iOS-27-2`,
+build **24B8117**) under **Xcode 27.2 build 27B52**; runtime preferences
 cannot approve another build. Install that runtime in Xcode Settings >
 Components and create a matching available simulator in Window > Devices and
-Simulators. The default resolver mode rejects other Xcode versions and builds. Xcode
-26.6 build 17F113 is unsupported on macOS 27 or later; use macOS 26.2-26.x
-for pinned test evidence. The resolver checks this before simulator discovery.
-For explicitly local exploration on macOS 27, see the separate
-[Xcode 27.2 workflow](README.md#local-exploration-on-macos-27); it cannot
+Simulators. The resolver requires macOS 27.x before simulator discovery.
+The catalog and App Store capture scripts use the same toolchain and runtime.
+The [explicit exploratory mode](README.md#local-exploration-on-macos-27)
+uses the same test toolchain, but evidence from that mode cannot
 replace CI, release, or snapshot-acceptance evidence. `xcrun` and Python 3 are
 required. `GITHUB_ENV` is optional; `--udid` emits only the local destination
 on stdout and diagnostics on stderr.

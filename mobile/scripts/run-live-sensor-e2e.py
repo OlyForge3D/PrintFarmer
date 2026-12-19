@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import runpy
 import secrets
 import socket
 import sqlite3
@@ -22,15 +23,17 @@ from urllib.parse import urlsplit
 REPO = Path(__file__).resolve().parents[2]
 MOBILE = REPO / "mobile"
 SRC = REPO / "src"
-# CI runners install the same approved Xcode under a different bundle name;
-# main() still rejects anything other than Xcode 26.6 build 17F113.
+# Load the runner's child-only SwiftPM policy without invoking its CLI.
+xcodebuild_environment = runpy.run_path(str(MOBILE / "scripts/run-tests.py"))["xcodebuild_environment"]
+# Local installations can override the bundle path, not the approved build.
 DEVELOPER_DIR = Path(os.environ.get(
     "PRINTFARM_SENSOR_E2E_DEVELOPER_DIR",
-    "/Applications/Xcode-26.6.0.app/Contents/Developer",
+    "/Applications/Xcode_27.2.app/Contents/Developer",
 ))
 API_URL = os.environ.get("PRINTFARM_SENSOR_E2E_API_URL", "http://localhost:5245")
 MOONRAKER_URL = os.environ.get("PRINTFARM_SENSOR_E2E_MOONRAKER_URL", "http://127.0.0.1:7125")
 DEFAULT_PROOF = "backend-ui"
+XCODE_BUDGET_SECONDS = 1440
 PROOFS = {
     "backend-ui": {
         "test_plan": "PrintFarmerLiveSensorE2E",
@@ -89,15 +92,40 @@ def verify_named_test_succeeded(timing_path, expected_test_id):
     )
 
 
-def build_test_command(proof_name, simulator_id, result_bundle):
+def xcode_arguments(proof_name, simulator_id):
     proof = PROOFS[proof_name]
     return [
-        sys.executable, "scripts/run-tests.py", "--",
-        "test", "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
+        "-project", "PrintFarmer.xcodeproj", "-scheme", "PrintFarmer",
         "-testPlan", proof["test_plan"],
         "-destination", f"platform=iOS Simulator,id={simulator_id}",
         "-only-testing:" + proof["test_name"],
         "-parallel-testing-enabled", "NO",
+    ]
+
+
+def prepare_test(proof_name, simulator_id, run_dir, env):
+    # As in PR CI, boot before compiling: bootstatus can finish while first-boot
+    # work still contends with service startup. Keep SQLite idle through both.
+    arguments = xcode_arguments(proof_name, simulator_id)
+    deadline = time.monotonic() + XCODE_BUDGET_SECONDS
+    run_logged(
+        ["xcrun", "simctl", "bootstatus", simulator_id, "-b"],
+        MOBILE, env, run_dir / "ios-boot.log", timeout=XCODE_BUDGET_SECONDS,
+    )
+    run_logged(
+        ["xcodebuild", "build-for-testing", *arguments],
+        MOBILE, xcodebuild_environment(env), run_dir / "ios-build.log", timeout=deadline - time.monotonic(),
+    )
+    remaining = deadline - time.monotonic()
+    if remaining <= 10:
+        raise RuntimeError("No XCTest time left after build and boot, including the 10s flush window.")
+    return remaining
+
+
+def build_test_command(proof_name, simulator_id, result_bundle, remaining):
+    return [
+        sys.executable, "scripts/run-tests.py", "--invocation-timeout", str(remaining), "--",
+        "test-without-building", *xcode_arguments(proof_name, simulator_id),
         "-resultBundlePath", str(result_bundle),
     ]
 
@@ -287,11 +315,12 @@ def create_isolated_simulator(source_udid, devices_path, runtimes_path, run_dir)
     runtime = next((item for item in runtimes if item.get("identifier") == runtime_id), None)
     if (
         runtime is None
-        or runtime.get("version") != "26.5"
-        or runtime.get("buildversion") != "23F77"
-        or not runtime.get("isAvailable")
+        or runtime_id != "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+        or runtime.get("version") != "27.2"
+        or runtime.get("buildversion") != "24B8117"
+        or runtime.get("isAvailable") is not True
     ):
-        raise RuntimeError("The resolved simulator is not on the approved iOS 26.5 (23F77) runtime.")
+        raise RuntimeError("The resolved simulator is not on the approved iOS 27.2 (24B8117) runtime.")
 
     name = f"Sensor E2E {run_dir.name}"
     command = [
@@ -400,7 +429,7 @@ def create_moonraker_printer(token, database_path, moonraker_port):
     return printer
 
 
-def run_logged(command, cwd, env, log_path, display_command=None):
+def run_logged(command, cwd, env, log_path, display_command=None, *, timeout=None):
     shown_command = display_command or command
     print(f"$ {' '.join(str(part) for part in shown_command)}", flush=True)
     with log_path.open("w", encoding="utf-8") as log:
@@ -410,6 +439,7 @@ def run_logged(command, cwd, env, log_path, display_command=None):
             env=env,
             stdout=log,
             stderr=subprocess.STDOUT,
+            timeout=timeout,
         )
     lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     for line in lines[-45:]:
@@ -458,6 +488,15 @@ class BackendControl:
         self.api_health_log = api_health_log
         self.lock = threading.Lock()
 
+    def advance_moonraker_time(self):
+        status, _ = http_json(
+            f"{MOONRAKER_URL}/__emulator/time/advance",
+            method="POST",
+            payload={"seconds": 1},
+        )
+        if not 200 <= status < 300:
+            raise RuntimeError(f"Moonraker time advance returned HTTP {status}.")
+
     def mutate_moonraker(self, mutation):
         fields = mutation.get("fields")
         if fields is None:
@@ -505,6 +544,10 @@ class ControlHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if self.path == "/advance-moonraker-time":
+                self.control.advance_moonraker_time()
+                self.respond(200, {"advanced": True})
+                return
             if self.path == "/moonraker-sensor":
                 updated = self.control.mutate_moonraker(payload)
                 self.respond(200, {"updated": updated})
@@ -581,7 +624,7 @@ def main(argv=None):
         capture_output=True, text=True,
     ).stdout
     (run_dir / "xcode.log").write_text(xcode_version, encoding="utf-8")
-    if "Xcode 26.6" not in xcode_version or "17F113" not in xcode_version:
+    if xcode_version.splitlines() != ["Xcode 27.2", "Build version 27B52"]:
         raise RuntimeError(f"Unexpected Xcode version; see {run_dir / 'xcode.log'}")
 
     resolver = subprocess.run(
@@ -640,6 +683,7 @@ def main(argv=None):
             run_dir / "runtimes.json",
             run_dir,
         )
+        remaining = prepare_test(proof_name, test_simulator_id, run_dir, env)
         moonraker.start()
         wait_http(f"{MOONRAKER_URL}/__emulator/printer", moonraker.process, moonraker.log_path)
         api.start()
@@ -687,7 +731,7 @@ def main(argv=None):
             }, configuration)
 
         result_bundle = run_dir / "SensorsLive.xcresult"
-        command = build_test_command(proof_name, test_simulator_id, result_bundle)
+        command = build_test_command(proof_name, test_simulator_id, result_bundle, remaining)
         run_logged(command, MOBILE, env, run_dir / "test.log")
         verify_named_test_succeeded(
             result_bundle.with_suffix(".timing.json"),
@@ -709,6 +753,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"LIVE_SENSOR_E2E: {error}", file=sys.stderr, flush=True)
         sys.exit(1)
