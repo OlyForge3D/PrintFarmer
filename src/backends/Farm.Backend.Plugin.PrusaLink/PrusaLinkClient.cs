@@ -179,6 +179,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             {
                 Sensors = sensors,
                 NoCurrentJobConfirmed = status is not null && jobObservation.NoCurrentJobConfirmed,
+                JobId = status is not null && job is { Id: > 0 } ? job.Id : null,
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

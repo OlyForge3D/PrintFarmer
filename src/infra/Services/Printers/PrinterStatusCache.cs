@@ -73,7 +73,8 @@ public sealed record PrinterStatusCacheSnapshot(
     DateTime? TerminalFailureObservedAtUtc = null,
     string? TerminalFailureJobName = null,
     bool ActivePrintObserved = false,
-    string? ActivePrintJobName = null)
+    string? ActivePrintJobName = null,
+    string? ActivePrintRunId = null)
 {
     internal ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; } = [];
 
@@ -253,7 +254,8 @@ public class PrinterStatusCache :
                 evidence.ObservedAtUtc,
                 evidence.JobName,
                 evidence.ActivePrintObserved,
-                evidence.ActivePrintJobName)
+                evidence.ActivePrintJobName,
+                evidence.ActivePrintRunId)
             {
                 InterruptedPrints = evidence.InterruptedPrints,
             };
@@ -299,7 +301,8 @@ public class PrinterStatusCache :
                     evidence.ObservedAtUtc,
                     evidence.JobName,
                     evidence.ActivePrintObserved,
-                    evidence.ActivePrintJobName)
+                    evidence.ActivePrintJobName,
+                    evidence.ActivePrintRunId)
                 {
                     InterruptedPrints = evidence.InterruptedPrints,
                 };
@@ -519,11 +522,11 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
-        (bool activePrintObserved, string? activePrintJobName) = ActivePrintTracking(status, previous);
+        (bool activePrintObserved, string? activePrintJobName, string? activePrintRunId) = ActivePrintTracking(status, previous);
 
         if (status.IsOnline && IsNewActivePrint(status))
         {
-            return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+            return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName, activePrintRunId);
         }
 
         // A stop that follows tracked print activity belongs to that print, so it replaces any
@@ -544,7 +547,7 @@ public class PrinterStatusCache :
                 : status.ObservationStartedAtUtc ?? observedAtUtc;
             if (started is null || started <= DateTime.MinValue || started > observedAtUtc)
             {
-                return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+                return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName, activePrintRunId);
             }
 
             return new TerminalEvidence(
@@ -552,7 +555,8 @@ public class PrinterStatusCache :
                 started,
                 jobName,
                 activePrintObserved,
-                activePrintJobName);
+                activePrintJobName,
+                activePrintRunId);
         }
 
         if (previous?.TerminalFailureState is string previousState
@@ -563,53 +567,64 @@ public class PrinterStatusCache :
                 previousObservedAtUtc,
                 previous.TerminalFailureJobName,
                 activePrintObserved,
-                activePrintJobName);
+                activePrintJobName,
+                activePrintRunId);
         }
 
-        return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName);
+        return new TerminalEvidence(null, null, null, activePrintObserved, activePrintJobName, activePrintRunId);
     }
 
     /// <summary>
     /// Whether the latest online observation was an active print (carried unchanged while the
-    /// printer is offline), and the job name of the most recently observed print. The name is
-    /// retained after that print ends so a stale name on a later non-printing BUSY is not
-    /// mistaken for a new print.
+    /// printer is offline), and the job name and backend run id of the most recently observed
+    /// print. Both are retained after that print ends so a stale name or run id on a later
+    /// non-printing BUSY is not mistaken for a new print.
     /// </summary>
-    private static (bool Active, string? JobName) ActivePrintTracking(
+    private static (bool Active, string? JobName, string? RunId) ActivePrintTracking(
         PrinterStatusDto status,
         PrinterStatusCacheSnapshot? previous)
     {
         if (!status.IsOnline)
         {
-            return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName);
+            return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName, previous?.ActivePrintRunId);
         }
 
         if (!IsActivePrint(status, previous))
         {
-            return (false, previous?.ActivePrintJobName);
+            return (false, previous?.ActivePrintJobName, previous?.ActivePrintRunId);
         }
 
+        bool continuing = previous?.ActivePrintObserved == true;
         string? jobName = string.IsNullOrWhiteSpace(status.JobName)
-            ? (previous?.ActivePrintObserved == true ? previous.ActivePrintJobName : null)
+            ? (continuing ? previous!.ActivePrintJobName : null)
             : status.JobName;
-        return (true, jobName);
+        string? runId = RunIdOf(status)
+            ?? (continuing && !NamesDifferentJob(status.JobName, previous!.ActivePrintJobName) ? previous.ActivePrintRunId : null);
+        return (true, jobName, runId);
     }
+
+    private static string? RunIdOf(PrinterStatusDto status) =>
+        string.IsNullOrWhiteSpace(status.ActiveJobRunId) ? null : status.ActiveJobRunId.Trim();
 
     private readonly record struct TerminalEvidence(
         string? State,
         DateTime? ObservedAtUtc,
         string? JobName,
         bool ActivePrintObserved,
-        string? ActivePrintJobName)
+        string? ActivePrintJobName,
+        string? ActivePrintRunId)
     {
         public ImmutableArray<IdleCreditFence> InterruptedPrints { get; init; }
     }
 
     // Raw states such as PrusaLink BUSY/PREPARING normalize to Printing without being listed as
     // active raw states. They mark the print that preceded a stop only when attributable to a
-    // print: continuing an observed print, or naming a job other than the print that already
-    // ended. A BUSY after a completion that is jobless, or still carries the finished job's stale
-    // name, is a non-printing operation whose later error must not fail the finished job.
+    // print: continuing an observed print, or belonging to a run other than the print that
+    // already ended. A backend run id (PrusaLink job id) decides that when both observations
+    // carry one, so a same-file retry is a new print while a BUSY still reporting the finished
+    // run is not. Without run ids the job name decides: a BUSY after a completion that is
+    // jobless, or still carries the finished job's stale name, is a non-printing operation whose
+    // later error must not fail the finished job.
     private static bool IsActivePrint(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous)
     {
         if (PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState))
@@ -622,8 +637,17 @@ public class PrinterStatusCache :
             return false;
         }
 
-        return previous?.ActivePrintObserved == true
-            || NamesDifferentJob(status.JobName, previous?.ActivePrintJobName);
+        if (previous?.ActivePrintObserved == true)
+        {
+            return true;
+        }
+
+        if (RunIdOf(status) is string runId && previous?.ActivePrintRunId is string lastRunId)
+        {
+            return !string.Equals(runId, lastRunId, StringComparison.Ordinal);
+        }
+
+        return NamesDifferentJob(status.JobName, previous?.ActivePrintJobName);
     }
 
     private static bool NamesDifferentJob(string? jobName, string? lastObservedJobName) =>

@@ -659,6 +659,7 @@ public sealed class PrusaLinkPollingService(
                         cacheUpdate with
                         {
                             RawActivityState = status.State,
+                            ActiveJobRunId = status.JobRunId,
                             ObservationStartedAtUtc = observationStartedAtUtc,
                             UncommittedStopAttemptId = stopped || cacheUpdate.State == "Idle" ? state.UncommittedStopAttemptId : null,
                             OfflineStopObservedAtUtc = stopped || cacheUpdate.State == "Idle" ? offlineStop : null,
