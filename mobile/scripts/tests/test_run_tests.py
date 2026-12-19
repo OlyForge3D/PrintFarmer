@@ -948,7 +948,8 @@ class RunnerTests(unittest.TestCase):
                 "ipad-2",
                 "build-ipad-2/XCUIShard",
                 "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests "
-                "-only-testing:PrintFarmerUITests/ScanStationUITests",
+                "-only-testing:PrintFarmerUITests/ScanStationUITests "
+                "-only-testing:PrintFarmerUITests/QueueReorderUITests",
                 "success",
                 0,
             ),
