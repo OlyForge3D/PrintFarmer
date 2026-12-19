@@ -602,6 +602,23 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             }
             change.tap()
             XCTAssertTrue(app.navigationBars["Select Material"].waitForExistence(timeout: 10))
+        } else if name == "21-spool-picker" {
+            // The audit's Dynamic Type round trip leaves sub-pixel residue on the
+            // navigation bar and search field edges, so rebuild the spool step (#4155).
+            let back = app.buttons["spoolPicker.navigation"]
+            guard back.waitForExistence(timeout: 10), back.isHittable else {
+                XCTFail("Spool picker must expose Back after the accessibility audit.")
+                return
+            }
+            back.tap()
+            let material = app.buttons["spoolPicker.material.PLA"]
+            guard material.waitForExistence(timeout: 10), material.isHittable else {
+                XCTFail("Spool picker must expose PLA after returning to materials.")
+                return
+            }
+            material.tap()
+            XCTAssertTrue(app.navigationBars["Select Spool"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["spoolPicker.spool.2"].waitForExistence(timeout: 10))
         } else if name == "39-qr-scanner-unavailable" {
             let cancel = app.buttons["qrScanner.cancel"]
             guard cancel.waitForExistence(timeout: 10), cancel.isHittable else {
