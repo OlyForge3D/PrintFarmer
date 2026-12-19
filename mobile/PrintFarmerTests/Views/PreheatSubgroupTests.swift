@@ -513,7 +513,6 @@ final class PreheatSubgroupTests: XCTestCase {
     }
 
     private static let chamberField = "printer.controls.sensor.chamber.TargetTemperature.value"
-    private static let heaterBoxField = "printer.controls.sensor.heater_box1.TargetTemperature.value"
 
     /// #3555 H02: sensor rows show the same bare name as Nozzle and Bed.
     func test_multiHeater_rowTitlesAreBareNamesWithoutTarget() async throws {

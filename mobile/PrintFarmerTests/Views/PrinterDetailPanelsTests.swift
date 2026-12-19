@@ -1519,18 +1519,6 @@ final class PrinterDetailPanelsTests: XCTestCase {
         api.capturedRequests.filter { $0.url?.path != Self.deviceTokensPath }
     }
 
-    private func assertIncidentalRegistrationRequests(
-        _ api: MockAPIClient, servers: [RegisteredServer], file: StaticString = #filePath, line: UInt = #line
-    ) {
-        for request in api.capturedRequests where request.url?.path == Self.deviceTokensPath {
-            XCTAssertTrue(["POST", "DELETE"].contains(request.httpMethod ?? ""), file: file, line: line)
-            XCTAssertTrue(servers.contains { $0.baseURL.host == request.url?.host }, file: file, line: line)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"),
-                           "Bearer detail-host-test-token",
-                           file: file, line: line)
-        }
-    }
-
     private func selectControls<Content: View>(
         in controller: DetailHostingController<Content>,
         timeout: Duration = .seconds(5)
