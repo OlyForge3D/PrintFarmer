@@ -27,6 +27,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   even when Scan reopens for a queued request, and a scan that finishes
   after a newer link no longer replaces it.
 
+- **Job History Done (#4166)** — Done now stays in one place at the top of
+  Job History at every text size, with its full 44-point target. It used to
+  sit in the navigation bar at standard text sizes and move to a row above
+  the list at accessibility sizes.
+
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.
 
