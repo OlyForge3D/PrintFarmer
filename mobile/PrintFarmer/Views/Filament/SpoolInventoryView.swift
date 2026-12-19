@@ -229,12 +229,16 @@ struct SpoolInventoryView: View {
         }
 
         Menu {
+            // Unsectioned: iOS 27.2 drops the identifiers of buttons inside a
+            // titled menu Section (#4165), so each material stays a directly
+            // addressable choice, in order, ahead of No NFC. An untitled
+            // divider still sets the independent No NFC filter apart.
+            ForEach(additionalInventoryMaterials, id: \.self) { material in
+                materialMenuFilter(material)
+            }
+
             if !additionalInventoryMaterials.isEmpty {
-                Section("Material") {
-                    ForEach(additionalInventoryMaterials, id: \.self) { material in
-                        materialMenuFilter(material)
-                    }
-                }
+                Divider()
             }
 
             Button {
