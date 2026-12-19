@@ -187,6 +187,8 @@ struct PrinterListView: View {
                 }
             }
             .onChange(of: usesInlineSearch) {
+                // A pending focus request belongs to the Search tap that preceded the mode switch.
+                focusesInlineSearchOnAppear = false
                 // Keep native search presented for a query that started inline.
                 if !viewModel.searchText.isEmpty { isSearchPresented = true }
             }
