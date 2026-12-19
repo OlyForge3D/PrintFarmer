@@ -324,99 +324,25 @@ struct JobDetailView: View {
                 .disabled(viewModel.isPerformingAction)
             }
 
-            // Printing: Pause + Abort side-by-side
-            if viewModel.canPause && viewModel.canAbort {
+            switch viewModel.printControlLayout {
+            case .pauseAndAbort:
                 HStack(spacing: 10) {
-                    Button {
-                        let task = Task { await viewModel.pauseJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Pause", systemImage: "pause.circle.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.pfWarningFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
-
-                    Button(role: .destructive) {
-                        let task = Task { await viewModel.abortJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Abort", systemImage: "stop.circle.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+                    pauseButton(fullWidth: false)
+                    abortButton(job, fullWidth: false)
                 }
-            } else {
-                if viewModel.canPause {
-                    Button {
-                        let task = Task { await viewModel.pauseJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Pause", systemImage: "pause.circle.fill")
-                            .fullWidthActionButton()
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.pfWarningFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.pause))
-                }
-            }
-
-            // Paused: Resume + Abort side-by-side
-            if viewModel.canResume && viewModel.canAbort {
+            case .resumeAndAbort:
                 HStack(spacing: 10) {
-                    Button {
-                        let task = Task { await viewModel.resumeJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Resume", systemImage: "play.circle.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
-
-                    Button(role: .destructive) {
-                        let task = Task { await viewModel.abortJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Abort", systemImage: "stop.circle.fill")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+                    resumeButton(fullWidth: false)
+                    abortButton(job, fullWidth: false)
                 }
-            } else {
-                if viewModel.canResume {
-                    Button {
-                        let task = Task { await viewModel.resumeJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Resume", systemImage: "play.circle.fill")
-                            .fullWidthActionButton(prominence: .prominent)
-                            .fontWeight(.semibold)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.resume))
-                }
-
-                if viewModel.canAbort {
-                    Button(role: .destructive) {
-                        let task = Task { await viewModel.abortJob() }
-                        activeTasks.append(task)
-                    } label: {
-                        Label("Abort", systemImage: "stop.circle.fill")
-                            .fullWidthActionButton()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.pfErrorFill)
-                    .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
-                }
+            case .pauseOnly:
+                pauseButton(fullWidth: true)
+            case .resumeOnly:
+                resumeButton(fullWidth: true)
+            case .abortOnly:
+                abortButton(job, fullWidth: true)
+            case .none:
+                EmptyView()
             }
 
             if viewModel.canCancel {
@@ -430,6 +356,66 @@ struct JobDetailView: View {
                 .disabled(viewModel.isPerformingAction)
             }
         }
+    }
+
+    @ViewBuilder
+    private func pauseButton(fullWidth: Bool) -> some View {
+        Button {
+            let task = Task { await viewModel.pauseJob() }
+            activeTasks.append(task)
+        } label: {
+            if fullWidth {
+                Label("Pause", systemImage: "pause.circle.fill")
+                    .fullWidthActionButton()
+                    .fontWeight(.semibold)
+            } else {
+                Label("Pause", systemImage: "pause.circle.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .fontWeight(.semibold)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.pfWarningFill)
+        .disabled(viewModel.printControls.pendingKinds.contains(.pause))
+    }
+
+    @ViewBuilder
+    private func resumeButton(fullWidth: Bool) -> some View {
+        Button {
+            let task = Task { await viewModel.resumeJob() }
+            activeTasks.append(task)
+        } label: {
+            if fullWidth {
+                Label("Resume", systemImage: "play.circle.fill")
+                    .fullWidthActionButton(prominence: .prominent)
+                    .fontWeight(.semibold)
+            } else {
+                Label("Resume", systemImage: "play.circle.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .fontWeight(.semibold)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(viewModel.printControls.pendingKinds.contains(.resume))
+    }
+
+    @ViewBuilder
+    private func abortButton(_ job: PrintJob, fullWidth: Bool) -> some View {
+        Button(role: .destructive) {
+            let task = Task { await viewModel.abortJob() }
+            activeTasks.append(task)
+        } label: {
+            if fullWidth {
+                Label("Abort", systemImage: "stop.circle.fill")
+                    .fullWidthActionButton()
+            } else {
+                Label("Abort", systemImage: "stop.circle.fill")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.pfErrorFill)
+        .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
     }
 
     // MARK: - Helpers

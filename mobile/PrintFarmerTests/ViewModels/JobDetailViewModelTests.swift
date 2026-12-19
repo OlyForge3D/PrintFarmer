@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import KeychainSwift
 @testable import PrintFarmer
 
 @MainActor
@@ -390,8 +392,134 @@ final class JobDetailViewModelTests: XCTestCase {
         }
     }
 
+    // MARK: - Print Control Layout (#4138)
+
+    private func loadJob(status: PrintJobStatus) async throws {
+        let json = TestJSON.printJobQueued.replacingOccurrences(
+            of: "\"status\": \"Queued\"", with: "\"status\": \"\(status.rawValue)\"")
+        mockJobService.jobToReturn = try TestData.decodePrintJob(from: json)
+        await viewModel.loadJob()
+        XCTAssertEqual(viewModel.job?.status, status)
+    }
+
+    func testPrintControlLayoutRendersOneAbortPerEligibleStatus() async throws {
+        let expected: [(PrintJobStatus, JobPrintControlLayout)] = [
+            (.queued, .none), (.assigned, .none), (.starting, .abortOnly),
+            (.printing, .pauseAndAbort), (.paused, .resumeAndAbort),
+            (.completed, .none), (.failed, .none), (.cancelled, .none),
+        ]
+        for (status, layout) in expected {
+            try await loadJob(status: status)
+            XCTAssertEqual(viewModel.printControlLayout, layout, status.rawValue)
+        }
+    }
+
+    func testPrintControlLayoutIsNoneWithoutJob() {
+        XCTAssertEqual(viewModel.printControlLayout, .none)
+    }
+
+    func testPrintControlLayoutKeepsSingleAbortWhileAbortIsPending() async throws {
+        mockJobService.jobToReturn = try TestData.decodePrintJob()
+        await viewModel.loadJob()
+        XCTAssertEqual(viewModel.job?.status, .printing)
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        mockJobService.beforeAbort = { await barrier.arriveAndWait() }
+        let abort = Task { await viewModel.abortJob() }
+        await barrier.waitUntilArrived()
+
+        XCTAssertEqual(viewModel.printControls.pendingKinds, [.abort(testJobId)])
+        XCTAssertEqual(viewModel.printControlLayout, .pauseAndAbort)
+
+        barrier.release()
+        await abort.value
+        XCTAssertTrue(viewModel.printControls.pendingKinds.isEmpty)
+        XCTAssertEqual(viewModel.printControlLayout, .pauseAndAbort)
+    }
+
+    func testPrintControlLayoutFollowsRefreshedStatus() async throws {
+        try await loadJob(status: .printing)
+        XCTAssertEqual(viewModel.printControlLayout, .pauseAndAbort)
+        try await loadJob(status: .paused)
+        XCTAssertEqual(viewModel.printControlLayout, .resumeAndAbort)
+        try await loadJob(status: .printing)
+        XCTAssertEqual(viewModel.printControlLayout, .pauseAndAbort)
+        try await loadJob(status: .completed)
+        XCTAssertEqual(viewModel.printControlLayout, .none)
+    }
+
     func testHasAnyActionFalseWhenNoJob() {
         XCTAssertFalse(viewModel.hasAnyAction)
+    }
+
+    // MARK: - Rendered Job Detail actions (#4138)
+
+    func testRenderedJobDetailShowsExactlyOneAbortPerEligibleStatus() async throws {
+        let expected: [(PrintJobStatus, [String])] = [
+            (.printing, ["Pause", "Abort"]),
+            (.paused, ["Resume", "Abort"]),
+            (.starting, ["Abort"]),
+            (.queued, ["Start Print", "Cancel"]),
+            (.assigned, ["Cancel"]),
+            (.completed, []),
+        ]
+        for (status, labels) in expected {
+            let rendered = try await renderedActionLabels(status: status)
+            XCTAssertEqual(rendered, labels, status.rawValue)
+        }
+    }
+
+    private func renderedActionLabels(status: PrintJobStatus) async throws -> [String] {
+        let service = MockJobService()
+        service.jobToReturn = try TestData.decodePrintJob(from: TestJSON.printJobQueued.replacingOccurrences(
+            of: "\"status\": \"Queued\"", with: "\"status\": \"\(status.rawValue)\""))
+        let suite = "JobDetailActions-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let services = ServiceContainer(
+            serverRegistry: ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false),
+            credentialsStore: ServerCredentialsStore(keychain: KeychainSwift(keyPrefix: suite)),
+            userDefaultsBox: AuthServiceUserDefaultsBox(defaults),
+            observeRegistry: false,
+            farmSnapshotRootURL: root,
+            synchronizeOfflineQueueOnStartup: false
+        )
+        services.jobService = service
+        let host = UIHostingController(rootView: NavigationStack {
+            JobDetailView(jobId: testJobId)
+        }
+        .environment(services)
+        .transaction { $0.disablesAnimations = true })
+        // Tall enough that the whole action section is laid out without scrolling.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 4000))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let actionLabels: Set<String> = ["Start Print", "Pause", "Resume", "Abort", "Cancel"]
+        func labels() -> [String] {
+            VisibleText.elements(in: host.view)
+                .filter { $0.accessibilityTraits.contains(.button) }
+                .compactMap(\.accessibilityLabel)
+                .filter(actionLabels.contains)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if service.getJobCalledWith == testJobId,
+               VisibleText.collect(in: host.view).contains(where: { $0.contains("Timeline") }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(VisibleText.collect(in: host.view).contains { $0.contains("Timeline") },
+                      "Job Detail must finish loading for \(status.rawValue)")
+        return labels()
     }
 
     func testIsActiveTrueForPrintingJob() async throws {
