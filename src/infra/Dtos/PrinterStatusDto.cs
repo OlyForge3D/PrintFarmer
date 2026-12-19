@@ -94,6 +94,16 @@ public record PrinterStatusDto(
     public bool ProviderConfirmedNoCurrentJob { get; init; }
 
     /// <summary>
+    /// Backend identity of the print run reported in this live observation (PrusaLink:
+    /// <c>/api/v1/job</c> <c>id</c>), or null when the backend reports none. A retry of the same
+    /// file gets a new id, so the status cache attributes activity and stop evidence by run
+    /// rather than by file name. Opaque and comparable only within one printer; reusable as a
+    /// history occurrence identity (#4186). Producers set it only from a live backend read.
+    /// </summary>
+    [JsonIgnore]
+    public string? ActiveJobRunId { get; init; }
+
+    /// <summary>
     /// Backend-neutral sensors and fans (issue #3406), bounded and deduplicated by
     /// <see cref="PrinterSensorNormalizer"/> on assignment. Empty for backends without sensor telemetry.
     /// </summary>

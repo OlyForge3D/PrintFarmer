@@ -1364,19 +1364,28 @@ public sealed class PrusaLinkHistoryAuthorityTests
         const string fileName = "Benchy_Calibration_Cube_Tolerance_Test-0-PLA_0.4n_0.2mm_MK4S_2h14m.gcode";
         HttpRequestMessage? put = null;
         HttpRequestMessage? post = null;
+        var sequence = new List<string>();
         using var handler = new InlineHandler(request =>
         {
             if (request.Method == HttpMethod.Get)
             {
+                if (request.RequestUri!.AbsolutePath.StartsWith("/api/v1/files/", StringComparison.Ordinal))
+                {
+                    sequence.Add("verify");
+                    return JsonResponse(HttpStatusCode.OK, $$"""{"name":"{{fileName}}","type":"PRINT_FILE","size":4}""");
+                }
+
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
 
             if (request.Method == HttpMethod.Put)
             {
+                sequence.Add("put");
                 put = request;
                 return new HttpResponseMessage(HttpStatusCode.Created);
             }
 
+            sequence.Add("post");
             post = request;
             return new HttpResponseMessage(HttpStatusCode.NoContent);
         });
@@ -1392,6 +1401,7 @@ public sealed class PrusaLinkHistoryAuthorityTests
             content);
 
         result.Success.Should().BeTrue();
+        sequence.Should().Equal("put", "verify", "post");
         put.Should().NotBeNull();
         put!.RequestUri!.AbsolutePath.Should().StartWith("/api/v1/files/usb/");
         Uri.UnescapeDataString(put.RequestUri!.AbsolutePath).Should().EndWith("/" + fileName);
@@ -1552,6 +1562,98 @@ public sealed class PrusaLinkHistoryAuthorityTests
         posts.Should().Be(1);
         result.Success.Should().BeFalse();
         result.Outcome.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("""{"id":42,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", "42")]
+    [InlineData("""{"id":0,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", null)]
+    [InlineData("""{"id":-3,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", null)]
+    [InlineData(null, null)]
+    public async Task GetCompositeStatusAsync_MapsPositiveJobIdToRunId(string? jobJson, string? expected)
+    {
+        using var handler = new InlineHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/status" => JsonResponse(HttpStatusCode.OK, """{"printer":{"state":"PRINTING"}}"""),
+            "/api/v1/job" when jobJson is not null => JsonResponse(HttpStatusCode.OK, jobJson),
+            "/api/v1/job" => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+
+        PrusaCompositeStatus status = await client.GetCompositeStatusAsync("http://prusalink/", null);
+
+        status.IsOnline.Should().BeTrue();
+        status.JobRunId.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("size5", UploadAndPrintOutcome.FailedBeforeStart, 0)]
+    [InlineData("notFound", UploadAndPrintOutcome.FailedBeforeStart, 0)]
+    [InlineData("serverError", UploadAndPrintOutcome.FailedBeforeStart, 0)]
+    [InlineData("connectionReset", UploadAndPrintOutcome.FailedBeforeStart, 0)]
+    [InlineData("folder", UploadAndPrintOutcome.FailedBeforeStart, 0)]
+    [InlineData("size4", UploadAndPrintOutcome.Accepted, 1)]
+    [InlineData("sizeMissing", UploadAndPrintOutcome.Accepted, 1)]
+    public async Task UploadAndStartPrintAsync_StoredFileCheck_OnlyStartsMatchingOrUnsizedFile(
+        string storedFile,
+        UploadAndPrintOutcome expected,
+        int expectedPosts)
+    {
+        int posts = 0;
+        string? verifiedPath = null;
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.StartsWith("/api/v1/files/", StringComparison.Ordinal))
+            {
+                verifiedPath = request.RequestUri.AbsolutePath;
+                return storedFile switch
+                {
+                    "size4" => JsonResponse(HttpStatusCode.OK, """{"name":"calibration.gcode","type":"PRINT_FILE","size":4}"""),
+                    "size5" => JsonResponse(HttpStatusCode.OK, """{"name":"calibration.gcode","type":"PRINT_FILE","size":5}"""),
+                    "sizeMissing" => JsonResponse(HttpStatusCode.OK, """{"name":"calibration.gcode","type":"PRINT_FILE"}"""),
+                    "folder" => JsonResponse(HttpStatusCode.OK, """{"name":"calibration.gcode","type":"FOLDER"}"""),
+                    "notFound" => new HttpResponseMessage(HttpStatusCode.NotFound),
+                    "serverError" => new HttpResponseMessage(HttpStatusCode.InternalServerError),
+                    _ => throw new HttpRequestException("Connection reset", new SocketException((int)SocketError.ConnectionReset)),
+                };
+            }
+
+            if (request.Method == HttpMethod.Get)
+            {
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
+            }
+
+            if (request.Method == HttpMethod.Put)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            posts++;
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("HDRG28\n"));
+        content.Position = 3;
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            "calibration.gcode",
+            content);
+
+        verifiedPath.Should().Be("/api/v1/files/usb/calibration.gcode");
+        posts.Should().Be(expectedPosts);
+        result.Outcome.Should().Be(expected);
+        if (expected == UploadAndPrintOutcome.FailedBeforeStart)
+        {
+            result.FailedStage.Should().Be(UploadAndPrintStage.Processing);
+            result.ErrorMessage.Should().Contain("the print was not started");
+        }
     }
 
     [Fact]

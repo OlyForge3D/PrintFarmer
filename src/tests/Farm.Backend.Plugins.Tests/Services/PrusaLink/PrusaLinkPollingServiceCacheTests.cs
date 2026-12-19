@@ -173,6 +173,24 @@ public class PrusaLinkPollingServiceCacheTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true, 7, "7")]
+    [InlineData(true, null, null)]
+    [InlineData(false, 7, null)]
+    public async Task PollPrinterAsync_PublishesOnlineJobRunIdToCache(bool online, int? jobId, string? expected)
+    {
+        Guid id = Guid.NewGuid();
+        SeedCachedPrinter(id, new Printer { Id = id, Name = "A", ServerUrl = "http://a.invalid", Backend = (int)PrinterBackend.PrusaLink });
+
+        await RunOneTickAsync(id, IdleStatus() with { IsOnline = online, State = "BUSY", JobName = "part.gcode", JobId = jobId });
+
+        PrinterStatusDto published = _cache.Invocations
+            .Where(i => i.Method.Name == nameof(IPrinterStatusCacheWriter.UpdateStatus))
+            .Select(i => (PrinterStatusDto)i.Arguments[0])
+            .Last();
+        published.ActiveJobRunId.Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData("PRINTING", "STOPPED", true)]
     [InlineData("PRINTING", "stopped", true)]
     [InlineData("PRINTING", "ERROR", false)]

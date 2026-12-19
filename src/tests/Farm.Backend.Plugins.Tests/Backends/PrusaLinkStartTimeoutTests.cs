@@ -208,6 +208,54 @@ public sealed class PrusaLinkStartTimeoutTests
         handler.Starts.Should().Be(duringUpload ? 1 : 0);
     }
 
+    [Fact]
+    public async Task UploadAndStartPrintAsync_StoredFileCheckOutlastsCommandBudget_FailsBeforeStart()
+    {
+        using var handler = new StartHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.StartsWith("/api/v1/files/", StringComparison.Ordinal))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+
+            return await StorageAsync(request, ct);
+        });
+        await using var provider = CreateProvider(handler, command: 1, upload: 10, control: 10);
+        await using var content = new MemoryStream([1]);
+
+        var result = await GetClient(provider).UploadAndStartPrintAsync(BaseUrl, FileName, content);
+
+        // Only the upload PUT was sent; the stalled check never reached the start POST.
+        handler.Starts.Should().Be(1);
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailedStage.Should().Be(UploadAndPrintStage.Processing);
+        result.ErrorMessage.Should().Contain("timed out");
+    }
+
+    [Fact]
+    public async Task UploadAndStartPrintAsync_CallerCancelsDuringStoredFileCheck_PropagatesWithoutStarting()
+    {
+        using var caller = new CancellationTokenSource();
+        using var handler = new StartHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.StartsWith("/api/v1/files/", StringComparison.Ordinal))
+            {
+                await caller.CancelAsync();
+                throw new OperationCanceledException(caller.Token);
+            }
+
+            return await StorageAsync(request, ct);
+        });
+        await using var provider = CreateProvider(handler);
+        await using var content = new MemoryStream([1]);
+
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            GetClient(provider).UploadAndStartPrintAsync(BaseUrl, FileName, content, ct: caller.Token));
+
+        cancelled.CancellationToken.Should().Be(caller.Token);
+        handler.Starts.Should().Be(1);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable, false)]
     [InlineData(HttpStatusCode.ServiceUnavailable, true)]

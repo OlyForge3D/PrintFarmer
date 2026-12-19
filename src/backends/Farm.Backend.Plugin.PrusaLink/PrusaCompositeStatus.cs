@@ -1,6 +1,7 @@
 ﻿#pragma warning disable S1006, CS1998, S1939 // Default parameters, async methods, and explicit interface inheritance are intentional
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using Farm.Infrastructure;
 
 namespace Farm.Backend.Plugin.PrusaLink;
@@ -32,6 +33,15 @@ public record PrusaCompositeStatus(
 
     /// <summary>True only when this observation's <c>/api/v1/job</c> read returned HTTP 204.</summary>
     public bool NoCurrentJobConfirmed { get; init; }
+
+    /// <summary>
+    /// Positive <c>/api/v1/job</c> <c>id</c> read in this observation, or null when no job was
+    /// reported. The id identifies one print run, so a retry of the same file gets a new id.
+    /// </summary>
+    public int? JobId { get; init; }
+
+    /// <summary>Run identity for <see cref="PrinterStatusDto.ActiveJobRunId"/>; null while offline.</summary>
+    public string? JobRunId => IsOnline && JobId is int id ? id.ToString(CultureInfo.InvariantCulture) : null;
 }
 
 #pragma warning restore CS1066
