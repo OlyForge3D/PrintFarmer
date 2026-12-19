@@ -167,6 +167,12 @@ reports acceptance, not a physical observation. `502` indicates rejection;
 This includes a failure to record the result after sending the command.
 Check the printer before retrying. Never replay on reconnect.
 
+Read `supportsEmergencyStop` from `GET /api/printers/{id}/backend-capabilities`
+before offering `/emergency-stop` or `/stop`. It is true only for backends with a
+native emergency stop (currently Moonraker and OctoPrint). When false, the route
+sends no printer command and returns `503`. The broad `supportsControlOperations`
+flag does not imply emergency stop.
+
 If the backend accepts Cancel or Abort while a Start is still in flight,
 `200` and `success: true` still acknowledge the request. The additional
 `warningCode: "start_in_progress"` distinguishes this race from ordinary

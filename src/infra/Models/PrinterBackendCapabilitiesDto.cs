@@ -49,6 +49,12 @@ public record PrinterBackendCapabilitiesDto(
     /// <summary>Whether the backend can execute the shared motor-release command.</summary>
     public bool SupportsDisableMotors { get; init; }
 
+    /// <summary>
+    /// Whether the backend implements a native emergency stop. Unlike the broad
+    /// <see cref="SupportsControlOperations"/> flag, false means the emergency-stop route sends nothing.
+    /// </summary>
+    public bool SupportsEmergencyStop { get; init; }
+
     /// <summary>Whether the backend can execute bounded signed extrusion. Not proof of a hot nozzle.</summary>
     public bool SupportsExtrusion { get; init; }
 
