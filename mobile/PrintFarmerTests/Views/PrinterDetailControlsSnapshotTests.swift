@@ -47,20 +47,22 @@ private struct PrinterDetailPanelReentryHarness: View {
 /// Control, the pinned Emergency Stop bar as a bottom inset (the
 /// `safeAreaInset(edge: .bottom)` in `printerContent`), below a 20pt status-bar
 /// inset as on 320x568 and 375x667 phones. Keep these in step with
-/// `PrinterDetailView`. Toggling re-enters the host with its retained selection.
+/// `PrinterDetailView`. Toggling `isDetailPresented` re-enters the host with its
+/// retained selection.
 @MainActor
-private final class PrinterDetailShellProbe {
+private final class PrinterDetailShellProbe: ObservableObject {
+    @Published var isDetailPresented = true
     /// The production Emergency Stop bar's window frame while it is mounted.
     var emergencyStopBarFrame: CGRect?
+    var webLinkFrame: CGRect?
 }
 
 @MainActor
 private struct PrinterDetailShellHarness: View {
     @State var selection: PrinterDetailPanel
-    @State private var isDetailPresented = true
     let printer: Printer
     let showsWebLink: Bool
-    let probe: PrinterDetailShellProbe
+    @ObservedObject var probe: PrinterDetailShellProbe
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var page: some View {
@@ -79,29 +81,45 @@ private struct PrinterDetailShellHarness: View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 12))
+        // Same controls, styles and spacing as `PrinterDetailView.detailHeader`.
         return layout {
-            ControlActionButton(
-                title: isDetailPresented ? "Farm" : "Reopen",
-                identifier: "printer.detail.test.reentry", compact: true, textOnly: true
-            ) { isDetailPresented.toggle() }
-            .fixedSize()
+            Button {} label: {
+                Text("‹ Farm")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            }
+
             if showsWebLink {
-                ControlActionButton(
-                    title: "Open in web ↗", identifier: "printer.detail.test.web",
-                    compact: true, textSize: 15, textOnly: true
-                ) {}
-                // Wraps at large sizes, like the production link text.
-                .fixedSize(horizontal: false, vertical: true)
+                Button {} label: {
+                    Text("Open in web ↗")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.pfTextSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    probe.webLinkFrame = $0
+                }
             }
         }
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .frame(minHeight: 48)
         .background(Color.pfBackground)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if isDetailPresented {
+            if probe.isDetailPresented {
                 PrinterDetailPanelsHost(
                     selection: $selection, controlsAvailable: true, printer: printer,
                     status: { page }, control: { page }, filament: { page }, queue: { page }
@@ -1556,12 +1574,13 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                             }
 
                             if showsWebLink {
-                                let web = try panelControl("printer.detail.test.web", in: controller)
-                                let frame = web.convert(web.bounds, to: window)
+                                // The window sits at the screen origin, so global and window frames agree.
+                                let frame = try XCTUnwrap(probe.webLinkFrame, "Open in web at \(context)")
                                 XCTAssertTrue(
                                     window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
                                     "Open in web \(frame) leaves the window at \(context)"
                                 )
+                                XCTAssertGreaterThanOrEqual(frame.height, 44, "Open in web at \(context)")
                             }
 
                             let selectorControls = nativeControls(in: controller.view)
@@ -1630,8 +1649,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         }
 
                         try assertLayout("first entry")
-                        let reentry = try panelControl("printer.detail.test.reentry", in: controller)
-                        reentry.sendActions(for: .touchUpInside)
+                        probe.isDetailPresented = false
                         try await settle(controller)
                         XCTAssertFalse(
                             nativeControls(in: controller.view).contains {
@@ -1640,7 +1658,7 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                             },
                             "The detail host must unmount before re-entry at \(host)"
                         )
-                        reentry.sendActions(for: .touchUpInside)
+                        probe.isDetailPresented = true
                         try await settle(controller)
                         try await settle(controller)
                         try assertLayout("re-entry")
