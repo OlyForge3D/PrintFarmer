@@ -671,10 +671,11 @@ App
      The typed outcome (`ISupportsControlOutcomes`) is:
      - **Accepted**: HTTP 200 with `ok: true`. The printer took the command; physical completion
        is not confirmed.
-     - **Rejected**: HTTP 200 with `ok: false` (the printer's `fault_code` and `machine_reason`),
-       or HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it sends to the
-       printer, so these prove the command was not delivered. An invalid device URL is rejected
-       without a request.
+     - **Rejected**: HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it
+       sends to the printer, so these prove the command was not delivered. An invalid device URL is
+       rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
+       refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
+       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
      - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
        Check the printer before retrying.
 
@@ -683,24 +684,6 @@ App
      `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
      does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
      Cancel confirmation and Out of Service eligibility are unchanged.
-   - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
-     (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
-     `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
-     fails it falls back to polling. A disconnected device, an unknown state or an unreachable
-     server is reported as offline or unknown, never as idle.
-   - Job history is mapped from PCL jobs but intentionally not served in phase 1. The backend
-     cannot prove history completeness, so the printer history endpoint answers
-     `history_completeness_unproven`, and queue fences and completion reconciliation never
-     rely on PCL history. Serving it needs completeness evidence (follow-up). History cannot
-     be deleted from PrintFarmer.
-   - Printer status for the status and detail endpoints is read live with a GET of the device
-     resource (`PrusaConnectLocalStatusClient`).
-   - Each enabled printer is mapped once per server origin and device UUID. If several
-     printers name the same device, the lowest printer id owns it and the others are reported
-     offline. Disabled, removed or remapped printers are reported offline.
-   - Motion and temperature control capabilities report `false`. Upload, dispatch, G-code,
-     cameras and network discovery are deferred to later phases. Discover device URLs with
-     the server's device list, then add each printer manually.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream

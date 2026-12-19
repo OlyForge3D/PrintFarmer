@@ -173,6 +173,8 @@ public sealed class PrusaConnectLocalControlTests
     [InlineData("{}")]
     [InlineData("""{"ok":"maybe"}""")]
     [InlineData("null")]
+    [InlineData("""{"ok":false,"pending":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
+    [InlineData("""{"ok":false,"duplicate":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
     public async Task UnreadableOkResult_IsUnknown(string body)
     {
         using var handler = new RecordingHandler(_ => Json(body));

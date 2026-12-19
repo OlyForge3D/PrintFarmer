@@ -567,7 +567,7 @@ public sealed class PrusaConnectLocalClient : IPrusaConnectLocalClient
                 return new(BackendControlOutcome.Accepted(), Bound(result.CommandId), result.Pending == true);
             }
 
-            if (result?.Ok == false)
+            if (result?.Ok == false && result.Pending != true && result.Duplicate != true)
             {
                 BackendControlOutcome refused = BackendControlOutcome.Rejected(
                     Bound(result.FaultCode) ?? "core.printer/COMMAND_REFUSED_WITHOUT_REASON",

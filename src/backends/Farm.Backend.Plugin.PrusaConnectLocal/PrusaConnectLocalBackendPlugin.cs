@@ -28,7 +28,7 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
     public string DisplayName => "Prusa Connect Local";
 
     /// <inheritdoc />
-    public string Description => "Read-only monitoring of Prusa printers through a Prusa Connect Local server";
+    public string Description => "Monitoring plus pause, resume and stop of Prusa printers through a Prusa Connect Local server";
 
     /// <inheritdoc />
     public Type ClientType => typeof(PrusaConnectLocalClient);
