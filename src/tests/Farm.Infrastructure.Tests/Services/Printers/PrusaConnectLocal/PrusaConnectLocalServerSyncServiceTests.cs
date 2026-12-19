@@ -62,7 +62,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         PrusaConnectLocalServer server = await AddServerAsync("server-key");
         _directory.Devices = [Device(DeviceA, "SN-A")];
         _ = await CreateSync().SyncAsync(server.Id, default);
-        _directory.Failure = new HttpRequestException("secret detail http://user:pw@host", null, System.Net.HttpStatusCode.Unauthorized);
+        _directory.Failure = new HttpRequestException("secret detail token=abc123 from 192.0.2.10", null, System.Net.HttpStatusCode.Unauthorized);
 
         PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
 
@@ -385,9 +385,18 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         await duplicate.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    [Fact]
+    public void NormalizeBaseUrl_RejectsUserInfo()
+    {
+        string url = new UriBuilder("http", "192.0.2.10") { UserName = "user", Password = "pw" }.Uri.ToString();
+
+        Action act = () => PrusaConnectLocalServerService.NormalizeBaseUrl(url);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
     [Theory]
     [InlineData("ftp://192.0.2.10")]
-    [InlineData("http://user:pw@192.0.2.10")]
     [InlineData("http://192.0.2.10/api/v1/devices")]
     [InlineData("http://192.0.2.10/?x=1")]
     [InlineData("not a url")]
