@@ -139,7 +139,7 @@ public sealed class PrusaConnectLocalClient : IPrusaConnectLocalClient
     /// <param name="credential">Optional credential.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The composite status; offline when the server or device is unavailable.</returns>
-    internal async Task<PrinterCompositeStatus> GetCompositeStatusAsync(
+    public async Task<PrinterCompositeStatus> GetCompositeStatusAsync(
         string baseUrl,
         PrinterCredential? credential,
         CancellationToken ct)
@@ -535,8 +535,9 @@ public sealed class PrusaConnectLocalClient : IPrusaConnectLocalClient
             "stopped" or "cancelled" or "canceled" or "aborted" => "cancelled",
             "error" or "failed" => "error",
             _ when job.Ended is null && PrusaConnectLocalStateMapper.IsActiveJobState(state) => "in_progress",
-            "" => "unknown",
-            _ => key,
+
+            // Unknown vocabulary is never passed through: consumers must not mistake it for a known outcome.
+            _ => "unknown",
         };
     }
 
@@ -597,7 +598,10 @@ public sealed class PrusaConnectLocalClient : IPrusaConnectLocalClient
         _ => false,
     };
 
-    private async Task<HistoryThumbnailContent?> FetchThumbnailAsync(Uri uri, string? bearer, CancellationToken ct)
+    private Task<HistoryThumbnailContent?> FetchThumbnailAsync(Uri uri, string? bearer, CancellationToken ct) =>
+        _api.WithRequestTimeoutAsync(token => FetchThumbnailCoreAsync(uri, bearer, token), ct);
+
+    private async Task<HistoryThumbnailContent?> FetchThumbnailCoreAsync(Uri uri, string? bearer, CancellationToken ct)
     {
         using HttpResponseMessage response = await _api.SendGetAsync(
             uri, bearer, "image/png, image/jpeg, image/webp", HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);

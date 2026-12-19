@@ -410,7 +410,8 @@ public partial class PrintersController(
             PrinterBackend.OctoPrint => await TestOctoPrintConnectionAsync(httpClient, connectUri, effectiveApiKey, ct),
             PrinterBackend.SDCP => await TestSdcpConnectionAsync(connectUri, backendPort, ct),
             PrinterBackend.FlashForge => await TestFlashForgeConnectionAsync(connectUri, backendPort, ct),
-            PrinterBackend.PrusaConnectLocal => await TestPrusaConnectLocalConnectionAsync(httpClient, connectUri, apiKey, ct),
+            PrinterBackend.PrusaConnectLocal => await TestPrusaConnectLocalConnectionAsync(
+                httpClient, connectUri, connectUri != serverUrl ? serverUrl : null, effectiveApiKey, backendPort, ct),
             _ => new TestConnectionResponse { Success = false, Message = $"Unsupported backend type: {backend}" }
         };
     }
@@ -702,11 +703,19 @@ public partial class PrintersController(
         }
     }
 
+    private const int MaxPrusaConnectLocalDeviceBytes = 4 * 1024 * 1024;
+
     /// <summary>
     /// Tests a Prusa Connect Local device URL with a read-only GET of the device resource.
     /// </summary>
+    /// <param name="httpClient">Vetted egress client.</param>
+    /// <param name="serverUrl">Connection URL (pinned to the vetted address when available).</param>
+    /// <param name="pinnedOriginalUrl">The caller's original URL when <paramref name="serverUrl"/> was pinned; otherwise null.</param>
+    /// <param name="apiKey">Optional bearer token.</param>
+    /// <param name="backendPort">Optional port; applied when the URL has no explicit port and must match otherwise.</param>
+    /// <param name="ct">Cancellation token.</param>
     private static async Task<TestConnectionResponse> TestPrusaConnectLocalConnectionAsync(
-        HttpClient httpClient, Uri serverUrl, string? apiKey, CancellationToken ct)
+        HttpClient httpClient, Uri serverUrl, Uri? pinnedOriginalUrl, string? apiKey, int? backendPort, CancellationToken ct)
     {
         if (!PrusaConnectLocalDeviceUrl.TryParse(serverUrl, out Uri? origin, out Guid deviceId))
         {
@@ -717,8 +726,33 @@ public partial class PrintersController(
             };
         }
 
+        Uri displayUrl = pinnedOriginalUrl ?? serverUrl;
+        if (backendPort.HasValue && backendPort.Value != origin.Port)
+        {
+            if (!displayUrl.IsDefaultPort)
+            {
+                return new TestConnectionResponse
+                {
+                    Success = false,
+                    Message = "The backend port does not match the port in the Prusa Connect Local URL"
+                };
+            }
+
+            if (backendPort.Value is < 1 or > 65535)
+            {
+                return new TestConnectionResponse { Success = false, Message = "The backend port is not a valid TCP port" };
+            }
+
+            origin = new UriBuilder(origin) { Port = backendPort.Value }.Uri;
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Get, PrusaConnectLocalDeviceUrl.Build(origin, deviceId));
         request.Headers.Accept.ParseAdd("application/json");
+        if (pinnedOriginalUrl is not null && origin.Port != serverUrl.Port)
+        {
+            request.Headers.Host = $"{pinnedOriginalUrl.Host}:{origin.Port}";
+        }
+
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey.Trim());
@@ -726,7 +760,7 @@ public partial class PrintersController(
 
         try
         {
-            using HttpResponseMessage response = await httpClient.SendAsync(request, ct);
+            using HttpResponseMessage response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 return new TestConnectionResponse { Success = false, Message = "Authentication failed - check the API token" };
@@ -746,8 +780,13 @@ public partial class PrintersController(
                 };
             }
 
-            using JsonDocument document = await JsonDocument.ParseAsync(
-                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            byte[]? body = await ReadBoundedBodyAsync(response.Content, MaxPrusaConnectLocalDeviceBytes, ct);
+            if (body is null)
+            {
+                return new TestConnectionResponse { Success = false, Message = "The Prusa Connect Local device response was too large" };
+            }
+
+            using JsonDocument document = JsonDocument.Parse(body);
             bool matches = document.RootElement.ValueKind == JsonValueKind.Object &&
                 document.RootElement.TryGetProperty("id", out JsonElement id) &&
                 id.ValueKind == JsonValueKind.String &&
@@ -769,6 +808,31 @@ public partial class PrintersController(
         {
             return new TestConnectionResponse { Success = false, Message = $"Connection failed: {ex.Message}" };
         }
+    }
+
+    /// <summary>Reads at most <paramref name="maxBytes"/>; returns null when the body is larger.</summary>
+    private static async Task<byte[]?> ReadBoundedBodyAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > maxBytes)
+        {
+            return null;
+        }
+
+        await using Stream stream = await content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + read > maxBytes)
+            {
+                return null;
+            }
+
+            await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
+        }
+
+        return buffer.ToArray();
     }
 
     /// <summary>

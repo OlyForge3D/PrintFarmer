@@ -1,4 +1,5 @@
 ﻿using Farm.Backend.Plugin.Core;
+using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -36,10 +37,10 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
     public Type ClientInterfaceType => typeof(IPrusaConnectLocalClient);
 
     /// <inheritdoc />
-    public Type? StatusClientType => null;
+    public Type? StatusClientType => typeof(PrusaConnectLocalStatusClient);
 
     /// <inheritdoc />
-    public Type? StatusClientInterfaceType => null;
+    public Type? StatusClientInterfaceType => typeof(IPrinterStatusClient);
 
     /// <inheritdoc />
     public Version Version => new(1, 0, 0);

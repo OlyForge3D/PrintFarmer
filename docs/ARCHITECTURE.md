@@ -669,9 +669,16 @@ App
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
      fails it falls back to polling. A disconnected device, an unknown state or an unreachable
      server is reported as offline or unknown, never as idle.
-   - History is informational and non-authoritative: the backend does not supply history
-     authority evidence, so queue fences and completion reconciliation do not rely on it.
-     History cannot be deleted from PrintFarmer.
+   - Job history is mapped from PCL jobs but intentionally not served in phase 1. The backend
+     cannot prove history completeness, so the printer history endpoint answers
+     `history_completeness_unproven`, and queue fences and completion reconciliation never
+     rely on PCL history. Serving it needs completeness evidence (follow-up). History cannot
+     be deleted from PrintFarmer.
+   - Printer status for the status and detail endpoints is read live with a GET of the device
+     resource (`PrusaConnectLocalStatusClient`).
+   - Each enabled printer is mapped once per server origin and device UUID. If several
+     printers name the same device, the lowest printer id owns it and the others are reported
+     offline. Disabled, removed or remapped printers are reported offline.
    - All printer control capabilities report `false`. Upload, dispatch, controls, G-code,
      cameras and network discovery are deferred to later phases. Discover device URLs with
      the server's device list, then add each printer manually.

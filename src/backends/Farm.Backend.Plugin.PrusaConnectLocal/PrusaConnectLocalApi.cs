@@ -84,13 +84,28 @@ internal sealed class PrusaConnectLocalApi
 
     private const int MaxProblemBytes = 16 * 1024;
 
+    private static readonly TimeSpan FallbackRequestTimeout = TimeSpan.FromSeconds(30);
+
     private readonly HttpClient _httpClient;
 
-    public PrusaConnectLocalApi(HttpClient httpClient)
+    /// <summary>Creates the API wrapper.</summary>
+    /// <param name="httpClient">The vetted egress client (borrowed, not owned).</param>
+    /// <param name="requestTimeout">
+    /// Deadline covering both the send and the bounded body read of non-streaming requests.
+    /// Defaults to the client's timeout, or 30 seconds when the client has none.
+    /// </param>
+    public PrusaConnectLocalApi(HttpClient httpClient, TimeSpan? requestTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         _httpClient = httpClient;
+        RequestTimeout = requestTimeout
+            ?? (httpClient.Timeout > TimeSpan.Zero && httpClient.Timeout != Timeout.InfiniteTimeSpan
+                ? httpClient.Timeout
+                : FallbackRequestTimeout);
     }
+
+    /// <summary>Deadline applied to the send and body read of each non-streaming request.</summary>
+    public TimeSpan RequestTimeout { get; }
 
     public static Uri DeviceUri(Uri origin, Guid deviceId) =>
         new(origin, $"api/v1/devices/{deviceId:D}");
@@ -132,7 +147,37 @@ internal sealed class PrusaConnectLocalApi
         new(origin, $"api/v1/events?types={Uri.EscapeDataString(TelemetryEventType)}");
 
     /// <summary>Fetches and deserializes a JSON document with bounded size.</summary>
-    public async Task<T> GetJsonAsync<T>(Uri uri, string? bearerToken, CancellationToken ct)
+    public Task<T> GetJsonAsync<T>(Uri uri, string? bearerToken, CancellationToken ct)
+        where T : class =>
+        WithRequestTimeoutAsync(token => GetJsonCoreAsync<T>(uri, bearerToken, token), ct);
+
+    /// <summary>
+    /// Runs a non-streaming request (send and body read) under one deadline. Expiry of the
+    /// deadline is reported as an <see cref="PrusaConnectLocalFailureKind.Unreachable"/> failure;
+    /// cancellation of <paramref name="ct"/> propagates unchanged.
+    /// </summary>
+    public async Task<T> WithRequestTimeoutAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(RequestTimeout);
+        try
+        {
+            return await operation(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new PrusaConnectLocalApiException(
+                PrusaConnectLocalFailureKind.Unreachable, null, "Request timed out.", innerException: ex);
+        }
+        catch (Exception ex) when (ex is IOException or HttpRequestException && ex is not PrusaConnectLocalApiException)
+        {
+            throw new PrusaConnectLocalApiException(
+                PrusaConnectLocalFailureKind.Unreachable, null, "Server unreachable.", innerException: ex);
+        }
+    }
+
+    private async Task<T> GetJsonCoreAsync<T>(Uri uri, string? bearerToken, CancellationToken ct)
         where T : class
     {
         using HttpResponseMessage response = await SendGetAsync(

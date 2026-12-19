@@ -53,4 +53,16 @@ public interface IPrusaConnectLocalClient :
         Uri serverUrl,
         PrinterCredential? credential = null,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Reads the composite status of the device with an optional credential.
+    /// </summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The composite status; offline when the server or device is unavailable.</returns>
+    Task<PrinterCompositeStatus> GetCompositeStatusAsync(
+        string baseUrl,
+        PrinterCredential? credential,
+        CancellationToken ct);
 }

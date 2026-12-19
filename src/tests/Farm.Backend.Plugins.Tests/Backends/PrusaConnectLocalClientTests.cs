@@ -202,6 +202,25 @@ public sealed class PrusaConnectLocalClientTests
         history.Jobs[1].Filename.Should().Be("other.gcode");
     }
 
+    [Theory]
+    [InlineData("exploded", "FINISHED", "2024-01-01T11:00:00Z", "unknown")]
+    [InlineData(null, "SOMETHING_NEW", "2024-01-01T11:00:00Z", "unknown")]
+    [InlineData(null, null, null, "unknown")]
+    [InlineData("finished", "FINISHED", "2024-01-01T11:00:00Z", "completed")]
+    [InlineData(null, "PRINTING", null, "in_progress")]
+    public void MapHistoryStatus_UnknownVocabulary_IsExplicitUnknownNotPassedThrough(
+        string? outcome, string? state, string? ended, string expected)
+    {
+        PclJob job = new()
+        {
+            Outcome = outcome,
+            State = state,
+            Ended = ended is null ? null : DateTimeOffset.Parse(ended, System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        PrusaConnectLocalClient.MapHistoryStatus(job).Should().Be(expected);
+    }
+
     [Fact]
     public async Task GetHistoryJobAsync_JobOfAnotherDevice_IsNotReturned()
     {

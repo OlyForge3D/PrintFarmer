@@ -248,6 +248,95 @@ public sealed class PrusaConnectLocalProtocolTests
         PrusaConnectLocalTelemetryService.ReconnectDelay(failures, retry).Should().Be(TimeSpan.FromSeconds(expectedSeconds));
     }
 
+    [Fact]
+    public async Task GetJsonAsync_BodyNeverCompletes_FailsAsUnreachableWithinRequestTimeout()
+    {
+        using var handler = new StalledBodyHandler();
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var api = new PrusaConnectLocalApi(http, TimeSpan.FromMilliseconds(200));
+
+        Func<Task> act = async () =>
+        {
+            using JsonDocument document = await api.GetJsonAsync<JsonDocument>(
+                new Uri("http://192.0.2.10:8080/api/v1/devices/" + DeviceId), null, CancellationToken.None);
+        };
+
+        // Headers arrive immediately; only the shared deadline can end the stalled body read.
+        PrusaConnectLocalApiException ex = (await act.Should().ThrowAsync<PrusaConnectLocalApiException>()
+            .Where(e => e.Kind == PrusaConnectLocalFailureKind.Unreachable)).Which;
+        ex.InnerException.Should().BeAssignableTo<OperationCanceledException>();
+        handler.BodyReadStarted.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetJsonAsync_CallerCancellation_PropagatesAsCancellationNotFailure()
+    {
+        using var handler = new StalledBodyHandler();
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var api = new PrusaConnectLocalApi(http, TimeSpan.FromMinutes(5));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        Func<Task> act = async () =>
+        {
+            using JsonDocument document = await api.GetJsonAsync<JsonDocument>(
+                new Uri("http://192.0.2.10:8080/api/v1/devices/" + DeviceId), null, cts.Token);
+        };
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static Dictionary<string, JsonElement> State(string json) =>
         JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
+
+    private sealed class StalledBodyHandler : HttpMessageHandler
+    {
+        private volatile bool _bodyReadStarted;
+
+        public bool BodyReadStarted => _bodyReadStarted;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new StalledStream(() => _bodyReadStarted = true)),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class StalledStream(Action onRead) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            onRead();
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }
