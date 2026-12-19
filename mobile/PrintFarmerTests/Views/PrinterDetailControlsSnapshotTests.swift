@@ -49,11 +49,18 @@ private struct PrinterDetailPanelReentryHarness: View {
 /// inset as on 320x568 and 375x667 phones. Keep these in step with
 /// `PrinterDetailView`. Toggling re-enters the host with its retained selection.
 @MainActor
+private final class PrinterDetailShellProbe {
+    /// The production Emergency Stop bar's window frame while it is mounted.
+    var emergencyStopBarFrame: CGRect?
+}
+
+@MainActor
 private struct PrinterDetailShellHarness: View {
     @State var selection: PrinterDetailPanel
     @State private var isDetailPresented = true
     let printer: Printer
     let showsWebLink: Bool
+    let probe: PrinterDetailShellProbe
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var page: some View {
@@ -101,13 +108,21 @@ private struct PrinterDetailShellHarness: View {
                 )
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if selection == .control {
-                        ControlActionButton(
-                            title: "Emergency Stop", identifier: "printer.detail.test.estop",
-                            isDestructive: true, minimumHeight: 52
-                        ) {}
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(Color.pfBackgroundTertiary)
+                        // Same bar and outer padding as `emergencyStopActionBar(for:fillsWidth: true)`.
+                        VStack(alignment: .center, spacing: 4) {
+                            PrinterRunActionBar(
+                                presentation: PrinterRunActionPresentation(descriptors: [.init(kind: .emergencyStop)]),
+                                emergencyStopFillsAvailableWidth: true,
+                                onSelect: { _ in }
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            probe.emergencyStopBarFrame = $0
+                        }
+                        .onDisappear { probe.emergencyStopBarFrame = nil }
                     }
                 }
             } else {
@@ -1512,8 +1527,9 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 for showsWebLink in [false, true] {
                     for selection in PrinterDetailPanel.allCases {
                         let host = "\(Int(size.width))x\(Int(size.height)) \(textSize) web=\(showsWebLink) \(selection.title)"
+                        let probe = PrinterDetailShellProbe()
                         let content = PrinterDetailShellHarness(
-                            selection: selection, printer: printer, showsWebLink: showsWebLink
+                            selection: selection, printer: printer, showsWebLink: showsWebLink, probe: probe
                         )
                         .environment(\.dynamicTypeSize, textSize)
                         .frame(width: size.width, height: size.height)
@@ -1591,19 +1607,25 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                             var usable = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
                             usable.origin.y += pageScroll.adjustedContentInset.top
                             usable.size.height -= pageScroll.adjustedContentInset.top + pageScroll.adjustedContentInset.bottom
-                            let estop = nativeControls(in: controller.view)
-                                .first { $0.accessibilityIdentifier == "printer.detail.test.estop" }
+                            // The window sits at the screen origin, so global and window frames agree.
+                            let estop = probe.emergencyStopBarFrame
                             XCTAssertEqual(estop != nil, selection == .control, "Emergency Stop presence at \(context)")
                             if let estop {
-                                let estopTop = estop.convert(estop.bounds, to: window).minY
-                                XCTAssertLessThanOrEqual(estop.convert(estop.bounds, to: window).maxY, size.height + 0.5, context)
-                                usable.size.height = min(usable.height, estopTop - usable.minY)
+                                XCTAssertGreaterThanOrEqual(estop.height, 44, "Emergency Stop bar at \(context)")
+                                XCTAssertLessThanOrEqual(estop.maxY, size.height + 0.5, "Emergency Stop leaves the window at \(context)")
+                                usable.size.height = min(usable.height, estop.minY - usable.minY)
                             }
                             XCTAssertGreaterThanOrEqual(
                                 usable.minY + 0.5, selectedFrame.maxY,
                                 "The page starts under the selected panel at \(context)"
                             )
-                            XCTAssertGreaterThanOrEqual(usable.height, 100, "Unobstructed page viewport \(usable) at \(context)")
+                            // Compare at device-pixel precision: frame arithmetic can land a hair below
+                            // an exact 100pt floor (e.g. 99.99999999999997) without losing a pixel.
+                            let scale = window.screen.scale
+                            XCTAssertGreaterThanOrEqual(
+                                (usable.height * scale).rounded() / scale, 100,
+                                "Unobstructed page viewport \(usable) at \(context)"
+                            )
                             XCTAssertTrue(pageScroll.isScrollEnabled, "The page must remain scrollable at \(context)")
                         }
 
