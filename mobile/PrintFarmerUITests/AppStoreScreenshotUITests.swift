@@ -65,20 +65,23 @@ private struct ScreenshotPixelBuffer {
     init?(cgImage: CGImage, colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()) {
         width = cgImage.width
         height = cgImage.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
+        let imageWidth = cgImage.width, imageHeight = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: imageWidth * imageHeight * 4)
+        let drawn = pixels.withUnsafeMutableBytes { storage in
+            guard let context = CGContext(
+                data: storage.baseAddress,
+                width: imageWidth,
+                height: imageHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: imageWidth * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .none
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight))
+            return true
         }
-        context.interpolationQuality = .none
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard drawn else { return nil }
         rgba = pixels
     }
 
@@ -116,20 +119,51 @@ private struct ScreenshotPixelBuffer {
         return false
     }
 
-    func textContrast(in region: ScreenshotPixelRect) -> Double? {
-        guard region.isValid(in: self) else { return nil }
+    func textContrast(in words: [ScreenshotPixelRect]) -> (ratio: Double, backgroundLuminance: Double)? {
+        guard let first = words.first, let colors = textColors(in: first),
+              words.dropFirst().allSatisfy({ textColors(in: $0) == colors }) else { return nil }
+        let background = relativeLuminance(colors.background)
+        let foreground = relativeLuminance(colors.foreground)
+        return ((max(background, foreground) + 0.05) / (min(background, foreground) + 0.05), background)
+    }
+
+    private struct TextColors: Equatable {
+        let foreground: UInt32
+        let background: UInt32
+    }
+
+    private func textColors(in word: ScreenshotPixelRect) -> TextColors? {
+        let margin = 2
+        let surrounded = ScreenshotPixelRect(
+            x: word.x - margin, y: word.y - margin,
+            width: word.width + 2 * margin, height: word.height + 2 * margin
+        )
+        guard word.isValid(in: self), surrounded.isValid(in: self) else { return nil }
+        let background = rgb(x: surrounded.x, y: surrounded.y)
         var palette: [UInt32: Int] = [:]
-        for y in region.y..<(region.y + region.height) {
-            for x in region.x..<(region.x + region.width) {
-                let offset = (y * width + x) * 4
-                let color = (UInt32(rgba[offset]) << 16) | (UInt32(rgba[offset + 1]) << 8) | UInt32(rgba[offset + 2])
-                palette[color, default: 0] += 1
+        for y in surrounded.y..<(surrounded.y + surrounded.height) {
+            for x in surrounded.x..<(surrounded.x + surrounded.width) {
+                let color = rgb(x: x, y: y)
+                if word.contains(x: x, y: y) {
+                    palette[color, default: 0] += 1
+                } else if color != background {
+                    return nil
+                }
             }
         }
-        let dominant = palette.sorted { $0.value > $1.value }.prefix(2)
-        guard dominant.count == 2 else { return nil }
-        let luminances = dominant.map { relativeLuminance($0.key) }
-        return (max(luminances[0], luminances[1]) + 0.05) / (min(luminances[0], luminances[1]) + 0.05)
+        // Each tight word crop must show the same flat fill and solid glyph color.
+        guard let backgroundCount = palette.removeValue(forKey: background),
+              backgroundCount > word.width * word.height / 2,
+              let foreground = palette.max(by: { $0.value < $1.value }),
+              !palette.contains(where: { $0.key != foreground.key && $0.value == foreground.value }) else {
+            return nil
+        }
+        return TextColors(foreground: foreground.key, background: background)
+    }
+
+    private func rgb(x: Int, y: Int) -> UInt32 {
+        let offset = (y * width + x) * 4
+        return (UInt32(rgba[offset]) << 16) | (UInt32(rgba[offset + 1]) << 8) | UInt32(rgba[offset + 2])
     }
 
     private func relativeLuminance(_ rgb: UInt32) -> Double {
@@ -2068,29 +2102,59 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             captureThemeMode = appearance
             relaunchCatalogRoot("certificate")
             let heading = app.staticTexts[title]
-            XCTAssertTrue(heading.waitForExistence(timeout: 10) && heading.isHittable)
-
-            let screenshot = XCUIScreen.main.screenshot()
+            let screenshot = try settledCertificateHeadingFrame(heading, appearance: appearance)
             let image = try XCTUnwrap(screenshot.image.cgImage)
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: image).perform([request])
-            let match = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string == title })
-            // Locate the glyphs in the actual image, not the accessibility audit's row frame.
-            let box = match.boundingBox
-            let region = try XCTUnwrap(ScreenshotPixelRect(
-                points: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
-                window: CGRect(x: 0, y: 0, width: 1, height: 1),
-                imageWidth: image.width, imageHeight: image.height
-            ))
+            let text = try XCTUnwrap(request.results?.compactMap { $0.topCandidates(1).first }
+                .first { $0.string == title })
+            let words = try text.string.split(separator: " ").map { word in
+                let box = try XCTUnwrap(text.boundingBox(for: word.startIndex..<word.endIndex)).boundingBox
+                let rect = try XCTUnwrap(ScreenshotPixelRect(
+                    points: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
+                    window: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    imageWidth: image.width, imageHeight: image.height
+                ))
+                // Vision's word bounds can trim antialiasing at the top or bottom.
+                return ScreenshotPixelRect(x: rect.x, y: rect.y - 4, width: rect.width, height: rect.height + 8)
+            }
             let pixels = try XCTUnwrap(ScreenshotPixelBuffer(cgImage: image, colorSpace: sRGB))
-            let ratio = try XCTUnwrap(pixels.textContrast(in: region))
-            let attachment = XCTAttachment(screenshot: screenshot)
+            let sample = try XCTUnwrap(pixels.textContrast(in: words), "Ambiguous glyph or form fill in \(appearance) mode")
+            if appearance == "light" {
+                XCTAssertGreaterThan(sample.backgroundLuminance, 0.5, "Expected a light form row")
+            } else {
+                XCTAssertLessThan(sample.backgroundLuminance, 0.5, "Expected a dark form row")
+            }
+            XCTAssertGreaterThanOrEqual(sample.ratio, 4.5, "\(title) against its form row in \(appearance) mode")
+        }
+    }
+
+    private func settledCertificateHeadingFrame(_ heading: XCUIElement, appearance: String) throws -> XCUIScreenshot {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        var latest = XCUIScreen.main.screenshot()
+        var previous: Data?
+        var matchingFrames = 0
+        var settled: XCUIScreenshot?
+        defer {
+            let attachment = XCTAttachment(screenshot: latest)
             attachment.name = "certificate-heading-contrast-\(appearance)"
             attachment.lifetime = .keepAlways
             add(attachment)
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(title) against its form row in \(appearance) mode")
         }
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let hittable = heading.exists && heading.isHittable
+            latest = XCUIScreen.main.screenshot()
+            let data = latest.pngRepresentation
+            matchingFrames = hittable && data == previous ? matchingFrames + 1 : 0
+            previous = hittable ? data : nil
+            if matchingFrames >= 3 {
+                settled = latest
+                break
+            }
+        }
+        return try XCTUnwrap(settled, "The certificate heading did not settle in \(appearance) mode")
     }
 
     func testCertificateActionsAtLargestText() {
