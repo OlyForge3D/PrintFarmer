@@ -16,6 +16,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Scan and server editor (#4160)** — Done in Scan and Cancel in the server
+  editor sit on their own opaque, outlined adaptive background with a
+  44-point target, so they stay readable in the navigation bar in light and
+  dark mode.
+
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.
 
