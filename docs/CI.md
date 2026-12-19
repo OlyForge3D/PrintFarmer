@@ -432,37 +432,64 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-The simulator and visual-evidence jobs use GitHub's explicit `macos-26` arm64
-runner label and select `/Applications/Xcode_26.6.app`, failing if it is missing
-or does not report Xcode 26.6 build 17F113. This is the owner-directed containment
-rollback of #3285/#3286, not a universal fix for XCUI failures. GitHub's
-[available labels](https://github.com/actions/runner-images#available-images)
-and [software manifest](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md)
-were checked on 2026-10-09: image `20260907.0351.1` lists that exact Xcode and
-iOS 26.5. Historical [run 37266273713](https://github.com/OlyForge3D/PrintFarmer/actions/runs/37266273713)
-also reports `macos-26-arm64`, Xcode 26.6 (17F113), and runtime 23F77.
-The OS label does not freeze weekly image updates; exact version/build
-checks remain mandatory and there is no unpinned fallback.
+The iOS PR unit and XCUI jobs, both live-sensor proofs and the visual
+accessibility catalog use GitHub's
+[`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
+They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
+resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
+(27B52) before building. The label does not freeze the installed Xcode: the
+image default is Xcode 27.1, and later images can add release candidates such
+as Xcode 27.3 (27C47). Neither is approved.
+[Hosted inventory](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49456630536)
+confirmed image `20261123.0387.2`, macOS 27.0.1 and that exact Xcode. Retained
+`runtimes.json` evidence from live-sensor run
+[49532300322](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49532300322)
+records the preinstalled iOS 27.2 runtimes described below.
 
-For local simulator testing, Xcode 26.6 is unsupported on macOS 27 or later;
-use macOS 26.2-26.x for pinned evidence. The shared resolver stops before
-simulator discovery in its default mode on macOS 27+, but directly invoking
-`run-tests.py` with a UDID bypasses that preflight. A separate
-[local-only Xcode 27.2 workflow](../mobile/README.md#local-exploration-on-macos-27)
-is available for development; it is not qualified as a replacement for pinned
-simulator CI or snapshot-acceptance evidence. Device distribution archives use
-the separate qualified toolchain below; this does not approve simulator drift.
+Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
+Passing a UDID directly to `run-tests.py` bypasses that preflight.
+The App Store screenshot script uses the same `--udid` policy and still
+requires the exact iPhone 17 Pro Max and iPad Pro 13-inch (M5) device types
+and native dimensions. The catalog render profile in
+`mobile/ui-coverage/catalog.json` names the same Xcode and runtime builds.
+Device archives use the independent [distribution SDK guard](#release-eligibility).
 
-The simulator jobs use the shared resolver's approved iOS 26.5 (23F77) runtime.
-CI downloads iOS 26.5 with `xcodebuild` when build 23F77 is absent and creates the preferred
-device for that runtime when needed; the resolver then validates the exact
-approved build before selecting a destination. Runtime setup is bounded to
-30 minutes per simulator runner. The download step checks the iOS runtime
-identifier and build again afterward, and fails closed with a diagnostic if
-23F77 did not become available. Inspect the Xcode download output and installed
-runtime list, then retry or repair the runner's runtime installation; do not
-substitute iOS 27.0 or change the approved resolver build without a separate
-decision.
+Both live-sensor proofs boot a fresh simulator before `build-for-testing`,
+as in PR CI. The native build separates first boot from service startup.
+Only then do the emulator and API start, each with its own 90-second readiness
+check. This keeps SQLite writes out of boot and compilation. `ios-boot.log`
+and `ios-build.log` separate those failures from login and sensor assertions
+in `test.log`. Boot, build and the named `test-without-building` share the
+1,440-second budget.
+The backend UI proof advances the frozen Moonraker emulator clock one second
+before each live temperature or fan write. Equal event times are stale, even
+when the control request succeeded. For TestEmulator, each poll can refresh
+the nozzle and bed measurement times; the proof checks them against the
+corresponding readings and rejects time regressions or unrelated field changes.
+
+The simulator jobs use the shared resolver's approved standard iOS 27.2
+runtime: identifier `com.apple.CoreSimulator.SimRuntime.iOS-27-2`, version
+27.2, build 24B8117. The `xcode-27` image preinstalls it together with
+iPhone 17 and iPad Pro 13-inch (M5) devices, the default destinations. It also
+carries `com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4` (24B91016s),
+an iPhone Duo runtime with the same display name and version, plus iOS 27.0
+and 27.1. Only the identifier-and-build tuple approves a runtime.
+
+Each simulator job checks that exact preinstalled runtime before creating a
+missing preferred device, with a 10-minute bound. It never downloads a runtime:
+if 24B8117 is missing or unavailable, the job fails closed and prints the
+installed runtime list. Do not substitute another 27.x runtime, a downloaded
+image or the retired iOS 26.5 (23F77) runtime; changing the approved build
+needs fresh hosted inventory and review. The resolver validates the tuple
+again before selecting a destination. The iOS 17.0 deployment target is
+unchanged.
+
+For a missing destination or runtime bundle, compare the `simctl runtime list`
+entries after setup and on failure in unit, XCUI and live-sensor job logs. A
+`Ready` state alone does not prove the mount stayed available. Record the
+image version, mount paths, device UDID and last completed test before
+classifying a failure. Earlier iOS 26.5 qualification lost the downloaded
+23F77 runtime mid-run; see [the hosted runtime investigation](https://github.com/actions/runner-images/issues/15374).
 
 ### Release eligibility
 
@@ -503,12 +530,8 @@ It uses no signing secrets, creates no release tags, exports no IPA and never
 uploads to Apple. Signed packaging and App Store acceptance remain separate
 release evidence; distribution triggers, signing and versioning are unchanged.
 
-The rollback retains current snapshot PNGs and strict comparisons. Six iPad
-Controls references were changed by #3286; validation under the selected
-toolchain must compare the retained images before any historical restoration
-or intentional re-recording. Local Xcode 26.6 is unavailable on the containment
-author's host, so selected-toolchain build/tests and iPad baseline qualification
-remain required hosted CI evidence, not a claimed local pass.
+Keep [strict snapshot comparisons](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
+on both host families. A toolchain change alone does not authorize new PNGs.
 
 ## Jobs
 

@@ -7,11 +7,14 @@ struct DynamicTypeText: UIViewRepresentable {
     var textColor: UIColor = .label
     var alignment: NSTextAlignment = .natural
     var textStyle: UIFont.TextStyle = .body
+    var numberOfLines = 0
+    var lineBreakMode: NSLineBreakMode = .byTruncatingTail
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
         label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
+        label.numberOfLines = numberOfLines
+        label.lineBreakMode = lineBreakMode
         label.textColor = textColor
         label.isAccessibilityElement = true
         return label
@@ -22,6 +25,8 @@ struct DynamicTypeText: UIViewRepresentable {
         label.accessibilityLabel = text
         label.textColor = textColor
         label.textAlignment = alignment
+        label.numberOfLines = numberOfLines
+        label.lineBreakMode = lineBreakMode
         let baseSize = UIFontDescriptor.preferredFontDescriptor(
             withTextStyle: textStyle,
             compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
@@ -35,6 +40,7 @@ struct DynamicTypeText: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
         uiView.preferredMaxLayoutWidth = width
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let fittingSize = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: min(fittingSize.width, width), height: fittingSize.height)
     }
 }

@@ -311,6 +311,25 @@ public sealed class QueueDispatchAttempt : IRevisionedEntity
 
     public DateTime? LastReconciledAtUtc { get; set; }
 
+    /// <summary>
+    /// Start of the idle-absence coverage window (issue #4208): the later of the claim and the
+    /// moment the start sender settled. Set by the first qualifying observation.
+    /// </summary>
+    public DateTime? IdleAbsenceWindowStartedAtUtc { get; set; }
+
+    /// <summary>Most recent qualifying idle-absence observation in the current window.</summary>
+    public DateTime? IdleAbsenceLastObservedAtUtc { get; set; }
+
+    /// <summary>Number of qualifying idle-absence observations in the current window.</summary>
+    public int IdleAbsenceObservationCount { get; set; }
+
+    /// <summary>
+    /// Set permanently once any post-settle observation could not prove idle absence (activity,
+    /// finished state, a current job, offline, a coverage gap, an outstanding control or an
+    /// endpoint change). Absence must then be resolved by the operator.
+    /// </summary>
+    public bool IdleAbsenceProofBlocked { get; set; }
+
     public DateTime? TerminalAtUtc { get; set; }
 
     /// <summary>PrintJob.RowVersion at the time the claim was committed.</summary>

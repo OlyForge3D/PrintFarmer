@@ -79,7 +79,7 @@ or Two-modes promotion. Retired analytical deep links open Farm.
 
 ## Constraints
 
-- iOS 17+, SwiftUI, Swift Concurrency, MVVM and repository services; Xcode 26.6.
+- iOS 17+, SwiftUI, Swift Concurrency, MVVM and repository services. Test CI and distribution use `xcode-27` with Xcode 27.2 (27B52). Device archives require iOS SDK 27+; simulator tests and captures use the iOS 27.2 (24B8117) runtime.
 - Shared `/api/*` contract: camelCase JSON and string enums.
 - No mobile-only DTOs without a genuine contract need.
 - Native navigation and minimum 44-point targets on iPhone and iPad.

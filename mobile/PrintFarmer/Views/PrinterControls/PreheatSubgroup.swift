@@ -531,13 +531,7 @@ struct ControlActionButton: UIViewRepresentable {
         configuration.background.strokeWidth = segmented || prominent || textOnly ? 0 : 1
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak button] incoming in
             var outgoing = incoming
-            outgoing.font = UIFontMetrics(forTextStyle: .body).scaledFont(
-                for: UIFont.systemFont(
-                    ofSize: textSize,
-                    weight: prominent || selected || textOnly ? .semibold : .regular
-                ),
-                compatibleWith: button?.traitCollection
-            )
+            outgoing.font = Self.titleFont(size: textSize, weight: titleWeight, traits: button?.traitCollection)
             return outgoing
         }
         button.configuration = configuration
@@ -572,11 +566,46 @@ struct ControlActionButton: UIViewRepresentable {
         let size = uiView.sizeThatFits(CGSize(
             width: proposal.width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude
         ))
+        let segmentTitle = segmentTitleSize(proposedWidth: proposal.width, context: context)
         // A fractional parent origin can round a nominal 44pt child below 44.
         let height = matchesInputHeight
             ? EssentialControlsStyle.inputHeight(fontSize: fontScale)
-            : max(minimumHeight, ceil(size.height))
-        return CGSize(width: max(44, proposal.width ?? size.width), height: height)
+            : max(minimumHeight, ceil(size.height), segmentTitle?.height ?? 0)
+        return CGSize(width: max(44, proposal.width ?? max(size.width, segmentTitle?.width ?? 0)), height: height)
+    }
+
+    private var titleWeight: UIFont.Weight { prominent || selected || textOnly ? .semibold : .regular }
+
+    private static func titleFont(size: CGFloat, weight: UIFont.Weight, traits: UITraitCollection?) -> UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(ofSize: size, weight: weight), compatibleWith: traits
+        )
+    }
+
+    /// An expanded segment title is laid out in the button bounds minus a fixed inset.
+    /// iOS 27 can report a configuration button's size before its title adopts the
+    /// hosting Dynamic Type size, so measure the font the title will draw with.
+    private func segmentTitleSize(proposedWidth: CGFloat?, context: Context) -> CGSize? {
+        guard segmented, systemImage == nil, menu == nil, !title.isEmpty else { return nil }
+        let traits = UITraitCollection { traits in
+            traits.preferredContentSizeCategory = UIContentSizeCategory(context.environment.dynamicTypeSize)
+            traits.legibilityWeight = context.environment.legibilityWeight == .bold ? .bold : .regular
+        }
+        let inset = NativeControlButton.segmentTitleInset
+        let font = Self.titleFont(size: textSize, weight: titleWeight, traits: traits)
+        let text = (title as NSString).boundingRect(
+            with: CGSize(
+                width: proposedWidth.map { max(1, $0 - inset * 2) } ?? .greatestFiniteMagnitude,
+                height: .greatestFiniteMagnitude
+            ),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        )
+        return CGSize(
+            width: ceil(text.width) + inset * 2,
+            height: ceil(max(text.height, font.lineHeight)) + inset * 2
+        )
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(action: action) }
@@ -589,6 +618,7 @@ struct ControlActionButton: UIViewRepresentable {
 }
 
 private final class NativeControlButton: UIButton {
+    static let segmentTitleInset: CGFloat = 8
     let menuChevron = UIImageView()
     let pendingIndicator = UIActivityIndicatorView(style: .medium)
     var expandsSegmentTitle = false {
@@ -625,7 +655,8 @@ private final class NativeControlButton: UIButton {
         recentreContent()
         if expandsSegmentTitle, let label = titleLabel, let parent = label.superview {
             // Let scalable text use the available segment rather than its intrinsic-sized frame.
-            label.frame = parent.convert(bounds.insetBy(dx: 8, dy: 8), from: self)
+            let inset = Self.segmentTitleInset
+            label.frame = parent.convert(bounds.insetBy(dx: inset, dy: inset), from: self)
         }
     }
 

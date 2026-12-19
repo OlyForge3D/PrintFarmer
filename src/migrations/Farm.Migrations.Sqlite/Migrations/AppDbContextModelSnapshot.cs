@@ -3167,26 +3167,6 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("AbortedBackendJobId")
-                        .HasMaxLength(512)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("AbortedEndpointHash")
-                        .HasMaxLength(64)
-                        .HasColumnType("TEXT");
-
-                    b.Property<long?>("AbortedLegacyPrinterRevision")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<Guid?>("AbortedPrinterId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<long?>("AbortedStartMax")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<long?>("AbortedStartMin")
-                        .HasColumnType("INTEGER");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -3205,6 +3185,32 @@ namespace Farm.Migrations.Sqlite.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RetiredBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("AbortedBackendJobId");
+
+                    b.Property<string>("RetiredEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT")
+                        .HasColumnName("AbortedEndpointHash");
+
+                    b.Property<long?>("RetiredLegacyPrinterRevision")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("AbortedLegacyPrinterRevision");
+
+                    b.Property<Guid?>("RetiredPrinterId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("AbortedPrinterId");
+
+                    b.Property<long?>("RetiredStartMax")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("AbortedStartMax");
+
+                    b.Property<long?>("RetiredStartMin")
+                        .HasColumnType("INTEGER")
+                        .HasColumnName("AbortedStartMin");
+
                     b.Property<string>("ToState")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -3220,7 +3226,7 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
 
-                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
+                    b.HasIndex("RetiredPrinterId", "RetiredBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7508,6 +7514,18 @@ namespace Farm.Migrations.Sqlite.Migrations
 
                     b.Property<string>("ErrorDetail")
                         .HasMaxLength(2048)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("IdleAbsenceLastObservedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("IdleAbsenceObservationCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("IsRetryable")

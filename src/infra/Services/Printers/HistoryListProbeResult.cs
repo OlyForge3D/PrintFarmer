@@ -20,9 +20,35 @@ public sealed class HistoryAuthorityException : InvalidOperationException
     }
 }
 
+/// <summary>
+/// Raised when the provider explicitly reports that its firmware has no history endpoint.
+/// Derives from <see cref="HttpRequestException"/> so callers that do not distinguish it keep
+/// their existing upstream-failure handling.
+/// </summary>
+public sealed class HistoryUnsupportedException : HttpRequestException
+{
+    public HistoryUnsupportedException()
+        : this("The printer firmware does not expose a history endpoint.")
+    {
+    }
+
+    public HistoryUnsupportedException(string message)
+        : base(message, null, System.Net.HttpStatusCode.NotFound)
+    {
+    }
+
+    public HistoryUnsupportedException(string message, Exception innerException)
+        : base(message, innerException, System.Net.HttpStatusCode.NotFound)
+    {
+    }
+}
+
 /// <summary>Stable failure reasons shared by list and detail history probes.</summary>
 public static class HistoryProbeFailureCodes
 {
+    /// <summary>The provider firmware explicitly lacks a history endpoint (for example HTTP 404).</summary>
+    public const string EndpointUnsupported = "history_endpoint_unsupported";
+
     /// <summary>The provider returned no usable response without a classified transport failure.</summary>
     public const string Unavailable = "history_unavailable";
 
@@ -71,8 +97,8 @@ public sealed record HistoryListProbeResult(
     }
 
     /// <summary>Creates a result for a backend without history capability.</summary>
-    public static HistoryListProbeResult Unsupported() =>
-        new(HistoryProbeStatus.Unsupported, null, "history_unsupported");
+    public static HistoryListProbeResult Unsupported(string failureCode = "history_unsupported") =>
+        new(HistoryProbeStatus.Unsupported, null, failureCode);
 
     /// <summary>Creates a result for a supported backend that returned no usable response.</summary>
     public static HistoryListProbeResult Unavailable(

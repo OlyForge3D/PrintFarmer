@@ -1,6 +1,16 @@
 import Foundation
 import SwiftUI
 
+/// Print-control arrangement on Job Detail. Each case renders Abort at most once.
+enum JobPrintControlLayout: Equatable {
+    case none
+    case pauseAndAbort
+    case resumeAndAbort
+    case pauseOnly
+    case resumeOnly
+    case abortOnly
+}
+
 @MainActor @Observable
 final class JobDetailViewModel {
     var job: PrintJob?
@@ -216,6 +226,20 @@ final class JobDetailViewModel {
             let overlapsPendingControl = !acceptedControlAwaitingRead
                 && (printControls.pendingKinds.contains(.pause) || printControls.pendingKinds.contains(.resume))
             return id == jobId && canAbort && (hasCurrentRead || overlapsPendingControl)
+        }
+    }
+
+    /// The single arrangement of print controls the action section renders.
+    /// Deriving every row from one value keeps Abort from appearing in both
+    /// a paired row and a standalone fallback (issue #4138).
+    var printControlLayout: JobPrintControlLayout {
+        switch (canPause, canResume, canAbort) {
+        case (true, _, true): return .pauseAndAbort
+        case (_, true, true): return .resumeAndAbort
+        case (true, _, false): return .pauseOnly
+        case (_, true, false): return .resumeOnly
+        case (false, false, true): return .abortOnly
+        case (false, false, false): return .none
         }
     }
 

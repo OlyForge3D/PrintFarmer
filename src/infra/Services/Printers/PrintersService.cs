@@ -401,6 +401,15 @@ public class PrintersService(
             return HistoryListProbeResult.Unavailable(
                 HistoryProbeFailureCodes.Timeout);
         }
+        catch (HistoryUnsupportedException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "[History] Backend history endpoint is unsupported by firmware for printer {PrinterId}",
+                printerId);
+            return HistoryListProbeResult.Unsupported(
+                HistoryProbeFailureCodes.EndpointUnsupported);
+        }
         catch (HttpRequestException ex)
         {
             _logger.LogWarning(

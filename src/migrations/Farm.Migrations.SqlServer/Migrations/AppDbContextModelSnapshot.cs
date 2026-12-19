@@ -3186,26 +3186,6 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("AbortedBackendJobId")
-                        .HasMaxLength(512)
-                        .HasColumnType("nvarchar(512)");
-
-                    b.Property<string>("AbortedEndpointHash")
-                        .HasMaxLength(64)
-                        .HasColumnType("nvarchar(64)");
-
-                    b.Property<long?>("AbortedLegacyPrinterRevision")
-                        .HasColumnType("bigint");
-
-                    b.Property<Guid?>("AbortedPrinterId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<long?>("AbortedStartMax")
-                        .HasColumnType("bigint");
-
-                    b.Property<long?>("AbortedStartMin")
-                        .HasColumnType("bigint");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -3224,6 +3204,32 @@ namespace Farm.Migrations.SqlServer.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<string>("RetiredBackendJobId")
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)")
+                        .HasColumnName("AbortedBackendJobId");
+
+                    b.Property<string>("RetiredEndpointHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)")
+                        .HasColumnName("AbortedEndpointHash");
+
+                    b.Property<long?>("RetiredLegacyPrinterRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedLegacyPrinterRevision");
+
+                    b.Property<Guid?>("RetiredPrinterId")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("AbortedPrinterId");
+
+                    b.Property<long?>("RetiredStartMax")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedStartMax");
+
+                    b.Property<long?>("RetiredStartMin")
+                        .HasColumnType("bigint")
+                        .HasColumnName("AbortedStartMin");
+
                     b.Property<string>("ToState")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -3239,7 +3245,7 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.HasIndex("TransitionedAtUtc")
                         .IsDescending();
 
-                    b.HasIndex("AbortedPrinterId", "AbortedBackendJobId");
+                    b.HasIndex("RetiredPrinterId", "RetiredBackendJobId");
 
                     b.ToTable("JobStateHistories");
                 });
@@ -7555,6 +7561,18 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<string>("ErrorDetail")
                         .HasMaxLength(2048)
                         .HasColumnType("nvarchar(2048)");
+
+                    b.Property<DateTime?>("IdleAbsenceLastObservedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("IdleAbsenceObservationCount")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IdleAbsenceProofBlocked")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("IdleAbsenceWindowStartedAtUtc")
+                        .HasColumnType("datetime2");
 
                     b.Property<bool>("IsRetryable")
                         .HasColumnType("bit");
