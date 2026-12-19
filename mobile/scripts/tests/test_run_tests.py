@@ -259,6 +259,7 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/OperatorShellUITests",
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
+            "PrintFarmerUITests/QueueReorderUITests",
             "PrintFarmerUITests/PrinterListUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
@@ -321,6 +322,7 @@ class EventTests(unittest.TestCase):
                 [
                     "PrintFarmerUITests/ScanSpoolLifecycleUITests",
                     "PrintFarmerUITests/ScanStationUITests",
+                    "PrintFarmerUITests/QueueReorderUITests",
                 ],
             )
 
