@@ -49,8 +49,8 @@ set -uo pipefail
 # decode the committed fixtures/wire-contracts corpus, which a backend-only PR
 # leaves unchanged. Backend output is compared against those fixtures on Linux:
 # scripts/ci/select-dotnet-tests.sh `is_api_wire_contract_input` forces
-# Farm.Web.Api.Tests for the same paths. test-select-ios-build.sh asserts that
-# coupling so a path can never skip both gates.
+# Farm.Web.Api.Tests for the same paths. test-select-ios-build.sh checks that
+# coupling with representative paths; keep both path lists in step by hand.
 IOS_RELEVANT_PATHS_RE='^(fixtures/wire-contracts/(manifest\.json|api/.*\.json)$|\.github/workflows/(ios-pr-ci|ci|testflight-beta)\.yml$|scripts/ci/resolve-ios-simulator\.sh$|scripts/ci/test-resolve-ios-simulator\.sh$|scripts/ci/select-ios-build\.sh$|scripts/ci/tests/test-select-ios-build\.sh$|scripts/ci/tests/test-ios-distribution-workflows\.mjs$)'
 
 should_run=true

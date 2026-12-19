@@ -680,8 +680,9 @@ they only decode the committed corpus, which a backend-only PR leaves unchanged,
 so an Xcode run there adds no signal. Those paths are instead gated on Linux:
 they select `Farm.Web.Api.Tests` (see the next paragraph), whose producer
 assertions compare real backend serialization against the committed fixtures.
-`test-select-ios-build.sh` asserts every such path both skips iOS and stays a
-dotnet-selector wire-contract input, so no API-shape change can skip both gates.
+`test-select-ios-build.sh` checks representative paths from each pattern: each
+must skip iOS and still be a dotnet-selector wire-contract input. The two path
+lists are maintained by hand, so keep them in step when editing either selector.
 The limit is the corpus itself: a DTO that no fixture exercises is unguarded by
 either gate, exactly as it was when Xcode ran on these paths.
 
