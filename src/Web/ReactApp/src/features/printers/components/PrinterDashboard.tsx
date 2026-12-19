@@ -117,20 +117,24 @@ export const PrinterDashboard: React.FC = () => {
       titleWrap
       titleActions={<HelpButton onClick={startTour} />}
     >
-      {/* Stats Cards */}
-      <div data-tour="stats-cards" className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
-        <StatsCard title="Total Printers" value={stats.total} color="total" icon={PrinterIcon} />
-        <StatsCard title="Online" value={stats.online} color="online" icon={CheckCircleIcon} />
-        <StatsCard title="Printing" value={stats.printing} color="printing" icon={PlayIcon} />
-        <StatsCard title="Paused" value={stats.paused} color="paused" icon={PauseIcon} />
-        <StatsCard title="Offline" value={stats.offline} color="gray" icon={SettingsIcon} />
-        <StatsCard
-          title="In Maintenance"
-          value={stats.maintenance}
-          color="gray"
-          icon={WrenchIcon}
-          linkTo={stats.maintenance > 0 ? '/maintenance' : undefined}
-        />
+      {/* Stats Cards — columns follow the grid's own width (not the viewport) so the
+          expanded sidebar cannot squeeze cards below the unbreakable "MAINTENANCE" label.
+          Each step keeps cards ≥ 224px: 112px card chrome + the widest theme label (~109px). */}
+      <div className="@container mb-8">
+        <div data-tour="stats-cards" className="grid grid-cols-1 @[29rem]:grid-cols-2 @[44rem]:grid-cols-3 @[89rem]:grid-cols-6 gap-4">
+          <StatsCard title="Total Printers" value={stats.total} color="total" icon={PrinterIcon} />
+          <StatsCard title="Online" value={stats.online} color="online" icon={CheckCircleIcon} />
+          <StatsCard title="Printing" value={stats.printing} color="printing" icon={PlayIcon} />
+          <StatsCard title="Paused" value={stats.paused} color="paused" icon={PauseIcon} />
+          <StatsCard title="Offline" value={stats.offline} color="gray" icon={SettingsIcon} />
+          <StatsCard
+            title="In Maintenance"
+            value={stats.maintenance}
+            color="gray"
+            icon={WrenchIcon}
+            linkTo={stats.maintenance > 0 ? '/maintenance' : undefined}
+          />
+        </div>
       </div>
 
       {/* Critical Alerts — only shows when actionable items exist */}
