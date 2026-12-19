@@ -92,6 +92,9 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// <summary>Timing configuration; tests shorten these.</summary>
     internal PrusaConnectLocalTelemetryTimings Timings { get; init; } = DefaultTimings;
 
+    /// <summary>Test hook observing each scheduled stream reconnect delay.</summary>
+    internal Action<TimeSpan>? StreamReconnectScheduled { get; init; }
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -641,6 +644,7 @@ public sealed class PrusaConnectLocalTelemetryService(
         private string? _lastEventId;
         private long _serverRetryTicks = -1;
         private long _lastStreamActivityTicks;
+        private int _streamDeliveredEvent;
 
         public OriginWorker(
             PrusaConnectLocalTelemetryService owner,
@@ -741,6 +745,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         {
                             streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                             Interlocked.Exchange(ref _lastStreamActivityTicks, now.Ticks);
+                            Volatile.Write(ref _streamDeliveredEvent, 0);
                             stream = ReadStreamAsync(streamCts.Token);
                         }
 
@@ -754,7 +759,8 @@ public sealed class PrusaConnectLocalTelemetryService(
 
                         if (stream is not null && (stream.IsCompleted || streamCts!.IsCancellationRequested))
                         {
-                            streamFailures++;
+                            // Only a stream that delivered an event resets backoff; 401/404/5xx/immediate close keep growing it.
+                            streamFailures = Volatile.Read(ref _streamDeliveredEvent) != 0 ? 1 : streamFailures + 1;
                             TimeSpan delay = ReconnectDelay(
                                 streamFailures, ServerRetry, _timings.MinReconnectDelay, _timings.MaxReconnectDelay);
                             string reason = stream.Exception?.GetBaseException() switch
@@ -791,10 +797,11 @@ public sealed class PrusaConnectLocalTelemetryService(
                             stream = null;
                             streamCts = null;
                             nextStreamAttemptUtc = now + delay;
+                            _owner.StreamReconnectScheduled?.Invoke(delay);
                         }
 
                         bool streaming = stream is not null && sinceActivity < _timings.StreamIdleTimeout;
-                        if (streaming)
+                        if (streaming && Volatile.Read(ref _streamDeliveredEvent) != 0)
                         {
                             streamFailures = 0;
                         }
@@ -873,6 +880,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                 await foreach (PrusaConnectLocalSseEvent sseEvent in parser.ReadEventsAsync(body, ct).ConfigureAwait(false))
                 {
                     Interlocked.Exchange(ref _lastStreamActivityTicks, DateTime.UtcNow.Ticks);
+                    Volatile.Write(ref _streamDeliveredEvent, 1);
                     Volatile.Write(ref _lastEventId, parser.LastEventId);
                     ServerRetry = parser.Retry;
                     if (!string.Equals(sseEvent.EventType, PrusaConnectLocalApi.TelemetryEventType, StringComparison.Ordinal) ||

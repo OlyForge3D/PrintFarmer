@@ -122,14 +122,15 @@ public class PrintersControllerTestConnectionTests
     private const string PclDeviceId = "11111111-2222-4333-8444-555555555555";
 
     [Fact]
-    public async Task TestConnectionAsync_PrusaConnectLocal_UsesPasswordFallbackAsBearerToken()
+    public async Task TestConnectionAsync_PrusaConnectLocal_SendsApiKeyAsBearerToken_NotPassword()
     {
         List<HttpRequestMessage> requests = [];
         PrintersController controller = CreatePclController(requests, PclDeviceResponse);
         var request = new TestConnectionRequest(
             ServerUrl: $"http://192.0.2.10:8080/api/v1/devices/{PclDeviceId}",
             Backend: PrinterBackend.PrusaConnectLocal,
-            Password: "synthetic-token");
+            ApiKey: "synthetic-api-key",
+            Password: "synthetic-password");
 
         TestConnectionResponse response = await RunOkAsync(controller, request);
 
@@ -138,7 +139,41 @@ public class PrintersControllerTestConnectionTests
         sent.Method.Should().Be(HttpMethod.Get);
         sent.Headers.Authorization.Should().NotBeNull();
         sent.Headers.Authorization!.Scheme.Should().Be("Bearer");
-        sent.Headers.Authorization.Parameter.Should().Be("synthetic-token");
+        sent.Headers.Authorization.Parameter.Should().Be("synthetic-api-key");
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_PrusaConnectLocal_PasswordOnly_IsNotSentAsBearerToken()
+    {
+        List<HttpRequestMessage> requests = [];
+        PrintersController controller = CreatePclController(requests, PclDeviceResponse);
+        var request = new TestConnectionRequest(
+            ServerUrl: $"http://192.0.2.10:8080/api/v1/devices/{PclDeviceId}",
+            Backend: PrinterBackend.PrusaConnectLocal,
+            Password: "synthetic-password");
+
+        await RunOkAsync(controller, request);
+
+        HttpRequestMessage sent = requests.Should().ContainSingle().Subject;
+        sent.Headers.Authorization.Should().BeNull("the runtime client authenticates with the API key only");
+    }
+
+    [Fact]
+    public async Task TestConnectionAsync_PrusaConnectLocal_BodyNeverCompletes_ReportsTimeout()
+    {
+        List<HttpRequestMessage> requests = [];
+        PrintersController controller = CreatePclController(
+            requests,
+            () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new NeverEndingStream()) });
+        controller.PrusaConnectLocalRequestTimeout = TimeSpan.FromMilliseconds(100);
+        var request = new TestConnectionRequest(
+            ServerUrl: $"http://192.0.2.10:8080/api/v1/devices/{PclDeviceId}",
+            Backend: PrinterBackend.PrusaConnectLocal);
+
+        TestConnectionResponse response = await RunOkAsync(controller, request).WaitAsync(TimeSpan.FromSeconds(10));
+
+        response.Success.Should().BeFalse();
+        response.Message.Should().Be("Connection timed out");
     }
 
     [Fact]
@@ -258,6 +293,45 @@ public class PrintersControllerTestConnectionTests
             },
         };
         return controller;
+    }
+
+    /// <summary>A response body that never yields a byte until cancelled.</summary>
+    private sealed class NeverEndingStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

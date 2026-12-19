@@ -411,7 +411,7 @@ public partial class PrintersController(
             PrinterBackend.SDCP => await TestSdcpConnectionAsync(connectUri, backendPort, ct),
             PrinterBackend.FlashForge => await TestFlashForgeConnectionAsync(connectUri, backendPort, ct),
             PrinterBackend.PrusaConnectLocal => await TestPrusaConnectLocalConnectionAsync(
-                httpClient, connectUri, connectUri != serverUrl ? serverUrl : null, effectiveApiKey, backendPort, ct),
+                httpClient, connectUri, connectUri != serverUrl ? serverUrl : null, apiKey, backendPort, PrusaConnectLocalRequestTimeout, ct),
             _ => new TestConnectionResponse { Success = false, Message = $"Unsupported backend type: {backend}" }
         };
     }
@@ -706,16 +706,32 @@ public partial class PrintersController(
     private const int MaxPrusaConnectLocalDeviceBytes = 4 * 1024 * 1024;
 
     /// <summary>
+    /// Gets or sets the deadline covering the Prusa Connect Local device request and its bounded body read
+    /// (headers-first reads are not covered by <see cref="HttpClient.Timeout"/>). Tests shorten it.
+    /// </summary>
+    internal TimeSpan PrusaConnectLocalRequestTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Tests a Prusa Connect Local device URL with a read-only GET of the device resource.
     /// </summary>
     /// <param name="httpClient">Vetted egress client.</param>
     /// <param name="serverUrl">Connection URL (pinned to the vetted address when available).</param>
     /// <param name="pinnedOriginalUrl">The caller's original URL when <paramref name="serverUrl"/> was pinned; otherwise null.</param>
-    /// <param name="apiKey">Optional bearer token.</param>
+    /// <param name="apiKey">
+    /// Optional bearer token. Only the API key is used (never the password) so the test matches the runtime client,
+    /// which authenticates with the stored API key alone.
+    /// </param>
     /// <param name="backendPort">Optional port; applied when the URL has no explicit port and must match otherwise.</param>
+    /// <param name="requestTimeout">Deadline for the request plus the bounded body read.</param>
     /// <param name="ct">Cancellation token.</param>
     private static async Task<TestConnectionResponse> TestPrusaConnectLocalConnectionAsync(
-        HttpClient httpClient, Uri serverUrl, Uri? pinnedOriginalUrl, string? apiKey, int? backendPort, CancellationToken ct)
+        HttpClient httpClient,
+        Uri serverUrl,
+        Uri? pinnedOriginalUrl,
+        string? apiKey,
+        int? backendPort,
+        TimeSpan requestTimeout,
+        CancellationToken ct)
     {
         if (!PrusaConnectLocalDeviceUrl.TryParse(serverUrl, out Uri? origin, out Guid deviceId))
         {
@@ -758,9 +774,12 @@ public partial class PrintersController(
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey.Trim());
         }
 
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(requestTimeout);
         try
         {
-            using HttpResponseMessage response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using HttpResponseMessage response = await httpClient.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
                 return new TestConnectionResponse { Success = false, Message = "Authentication failed - check the API token" };
@@ -780,7 +799,7 @@ public partial class PrintersController(
                 };
             }
 
-            byte[]? body = await ReadBoundedBodyAsync(response.Content, MaxPrusaConnectLocalDeviceBytes, ct);
+            byte[]? body = await ReadBoundedBodyAsync(response.Content, MaxPrusaConnectLocalDeviceBytes, timeoutCts.Token);
             if (body is null)
             {
                 return new TestConnectionResponse { Success = false, Message = "The Prusa Connect Local device response was too large" };
@@ -800,7 +819,7 @@ public partial class PrintersController(
         {
             return new TestConnectionResponse { Success = false, Message = "The server did not return a Prusa Connect Local device" };
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new TestConnectionResponse { Success = false, Message = "Connection timed out" };
         }

@@ -132,6 +132,50 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ImmediatelyFailingEventStream_ReconnectBackoffGrowsToCap()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        _handler.Events = _ => new HttpResponseMessage(HttpStatusCode.NotFound);
+        ConcurrentQueue<TimeSpan> delays = new();
+
+        await StartAsync(
+            FastTimings with { MinReconnectDelay = TimeSpan.FromMilliseconds(10), MaxReconnectDelay = TimeSpan.FromMilliseconds(80) },
+            delays.Enqueue);
+
+        await WaitUntilAsync(() => delays.Count >= 5);
+        delays.Take(5).Select(d => d.TotalMilliseconds).Should().Equal(
+            [10, 20, 40, 80, 80],
+            "a stream that fails before delivering any event must not reset the backoff");
+    }
+
+    [Fact]
+    public async Task EventStreamThatDeliveredAnEvent_ResetsReconnectBackoff()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        _handler.Events = _ =>
+        {
+            HttpResponseMessage response = new(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent("id: 7\nevent: com.example.unrelated\ndata: {}\n\n"u8.ToArray()),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+        ConcurrentQueue<TimeSpan> delays = new();
+
+        await StartAsync(
+            FastTimings with { MinReconnectDelay = TimeSpan.FromMilliseconds(10), MaxReconnectDelay = TimeSpan.FromMilliseconds(80) },
+            delays.Enqueue);
+
+        await WaitUntilAsync(() => delays.Count >= 3);
+        delays.Take(3).Should().OnlyContain(d => d == TimeSpan.FromMilliseconds(10));
+    }
+
+    [Fact]
     public async Task DisabledPrinter_IsNotPolledAndIsPublishedOffline()
     {
         Printer disabled = CreatePrinter(1, DeviceA);
@@ -231,7 +275,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     private List<bool> OnlineSequence(Guid printerId) =>
         _published.Where(s => s.Id == printerId).Select(s => s.IsOnline).ToList();
 
-    private Task StartAsync(PrusaConnectLocalTelemetryTimings timings)
+    private Task StartAsync(PrusaConnectLocalTelemetryTimings timings, Action<TimeSpan>? reconnectScheduled = null)
     {
         Mock<IPrintersRepository> printers = new(MockBehavior.Loose);
         printers
@@ -274,6 +318,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             cacheWriter.Object)
         {
             Timings = timings,
+            StreamReconnectScheduled = reconnectScheduled,
         };
         return _service.StartAsync(CancellationToken.None);
     }
