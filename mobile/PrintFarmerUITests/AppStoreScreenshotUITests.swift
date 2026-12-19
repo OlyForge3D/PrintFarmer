@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import CryptoKit
+import Vision
 import notify
 
 private struct ScreenshotPixelRect: Equatable {
@@ -61,7 +62,7 @@ private struct ScreenshotPixelBuffer {
         self.init(cgImage: cgImage)
     }
 
-    init?(cgImage: CGImage) {
+    init?(cgImage: CGImage, colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()) {
         width = cgImage.width
         height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -71,7 +72,7 @@ private struct ScreenshotPixelBuffer {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil
@@ -113,6 +114,30 @@ private struct ScreenshotPixelBuffer {
             }
         }
         return false
+    }
+
+    func textContrast(in region: ScreenshotPixelRect) -> Double? {
+        guard region.isValid(in: self) else { return nil }
+        var palette: [UInt32: Int] = [:]
+        for y in region.y..<(region.y + region.height) {
+            for x in region.x..<(region.x + region.width) {
+                let offset = (y * width + x) * 4
+                let color = (UInt32(rgba[offset]) << 16) | (UInt32(rgba[offset + 1]) << 8) | UInt32(rgba[offset + 2])
+                palette[color, default: 0] += 1
+            }
+        }
+        let dominant = palette.sorted { $0.value > $1.value }.prefix(2)
+        guard dominant.count == 2 else { return nil }
+        let luminances = dominant.map { relativeLuminance($0.key) }
+        return (max(luminances[0], luminances[1]) + 0.05) / (min(luminances[0], luminances[1]) + 0.05)
+    }
+
+    private func relativeLuminance(_ rgb: UInt32) -> Double {
+        func linear(_ shift: UInt32) -> Double {
+            let c = Double((rgb >> shift) & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
     }
 }
 
@@ -2034,6 +2059,38 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             object: app.descendants(matching: .any)["certificateTrustSheet"]
         )
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+    }
+
+    func testCertificateWarningHeadingHasReadableContrast() throws {
+        let title = "Untrusted Certificate"
+        let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for appearance in ["light", "dark"] {
+            captureThemeMode = appearance
+            relaunchCatalogRoot("certificate")
+            let heading = app.staticTexts[title]
+            XCTAssertTrue(heading.waitForExistence(timeout: 10) && heading.isHittable)
+
+            let screenshot = XCUIScreen.main.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            let match = try XCTUnwrap(request.results?.first { $0.topCandidates(1).first?.string == title })
+            // Locate the glyphs in the actual image, not the accessibility audit's row frame.
+            let box = match.boundingBox
+            let region = try XCTUnwrap(ScreenshotPixelRect(
+                points: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
+                window: CGRect(x: 0, y: 0, width: 1, height: 1),
+                imageWidth: image.width, imageHeight: image.height
+            ))
+            let pixels = try XCTUnwrap(ScreenshotPixelBuffer(cgImage: image, colorSpace: sRGB))
+            let ratio = try XCTUnwrap(pixels.textContrast(in: region))
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "certificate-heading-contrast-\(appearance)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(title) against its form row in \(appearance) mode")
+        }
     }
 
     func testCertificateActionsAtLargestText() {
