@@ -31,9 +31,8 @@ as a fleet filter. Bed editing and temperature controls remain available.
 ## Page Tours
 
 The Dashboard, Printers, Print Queue and Settings pages each have a guided
-tour. Select the **?** button next to the page title (labelled **Take a tour of
-this page** for assistive technology) to replay a tour at any time, in either
-Printer Control Mode.
+tour. Select **Take a tour** next to the page title or beside the Settings
+intro to replay that page's tour at any time, in either Printer Control Mode.
 
 - **Guided mode**: each tour opens automatically on your first visit to that
   page, at most once per account—not once per browser or device. The tour
@@ -43,13 +42,13 @@ Printer Control Mode.
 
 Opening **Discover Printers** ends the Printers tour and opens the discovery
 dialog without starting a scan. The tour stays closed when you leave the
-dialog; use the **?** button to replay it.
+dialog; use **Take a tour** to replay it.
 
 A first-visit tour waits for a later visit, without counting as shown, if you
 click, tap or press a key on the page before PrintFarmer starts recording it as
 shown, or if none of the page elements it highlights appear. If you do so while
 that record is still being saved, the tour stays closed but counts as shown, so
-it does not open automatically later; replay it from the **?** button.
+it does not open automatically later; replay it with **Take a tour**.
 
 PrintFarmer records only which tours your account has been shown. If your
 settings or that record cannot be loaded, the tour stays closed rather than

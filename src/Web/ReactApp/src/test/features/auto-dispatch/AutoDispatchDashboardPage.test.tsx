@@ -20,7 +20,7 @@ type MutationHookName =
 type ReadyFlow = ReturnType<AutoDispatchModule['useAutoDispatchReadyFlow']>;
 type ReadyFlowResult = Pick<
   ReadyFlow,
-  'challenge' | 'confirmReady' | 'confirmFilamentOverride' | 'cancelFilamentOverride'
+  'confirmReady'
 > & {
   confirmation: Pick<ReadyFlow['confirmation'], 'isPending'>;
   markBedClear: Pick<ReadyFlow['markBedClear'], 'isPending'>;
@@ -52,6 +52,7 @@ const autoDispatchHooks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/printers/hooks/useAutoDispatch', (): DashboardHooks => autoDispatchHooks);
+vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ hasPermission: () => true }) }));
 
 function TestWrapper({ children }: { children: React.ReactNode }) {
   const queryClient = new QueryClient({
@@ -114,15 +115,10 @@ describe('AutoDispatchDashboardPage', () => {
   } satisfies AutoDispatchGlobalStatus;
 
   const mockConfirmReady = vi.fn<ReadyFlowResult['confirmReady']>().mockResolvedValue(undefined);
-  const mockConfirmFilamentOverride = vi.fn<ReadyFlowResult['confirmFilamentOverride']>().mockResolvedValue(undefined);
-  const mockCancelFilamentOverride = vi.fn<ReadyFlowResult['cancelFilamentOverride']>();
   const mockReadyFlow: ReadyFlowResult = {
-    challenge: null,
     confirmation: { isPending: false },
     markBedClear: { isPending: false },
     confirmReady: mockConfirmReady,
-    confirmFilamentOverride: mockConfirmFilamentOverride,
-    cancelFilamentOverride: mockCancelFilamentOverride,
   };
 
   const mockSkipMutation = {
@@ -248,16 +244,17 @@ describe('AutoDispatchDashboardPage', () => {
     expect(allFilter).toHaveAttribute('aria-checked', 'true');
 
     await user.keyboard('{ArrowLeft}');
-    expect(screen.getByRole('radio', { name: 'Offline' })).toHaveFocus();
-    expect(screen.getByRole('radio', { name: 'Offline' })).toHaveAttribute('aria-checked', 'true');
+    const dispatchOff = screen.getByRole('radio', { name: 'Dispatch off' });
+    expect(dispatchOff).toHaveFocus();
+    expect(dispatchOff).toHaveAttribute('aria-checked', 'true');
 
     await user.keyboard('{ArrowDown}');
     expect(allFilter).toHaveFocus();
     expect(allFilter).toHaveAttribute('aria-checked', 'true');
 
     await user.keyboard('{ArrowUp}');
-    expect(screen.getByRole('radio', { name: 'Offline' })).toHaveFocus();
-    expect(screen.getByRole('radio', { name: 'Offline' })).toHaveAttribute('aria-checked', 'true');
+    expect(dispatchOff).toHaveFocus();
+    expect(dispatchOff).toHaveAttribute('aria-checked', 'true');
   });
 
   it('displays ready-gate checks with pass/fail indicators', () => {
@@ -318,7 +315,8 @@ describe('AutoDispatchDashboardPage', () => {
       </TestWrapper>
     );
 
-    const printerToggle = screen.getByLabelText(/Toggle auto-dispatch for Printer 1/);
+    const printerToggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Printer 1', pressed: true });
+    expect(printerToggle).toHaveTextContent('On');
     await user.click(printerToggle);
 
     await waitFor(() => {
@@ -381,52 +379,6 @@ describe('AutoDispatchDashboardPage', () => {
     for (const name of ['Mark Ready', 'Skip', 'Cancel']) {
       expect(screen.getByRole('button', { name })).toBeEnabled();
     }
-  });
-
-  it('shows and confirms a filament challenge on the dashboard', async () => {
-    const user = userEvent.setup();
-    autoDispatchHooks.useAutoDispatchGlobalStatus.mockReturnValue({
-      data: mockGlobalStatus,
-      isLoading: false,
-      error: null,
-    });
-    autoDispatchHooks.useAutoDispatchReadyFlow.mockReturnValue({
-      ...mockReadyFlow,
-      challenge: {
-        status: mockPrinterStatus,
-        printerName: 'Printer 1',
-        result: {
-          status: mockPrinterStatus,
-          nextJob: {
-            id: 'job-1',
-            name: 'PETG part',
-            jobKind: 'Standard',
-            jobETag: 'job-v1',
-          },
-          dispatchInitiated: false,
-          requiresFilamentOverride: true,
-          filamentOverrideApplied: false,
-          filamentCheck: {
-            outcome: 'Incompatible',
-            sufficient: false,
-            materialMismatch: true,
-            loadedMaterial: 'PLA',
-            requiredMaterial: 'PETG',
-            message: 'Material mismatch: loaded PLA, job requires PETG',
-          },
-        },
-      },
-    });
-
-    render(
-      <TestWrapper>
-        <AutoDispatchDashboardPage />
-      </TestWrapper>
-    );
-
-    expect(screen.getByText('Material mismatch: loaded PLA, job requires PETG')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Confirm and Dispatch Anyway' }));
-    expect(mockConfirmFilamentOverride).toHaveBeenCalledOnce();
   });
 
   it('skip button calls skip mutation', async () => {
@@ -572,6 +524,27 @@ describe('AutoDispatchDashboardPage', () => {
     );
 
     expect(screen.getByText('Awaiting Bed Clear')).toBeInTheDocument();
+  });
+
+  it('keeps bed clearance and diagnostics visible when dispatch is off for an online printer', async () => {
+    const user = userEvent.setup();
+    autoDispatchHooks.useAutoDispatchGlobalStatus.mockReturnValue({
+      data: { globalEnabled: false, printers: [{ ...mockPrinterStatus, enabled: false }] },
+      isLoading: false,
+      error: null,
+    });
+
+    render(<TestWrapper><AutoDispatchDashboardPage /></TestWrapper>);
+
+    await user.click(screen.getByRole('radio', { name: /Dispatch off/ }));
+    expect(screen.queryByText(/offline/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Printer Online: passed' })).toBeInTheDocument();
+    expect(screen.getByText('Awaiting Bed Clear')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Auto-dispatch On/Off for Printer 1', pressed: false });
+    expect(toggle).toHaveTextContent('Off');
+    expect(toggle).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Mark Ready' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeDisabled();
   });
 
   it('shows pre-cleared readiness state without a failed bed-clear diagnostic', () => {

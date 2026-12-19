@@ -52,6 +52,7 @@ vi.mock('@/features/printers/hooks/usePrinterFailureDetectionStatus', () => ({
   usePrinterFailureDetectionStatus: () => ({ printerStatus: undefined }),
 }));
 vi.mock('@/features/printers/components/PrinterHistoryModal', () => ({ PrinterHistoryModal: () => null }));
+vi.mock('@/features/printers/components/BedClearBanner', () => ({ BedClearBanner: () => null }));
 vi.mock('@/features/printers/components/PrinterFilesModal', () => ({ PrinterFilesModal: () => null }));
 vi.mock('@/features/printers/components/SpoolPickerModal', () => ({ SpoolPickerModal: () => null }));
 vi.mock('@/features/printers/components/PrinterServiceStatus', () => ({ PrinterServiceStatus: () => null }));

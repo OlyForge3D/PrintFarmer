@@ -24,6 +24,18 @@ public sealed class QueuePositionAllocator(AppDbContext db) : IQueuePositionAllo
 {
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
 
+    // A printing row does not reserve its position in the queued/assigned unique index.
+    internal static async Task EnsureAvailableAsync(AppDbContext db, PrintJob job, Guid printerId, CancellationToken ct)
+    {
+        while (await db.PrintJobs.AnyAsync(
+            other => other.AssignedPrinterId == printerId && other.Id != job.Id &&
+                other.QueuePosition == job.QueuePosition && (other.Status == PrintJobStatus.Queued || other.Status == PrintJobStatus.Assigned),
+            ct))
+        {
+            job.QueuePosition = await new QueuePositionAllocator(db).AllocateAsync(printerId, ct);
+        }
+    }
+
     public async Task<int> AllocateAsync(Guid? printerId, CancellationToken ct = default)
     {
         Guid scopeId = printerId ?? Guid.Empty;

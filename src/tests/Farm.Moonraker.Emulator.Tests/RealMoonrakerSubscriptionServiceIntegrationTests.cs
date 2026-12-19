@@ -200,17 +200,22 @@ public sealed class RealMoonrakerSubscriptionServiceIntegrationTests : IClassFix
                     sensorUpdate.TrySetResult(dto);
                 }
             });
-        // Give the sensor a new event time without broadcasting a progress tick at that same time.
-        _host.Clock.Advance(TimeSpan.FromSeconds(1));
+        // Let real time elapse while the fixture is frozen so the subscriber must stamp this as a fresh reading.
+        DateTimeOffset simulationTime = _host.Clock.UtcNow;
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        DateTime readingRequestedAt = DateTime.UtcNow;
         using HttpResponseMessage sensorReading = await _host.ControlClient.PostAsync(
             "/__emulator/printer/sensor",
             TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"temperature":31.5}}"""));
         sensorReading.EnsureSuccessStatusCode();
         PrinterStatusDto sensorStatus = await sensorUpdate.Task.WaitAsync(TimeSpan.FromSeconds(15));
         PrinterStatusUpdate sensorSignal = await sensorBroadcast.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        sensorStatus.Sensors.Single(sensor => sensor.Id == "temperature_sensor endstop").Readings
+        PrinterSensorDto delayedSensor = sensorStatus.Sensors.Single(sensor => sensor.Id == "temperature_sensor endstop");
+        delayedSensor.Readings
             .Should().ContainSingle(reading => reading.Quantity == PrinterSensorQuantity.Temperature &&
                 reading.Unit == PrinterSensorUnit.Celsius && reading.Value.Number == 31.5);
+        delayedSensor.LastUpdated.Should().BeOnOrAfter(readingRequestedAt.AddMilliseconds(-150));
+        _host.Clock.UtcNow.Should().Be(simulationTime);
         sensorSignal.Sensors.Single(sensor => sensor.Id == "temperature_sensor endstop").Readings
             .Should().ContainSingle(reading => reading.Quantity == PrinterSensorQuantity.Temperature && reading.Value.Number == 31.5);
         sensorSignal.Sensors.Single(sensor => sensor.Id == "heater_generic chamber").Writable

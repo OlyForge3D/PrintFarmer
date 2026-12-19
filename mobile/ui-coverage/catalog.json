@@ -11,10 +11,10 @@
     "contentSize": "UICTContentSizeCategoryL",
     "locale": "en_US",
     "orientation": "portrait",
-    "xcode": "26.6",
-    "xcodeBuild": "17F113",
-    "runtime": "26.5",
-    "runtimeBuild": "23F77"
+    "xcode": "27.2",
+    "xcodeBuild": "27B52",
+    "runtime": "27.2",
+    "runtimeBuild": "24B8117"
   },
   "scenarioProfileOverrides": {
     "47-appearance-light": {"appearance":"light","themeMode":"light"},

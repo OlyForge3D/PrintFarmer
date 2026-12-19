@@ -29,6 +29,9 @@ public record PrusaCompositeStatus(
     /// no status was read (the printer is unreachable).
     /// </summary>
     public IReadOnlyList<PrinterSensorDto>? Sensors { get; init; }
+
+    /// <summary>True only when this observation's <c>/api/v1/job</c> read returned HTTP 204.</summary>
+    public bool NoCurrentJobConfirmed { get; init; }
 }
 
 #pragma warning restore CS1066

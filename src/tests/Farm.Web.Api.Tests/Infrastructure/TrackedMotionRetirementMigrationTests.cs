@@ -110,17 +110,45 @@ public sealed class TrackedMotionRetirementMigrationTests
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "BackendSenderSettledAtUtc" TEXT NULL;""");
         _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "PrinterEndpointHashAtClaim" TEXT NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "LegacyControlPrinterRevision" INTEGER NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "PrinterDispatchStates" ADD COLUMN "LastBedClearInvalidationAtUtc" TEXT NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" ADD COLUMN "ShowExternalSpool" INTEGER NOT NULL DEFAULT 0;""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "PrintJobs" ADD COLUMN "RequiresOperatorReview" INTEGER NOT NULL DEFAULT 0;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "IdleAbsenceWindowStartedAtUtc" TEXT NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "IdleAbsenceLastObservedAtUtc" TEXT NULL;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "IdleAbsenceObservationCount" INTEGER NOT NULL DEFAULT 0;""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" ADD COLUMN "IdleAbsenceProofBlocked" INTEGER NOT NULL DEFAULT 0;""");
         await seedContext.SaveChangesAsync();
         seedContext.ChangeTracker.Clear();
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "BackendSenderSettledAtUtc";""");
         _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "PrinterEndpointHashAtClaim";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "LegacyControlPrinterRevision";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "PrinterDispatchStates" DROP COLUMN "LastBedClearInvalidationAtUtc";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "Printers" DROP COLUMN "ShowExternalSpool";""");
         _ = await context.Database.ExecuteSqlRawAsync(
             """ALTER TABLE "PrintJobs" DROP COLUMN "RequiresOperatorReview";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "IdleAbsenceWindowStartedAtUtc";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "IdleAbsenceLastObservedAtUtc";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "IdleAbsenceObservationCount";""");
+        _ = await context.Database.ExecuteSqlRawAsync(
+            """ALTER TABLE "QueueDispatchAttempts" DROP COLUMN "IdleAbsenceProofBlocked";""");
 
         await migrator.MigrateAsync();
 

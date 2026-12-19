@@ -255,8 +255,8 @@ public class AutoDispatchConcurrencyTests : IDisposable
 
         // Track dispatch calls and update DB to simulate real dispatch behavior
         dispatchMock
-            .Setup(d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
-            .Returns((Guid jId, Guid pId, string _, DispatchScore _, CancellationToken _) =>
+            .Setup(d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns((Guid jId, Guid pId, DispatchScore _, long _, long _, CancellationToken _) =>
             {
                 lock (_dispatchLock)
                 {
@@ -363,8 +363,8 @@ public class AutoDispatchConcurrencyTests : IDisposable
             .ReturnsAsync((Guid _, Guid printerId, CancellationToken _) =>
                 scoresByPrinter.TryGetValue(printerId, out DispatchScore? score) ? score : null);
         dispatchMock
-            .Setup(d => d.DispatchJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DispatchScore>(), It.IsAny<CancellationToken>()))
-            .Returns((Guid jobId, Guid printerId, string _, DispatchScore _, CancellationToken _) =>
+            .Setup(d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns((Guid jobId, Guid printerId, DispatchScore _, long _, long _, CancellationToken _) =>
             {
                 lock (_dispatchLock)
                 {
@@ -549,14 +549,15 @@ public class AutoDispatchConcurrencyTests : IDisposable
         }
 
         var dispatchMock = new Mock<IJobDispatchService>();
-        dispatchMock.Setup(value => value.DispatchJobAsync(
+        dispatchMock.Setup(value => value.DispatchAutoJobAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Guid>(),
-                It.IsAny<string>(),
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<Guid, Guid, string, DispatchScore, CancellationToken>(
-                async (_, printerId, _, _, cancellationToken) =>
+            .Returns<Guid, Guid, DispatchScore, long, long, CancellationToken>(
+                async (_, printerId, _, _, _, cancellationToken) =>
                 {
                     int enteredOrdinal = Interlocked.Increment(ref ordinal);
                     int current = Interlocked.Increment(ref active);
@@ -650,11 +651,12 @@ public class AutoDispatchConcurrencyTests : IDisposable
         }
 
         startedPrinters.Should().BeEquivalentTo(printers);
-        dispatchMock.Verify(value => value.DispatchJobAsync(
+        dispatchMock.Verify(value => value.DispatchAutoJobAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Guid>(),
-                It.IsAny<string>(),
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()),
             Times.Exactly(3));
     }
@@ -757,14 +759,15 @@ public class AutoDispatchConcurrencyTests : IDisposable
         }
 
         var dispatchMock = new Mock<IJobDispatchService>();
-        dispatchMock.Setup(value => value.DispatchJobAsync(
+        dispatchMock.Setup(value => value.DispatchAutoJobAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Guid>(),
-                It.IsAny<string>(),
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<Guid, Guid, string, DispatchScore, CancellationToken>(
-                async (_, _, _, _, cancellationToken) =>
+            .Returns<Guid, Guid, DispatchScore, long, long, CancellationToken>(
+                async (_, _, _, _, _, cancellationToken) =>
                 {
                     int current = Interlocked.Increment(ref active);
                     ObserveMaximum(current);
@@ -832,11 +835,12 @@ public class AutoDispatchConcurrencyTests : IDisposable
 
         Volatile.Read(ref maximumActive).Should().Be(configuredCapacity);
         _concurrencyCoordinator.InFlightCount.Should().Be(0);
-        dispatchMock.Verify(value => value.DispatchJobAsync(
+        dispatchMock.Verify(value => value.DispatchAutoJobAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Guid>(),
-                It.IsAny<string>(),
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()),
             Times.Exactly(dispatchCount));
     }
@@ -895,14 +899,15 @@ public class AutoDispatchConcurrencyTests : IDisposable
         var releaseDispatch = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatchMock = new Mock<IJobDispatchService>();
-        dispatchMock.Setup(value => value.DispatchJobAsync(
+        dispatchMock.Setup(value => value.DispatchAutoJobAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Guid>(),
-                It.IsAny<string>(),
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<Guid, Guid, string, DispatchScore, CancellationToken>(
-                async (_, _, _, _, cancellationToken) =>
+            .Returns<Guid, Guid, DispatchScore, long, long, CancellationToken>(
+                async (_, _, _, _, _, cancellationToken) =>
                 {
                     dispatchEntered.TrySetResult();
                     await releaseDispatch.Task.WaitAsync(cancellationToken);
@@ -1271,14 +1276,15 @@ public class AutoDispatchConcurrencyTests : IDisposable
         var releaseDispatch = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatchMock = new Mock<IJobDispatchService>();
-        dispatchMock.Setup(value => value.DispatchJobAsync(
+        dispatchMock.Setup(value => value.DispatchAutoJobAsync(
                 jobId,
                 printerId,
-                "system:auto-dispatch",
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<Guid, Guid, string, DispatchScore, CancellationToken>(
-                async (_, _, _, _, cancellationToken) =>
+            .Returns<Guid, Guid, DispatchScore, long, long, CancellationToken>(
+                async (_, _, _, _, _, cancellationToken) =>
                 {
                     dispatchEntered.TrySetResult();
                     await releaseDispatch.Task.WaitAsync(cancellationToken);
@@ -1371,11 +1377,12 @@ public class AutoDispatchConcurrencyTests : IDisposable
         service.TrackedWorkerCount.Should().Be(0);
         _trigger.IntentStateCount.Should().Be(0);
         _trigger.PendingRerunCount.Should().Be(0);
-        dispatchMock.Verify(value => value.DispatchJobAsync(
+        dispatchMock.Verify(value => value.DispatchAutoJobAsync(
                 jobId,
                 printerId,
-                "system:auto-dispatch",
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -1435,14 +1442,15 @@ public class AutoDispatchConcurrencyTests : IDisposable
         var releaseDispatch = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatchMock = new Mock<IJobDispatchService>();
-        dispatchMock.Setup(value => value.DispatchJobAsync(
+        dispatchMock.Setup(value => value.DispatchAutoJobAsync(
                 jobId,
                 printerId,
-                "system:auto-dispatch",
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<Guid, Guid, string, DispatchScore, CancellationToken>(
-                async (_, _, _, _, cancellationToken) =>
+            .Returns<Guid, Guid, DispatchScore, long, long, CancellationToken>(
+                async (_, _, _, _, _, cancellationToken) =>
                 {
                     using CancellationTokenRegistration registration = cancellationToken.Register(
                         () => cancellationObserved.TrySetResult());
@@ -1516,11 +1524,12 @@ public class AutoDispatchConcurrencyTests : IDisposable
         service.TrackedWorkerCount.Should().Be(0);
         _trigger.IntentStateCount.Should().Be(0);
         _trigger.PendingRerunCount.Should().Be(0);
-        dispatchMock.Verify(value => value.DispatchJobAsync(
+        dispatchMock.Verify(value => value.DispatchAutoJobAsync(
                 jobId,
                 printerId,
-                "system:auto-dispatch",
                 It.IsAny<DispatchScore>(),
+                It.IsAny<long>(),
+                It.IsAny<long>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }

@@ -33,7 +33,7 @@ vi.mock('@/features/printers/hooks/useAutoDispatch', () => ({
   useAutoDispatchStatus: () => ({ data: mocks.dispatch }), useSkipNextJob: () => ({}), useCancelAutoDispatch: () => ({}),
 }));
 vi.mock('@/features/printers/hooks/useBedClearReadyFlow', () => ({
-  useBedClearReadyFlow: () => ({ confirmation: {}, markBedClear: {}, challenge: null }),
+  useBedClearReadyFlow: () => ({ confirmation: {}, markBedClear: {} }),
 }));
 vi.mock('@/features/queue/hooks/useDispatchReconciliation', () => ({
   useStuckDispatchClaim: () => mocks.claim ? { printerName: 'North', dispatchAttemptId: 'attempt' } : undefined,
@@ -509,11 +509,16 @@ describe('PrinterFocusView', () => {
     const { rerender } = render(page(idle), { wrapper: Wrapper });
     const banner = within(screen.getByRole('group', { name: 'Bed clear confirmation required' }));
     expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeEnabled();
-    expect(banner.getByRole('button', { name: 'Skip next queued job' })).toBeDisabled();
-    expect(banner.getByRole('button', { name: 'Cancel auto-dispatch' })).toBeDisabled();
+    for (const name of ['Skip next queued job', 'Cancel auto-dispatch']) {
+      const action = banner.getByRole('button', { name });
+      expect(action).toHaveAttribute('aria-disabled', 'true');
+      expect(action).toHaveAccessibleDescription('Skip and Cancel need queue cancel permission.');
+    }
     mocks.permissions.delete('start');
     rerender(page(idle));
-    expect(banner.getByRole('button', { name: 'Confirm bed clear for North' })).toBeDisabled();
+    const confirm = banner.getByRole('button', { name: 'Confirm bed clear for North' });
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toHaveAccessibleDescription('Confirming needs bed-clear acknowledgement and start permissions.');
     mocks.dispatch = { ...mocks.dispatch, state: 'Starting' };
     mocks.claim = true;
     rerender(page(idle));

@@ -46,6 +46,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @ViewBuilder let filament: () -> Filament
     @ViewBuilder let queue: () -> Queue
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var compactIdentityHeight: CGFloat = 0
+    @State private var selectorRowHeight: CGFloat = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -66,19 +68,14 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             let inset: CGFloat = PrinterDetailLayout.usesColumns(
                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
             ) ? 24 : 16
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let printer {
-                        PrinterDetailIdentityHeader(printer: printer)
-                    }
-                    PrinterDetailPanelPicker(selection: $selection)
-                    .frame(maxWidth: .infinity)
+            HeaderPageLayout(minimumPageHeight: Self.minimumPageHeight) {
+                ViewThatFits(in: .vertical) {
+                    header(inset: inset)
+                    scrollableHeader(
+                        inset: inset,
+                        height: max(0, geometry.size.height - Self.minimumPageHeight)
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, inset)
-                .padding(.top, 12)
-                .padding(.bottom, 12)
-                .background(Color.pfBackground)
 
                 TabView(selection: $selection) {
                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
@@ -96,8 +93,136 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         }
     }
 
+    static var minimumPageHeight: CGFloat { 100 }
+
+    /// Gives the header its ideal height, capped so the page keeps
+    /// `minimumPageHeight`, and gives the page all remaining height. A plain
+    /// VStack would split spare height between a flexible header frame and the page.
+    private struct HeaderPageLayout: Layout {
+        let minimumPageHeight: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            proposal.replacingUnspecifiedDimensions()
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            guard subviews.count == 2 else { return }
+            let headerLimit = max(0, bounds.height - minimumPageHeight)
+            let headerHeight = min(
+                headerLimit,
+                subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: headerLimit)).height
+            )
+            subviews[0].place(
+                at: bounds.origin, anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: headerHeight)
+            )
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + headerHeight), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height - headerHeight)
+            )
+        }
+    }
+
+    private func header(inset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let printer {
+                PrinterDetailIdentityHeader(printer: printer)
+            }
+            PrinterDetailPanelPicker(selection: $selection)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, inset)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .background(Color.pfBackground)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Keeps the compact identity pinned only while the selector viewport can
+    /// still show its tallest row. Shorter hosts (e.g. landscape iPhone at AX5 with
+    /// the Control E-Stop bar) scroll the identity with the selector instead, so
+    /// the selected panel stays visible and the identity stays reachable.
+    static func pinsCompactIdentity(
+        headerHeight: CGFloat, identityHeight: CGFloat, selectorRowHeight: CGFloat
+    ) -> Bool {
+        identityHeight + selectorRowHeight + 6 <= headerHeight
+    }
+
+    private func scrollableHeader(inset: CGFloat, height: CGFloat) -> some View {
+        let pinsIdentity = Self.pinsCompactIdentity(
+            headerHeight: height,
+            identityHeight: compactIdentityHeight,
+            selectorRowHeight: selectorRowHeight
+        )
+        return ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
+                if pinsIdentity {
+                    compactIdentity(inset: inset)
+                }
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !pinsIdentity {
+                            compactIdentity(inset: inset)
+                        }
+                        PrinterDetailPanelPicker(selection: $selection) { selectorRowHeight = $0 }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, inset)
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("printer.detail.panel.header.scroll")
+                .onChange(of: selection, initial: true) { previous, selected in
+                    // Land on the retained selection without animating on first layout.
+                    Self.scrollToSelection(selected, animated: previous != selected, proxy: proxy)
+                }
+                .onChange(of: pinsIdentity) { _, _ in
+                    Self.scrollToSelection(selection, proxy: proxy)
+                }
+                .onChange(of: selectorRowHeight) { _, _ in
+                    Self.scrollToSelection(selection, proxy: proxy)
+                }
+            }
+            .frame(height: height, alignment: .top)
+            .background(Color.pfBackground)
+        }
+    }
+
+    /// The segmented picker is one row, so its container is the target; the
+    /// button layouts override that with the selected button when present.
+    /// Runs after the current layout pass: on first appearance and when the
+    /// identity moves into the scroll content, targets are not yet positioned.
+    private static func scrollToSelection(
+        _ selected: PrinterDetailPanel, animated: Bool = false, proxy: ScrollViewProxy
+    ) {
+        let transaction = Transaction(animation: animated ? .default : nil)
+        DispatchQueue.main.async {
+            withTransaction(transaction) {
+                proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
+                proxy.scrollTo(selected, anchor: .bottom)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactIdentity(inset: CGFloat) -> some View {
+        if let printer {
+            PrinterDetailIdentityHeader(printer: printer, compact: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, inset)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    compactIdentityHeight = $0
+                }
+        }
+    }
+
     private struct PrinterDetailPanelPicker: View {
         @Binding var selection: PrinterDetailPanel
+        /// Reports the tallest rendered selector row, whichever layout fits.
+        var onRowHeight: (CGFloat) -> Void = { _ in }
+        static var scrollID: String { "printer.detail.panel.selector" }
+        @State private var buttonRowHeights: [PrinterDetailPanel: CGFloat] = [:]
         @ScaledMetric(relativeTo: .subheadline) private var fontSize: CGFloat = 13
 
         private var minimumWidth: CGFloat {
@@ -117,8 +242,9 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     selection: $selection, minimumWidth: minimumWidth, fontSize: fontSize
                 )
                 .frame(minWidth: minimumWidth)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onRowHeight($0) }
 
-                VStack(spacing: 3) {
+                selectorContainer(minWidth: minimumWidth / 2 + 3) {
                     HStack(spacing: 3) {
                         panelButton(.status)
                         panelButton(.control)
@@ -128,14 +254,28 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                         panelButton(.queue)
                     }
                 }
-                .frame(minWidth: minimumWidth / 2 + 3)
+
+                // Narrow accessibility sizes can't fit two full titles in a row.
+                selectorContainer {
+                    panelButton(.status)
+                    panelButton(.control)
+                    panelButton(.filament)
+                    panelButton(.queue)
+                }
+            }
+            .id(Self.scrollID)
+        }
+
+        private func selectorContainer<Rows: View>(
+            minWidth: CGFloat? = nil, @ViewBuilder rows: () -> Rows
+        ) -> some View {
+            VStack(spacing: 3, content: rows)
+                .frame(minWidth: minWidth)
                 .padding(3)
                 .background(Color.pfBackgroundTertiary, in: RoundedRectangle(cornerRadius: 11))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("printer.detail.panel.selector")
                 .accessibilityLabel("Printer detail panel")
-
-            }
         }
 
         private func panelButton(_ panel: PrinterDetailPanel) -> some View {
@@ -145,6 +285,13 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 selected: selection == panel,
                 compact: true, textSize: 13, segmented: true
             ) { selection = panel }
+            .id(panel)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                // Report on every appearance too, so returning from the segmented
+                // layout replaces its height even when the rows are unchanged.
+                buttonRowHeights[panel] = height
+                onRowHeight(buttonRowHeights.values.max() ?? height)
+            }
         }
     }
 
@@ -200,9 +347,13 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
 
     struct PrinterDetailIdentityHeader: View {
         let printer: Printer
+        var compact = false
         @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
         private var status: String { Self.statusText(state: printer.state, isOnline: printer.isOnline) }
+        private var compactStatus: String {
+            printer.inMaintenance ? "\(status), Maintenance" : status
+        }
 
         /// Ready, idle and operational all read "Idle", matching the printer list.
         static func statusText(state: String?, isOnline: Bool) -> String {
@@ -225,34 +376,62 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         }
 
         var body: some View {
-            let layout = dynamicTypeSize.isAccessibilitySize
+            let isStacked = dynamicTypeSize.isAccessibilitySize && !compact
+            let layout = isStacked
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
             layout {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(printer.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.pfTextPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if compact {
+                        DynamicTypeText(
+                            text: printer.name,
+                            weight: .semibold,
+                            textColor: UIColor(Color.pfTextPrimary),
+                            textStyle: .subheadline,
+                            numberOfLines: 1,
+                            lineBreakMode: .byTruncatingMiddle
+                        )
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityLabel("\(printer.name), printer detail")
                         .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
+                    } else {
+                        Text(printer.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.pfTextPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityLabel("\(printer.name), printer detail")
+                            .accessibilityIdentifier("printer.detail.destination.\(printer.id.uuidString.lowercased())")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 6) {
+                if compact {
                     HStack(spacing: 6) {
                         Circle().fill(statusColor).frame(width: 6, height: 6)
                             .accessibilityHidden(true)
-                        Text(status)
+                        Text(compactStatus)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Color.pfTextPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    if printer.inMaintenance {
-                        Text("Maintenance")
-                            .font(.body)
-                            .foregroundStyle(Color.pfTextPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(compactStatus)
+                } else {
+                    VStack(alignment: isStacked ? .leading : .trailing, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Circle().fill(statusColor).frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(status)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if printer.inMaintenance {
+                            Text("Maintenance")
+                                .font(.body)
+                                .foregroundStyle(Color.pfTextPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }

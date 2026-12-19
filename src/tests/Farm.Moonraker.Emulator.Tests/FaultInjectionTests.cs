@@ -3,8 +3,11 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Farm.Moonraker.Emulator.Domain;
+using Farm.Moonraker.Emulator.Endpoints;
 using FluentAssertions;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Farm.Moonraker.Emulator.Tests;
@@ -197,6 +200,67 @@ public sealed class FaultInjectionTests : IClassFixture<ReadyPrinterFactory>
         byte[] buffer = new byte[1024];
         WebSocketReceiveResult closeResult = await socket.ReceiveAsync(buffer, CancellationToken.None);
         closeResult.MessageType.Should().Be(WebSocketMessageType.Close);
+    }
+
+    [Fact]
+    public async Task SubscribeLatency_DoesNotHoldControlOrAnotherSubscription()
+    {
+        using HttpClient client = _factory.CreateClient();
+        await ClearRulesAsync(client);
+        (await client.PostAsync("/__emulator/printer/reset", content: null)).EnsureSuccessStatusCode();
+        PrinterRegistry registry = _factory.Services.GetRequiredService<PrinterRegistry>();
+        FaultRule rule = registry.Rules.Add(new FaultRule
+        {
+            Target = FaultTarget.WebSocket,
+            Effect = FaultEffect.Latency,
+            RpcMethod = "printer.objects.subscribe",
+            LatencyMs = 30_000,
+        });
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        WebSocketClient wsClient = _factory.Server.CreateWebSocketClient();
+        var uri = new Uri("ws://localhost/websocket");
+        using WebSocket delayed = await wsClient.ConnectAsync(uri, timeout.Token);
+        byte[] request = Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","method":"printer.objects.subscribe","id":1,"params":{"objects":{"temperature_sensor endstop":["humidity"]}}}""");
+        await delayed.SendAsync(request, WebSocketMessageType.Text, true, timeout.Token);
+        while (registry.Rules.List().Contains(rule))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
+        }
+
+        using HttpResponseMessage reading = await client.PostAsync(
+            "/__emulator/printer/sensor",
+            TestRequests.Json("""{"objectName":"temperature_sensor endstop","fields":{"humidity":54.2}}"""),
+            timeout.Token);
+        reading.EnsureSuccessStatusCode();
+
+        using WebSocket live = await wsClient.ConnectAsync(uri, timeout.Token);
+        await live.SendAsync(request, WebSocketMessageType.Text, true, timeout.Token);
+        using JsonDocument ack = await ReceiveAsync(live, timeout.Token);
+        ack.RootElement.GetProperty("result").GetProperty("status").GetProperty("temperature_sensor endstop")
+            .GetProperty("humidity").GetDouble().Should().Be(54.2);
+    }
+
+    [Fact]
+    public async Task SubscribeLatency_ObservesRequestCancellation()
+    {
+        PrinterRegistry registry = _factory.Services.GetRequiredService<PrinterRegistry>();
+        registry.Rules.Add(new FaultRule
+        {
+            Target = FaultTarget.WebSocket,
+            Effect = FaultEffect.Latency,
+            RpcMethod = "printer.objects.subscribe",
+            LatencyMs = 30_000,
+        });
+        using JsonDocument request = JsonDocument.Parse("""{"jsonrpc":"2.0","method":"printer.objects.subscribe","id":1}""");
+        using var ct = new CancellationTokenSource();
+
+        Task<RpcRequest> pending = RpcDispatcher.PrepareAsync(registry.Printer, registry, request.RootElement, ct.Token);
+        pending.IsCompleted.Should().BeFalse();
+        ct.Cancel();
+
+        Func<Task> wait = async () => await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        await wait.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]

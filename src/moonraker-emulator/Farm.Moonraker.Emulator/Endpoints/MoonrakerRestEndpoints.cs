@@ -69,7 +69,7 @@ public static class MoonrakerRestEndpoints
 
     internal static PrinterAggregate Printer(HttpContext ctx) => (PrinterAggregate)ctx.Items["printer"]!;
 
-    private static double EventTime(PrinterAggregate p) => p.Clock.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+    private static double EventTime(PrinterAggregate p) => p.Clock.EventTime;
 
     // ---------------- printer / server info ----------------
     private static Task GetPrinterInfoAsync(HttpContext ctx)

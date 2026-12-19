@@ -478,8 +478,8 @@ Destination discovery timeouts and Actions step ceilings serve different purpose
 
 From `mobile/`, use an explicit stable simulator UDID approved through the
 shared resolver. Invoking `run-tests.py` directly does not run the resolver or
-check host compatibility. The [local-only Xcode 27.2 workflow](../README.md#local-exploration-on-macos-27)
-is exploratory and does not qualify as pinned evidence:
+check host compatibility. The [explicit exploratory mode](../README.md#local-exploration-on-macos-27)
+uses the same Xcode build but does not qualify as pinned evidence:
 
 ```bash
 set -o pipefail
@@ -894,8 +894,9 @@ than private defaults or running a second collector.
   previously used 840s/15 minutes; on the `xcode-27` runner, first launch on
   the downloaded iOS 26.5 runtime took ~8 minutes and tests ran ~2x slower, so
   that budget expired mid-suite (#3286).
-  The Xcode 26.6/macOS 26 containment rollback retains these ceilings unchanged;
-  the measurements above describe the historical Xcode 27 runner.
+  CI now runs on `xcode-27` with the preinstalled iOS 27.2 (24B8117) runtime
+  and retains these ceilings unchanged; the measurements above describe the
+  earlier downloaded-runtime runs.
   Local overrides are explicit `--invocation-timeout` and
   `--finalization-timeout` arguments before `--`, both greater than 10s.
 - The runner forces enabled XCTest timeouts and serial execution; it rejects

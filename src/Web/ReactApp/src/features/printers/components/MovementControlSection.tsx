@@ -117,7 +117,8 @@ export function MovementControlSection({
       <div className={layout === 'sidebar' ? 'flex flex-wrap gap-4 items-start' : 'flex flex-wrap gap-6 items-start'}>
         {/* Left Column: Move */}
         <div className={layout === 'sidebar' ? 'flex flex-col gap-1 items-start' : 'flex flex-col gap-2 items-start'}>
-          <div className={layout === 'sidebar' ? 'flex items-center gap-1 text-[10px] uppercase text-pf-text-secondary font-bold tracking-wide' : 'flex items-center gap-1 text-xs uppercase text-pf-text-secondary font-bold tracking-wide -ml-1'}>
+          {/* Touch-only margin keeps the help trigger's 44px hit area off the jog pad's top row. */}
+          <div className={layout === 'sidebar' ? 'flex items-center gap-1 text-[10px] uppercase text-pf-text-secondary font-bold tracking-wide any-pointer-coarse:mb-2' : 'flex items-center gap-1 text-xs uppercase text-pf-text-secondary font-bold tracking-wide -ml-1 any-pointer-coarse:mb-2'}>
             Move
             <span className="normal-case font-normal tracking-normal"><PrinterMotionHelpTip /></span>
           </div>

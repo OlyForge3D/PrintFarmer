@@ -207,31 +207,13 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        var result: XCTWaiter.Result = .timedOut
-        var attempts = 0
-        repeat {
-            attempts += 1
-            field.tap()
-            result = waitForKeyboardFocus(on: field, timeout: 3)
-        } while result != .completed && attempts < 3
         XCTAssertEqual(
-            result,
+            field.tapAndWaitForKeyboardFocus(),
             .completed,
-            "Tapping the field should retain keyboard focus within \(attempts) observed attempts",
+            "Tapping the field should retain keyboard focus within three attempts",
             file: file,
             line: line
         )
-    }
-
-    private func waitForKeyboardFocus(
-        on field: XCUIElement,
-        timeout: TimeInterval
-    ) -> XCTWaiter.Result {
-        let focused = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "hasKeyboardFocus == true"),
-            object: field
-        )
-        return XCTWaiter.wait(for: [focused], timeout: timeout)
     }
 
     private func typeTextAndAwaitAcceptance(

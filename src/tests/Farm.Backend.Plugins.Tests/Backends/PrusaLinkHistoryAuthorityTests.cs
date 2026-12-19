@@ -39,6 +39,74 @@ public sealed class PrusaLinkHistoryAuthorityTests
     }
 
     [Fact]
+    public async Task GetHistoryListAsync_NotFound_ClassifiesEndpointAsUnsupported()
+    {
+        // Core One firmware answers GET /api/history with 404 (issue #4208).
+        using var handler = new InlineHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        Func<Task> action = async () =>
+            await client.GetHistoryListAsync("http://prusalink/");
+
+        (await action.Should().ThrowAsync<HistoryUnsupportedException>())
+            .Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task GetHistoryListAsync_NotFoundOnLaterPage_IsNotClassifiedAsUnsupported()
+    {
+        // Page 0 proves the endpoint exists; a missing later page is a broken scan, not firmware.
+        using var handler = new InlineHandler(request =>
+            request.RequestUri!.Query.Contains("start=0", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"count\":2,\"jobs\":[{\"id\":\"1\",\"file\":{\"name\":\"a.gcode\"},\"state\":\"FINISHED\",\"time_started\":1700000000}]}",
+                        Encoding.UTF8,
+                        "application/json"),
+                }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        Func<Task> action = async () =>
+            await client.GetHistoryListAsync("http://prusalink/");
+
+        (await action.Should().ThrowAsync<Exception>())
+            .Which.Should().NotBeOfType<HistoryUnsupportedException>();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent, null, true)]
+    [InlineData(HttpStatusCode.OK, "null", false)]
+    public async Task GetJobObservationAsync_OnlyExplicitNoContentConfirmsNoCurrentJob(
+        HttpStatusCode statusCode,
+        string? body,
+        bool expectedConfirmed)
+    {
+        using var handler = new InlineHandler(_ => new HttpResponseMessage(statusCode)
+        {
+            Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkApiClient(
+            http,
+            NullLogger<PrusaLinkApiClient>.Instance);
+
+        PrusaLinkJobObservation observation =
+            await client.GetJobObservationAsync("http://prusalink/");
+
+        observation.Job.Should().BeNull();
+        observation.NoCurrentJobConfirmed.Should().Be(expectedConfirmed);
+    }
+
+    [Fact]
     public async Task GetHistoryListAsync_TransportException_PropagatesHttpRequestException()
     {
         using var handler = new InlineHandler(_ =>
@@ -1291,10 +1359,11 @@ public sealed class PrusaLinkHistoryAuthorityTests
     }
 
     [Fact]
-    public async Task UploadAndStartPrintAsync_ExactFileName_UploadsUnprefixedNameWithOverwrite()
+    public async Task UploadAndStartPrintAsync_ExactFileName_UploadsWithoutPrintThenStartsSameFile()
     {
         const string fileName = "Benchy_Calibration_Cube_Tolerance_Test-0-PLA_0.4n_0.2mm_MK4S_2h14m.gcode";
         HttpRequestMessage? put = null;
+        HttpRequestMessage? post = null;
         using var handler = new InlineHandler(request =>
         {
             if (request.Method == HttpMethod.Get)
@@ -1302,8 +1371,14 @@ public sealed class PrusaLinkHistoryAuthorityTests
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
 
-            put = request;
-            return new HttpResponseMessage(HttpStatusCode.Created);
+            if (request.Method == HttpMethod.Put)
+            {
+                put = request;
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            post = request;
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
         });
         using var http = new HttpClient(handler);
         var client = new PrusaLinkClient(
@@ -1318,12 +1393,165 @@ public sealed class PrusaLinkHistoryAuthorityTests
 
         result.Success.Should().BeTrue();
         put.Should().NotBeNull();
-        put!.Method.Should().Be(HttpMethod.Put);
-        put.RequestUri!.AbsolutePath.Should().StartWith("/api/v1/files/usb/");
+        put!.RequestUri!.AbsolutePath.Should().StartWith("/api/v1/files/usb/");
         Uri.UnescapeDataString(put.RequestUri!.AbsolutePath).Should().EndWith("/" + fileName);
         Uri.UnescapeDataString(put.RequestUri.AbsolutePath).Should().NotContain("/pf-");
         put.Headers.GetValues("Overwrite").Should().ContainSingle().Which.Should().Be("?1");
-        put.Headers.GetValues("Print-After-Upload").Should().ContainSingle().Which.Should().Be("?1");
+        put.Headers.GetValues("Print-After-Upload").Should().ContainSingle().Which.Should().Be("?0");
+        post.Should().NotBeNull();
+        post!.Method.Should().Be(HttpMethod.Post);
+        post.RequestUri!.AbsolutePath.Should().Be(put.RequestUri.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData(1, UploadAndPrintOutcome.Accepted, 2, 1)]
+    [InlineData(2, UploadAndPrintOutcome.FailedBeforeStart, 2, 0)]
+    public async Task UploadAndStartPrintAsync_InterruptedUpload_RetriesOnceAndNeverStartsAfterFailure(
+        int interruptions,
+        UploadAndPrintOutcome expected,
+        int expectedPuts,
+        int expectedPosts)
+    {
+        int puts = 0;
+        int posts = 0;
+        var bodies = new List<string>();
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
+            }
+
+            if (request.Method == HttpMethod.Post)
+            {
+                posts++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            puts++;
+            request.Content!.Headers.ContentLength.Should().Be(4);
+            bodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            return puts <= interruptions
+                ? throw new HttpRequestException(
+                    "Error while copying content to a stream.",
+                    new IOException("Broken pipe", new SocketException((int)SocketError.Shutdown)))
+                : new HttpResponseMessage(HttpStatusCode.Created);
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("HDRG28\n"));
+        content.Position = 3;
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            "calibration.gcode",
+            content);
+
+        result.Outcome.Should().Be(expected);
+        puts.Should().Be(expectedPuts);
+        posts.Should().Be(expectedPosts);
+        bodies.Should().AllBe("G28\n");
+    }
+
+    [Fact]
+    public async Task UploadAndStartPrintAsync_DigestChallengeReplay_ResendsOnlyBytesFromCallerOrigin()
+    {
+        var puts = new List<(string Body, long? Length, bool Authorized)>();
+        int posts = 0;
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
+            }
+
+            if (request.Method == HttpMethod.Post)
+            {
+                posts++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            bool authorized = request.Headers.Authorization is not null;
+            puts.Add((
+                request.Content!.ReadAsStringAsync().GetAwaiter().GetResult(),
+                request.Content.Headers.ContentLength,
+                authorized));
+            if (authorized)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            var challenge = new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            challenge.Headers.WwwAuthenticate.ParseAdd("""Digest realm="Printer API", nonce="0123456789abcdef" """);
+            return challenge;
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("HDRG28\n"));
+        content.Position = 3;
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            "calibration.gcode",
+            content,
+            new PrinterCredential { Username = "maker", Password = "secret" });
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
+        puts.Select(put => put.Authorized).Should().Equal(false, true);
+        puts.Should().AllSatisfy(put =>
+        {
+            put.Body.Should().Be("G28\n");
+            put.Length.Should().Be(4);
+        });
+        posts.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict, UploadAndPrintOutcome.FailedBeforeStart)]
+    [InlineData(HttpStatusCode.RequestTimeout, UploadAndPrintOutcome.Unknown)]
+    [InlineData(HttpStatusCode.TooManyRequests, UploadAndPrintOutcome.Unknown)]
+    [InlineData(HttpStatusCode.InternalServerError, UploadAndPrintOutcome.Unknown)]
+    [InlineData(null, UploadAndPrintOutcome.Unknown)]
+    public async Task UploadAndStartPrintAsync_StartRequest_OnlyExplicitRejectionIsFailedBeforeStart(
+        HttpStatusCode? startStatus,
+        UploadAndPrintOutcome expected)
+    {
+        int posts = 0;
+        using var handler = new InlineHandler(request =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                return JsonResponse(HttpStatusCode.OK, """{"storage_list":[{"path":"/usb","available":true}]}""");
+            }
+
+            if (request.Method == HttpMethod.Put)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Created);
+            }
+
+            posts++;
+            return startStatus is { } status
+                ? new HttpResponseMessage(status)
+                : throw new HttpRequestException("Connection reset", new SocketException((int)SocketError.ConnectionReset));
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes("G28\n"));
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            "http://prusalink/",
+            "calibration.gcode",
+            content);
+
+        posts.Should().Be(1);
+        result.Success.Should().BeFalse();
+        result.Outcome.Should().Be(expected);
     }
 
     [Fact]

@@ -309,7 +309,12 @@ final class RootTitleAlignmentLargeTypeUITests: RootTitleAlignmentUITests {
             let more = app.buttons["inventory.filter.more"]
             XCTAssertTrue(more.isHittable)
             more.tap()
-            let petg = app.buttons["inventory.filter.material.PETG"]
+            // iOS 27.2 omits accessibilityIdentifier on menu rows inside a Section;
+            // the row keeps its accessible label, so fall back to the open menu's label.
+            let petg = app.buttons.matching(
+                NSPredicate(format: "identifier == %@ OR (identifier == '' AND label == %@)",
+                            "inventory.filter.material.PETG", "PETG")
+            ).firstMatch
             XCTAssertTrue(petg.waitForExistence(timeout: 5), "Overflow materials must remain available")
             petg.tap()
             XCTAssertEqual(more.value as? String, "A material filter is active")
