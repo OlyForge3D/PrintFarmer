@@ -589,11 +589,15 @@ public class PrinterStatusCache :
             return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName, previous?.ActivePrintRunId);
         }
 
-        // An online non-printing observation still names the last run the printer knows about
-        // (for example FINISHED after an offline gap that spanned a whole run).
+        // A non-printing observation adopts the run id it reports only after an offline gap (for
+        // example FINISHED for a run that printed entirely while unreachable) or when no run is
+        // known yet. Online, PrusaLink reads status and job separately, so a stop observation can
+        // already carry the next run's id and must not consume it.
         if (!IsActivePrint(status, previous))
         {
-            return (false, previous?.ActivePrintJobName, RunIdOf(status) ?? previous?.ActivePrintRunId);
+            bool adoptReportedRun = previous?.ActivePrintRunId is null || previous.Status.IsOnline == false;
+            string? runIdAfterPrint = adoptReportedRun ? RunIdOf(status) ?? previous?.ActivePrintRunId : previous!.ActivePrintRunId;
+            return (false, previous?.ActivePrintJobName, runIdAfterPrint);
         }
 
         bool continuing = previous?.ActivePrintObserved == true;

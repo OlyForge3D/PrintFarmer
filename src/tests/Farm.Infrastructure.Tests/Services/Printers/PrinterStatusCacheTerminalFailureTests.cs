@@ -379,6 +379,26 @@ public sealed class PrinterStatusCacheTerminalFailureTests
             "a BUSY reporting the run already seen finished is not a new print");
     }
 
+    [Theory]
+    [InlineData("FINISHED", "Complete", "BUSY")]
+    [InlineData("FINISHED", "Complete", "PREPARING")]
+    public void TerminalObservationCarryingNextRunId_ThenNextRunStops_RecordsEvidence(
+        string terminalRaw, string terminalState, string nextRaw)
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+
+        // Status still reports run 1 ending while the separate job read already returns run 2.
+        Observe(terminalRaw, terminalState, "part.gcode", runId: "2");
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("1");
+        Observe("READY", "Idle", jobName: null);
+
+        Observe(nextRaw, "Printing", "part.gcode", runId: "2");
+        Observe("STOPPED", "Complete", "part.gcode", runId: "2");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED",
+            "run 2 began after run 1 ended, so its stop is evidence even though the terminal read carried its id");
+    }
+
     private void Observe(string? raw, string state, string? jobName, string? runId = null) =>
         _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
         {
