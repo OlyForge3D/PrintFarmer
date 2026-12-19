@@ -678,7 +678,7 @@ parts-inventory `ProblemDetails` producer, and any `src/infra/**/*Contract.cs`)
 do **not** run Xcode (issue #4226). The iOS jobs never build or run the backend;
 they only decode the committed corpus, which a backend-only PR leaves unchanged,
 so an Xcode run there adds no signal. Those paths are instead gated on Linux:
-they select `Farm.Web.Api.Tests` (see the next paragraph), whose producer
+they select `Farm.Web.Api.Tests` (see the issue #2033 `infra` paragraph below), whose producer
 assertions compare real backend serialization against the committed fixtures.
 `test-select-ios-build.sh` checks representative paths from each pattern: each
 must skip iOS and still be a dotnet-selector wire-contract input. The two path
