@@ -116,7 +116,12 @@ public sealed class PrusaConnectLocalCameraSnapshotServiceTests
     public async Task GetCameraSnapshotAsync_ConfiguredCameraFailure_LogsNoUrlOrCredential()
     {
         Printer printer = CreatePrinter(DeviceA, "token-a");
-        const string privateUrl = "http://user:secret@camera.local/private/snapshot.jpg";
+        string privateUrl = new UriBuilder("http", "camera.local")
+        {
+            UserName = "user",
+            Password = "secret",
+            Path = "private/snapshot.jpg",
+        }.Uri.AbsoluteUri;
         List<Camera> cameras =
         [
             new Camera
