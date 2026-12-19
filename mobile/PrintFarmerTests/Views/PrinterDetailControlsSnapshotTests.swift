@@ -43,9 +43,11 @@ private struct PrinterDetailPanelReentryHarness: View {
 }
 
 /// Mirrors `PrinterDetailView`'s shell around the panels host (#4162): the
-/// Farm / Open in web header as a top safe-area inset and, on Control, the
-/// pinned Emergency Stop bar as a bottom inset. Toggling re-enters the host
-/// with its retained selection.
+/// Farm / Open in web header as a top safe-area inset (`detailHeader`) and, on
+/// Control, the pinned Emergency Stop bar as a bottom inset (the
+/// `safeAreaInset(edge: .bottom)` in `printerContent`), below a 20pt status-bar
+/// inset as on 320x568 and 375x667 phones. Keep these in step with
+/// `PrinterDetailView`. Toggling re-enters the host with its retained selection.
 @MainActor
 private struct PrinterDetailShellHarness: View {
     @State var selection: PrinterDetailPanel
@@ -77,10 +79,11 @@ private struct PrinterDetailShellHarness: View {
             ) { isDetailPresented.toggle() }
             .fixedSize()
             if showsWebLink {
-                Text("Open in web ↗")
-                    .font(.subheadline.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 44)
+                ControlActionButton(
+                    title: "Open in web ↗", identifier: "printer.detail.test.web",
+                    compact: true, textSize: 15, textOnly: true
+                ) {}
+                .fixedSize()
             }
         }
         .padding(.horizontal, 16)
@@ -111,6 +114,7 @@ private struct PrinterDetailShellHarness: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { detailHeader }
+        .safeAreaPadding(.top, 20)
     }
 }
 
@@ -1534,6 +1538,15 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                                 XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(label.text ?? "") leaves the window at \(context)")
                             }
 
+                            if showsWebLink {
+                                let web = try panelControl("printer.detail.test.web", in: controller)
+                                let frame = web.convert(web.bounds, to: window)
+                                XCTAssertTrue(
+                                    window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                                    "Open in web \(frame) leaves the window at \(context)"
+                                )
+                            }
+
                             let selectorControls = nativeControls(in: controller.view)
                                 .filter { ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select") }
                             for control in selectorControls {
@@ -1556,9 +1569,11 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                             )
                             let selectedFrame = selectedView.convert(selectedView.bounds, to: window)
                             let headerScroll = enclosingScrollView(of: selectedView)
+                            // Below the simulated status bar.
+                            let screen = window.bounds.inset(by: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0))
                             let selectorViewport = headerScroll.map {
-                                $0.convert($0.bounds, to: window).intersection(window.bounds)
-                            } ?? window.bounds
+                                $0.convert($0.bounds, to: window).intersection(screen)
+                            } ?? screen
                             XCTAssertTrue(
                                 Self.isFullyVisible(selectedFrame, in: selectorViewport),
                                 "Selected panel \(selectedFrame) is not visible in \(selectorViewport) at \(context)"
@@ -1595,6 +1610,13 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         let reentry = try panelControl("printer.detail.test.reentry", in: controller)
                         reentry.sendActions(for: .touchUpInside)
                         try await settle(controller)
+                        XCTAssertFalse(
+                            nativeControls(in: controller.view).contains {
+                                $0 is UISegmentedControl
+                                    || ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select")
+                            },
+                            "The detail host must unmount before re-entry at \(host)"
+                        )
                         reentry.sendActions(for: .touchUpInside)
                         try await settle(controller)
                         try await settle(controller)
