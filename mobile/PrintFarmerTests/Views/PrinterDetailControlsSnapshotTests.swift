@@ -83,7 +83,8 @@ private struct PrinterDetailShellHarness: View {
                     title: "Open in web ↗", identifier: "printer.detail.test.web",
                     compact: true, textSize: 15, textOnly: true
                 ) {}
-                .fixedSize()
+                // Wraps at large sizes, like the production link text.
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 16)
