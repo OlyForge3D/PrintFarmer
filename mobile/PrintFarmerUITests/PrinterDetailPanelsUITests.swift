@@ -109,6 +109,10 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
     #if DEBUG
     @MainActor
     class Issue3259MockupTestBase: PrintFarmerUITestCase {
+        /// iOS 27.2 keeps the floating search bar's touch region at its keyboard-up frame after an
+        /// accessibility-size search is submitted, so taps there never reach the Farm (#4240).
+        private var submittedSearchFieldBand: ClosedRange<CGFloat>?
+
         /// #3509 sorts the Farm by state group, then name, so at large text sizes
         /// the card can sit below the fold or under the Scan dock. tap() targets its
         /// centre, so filter the Farm by name and tap the card's top edge clear of the dock.
@@ -124,11 +128,19 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 .firstMatch
             XCTAssertTrue(farmScroll.waitForExistence(timeout: 8))
             // At accessibility sizes a card can be taller than the space above the
-            // Scan dock and keyboard, so tap near its top edge rather than its centre.
+            // Scan dock and keyboard, so tap near its top edge rather than its centre,
+            // clear of the band a submitted search can leave behind (#4240).
             func tapPoint() -> CGPoint? {
                 guard printerCard.exists, printerCard.isHittable else { return nil }
                 let card = printerCard.frame
-                let point = CGPoint(x: card.midX, y: card.minY + min(44, card.height / 2))
+                var y = card.minY + min(44, card.height / 2)
+                if let band = submittedSearchFieldBand,
+                   (band.lowerBound - 44...band.upperBound + 44).contains(y) {
+                    // Keep a full touch target clear of the band: touches near it still reach the bar.
+                    y = band.upperBound + 44 < card.maxY - 8 ? band.upperBound + 44 : band.lowerBound - 44
+                    guard y > card.minY + 8, y < card.maxY - 8 else { return nil }
+                }
+                let point = CGPoint(x: card.midX, y: y)
                 var bottom = farmScroll.frame.maxY
                 let scan = app.buttons["navigation.scan"]
                 if scan.exists { bottom = min(bottom, scan.frame.minY - 8) }
@@ -142,7 +154,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 _ = printerCard.waitForExistence(timeout: 8)
             }
             guard let point = tapPoint() else {
-                XCTFail("The top of the printer card must be on screen before tapping")
+                XCTFail("The top of the printer card must be on screen, clear of a submitted search, before tapping")
                 return
             }
             app.coordinate(withNormalizedOffset: .zero)
@@ -175,6 +187,8 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 current.isEmpty || current == field.placeholderValue,
                 "Farm search must be empty before typing a new query, found '\(current)'."
             )
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
+            submittedSearchFieldBand = field.frame.minY...field.frame.maxY
             field.typeText(query + "\n")
         }
 
