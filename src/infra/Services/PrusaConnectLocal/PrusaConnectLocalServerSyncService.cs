@@ -401,6 +401,9 @@ public sealed class PrusaConnectLocalServerSyncService(
             device.PrinterId = printerId;
             SetState(device, PrusaConnectLocalDeviceState.Enrolled, "Added automatically.");
             context.LinkedByPrinter[printerId] = device;
+
+            // Save inside the try so a failing insert is contained to this device.
+            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             logger.LogInformation("Enrolled Prusa Connect Local device {DeviceId} from server {ServerId} as printer {PrinterId}", device.DeviceId, device.ServerId, printerId);
             return Outcome.Enrolled;
         }
@@ -418,6 +421,12 @@ public sealed class PrusaConnectLocalServerSyncService(
                 .ToList())
             {
                 entry.State = EntityState.Detached;
+            }
+
+            if (device.PrinterId is Guid failedId)
+            {
+                _ = context.LinkedByPrinter.Remove(failedId);
+                device.PrinterId = null;
             }
 
             SetState(device, PrusaConnectLocalDeviceState.EnrollmentFailed, "Creating the printer failed. Retrying on the next sync.");
@@ -438,10 +447,10 @@ public sealed class PrusaConnectLocalServerSyncService(
                 continue;
             }
 
-            if (!PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? printerOrigin, out _) ||
-                !SameOrigin(printerOrigin, context.Origin))
+            if (!PrinterUsesOrigin(printer, context.Origin, device.DeviceId))
             {
                 printer.ServerUrl = PrusaConnectLocalDeviceUrl.Build(context.Origin, device.DeviceId);
+                printer.OriginalServerUrl = printer.ServerUrl;
                 printer.BackendPort = context.Origin.Port;
             }
 

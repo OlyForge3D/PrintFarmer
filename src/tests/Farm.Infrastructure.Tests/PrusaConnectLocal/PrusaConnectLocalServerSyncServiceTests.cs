@@ -264,6 +264,24 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Sync_InsertFailingAtSave_IsContainedToThatDevice()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _enroller.StageInvalidFor = DeviceA;
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Succeeded.Should().BeTrue();
+        PrusaConnectLocalDevice failed = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceA);
+        failed.State.Should().Be(PrusaConnectLocalDeviceState.EnrollmentFailed);
+        failed.PrinterId.Should().BeNull();
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceB)).State
+            .Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        (await _db.Printers.CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Sync_UnexpectedFailure_RecordsErrorAndAttemptTime()
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);
@@ -312,6 +330,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         result!.Adopted.Should().Be(1);
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).PrinterId.Should().Be(created.Id);
         _enroller.Requests.Should().BeEmpty();
+        (await _db.Printers.AsNoTracking().SingleAsync()).ServerUrl.Should().Be(created.ServerUrl, "the resolved address is not rewritten");
     }
 
     [Fact]
@@ -499,6 +518,9 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         /// <summary>Leaves an added printer tracked and throws, like a failed insert.</summary>
         public Guid? FailAfterAdd { get; set; }
 
+        /// <summary>Returns a staged printer whose insert fails when the sync saves it.</summary>
+        public Guid? StageInvalidFor { get; set; }
+
         public async Task<Guid> EnrollAsync(PrusaConnectLocalEnrollmentRequest request, CancellationToken ct)
         {
             Requests.Add(request);
@@ -517,6 +539,13 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             if (FailAfterAdd == request.Device.DeviceId)
             {
                 throw new DbUpdateException("synthetic insert failure");
+            }
+
+            if (StageInvalidFor == request.Device.DeviceId)
+            {
+                // Staged but unsaved, with a dangling foreign key, so the sync's own save fails.
+                printer.ManufacturerId = Guid.NewGuid();
+                return printer.Id;
             }
 
             _ = await owner._db.SaveChangesAsync(ct);
