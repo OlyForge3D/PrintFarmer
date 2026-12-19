@@ -57,9 +57,14 @@ public static class PrinterFileIndexPolicy
             backoffMinutes + InitialJitter(printerId, settings).TotalMinutes));
     }
 
+    /// <summary>Deferral reason while an active dispatch attempt has no terminal outcome.</summary>
+    public const string DispatchInFlightReasonCode = "dispatch_in_flight";
+
     /// <summary>
     /// A printer reports idle while it receives a dispatch upload, so idle-only file I/O must also
-    /// yield to any active start that has not reached a terminal outcome (issue #4219).
+    /// yield to any active start that has not reached a terminal outcome (issue #4219). This includes
+    /// accepted-but-unterminalised and Unknown attempts awaiting reconciliation or operator recovery;
+    /// those already block new dispatch claims until recovered.
     /// </summary>
     public static Task<bool> HasDispatchInFlightAsync(
         AppDbContext db, Guid printerId, CancellationToken ct = default) =>

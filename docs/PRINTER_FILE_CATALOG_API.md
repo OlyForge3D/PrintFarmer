@@ -153,7 +153,10 @@ evidence. With `force=true`, the request waits for the scan and returns `200`
 with `{ "code": "refresh_completed", "files": N }` only after a complete listing
 is published. Deferrals, interrupted/superseded scans, and incomplete inventories
 return `409` with `code` and `reasonCode`; examples include
-`waiting_for_confirmed_idle` and `refresh_incomplete`. Unavailable ownership,
+`waiting_for_confirmed_idle`, `dispatch_in_flight` (the printer has an active
+dispatch attempt without a terminal outcome) and `refresh_incomplete`.
+Background deferrals record the same `dispatch_in_flight` reason on the scan
+state. Unavailable ownership,
 including exhausted acquisition retries, returns `409` with
 `code: "source_busy"` before a scan starts. A database state race returns `409`
 with `code: "scan_state_changed"`. These failures must not be presented as

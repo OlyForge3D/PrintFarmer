@@ -286,11 +286,26 @@ public sealed class PrinterFileLeaseCoordinatorTests
     public async Task AcquireAsync_ActiveDispatchDefersIdleLeasesUntilTerminal()
     {
         await using var fixture = await Fixture.CreateAsync(2);
-        fixture.SetIdle(fixture.First);
+        await fixture.PrepareFutureScanAsync();
         fixture.SetIdle(fixture.Second);
+        await using (AppDbContext due = fixture.Factory.CreateDbContext())
+        {
+            await due.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
         Guid attemptId = await fixture.StartDispatchAsync(fixture.First);
 
         Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, false));
+        await using (AppDbContext deferred = fixture.Factory.CreateDbContext())
+        {
+            PrinterFileScanState state = await deferred.PrinterFileScanStates.AsNoTracking().SingleAsync();
+            Assert.Equal(PrinterFileIndexPolicy.DispatchInFlightReasonCode, state.ReasonCode);
+            Assert.Empty(await deferred.PrinterFileIoSlots.ToArrayAsync());
+            await deferred.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
         Assert.Null(await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.First));
         await using (IPrinterFileLease? other = await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.Second))
         {
@@ -306,9 +321,12 @@ public sealed class PrinterFileLeaseCoordinatorTests
         {
             await db.QueueDispatchAttempts.Where(x => x.Id == attemptId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.TerminalAtUtc, DateTime.UtcNow));
+            await db.PrinterFileScanStates.Where(x => x.SourcePrinterId == fixture.First).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1))
+                .SetProperty(x => x.InteractiveRequestedAtUtc, (DateTime?)null));
         }
 
-        await using IPrinterFileLease? resumed = await fixture.Coordinator.TryAcquireForRefreshAsync(fixture.First);
+        await using IPrinterFileLease? resumed = await fixture.Coordinator.TryAcquireAsync(fixture.First, false);
         Assert.NotNull(resumed);
     }
 

@@ -37,6 +37,15 @@ public sealed class PrinterFileCatalogService(
             return new(PrinterFileForceRefreshStatus.NotIdle, "waiting_for_confirmed_idle");
         }
 
+        // Report dispatch ineligibility explicitly so clients do not retry it as transient capacity contention.
+        await using (AppDbContext dispatchDb = await dbFactory.CreateDbContextAsync(ct))
+        {
+            if (await PrinterFileIndexPolicy.HasDispatchInFlightAsync(dispatchDb, printerId, ct))
+            {
+                return new(PrinterFileForceRefreshStatus.NotIdle, PrinterFileIndexPolicy.DispatchInFlightReasonCode);
+            }
+        }
+
         return await ScanCoreAsync(printerId, true, ct);
     }
 
