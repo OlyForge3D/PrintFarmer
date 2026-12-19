@@ -704,6 +704,7 @@ CASES
 test_shared_workflow_policy() {
   python3 - "$REPO_ROOT" <<'PY'
 import pathlib
+import re
 import sys
 
 root = pathlib.Path(sys.argv[1])
@@ -742,8 +743,9 @@ for name in ('ci', 'testflight-beta', 'ios-pr-ci'):
         text = text.split('  test:\n', 1)[0]
     # The PR build falls back to xcode-27 unless its selector explicitly said
     # `false`; scripts/ci/tests/test-ios-pr-ci-routing.mjs evaluates that expression.
-    runner = "|| 'xcode-27' }}\n" if name == 'ios-pr-ci' else 'runs-on: xcode-27'
-    assert text.count(runner) == 1, name
+    runner = (r"^    runs-on: \$\{\{ .* \|\| 'xcode-27' \}\}$" if name == 'ios-pr-ci'
+              else r"^    runs-on: xcode-27$")
+    assert len(re.findall(runner, text, re.MULTILINE)) == 1, name
     assert text.count('XCODE_PATH="/Applications/Xcode_27.2.app"') == 1, name
     assert text.count('!= "Xcode 27.2"') == 1, name
     assert text.count('!= "27B52"') == 1, name
@@ -777,6 +779,16 @@ assert '("iPhone 17 Pro Max", "iPhone-17-Pro-Max", (1320, 2868))' in store
 assert '("iPad Pro 13-inch (M5)", "iPad-Pro-13-inch-M5-12GB", (2064, 2752))' in store
 PY
 }
+
+# The workflow policy needs only python3 and the checkout, so the required
+# ubuntu `CI tooling tests` job runs it alone; macOS runs the full suite (#4232).
+if [[ "${1:-}" == "--workflow-policy-only" ]]; then
+  test_shared_workflow_policy
+  log_success "resolve-ios-simulator.sh workflow policy tests passed"
+  exit 0
+elif [[ $# -gt 0 ]]; then
+  fail "Usage: $0 [--workflow-policy-only]"
+fi
 
 test_default_iphone
 test_xcode_version_policy

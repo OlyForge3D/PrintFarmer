@@ -790,12 +790,18 @@ system-dark variants, VoiceOver traversal or physical-keyboard behavior.
 
 The check retains screenshots, hashed JSON receipts, host/Xcode/runtime/device
 metadata, `.xcresult`, build/test logs and runner timing/events for three days.
-The operator capture invocation has a 2700-second ceiling inside a 46-minute
-step. Root capture retains the default 1440-second invocation ceiling and
-25-minute step. The 141-minute family job reserves at least 20 minutes
+The operator capture invocation has a 3300-second ceiling inside a 56-minute
+step. It needs about 2330 seconds on a fast hosted runner, and every test ran
+14-18% slower on slow runners, which overran the former 2700-second ceiling
+(#4227). Root capture retains the default 1440-second invocation ceiling and
+25-minute step. The 151-minute family job reserves at least 20 minutes
 beyond the explicit setup/build/capture step budgets for checkout, simulator
 startup, exports, reporting and artifact upload. Audit, settling and failure
-rules are unchanged.
+rules are unchanged. If the operator bundle is never finalized (no
+`Candidates.xcresult/Info.plist`), its blocked rows say so as an
+infrastructure failure rather than a generic missing receipt. The artifact's
+`diagnostics/` folder holds host load before and after capture and any
+`PrintFarmer*` crash reports written meanwhile.
 `report.json` separates blocked rows, partially exercised rows and native
 scenarios with passed or failed audits. Valid temporary image/receipt pairs
 with passing audits are `captured-audit-passed`, not visual-regression

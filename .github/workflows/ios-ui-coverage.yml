@@ -34,7 +34,7 @@ jobs:
     name: iOS capture and accessibility (${{ matrix.family }})
     needs: contract
     runs-on: xcode-27
-    timeout-minutes: 141
+    timeout-minutes: 151
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -131,12 +131,18 @@ jobs:
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             build-for-testing 2>&1 | tee build/ui-coverage/build.log
+      - name: Snapshot host load before capture
+        run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
+      # Hosted runners vary: the operator set needs about 2330 s on a fast
+      # runner and ran 14-18% slower per test on slow ones (on the prior and
+      # current runtimes alike), overrunning the old 2700 s budget. 3300 s covers a 1.4x
+      # slowdown plus restart overhead (#4227).
       - name: Capture isolated native candidates and audit accessibility
         id: capture
-        timeout-minutes: 46
+        timeout-minutes: 56
         run: |
           set -o pipefail
-          python3 scripts/run-tests.py --invocation-timeout 2700 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
+          python3 scripts/run-tests.py --invocation-timeout 3300 -- -project PrintFarmer.xcodeproj -scheme PrintFarmer \
             -testPlan CatalogVisualAccessibility -testLanguage en -testRegion US \
             -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
@@ -176,20 +182,36 @@ jobs:
           xcrun xcresulttool export attachments --path build/ui-coverage/RootCandidates.xcresult \
             --output-path build/ui-coverage/root-attachments
       - name: Report temporary candidates and accessibility findings
-        if: ${{ !cancelled() && (steps.export.outcome == 'success' || steps.export_root.outcome == 'success') }}
+        if: ${{ !cancelled() && (steps.capture.outcome == 'success' || steps.capture.outcome == 'failure') }}
         env:
           OPERATOR_EXPORT: ${{ steps.export.outcome }}
           ROOT_EXPORT: ${{ steps.export_root.outcome }}
         run: |
           attachments=()
+          blockers=()
+          operator_reason="$(jq -r '.termination_reason // empty' \
+            build/ui-coverage/Candidates.timing.json 2>/dev/null || true)"
           if [ "$OPERATOR_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/attachments)
+            if [ "$operator_reason" = invocation-timeout ]; then
+              blockers+=("Operator invocation exceeded its budget before this scenario ran; see Candidates.timing.json.")
+            fi
+          elif [ ! -f build/ui-coverage/Candidates.xcresult/Info.plist ]; then
+            blockers+=("Infrastructure: the operator result bundle was not finalized (no Candidates.xcresult/Info.plist; runner termination: ${operator_reason:-unknown}), so no operator receipts could be exported. Not an accessibility result.")
+          else
+            blockers+=("Operator attachment export failed; inspect the export step log.")
           fi
           if [ "$ROOT_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/root-attachments)
+          else
+            blockers+=("Root-state capture or export did not complete; inspect root-test.log.")
+          fi
+          blocked=()
+          if [ "${#blockers[@]}" -gt 0 ]; then
+            blocked=(--blocked-reason "${blockers[*]}")
           fi
           python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
-            --head "$(git rev-parse HEAD)" "${attachments[@]}" \
+            --head "$(git rev-parse HEAD)" "${attachments[@]}" "${blocked[@]}" \
             --metadata-directory build/ui-coverage \
             --output build/ui-coverage/report.json
           echo "::warning::This is partial candidate evidence, not full 37-row coverage. Screenshots are temporary artifacts, not visual-regression baselines."
@@ -201,6 +223,10 @@ jobs:
           python3 scripts/report-ui-coverage.py --family "$IOS_SIMULATOR_DEVICE_FAMILY" \
             --head "$(git rev-parse HEAD)" --blocked-reason "$BLOCKER" \
             --output build/ui-coverage/report.json
+      - name: Retain simulator crash reports and host load
+        if: always()
+        timeout-minutes: 3
+        run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label after --collect-reports
       - name: Retain evidence and blockers
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7

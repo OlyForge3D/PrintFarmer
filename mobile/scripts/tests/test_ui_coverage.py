@@ -412,8 +412,8 @@ class CoverageReportTests(unittest.TestCase):
         root_capture = workflow.split("        id: capture_root\n")[1].split("      - name:")[0]
         for capture in (operator_capture, root_capture):
             self.assertIn("test-without-building", capture)
-        self.assertIn("timeout-minutes: 46", operator_capture)
-        self.assertIn("scripts/run-tests.py --invocation-timeout 2700 --", operator_capture)
+        self.assertIn("timeout-minutes: 56", operator_capture)
+        self.assertIn("scripts/run-tests.py --invocation-timeout 3300 --", operator_capture)
         self.assertIn("timeout-minutes: 25", root_capture)
         self.assertNotIn("--invocation-timeout", root_capture)
         self.assertIn("-only-testing:PrintFarmerUITests/CatalogVisualAccessibilityUITests",
@@ -453,6 +453,64 @@ class CoverageReportTests(unittest.TestCase):
             prefix = code[:declaration.start()]
             self.assertEqual(prefix.count("{") - prefix.count("}"), 0,
                              f"{name} must be at file scope for XCTest discovery")
+
+    def test_report_step_names_unfinalized_or_overrun_operator_bundles(self):
+        # #4227: an overrun whose bundle never finalized must not read as generic blocked rows.
+        import os
+        import textwrap
+        workflow = (MOBILE.parent / ".github/workflows/ios-ui-coverage.yml").read_text()
+        step = workflow.split("      - name: Report temporary candidates and accessibility findings\n")[1]
+        step = step.split("\n      - name:")[0]
+        self.assertIn("steps.capture.outcome == 'failure'", step.split("\n")[0])
+        shell = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        bin_directory = self.root / "bin"
+        bin_directory.mkdir()
+        (bin_directory / "git").write_text("#!/bin/sh\necho " + "a" * 40 + "\n")
+        (bin_directory / "python3").write_text(
+            "#!/bin/sh\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\"; done > report-arguments\n")
+        for tool in ("git", "python3"):
+            (bin_directory / tool).chmod(0o755)
+
+        def run(case, operator, root, reason=None, finalized=False):
+            directory = self.root / case
+            (directory / "build/ui-coverage/Candidates.xcresult").mkdir(parents=True)
+            if finalized:
+                (directory / "build/ui-coverage/Candidates.xcresult/Info.plist").write_text("")
+            if reason is not None:
+                (directory / "build/ui-coverage/Candidates.timing.json").write_text(
+                    json.dumps({"termination_reason": reason}))
+            result = subprocess.run(
+                ["bash", "-e", "-c", shell], cwd=directory, capture_output=True, text=True,
+                env={**os.environ, "PATH": f"{bin_directory}{os.pathsep}{os.environ['PATH']}",
+                     "OPERATOR_EXPORT": operator, "ROOT_EXPORT": root,
+                     "IOS_SIMULATOR_DEVICE_FAMILY": "iPad"},
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return (directory / "report-arguments").read_text().splitlines()
+
+        unflushed = run("unflushed", "failure", "success", reason="invocation-timeout")
+        self.assertNotIn("build/ui-coverage/attachments", unflushed)
+        self.assertIn("build/ui-coverage/root-attachments", unflushed)
+        reason = unflushed[unflushed.index("--blocked-reason") + 1]
+        self.assertIn("result bundle was not finalized", reason)
+        self.assertIn("runner termination: invocation-timeout", reason)
+        self.assertIn("Not an accessibility result", reason)
+
+        overran = run("overran", "success", "success", reason="invocation-timeout", finalized=True)
+        self.assertIn("build/ui-coverage/attachments", overran)
+        self.assertIn("exceeded its budget",
+                      overran[overran.index("--blocked-reason") + 1])
+
+        export_failed = run("export-failed", "failure", "failure", finalized=True)
+        reason = export_failed[export_failed.index("--blocked-reason") + 1]
+        self.assertIn("Operator attachment export failed", reason)
+        self.assertIn("Root-state capture or export did not complete", reason)
+        self.assertNotIn("--attachments", export_failed)
+
+        clean = run("clean", "success", "success", finalized=True)
+        self.assertNotIn("--blocked-reason", clean)
+        self.assertEqual(clean.count("--attachments"), 2)
 
     def test_simulator_selector_ignores_legacy_last_entries(self):
         inventory = {"devicetypes": [

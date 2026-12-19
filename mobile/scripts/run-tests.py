@@ -254,9 +254,48 @@ def xcodebuild_environment(environ=None):
     return child_env
 
 
+HOST_LOAD_INTERVAL_SECONDS = 30
+
+
+class HostLoad:
+    """Sample host load so slow-runner starvation can be told apart from test hangs (#4248)."""
+
+    def __init__(self, started, interval=HOST_LOAD_INTERVAL_SECONDS):
+        self.started = started
+        self.interval = interval
+        self.samples = []
+        self.next_sample = None
+
+    def sample(self, now, force=False):
+        if not force and self.next_sample is not None and now < self.next_sample:
+            return
+        self.next_sample = now + self.interval
+        try:
+            one, five, fifteen = os.getloadavg()
+        except OSError:
+            return
+        self.samples.append({
+            "seconds": round(max(0, now - self.started), 3),
+            "load1": round(one, 2), "load5": round(five, 2), "load15": round(fifteen, 2),
+        })
+
+    def summary(self):
+        return {
+            "cpu_count": os.cpu_count(),
+            "interval_seconds": self.interval,
+            "max_load1": max((s["load1"] for s in self.samples), default=None),
+            "samples": self.samples,
+        }
+
+
+def bundle_finalized(bundle):
+    """xcodebuild writes Info.plist last; without it xcresulttool cannot export anything."""
+    return (bundle / "Info.plist").is_file()
+
+
 def run_invocation(command, stream_path, timing_path, invocation_timeout,
                    finalization_timeout, flush_seconds, poll_seconds, started,
-                   budgets, attempt):
+                   budgets, attempt, bundle=None):
     """Run one xcodebuild process under the caller's shared wall-clock/idle budgets."""
     child_env = xcodebuild_environment()
     with stream_path.open("x"), timing_path.open("x"):
@@ -266,6 +305,8 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
     error = None
     interrupted = None
     process_started = time.monotonic()
+    host_load = HostLoad(process_started)
+    host_load.sample(process_started)
     try:
         process = subprocess.Popen(command, env=child_env, start_new_session=True)
     except OSError as exc:
@@ -284,6 +325,8 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
             "invocation_budget_seconds": invocation_timeout,
             "finalization_budget_seconds": finalization_timeout,
             "flush_seconds_included": flush_seconds,
+            "result_bundle_finalized": False,
+            "host_load": host_load.summary(),
             "tests": [],
         }
         timing_path.write_text(json.dumps(summary, indent=2) + "\n")
@@ -294,7 +337,9 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
     def signal_process_group(sig):
         try:
             os.killpg(process.pid, sig)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # Darwin reports EPERM, not ESRCH, when the group holds only
+            # zombies, so neither error leaves anything to signal (#4227).
             pass
 
     def cancel(signum, _frame):
@@ -314,6 +359,7 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
                         error = str(exc)
                         events.stream_error = error
                 budgets.observe(events, now)
+                host_load.sample(now)
                 if process.poll() is not None:
                     if error is None:
                         try:
@@ -363,6 +409,7 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
             signal.signal(sig, handler)
 
     finished = time.monotonic()
+    host_load.sample(finished, force=True)
     elapsed = finished - process_started
     reported = sum(test["reported_seconds"] for test in events.tests)
     status = native_exit if native_exit >= 0 else 128 - native_exit
@@ -397,13 +444,21 @@ def run_invocation(command, stream_path, timing_path, invocation_timeout,
         "invocation_budget_seconds": invocation_timeout,
         "finalization_budget_seconds": finalization_timeout,
         "flush_seconds_included": flush_seconds,
+        "result_bundle_finalized": (bundle_finalized(bundle)
+                                    if bundle is not None else None),
+        "host_load": host_load.summary(),
         "tests": events.tests,
     }
     timing_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"IOS_RUNNER: attempt={attempt}; test-reported={reported:.3f}s; "
           f"non-test overhead={summary['non_test_overhead_seconds']:.3f}s; "
           f"post-last-test={summary['post_last_test_seconds']}; exit={status}; "
-          f"timing={timing_path}", flush=True)
+          f"max host load1={summary['host_load']['max_load1']} on "
+          f"{summary['host_load']['cpu_count']} CPUs; timing={timing_path}", flush=True)
+    if bundle is not None and status != 0 and not summary["result_bundle_finalized"]:
+        print(f"IOS_RUNNER: attempt={attempt} result bundle {bundle} was not finalized "
+              "(no Info.plist); completed-test attachments cannot be exported. This is "
+              "an infrastructure failure, not a test result.", flush=True)
     return status, native_exit, events, summary, reason
 
 
@@ -451,7 +506,7 @@ def run(arguments, invocation_timeout=1440, finalization_timeout=120,
     attempt_one = run_invocation(
         command, stream_path, first_timing if retry_failed_tests else timing_path,
         invocation_timeout, finalization_timeout, flush_seconds, poll_seconds,
-        started, budgets, 1,
+        started, budgets, 1, bundle,
     )
     attempts = [attempt_one]
     first_status, first_native_exit, first_events, _, reason = attempt_one
@@ -479,7 +534,7 @@ def run(arguments, invocation_timeout=1440, finalization_timeout=120,
         attempts.append(run_invocation(
             retry_command, retry_stream, retry_timing, invocation_timeout,
             finalization_timeout, flush_seconds, poll_seconds, started,
-            budgets, 2,
+            budgets, 2, retry_bundle,
         ))
         reason = attempts[1][4]
     elif retry_failed_tests and first_status != 0:
@@ -568,6 +623,7 @@ def run(arguments, invocation_timeout=1440, finalization_timeout=120,
         "finalization_budget_seconds": finalization_timeout,
         "invocation_budget_seconds": invocation_timeout,
         "flush_seconds_included": flush_seconds,
+        "result_bundle_finalized": attempts[-1][3]["result_bundle_finalized"],
         "verbose_simulator_diagnostics": "never",
         "max_attempts_per_test": 2 if retry_failed_tests else 1,
         "retry_selectors": selected,

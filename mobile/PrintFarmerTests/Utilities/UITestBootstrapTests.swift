@@ -98,6 +98,37 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(meter.stalled, 1)
     }
 
+    func test_stallReport_carriesMainThreadCPUShareAndHostLoad() {
+        // #4248: the abort text must separate a blocked, busy or starved main thread.
+        XCTAssertEqual(
+            UITestMainThreadStallReport.message(
+                stalled: 20, mainThreadCPU: 3.104, loadAverage: [14.214, 9.8, 6.02], processorCount: 6
+            ),
+            "UI-test main run loop stalled for 20s; main-thread CPU 3.10s (16% of stall); "
+                + "host load 14.21/9.80/6.02 on 6 CPUs; "
+                + "aborting to retain the main-thread backtrace (#3013)"
+        )
+        XCTAssertEqual(
+            UITestMainThreadStallReport.message(
+                stalled: 20, mainThreadCPU: nil, loadAverage: nil, processorCount: 6
+            ),
+            "UI-test main run loop stalled for 20s; main-thread CPU unavailable; "
+                + "host load unavailable; aborting to retain the main-thread backtrace (#3013)"
+        )
+    }
+
+    func test_stallReport_readsCPUTimeOfTheCallingThread() throws {
+        let thread = pthread_mach_thread_np(pthread_self())
+        let start = try XCTUnwrap(UITestMainThreadStallReport.cpuSeconds(of: thread))
+        let deadline = Date().addingTimeInterval(0.05)
+        var spin = 0
+        while Date() < deadline { spin &+= 1 }
+        XCTAssertGreaterThan(spin, 0)
+        let end = try XCTUnwrap(UITestMainThreadStallReport.cpuSeconds(of: thread))
+        XCTAssertGreaterThan(end, start)
+        XCTAssertEqual(UITestMainThreadStallReport.hostLoadAverage()?.count, 3)
+    }
+
     // MARK: - Launch mode
 
     func test_mode_defaultsToAuthenticated() {

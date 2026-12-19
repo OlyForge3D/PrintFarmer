@@ -918,6 +918,31 @@ The wrapper never deletes artifacts. Normal failures retain complete `.xcresult`
 bundles and text logs. An exceptional forced stop can leave a partial bundle;
 raw logs, stream and timing JSON are still retained/uploaded with `if: always()`.
 This does not promise Xcode can finish a valid bundle after a hard kill.
+Each attempt's timing records `result_bundle_finalized` (whether `Info.plist`
+exists) and prints a distinct `IOS_RUNNER` infrastructure line when a failed
+attempt leaves no finalized bundle: xcodebuild can exit on its interrupt
+without writing one (#4227). On Darwin, signalling a process group that holds
+only zombies fails with `EPERM`; the runner treats that like `ESRCH`, so a
+timed-out invocation still writes its timing report.
+
+#### Host load and crash-report retention (#4248)
+
+Timing JSON includes `host_load`: 1/5/15-minute load samples every 30s, plus
+the CPU count. XCUI shards and the catalog job also run
+`scripts/collect-ios-diagnostics.py` before and after their tests. The
+`diagnostics/` artifact folder keeps `host-before.txt` / `host-after.txt`
+(`uptime`, `sysctl`, `vm_stat`, `top`) and copies `PrintFarmer*` `.ips`,
+`.crash` and `.hang` reports written meanwhile from the host's
+`~/Library/Logs/DiagnosticReports`. Collection runs even when the job passes,
+because a watchdog abort can pass on retry. It never fails the step.
+
+The watchdog's abort message now reports main-thread CPU time over the
+stalled window and host load. Near 0% CPU means the main thread was blocked;
+near 100% means it was busy. A low share with load above the CPU count means
+it was runnable but starved, as suspected in #4248. The 20s limit and its
+trigger are unchanged: relaxing either for a busy main thread under load
+would also hide a genuine app hang on a loaded host. Revisit the limit only
+after recurrences have been classified with this evidence.
 
 #### Runner self-test shutdown scheduling
 
