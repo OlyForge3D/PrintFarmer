@@ -16,6 +16,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Job History Done (#4166)** — Done now stays in one place at the top of
+  Job History at every text size, with its full 44-point target. It used to
+  sit in the navigation bar at standard text sizes and move to a row above
+  the list at accessibility sizes.
+
 - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
   without a second full-width Abort below the row.
 
@@ -26,11 +31,6 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   refreshes. Links opened while Scan is showing wait until you close it,
   even when Scan reopens for a queued request, and a scan that finishes
   after a newer link no longer replaces it.
-
-- **Job History Done (#4166)** — Done now stays in one place at the top of
-  Job History at every text size, with its full 44-point target. It used to
-  sit in the navigation bar at standard text sizes and move to a row above
-  the list at accessibility sizes.
 
 - **Demo print progress (#4116)** — Farm and printer details now show the
   advancing demo percentage instead of dropping to 1% or 0% on the first update.
