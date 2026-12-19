@@ -13,7 +13,9 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// </summary>
 /// <remarks>
 /// Phase 1 is strictly read-only: the client only issues HTTP GET requests and advertises no
-/// control, upload or dispatch capability. No <see cref="IExtendedBackendPlugin.TelemetryCadence"/>
+/// control, upload or dispatch capability. Camera support reads snapshots from cameras the
+/// server already associates with the device; it adds no setup, pairing or live view.
+/// No <see cref="IExtendedBackendPlugin.TelemetryCadence"/>
 /// is declared, so freshness-gated dispatch paths stay fail-closed for this backend.
 /// </remarks>
 public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
