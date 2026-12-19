@@ -536,20 +536,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
     // Synthetic capability evidence for layout/lifecycle tests, not backend profiles.
     private static let layoutCaps = PrinterBackendCapabilities.allControlsFixture
 
-    private static var essentialLayoutCaps: PrinterBackendCapabilities {
-        var caps = layoutCaps
-        caps.supportsAbsoluteMovement = true
-        caps.supportsDisableMotors = true
-        caps.supportsExtrusion = true
-        caps.supportsFilamentLoad = true
-        caps.supportsFilamentUnload = true
-        caps.supportsFilamentChange = true
-        caps.supportsZOffset = true
-        caps.supportsZOffsetFirmwareSave = true
-        caps.verifiedSafety = VerifiedSafetyFixtures.discovery()
-        return caps
-    }
-
     private func wireCapabilities(backend: String, operationFields: String) throws -> PrinterBackendCapabilities {
         let data = Data("""
         {
@@ -667,15 +653,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
     private func nativeControls(in view: UIView) -> [UIControl] {
         (view as? UIControl).map { [$0] } ?? view.subviews.flatMap { nativeControls(in: $0) }
-    }
-
-    private func expandAbsolute<Content: View>(_ controller: UIHostingController<Content>) async throws {
-        try await settle(controller)
-        if let window = controller.view.window {
-            window.frame.size = controller.sizeThatFits(in: CGSize(width: window.bounds.width, height: 10000))
-            controller.view.frame = window.bounds
-        }
-        try await settle(controller)
     }
 
     func test_essentialDirectionalButtons_sendCorrectAxesSignsAndExistingRates() async throws {
