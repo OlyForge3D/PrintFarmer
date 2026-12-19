@@ -515,7 +515,8 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     /// The upload always sends <c>Print-After-Upload: ?0</c>, so a failed or interrupted upload is
     /// definitively not started; only an ambiguous start request requires reconciliation.
     /// Just before the start request the stored file is read back and its size compared with the
-    /// uploaded bytes, so a same-name upload that replaced ours is not printed under this job.
+    /// uploaded bytes. This narrows, but does not close, the window in which a same-name upload
+    /// that replaced ours could print under this job.
     /// </summary>
     public async Task<UploadAndPrintResult> UploadAndStartPrintAsync(string baseUrl, string fileName, Stream fileContent, PrinterCredential? credential = null, IProgress<UploadAndPrintStage>? progress = null, CancellationToken ct = default)
     {
@@ -657,7 +658,9 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
 
         if (expectedSize is not { } expected || stored?.Size is not { } actual)
         {
-            _logger?.LogInformation("PrusaLink stored-file size unavailable; starting without a size check");
+            _logger?.LogInformation(
+                "PrusaLink stored-file size check skipped: {MissingSize} size unavailable",
+                expectedSize is null ? "uploaded" : "stored");
             return null;
         }
 

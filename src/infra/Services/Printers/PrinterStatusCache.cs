@@ -589,9 +589,11 @@ public class PrinterStatusCache :
             return (previous?.ActivePrintObserved == true, previous?.ActivePrintJobName, previous?.ActivePrintRunId);
         }
 
+        // An online non-printing observation still names the last run the printer knows about
+        // (for example FINISHED after an offline gap that spanned a whole run).
         if (!IsActivePrint(status, previous))
         {
-            return (false, previous?.ActivePrintJobName, previous?.ActivePrintRunId);
+            return (false, previous?.ActivePrintJobName, RunIdOf(status) ?? previous?.ActivePrintRunId);
         }
 
         bool continuing = previous?.ActivePrintObserved == true;

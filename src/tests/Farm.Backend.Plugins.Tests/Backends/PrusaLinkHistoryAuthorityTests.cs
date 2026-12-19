@@ -1565,6 +1565,31 @@ public sealed class PrusaLinkHistoryAuthorityTests
     }
 
     [Theory]
+    [InlineData("""{"id":42,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", "42")]
+    [InlineData("""{"id":0,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", null)]
+    [InlineData("""{"id":-3,"state":"PRINTING","progress":5.0,"file":{"name":"a.gcode"}}""", null)]
+    [InlineData(null, null)]
+    public async Task GetCompositeStatusAsync_MapsPositiveJobIdToRunId(string? jobJson, string? expected)
+    {
+        using var handler = new InlineHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/status" => JsonResponse(HttpStatusCode.OK, """{"printer":{"state":"PRINTING"}}"""),
+            "/api/v1/job" when jobJson is not null => JsonResponse(HttpStatusCode.OK, jobJson),
+            "/api/v1/job" => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        });
+        using var http = new HttpClient(handler);
+        var client = new PrusaLinkClient(
+            http,
+            NullLogger<PrusaLinkClient>.Instance);
+
+        PrusaCompositeStatus status = await client.GetCompositeStatusAsync("http://prusalink/", null);
+
+        status.IsOnline.Should().BeTrue();
+        status.JobRunId.Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData("size5", UploadAndPrintOutcome.FailedBeforeStart, 0)]
     [InlineData("notFound", UploadAndPrintOutcome.FailedBeforeStart, 0)]
     [InlineData("serverError", UploadAndPrintOutcome.FailedBeforeStart, 0)]

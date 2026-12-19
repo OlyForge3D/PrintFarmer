@@ -362,6 +362,23 @@ public sealed class PrinterStatusCacheTerminalFailureTests
         _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("7");
     }
 
+    [Fact]
+    public void FinishedRunSeenAfterOfflineGap_ThenStaleBusyError_RecordsNoEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: "Offline"));
+
+        // Run 2 of the same file printed and finished while the printer was unreachable.
+        Observe("FINISHED", "Complete", "part.gcode", runId: "2");
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("2");
+
+        Observe("BUSY", "Printing", "part.gcode", runId: "2");
+        Observe("ERROR", "Error", "part.gcode", runId: "2");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "a BUSY reporting the run already seen finished is not a new print");
+    }
+
     private void Observe(string? raw, string state, string? jobName, string? runId = null) =>
         _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
         {
