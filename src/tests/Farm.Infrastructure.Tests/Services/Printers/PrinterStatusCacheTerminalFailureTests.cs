@@ -300,10 +300,110 @@ public sealed class PrinterStatusCacheTerminalFailureTests
             },
         ]);
 
-    private void Observe(string? raw, string state, string? jobName) =>
+    [Theory]
+    [InlineData("BUSY", null)]
+    [InlineData("BUSY", "2")]
+    [InlineData("PREPARING", "2")]
+    public void SameFileRetryWithNewRunId_ThenStop_RecordsEvidence(string retryRaw, string? stopRunId)
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+        Observe("FINISHED", "Complete", "part.gcode", runId: "1");
+
+        Observe(retryRaw, "Printing", "part.gcode", runId: "2");
+        Observe("STOPPED", "Complete", "part.gcode", stopRunId);
+        Observe("READY", "Idle", jobName: null);
+
+        PrinterStatusCacheSnapshot snapshot = _cache.GetSnapshot(_printerId)!;
+        snapshot.TerminalFailureState.Should().Be(
+            "STOPPED",
+            "a new PrusaLink job id is a new print run even when the file name repeats");
+        snapshot.TerminalFailureJobName.Should().Be("part.gcode");
+        snapshot.ActivePrintRunId.Should().Be("2");
+    }
+
+    [Theory]
+    [InlineData("STOPPED")]
+    [InlineData("ERROR")]
+    public void BusyReportingFinishedRunId_ThenStop_RecordsNoEvidence(string terminalRaw)
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+        Observe("FINISHED", "Complete", "part.gcode", runId: "1");
+
+        Observe("BUSY", "Printing", "part.gcode", runId: "1");
+        Observe(terminalRaw, terminalRaw == "ERROR" ? "Error" : "Complete", "part.gcode", runId: "1");
+        Observe("READY", "Idle", jobName: null);
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "a BUSY still reporting the finished run's job id belongs to that completed print");
+    }
+
+    [Fact]
+    public void BusyNamingOtherFileWithFinishedRunId_RecordsNoEvidence()
+    {
+        Observe("PRINTING", "Printing", "a.gcode", runId: "1");
+        Observe("FINISHED", "Complete", "a.gcode", runId: "1");
+
+        Observe("BUSY", "Printing", "b.gcode", runId: "1");
+        Observe("STOPPED", "Complete", "b.gcode", runId: "1");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "when both observations carry a run id, the run id rather than the file name decides");
+    }
+
+    [Fact]
+    public void RunIdRetainedAcrossOfflineAndIdle()
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "7");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: "Offline"));
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("7");
+
+        Observe("FINISHED", "Complete", "part.gcode", runId: "7");
+        Observe("READY", "Idle", jobName: null);
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("7");
+    }
+
+    [Fact]
+    public void FinishedRunSeenAfterOfflineGap_ThenStaleBusyError_RecordsNoEvidence()
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+        _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: false, State: "Offline"));
+
+        // Run 2 of the same file printed and finished while the printer was unreachable.
+        Observe("FINISHED", "Complete", "part.gcode", runId: "2");
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("2");
+
+        Observe("BUSY", "Printing", "part.gcode", runId: "2");
+        Observe("ERROR", "Error", "part.gcode", runId: "2");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().BeNull(
+            "a BUSY reporting the run already seen finished is not a new print");
+    }
+
+    [Theory]
+    [InlineData("FINISHED", "Complete", "BUSY")]
+    [InlineData("FINISHED", "Complete", "PREPARING")]
+    public void TerminalObservationCarryingNextRunId_ThenNextRunStops_RecordsEvidence(
+        string terminalRaw, string terminalState, string nextRaw)
+    {
+        Observe("PRINTING", "Printing", "part.gcode", runId: "1");
+
+        // Status still reports run 1 ending while the separate job read already returns run 2.
+        Observe(terminalRaw, terminalState, "part.gcode", runId: "2");
+        _cache.GetSnapshot(_printerId)!.ActivePrintRunId.Should().Be("1");
+        Observe("READY", "Idle", jobName: null);
+
+        Observe(nextRaw, "Printing", "part.gcode", runId: "2");
+        Observe("STOPPED", "Complete", "part.gcode", runId: "2");
+
+        _cache.GetSnapshot(_printerId)!.TerminalFailureState.Should().Be("STOPPED",
+            "run 2 began after run 1 ended, so its stop is evidence even though the terminal read carried its id");
+    }
+
+    private void Observe(string? raw, string state, string? jobName, string? runId = null) =>
         _cache.UpdateStatus(new PrinterStatusDto(_printerId, IsOnline: true, State: state, JobName: jobName)
         {
             RawActivityState = raw,
+            ActiveJobRunId = runId,
         });
 
     private PrinterStatusCacheSnapshot Snapshot(

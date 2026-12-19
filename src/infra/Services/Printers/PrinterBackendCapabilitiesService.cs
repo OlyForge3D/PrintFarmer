@@ -153,6 +153,7 @@ public class PrinterBackendCapabilitiesService(
             SupportsAbsoluteMovement = movement && controls.SupportsAbsoluteMovement,
 
             SupportsDisableMotors = controls.SupportsDisableMotors && controlClient is ISupportsMotorControl,
+            SupportsEmergencyStop = controlClient is ISupportsEmergencyStop,
             SupportsExtrusion = controls.SupportsExtrusion && controlClient is ISupportsExtrusionControl,
             SupportsZOffset = true,
             SupportsZOffsetAdjustment = controlClient is ISupportsZOffsetAdjustment,

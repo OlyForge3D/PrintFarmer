@@ -391,6 +391,31 @@ public class PrinterStatusClientTests
         Assert.False(result);
     }
 
+    [Theory]
+    [InlineData(true, 42, "42")]
+    [InlineData(true, null, null)]
+    [InlineData(false, 42, null)]
+    public async Task PrusaLinkStatusClient_GetPrinterStatusAsync_CarriesOnlineJobRunId(bool online, int? jobId, string? expected)
+    {
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "PrusaLink Printer",
+            Backend = (int)PrinterBackend.PrusaLink,
+            ServerUrl = "http://prusa.local"
+        };
+        (Mock<IPrusaLinkClient> mockPrusa, Mock<ICircuitBreakerService> mockBreaker, _) = CreatePrusaLinkMocks();
+        mockBreaker.Setup(service => service.GetCircuitBreaker(It.IsAny<string>(), null, null, null)).Returns(new CircuitBreaker());
+        mockPrusa
+            .Setup(c => c.GetCompositeStatusAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrusaCompositeStatus(online, "BUSY", null, "part.gcode", null, null, null) { JobId = jobId });
+        var client = new PrusaLinkStatusClient(mockPrusa.Object, mockBreaker.Object, CreateSpoolProvider(), NullLogger<PrusaLinkStatusClient>.Instance);
+
+        PrinterStatusDto status = await client.GetPrinterStatusAsync(printer, CancellationToken.None);
+
+        Assert.Equal(expected, status.ActiveJobRunId);
+    }
+
     #endregion
 
     #region SDCP Status Client Tests

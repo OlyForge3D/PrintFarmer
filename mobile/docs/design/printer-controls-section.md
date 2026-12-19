@@ -677,15 +677,16 @@ Use `ViewThatFits` or `horizontalSizeClass` to switch layouts. No new breakpoint
 - Cool Down uses `pfSecondaryAccent` tint for icon + label to differentiate from heat actions.
 - Tap → calls `PrinterService.setTemperatures(printerId:hotend:bed:)` with the locked preset values.
 - On the Control tab's Heat segment the row is **PLA · PETG · ABS · More ·
-  Cool down** (mockup v3). From XX Large, including every accessibility size,
-  it wraps to the three materials, then More + Cool down, so More (ASA, TPU,
-  PC, Nylon, Custom…) stays reachable at every text size. At accessibility
-  sizes the buttons grow taller instead of clipping their captions. The native
+  Cool down** (mockup v3). At XX Large and XXX Large it wraps to the three
+  materials, then More + Cool down. At accessibility sizes each occupies a
+  full-width row, with the material name above its intact temperature pair.
+  More, the Cool down snowflake and both target editors scroll above the
+  pinned Emergency Stop. The native
   More menu doesn't scroll, so at accessibility sizes each material item is a
   single line ("ASA  245° · 100°") and Custom… moves to the top of the menu. Elsewhere
   presets use a compact four-button row on standard text sizes, two columns at
   XX Large/XXX Large, and one column at accessibility sizes. Labels and
-  temperature pairs remain visible; the compact **Cool** label keeps the full
+  temperature pairs remain visible; the snowflake keeps the full
   **Cool down** VoiceOver name. Hit targets remain at least 44pt.
 - **No custom temp input. No long-press. No swipe.**
 

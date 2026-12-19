@@ -120,6 +120,7 @@ public class PrusaLinkStatusClient : IPrinterStatusClient, IManagedSpoolProvider
                 ThumbnailCacheIdentity: status.ThumbnailCacheIdentity)
             {
                 ProviderConfirmedNoCurrentJob = status.IsOnline && status.NoCurrentJobConfirmed,
+                ActiveJobRunId = status.JobRunId,
             };
             return status.Sensors is null ? dto : dto with { Sensors = status.Sensors };
         }

@@ -518,7 +518,15 @@ PrusaLink starts use the backend **Command timeout** to find writable storage.
 Only an unsupported storage endpoint (HTTP 404 or 405) permits the legacy USB
 fallback. Discovery timeout or cancellation never starts a transfer. Once
 discovery succeeds, an upload-and-start uses the **File upload timeout** for
-the whole PUT, including its response. Starting an existing file instead uses
+the whole PUT, including its response. Before the start request, it reads the
+stored file back within the **Command timeout** and compares its size with the
+uploaded bytes. A missing file, a folder, a size mismatch, or a failed check is
+`FailedBeforeStart`. This narrows, but does not close, the window in which a
+same-name upload that replaced the file could print under this job: a
+replacement landing between the check and the start request, a same-size
+replacement, and firmware that omits the size (the check is then skipped) remain
+undetected. The check is one small metadata request; it never downloads the
+file. Starting an existing file instead uses
 the **Print control timeout**. A lost acknowledgement after a possible start
 means `Unknown`, not permission to retry.
 

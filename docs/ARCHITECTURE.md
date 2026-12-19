@@ -24,6 +24,7 @@ PrintFarmer uses a **two-tier client-server architecture** with real-time commun
 │    • OctoPrint                         │
 │    • SDCP (Generic printers)           │
 │    • FlashForge (FlashForge printers)  │
+│    • Prusa Connect Local (read-only)   │
 │    • Core (base interfaces)            │
 │  - Background services                 │
 │  - Job queue management                │
@@ -136,6 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (read-only, GET-only)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -653,6 +655,47 @@ App
     - Polled for status (no real-time subscription)
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
+
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phase 1, read-only)
+   - One PrintFarmer printer per PCL device. The printer URL includes the device path:
+     `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
+     non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
+   - Authentication: when the server requires it, store the bearer token in the printer's
+     API key field. It is sent as `Authorization: Bearer <token>` and is never logged.
+   - HTTP is GET-only through the vetted egress client. The plugin reads devices, jobs, job
+     history, storages, files and thumbnails. It never requests a file-list refresh.
+   - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
+     (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
+     `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
+     fails it falls back to polling. A disconnected device, an unknown state or an unreachable
+     server is reported as offline or unknown, never as idle.
+   - Job history is mapped from PCL jobs but intentionally not served in phase 1. The backend
+     cannot prove history completeness, so the printer history endpoint answers
+     `history_completeness_unproven`, and queue fences and completion reconciliation never
+     rely on PCL history. Serving it needs completeness evidence (follow-up). History cannot
+     be deleted from PrintFarmer.
+   - Printer status for the status and detail endpoints is read live with a GET of the device
+     resource (`PrusaConnectLocalStatusClient`).
+   - Each enabled printer is mapped once per server origin and device UUID. If several
+     printers name the same device, the lowest printer id owns it and the others are reported
+     offline. Disabled, removed or remapped printers are reported offline.
+   - Cameras: the client lists the cameras the server associates with the device
+     (`GET /api/v1/cameras?device=<uuid>`) and reads JPEG snapshots by name
+     (`GET /api/v1/cameras/<name>/snapshot`) with the printer's bearer token, so the server's
+     per-device authorization applies. Cameras owned by another device are ignored. When the
+     printer has no configured camera snapshot URL, the printer snapshot endpoint returns a
+     snapshot from the first snapshot-capable camera (serving cameras first). Camera addresses
+     are never stored or returned and no camera records are created. A server without the
+     camera API (404), no camera, a camera without snapshots or no frame yet yields no
+     snapshot. Each snapshot reads the camera list and then the frame (two GETs); the list is
+     not cached and `min_interval_ms` is not enforced yet. Snapshots use each printer's own
+     credential and do not apply the duplicate-device ownership rule above, so a duplicate
+     printer can read frames only where the server authorizes its credential. The PCL bearer
+     token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
+     or WebRTC), camera setup and pairing are not supported.
+   - All printer control capabilities report `false`. Upload, dispatch, controls, G-code,
+     live camera view and network discovery are deferred to later phases. Discover device URLs with
+     the server's device list, then add each printer manually.
 
 ### Catalog Integration
 

@@ -1,6 +1,7 @@
 ﻿#pragma warning disable S1006, CS1998, S1939 // Default parameters, async methods, and explicit interface inheritance are intentional
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Contracts.Printers.PrusaLink;
@@ -179,6 +180,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             {
                 Sensors = sensors,
                 NoCurrentJobConfirmed = status is not null && jobObservation.NoCurrentJobConfirmed,
+                JobId = status is not null && job is { Id: > 0 } ? job.Id : null,
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -512,16 +514,21 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
     /// Uploads a G-code file and then starts printing it on PrusaLink.
     /// The upload always sends <c>Print-After-Upload: ?0</c>, so a failed or interrupted upload is
     /// definitively not started; only an ambiguous start request requires reconciliation.
+    /// Just before the start request the stored file is read back and its size compared with the
+    /// uploaded bytes. This narrows, but does not close, the window in which a same-name upload
+    /// that replaced ours could print under this job.
     /// </summary>
     public async Task<UploadAndPrintResult> UploadAndStartPrintAsync(string baseUrl, string fileName, Stream fileContent, PrinterCredential? credential = null, IProgress<UploadAndPrintStage>? progress = null, CancellationToken ct = default)
     {
         bool startAttempted = false;
         bool storageResolved = false;
+        bool verifyingStoredFile = false;
         try
         {
             ArgumentNullException.ThrowIfNull(fileName);
             ArgumentNullException.ThrowIfNull(fileContent);
 
+            long? expectedSize = fileContent.CanSeek ? fileContent.Length - fileContent.Position : null;
             progress?.Report(UploadAndPrintStage.Uploading);
 
             string filePath = new Uri(new Uri("http://localhost/"), fileName).LocalPath;
@@ -542,6 +549,28 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
                 }
             }
 
+            progress?.Report(UploadAndPrintStage.Processing);
+            verifyingStoredFile = true;
+            using (var verify = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                verify.CancelAfter(_timeouts.CommandTimeout);
+                verify.Token.ThrowIfCancellationRequested();
+                string? mismatch = await FindStoredFileMismatchAsync(baseUrl, storagePath, filePath, expectedSize, credential, verify.Token);
+                verify.Token.ThrowIfCancellationRequested();
+                if (mismatch is not null)
+                {
+                    _logger?.LogWarning(
+                        "PrusaLink stored file {FileName} does not match the upload ({Mismatch}); not starting the print",
+                        LogSanitizer.Sanitize(fileName),
+                        mismatch);
+                    progress?.Report(UploadAndPrintStage.Failed);
+                    return UploadAndPrintResult.FailedBeforeStart(
+                        UploadAndPrintStage.Processing,
+                        $"PrusaLink stored file does not match the upload ({mismatch}); the print was not started.");
+                }
+            }
+
+            verifyingStoredFile = false;
             progress?.Report(UploadAndPrintStage.StartingPrint);
             using var control = CancellationTokenSource.CreateLinkedTokenSource(ct);
             control.CancelAfter(_timeouts.PrintControlTimeout);
@@ -580,6 +609,14 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
             _logger?.LogWarning(ex, "PrusaLink upload failed before the print was started");
             progress?.Report(UploadAndPrintStage.Failed);
             bool timedOut = ex is OperationCanceledException or TimeoutException;
+            if (verifyingStoredFile)
+            {
+                string verifyDetail = timedOut
+                    ? "PrusaLink stored-file check timed out; the print was not started."
+                    : "PrusaLink could not verify the stored file; the print was not started.";
+                return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Processing, verifyDetail);
+            }
+
             string detail = !storageResolved
                 ? timedOut
                     ? "PrusaLink storage discovery timed out before upload."
@@ -598,6 +635,38 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
                 UploadAndPrintStage.StartingPrint,
                 "PrusaLink may have started the print before the start response was lost.");
         }
+    }
+
+    // File names are fixed per job, so a same-name upload between our PUT and POST would replace our bytes (#4210).
+    // Size is the only identity PrusaLink reports; a same-size replacement or firmware omitting size stays undetected.
+    private async Task<string?> FindStoredFileMismatchAsync(string baseUrl, string storagePath, string filePath, long? expectedSize, PrinterCredential? credential, CancellationToken ct)
+    {
+        FileInfoBase? stored;
+        try
+        {
+            stored = await _apiClient.GetFileInfoAsync(baseUrl, storagePath, filePath, credential, ct: ct);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return "file not found";
+        }
+
+        if (stored is FolderInfo)
+        {
+            return "path is a folder";
+        }
+
+        if (expectedSize is not { } expected || stored?.Size is not { } actual)
+        {
+            _logger?.LogInformation(
+                "PrusaLink stored-file size check skipped: {MissingSize} size unavailable",
+                expectedSize is null ? "uploaded" : "stored");
+            return null;
+        }
+
+        return actual == expected
+            ? null
+            : string.Create(CultureInfo.InvariantCulture, $"size {actual} bytes, uploaded {expected} bytes");
     }
 
     // Only statuses the printer itself returns for a refused start; others (408, 429, proxy 4xx) stay Unknown.

@@ -425,6 +425,9 @@ jobs:
       - name: iOS build selector tests
         run: bash scripts/ci/tests/test-select-ios-build.sh
 
+      - name: iOS PR CI routing tests
+        run: node --test scripts/ci/tests/test-ios-pr-ci-routing.mjs
+
       - name: CodeQL solution filter tests
         run: bash scripts/ci/tests/test-generate-codeql-slnf.sh
 

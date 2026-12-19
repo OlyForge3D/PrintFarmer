@@ -80,7 +80,15 @@ final class ScanViewModel {
     /// `printfarmer://spool/...` deep link, a structured spool URL/JSON QR
     /// payload, or a bare spool ID) confirmed on the active server. The view
     /// forwards it to `AppRouter.navigate(to:)` then clears it.
-    var pendingDeepLinkDestination: DeepLinkDestination?
+    var pendingDeepLinkDestination: DeepLinkDestination? {
+        didSet { pendingDeepLinkReadIntent = pendingDeepLinkDestination == nil ? nil : codeReadIntent }
+    }
+    /// The router's navigation intent when the operator read the code, or
+    /// confirmed the NFC link, behind `pendingDeepLinkDestination`. A link
+    /// parked behind the sheet during the following lookup outranks it.
+    private(set) var pendingDeepLinkReadIntent: Int?
+    private var codeReadIntent: Int?
+    private var currentNavigationIntent: @MainActor () -> Int? = { nil }
     /// Set when a scanned code is a filament product barcode — either one
     /// already mapped to a filament or an unknown valid GTIN — so the view
     /// can forward it into the existing `BarcodeIntakeView` flow, which
@@ -110,10 +118,12 @@ final class ScanViewModel {
         scanner: (any BarcodeScannerProtocol)?,
         barcodeIntakeService: any BarcodeIntakeServiceProtocol,
         spoolService: any SpoolServiceProtocol,
-        waitForScannerPresentation: @escaping @MainActor () async -> Bool = { true }
+        waitForScannerPresentation: @escaping @MainActor () async -> Bool = { true },
+        navigationIntent: @escaping @MainActor () -> Int? = { nil }
     ) {
         self.scanner = scanner
         self.waitForScannerPresentation = waitForScannerPresentation
+        self.currentNavigationIntent = navigationIntent
         self.barcodeIntakeService = barcodeIntakeService
         self.spoolService = spoolService
     }
@@ -141,6 +151,7 @@ final class ScanViewModel {
             }
             let result = await nfcScanner.scan()
             guard isViewActive else { return }
+            codeReadIntent = currentNavigationIntent()
             switch result {
             case .printerId:
                 errorMessage = Self.notSpoolTagMessage
@@ -230,19 +241,28 @@ final class ScanViewModel {
         }
     }
 
+    /// The operator chose the spool for this tag. The link request follows,
+    /// so a link arriving during it is newer than the resulting navigation.
+    func confirmNFCTagLink(uid: String) {
+        guard isViewActive, !hasFinishedNavigation, isPresentingNFCLink(uid: uid) else { return }
+        codeReadIntent = currentNavigationIntent()
+    }
+
     /// Accepts a link only while that tag's result is still presented, so a
     /// completion arriving after Cancel never navigates or replaces a newer
     /// result.
     func completeNFCTagLink(uid: String, to spool: SpoolmanSpool) {
-        guard isViewActive, !hasFinishedNavigation else { return }
-        switch pendingOutcome {
-        case .unknownNFCTag(let tag, _) where tag.uid == uid: break
-        case .staleNFCLink(let tag, _) where tag.uid == uid: break
-        default: return
-        }
+        guard isViewActive, !hasFinishedNavigation, isPresentingNFCLink(uid: uid) else { return }
         recordRecentScan(icon: "wave.3.right", title: "NFC tag linked", subtitle: "Spool #\(spool.id)")
         pendingOutcome = nil
         pendingDeepLinkDestination = .spoolDetail(id: spool.id)
+    }
+
+    private func isPresentingNFCLink(uid: String) -> Bool {
+        switch pendingOutcome {
+        case .unknownNFCTag(let tag, _), .staleNFCLink(let tag, _): tag.uid == uid
+        default: false
+        }
     }
 
     private var isAwaitingResultAcknowledgment: Bool {
@@ -323,6 +343,7 @@ final class ScanViewModel {
         let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         errorMessage = nil
+        codeReadIntent = currentNavigationIntent()
 
         // Structured spool payloads (deep link, URL or JSON forms — e.g.
         // `printfarmer://spool/42`, `https://host/spools/42`,

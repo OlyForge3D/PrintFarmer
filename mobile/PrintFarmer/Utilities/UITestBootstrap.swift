@@ -518,6 +518,11 @@ enum UITestBootstrap {
             services.spoolService = DemoSpoolService(
                 spoolOverrides: spoolOverrides
             )
+            if arguments.contains("--uitesting-retry-scanned-spool") {
+                services.spoolService = UITestSpoolCreationService(
+                    base: services.spoolService, failTargetLookupOnce: true
+                )
+            }
             if arguments.contains("--uitesting-add-spool-lifecycle") {
                 services.spoolService = UITestSpoolCreationService(base: services.spoolService)
                 let data = ScannedSpoolData(
@@ -1741,6 +1746,12 @@ enum UITestBootstrap {
         override func startLoading() {
             guard let url = request.url else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            // Keep the synthetic request pending until the test session cancels
+            // it, without blocking other requests or changing the queue.
+            if request.httpMethod == "POST", url.path.hasSuffix("/rerun"),
+               CommandLine.arguments.contains("--uitesting-hold-queue-rerun") {
                 return
             }
             let (statusCode, contentType, body) = Self.response(for: request)
@@ -2971,9 +2982,12 @@ private actor UITestSpoolCreationService: SpoolServiceProtocol {
     static let tagUID = "04AABBCCDDEEFF"
     private let base: any SpoolServiceProtocol
     private var created: [SpoolmanSpool] = []
+    private let failTargetLookupOnce: Bool
+    private var secondPageReads = 0
 
-    init(base: any SpoolServiceProtocol) {
+    init(base: any SpoolServiceProtocol, failTargetLookupOnce: Bool = false) {
         self.base = base
+        self.failTargetLookupOnce = failTargetLookupOnce
     }
 
     func listSpools(limit: Int, offset: Int, search: String?, material: String?, vendor: String?) async throws -> SpoolmanPagedResult<SpoolmanSpool> {
@@ -2988,6 +3002,15 @@ private actor UITestSpoolCreationService: SpoolServiceProtocol {
             return true
         }
         let items = initial.items + added
+        if failTargetLookupOnce {
+            // Scan validates page two first. Fail the subsequent inventory
+            // lookup, then let a real tab re-entry recover the target.
+            if offset == 1 {
+                secondPageReads += 1
+                if secondPageReads == 2 { throw NetworkError.timeout }
+            }
+            return SpoolmanPagedResult(items: Array(items.dropFirst(offset).prefix(1)), totalCount: items.count)
+        }
         return SpoolmanPagedResult(items: Array(items.dropFirst(offset).prefix(limit)), totalCount: items.count)
     }
 

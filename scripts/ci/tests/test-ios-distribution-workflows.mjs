@@ -18,7 +18,9 @@ function stepIndex(job, command) {
 
 test('both distribution paths select pinned Xcode and validate device SDK before building', () => {
   for (const job of [ci.jobs['canonical-ios-build'], beta.jobs['build-and-upload'], pr.jobs.build]) {
-    assert.equal(job['runs-on'], 'xcode-27');
+    // The PR build falls back to xcode-27 unless its selector explicitly said
+    // `false`; test-ios-pr-ci-routing.mjs evaluates that expression.
+    assert.match(job['runs-on'], job === pr.jobs.build ? /\|\| 'xcode-27' \}\}$/ : /^xcode-27$/);
     const selection = job.steps.find(step => step.run?.includes('sudo xcode-select'));
     assert.match(selection.run, /\/Applications\/Xcode_27\.2\.app/);
     assert.match(selection.run, /!= "Xcode 27\.2"/);
