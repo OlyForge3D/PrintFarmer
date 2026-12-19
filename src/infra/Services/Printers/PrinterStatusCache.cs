@@ -595,7 +595,7 @@ public class PrinterStatusCache :
         // already carry the next run's id and must not consume it.
         if (!IsActivePrint(status, previous))
         {
-            bool adoptReportedRun = previous?.ActivePrintRunId is null || previous.Status.IsOnline == false;
+            bool adoptReportedRun = previous?.ActivePrintRunId is null || !previous.Status.IsOnline;
             string? runIdAfterPrint = adoptReportedRun ? RunIdOf(status) ?? previous?.ActivePrintRunId : previous!.ActivePrintRunId;
             return (false, previous?.ActivePrintJobName, runIdAfterPrint);
         }
