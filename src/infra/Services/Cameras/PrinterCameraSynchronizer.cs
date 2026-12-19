@@ -390,6 +390,9 @@ public sealed class PrinterCameraSynchronizer(
         PrinterBackend.OctoPrint => CameraSource.OctoPrint,
         PrinterBackend.SDCP => CameraSource.SDCP,
         PrinterBackend.FlashForge => CameraSource.FlashForge,
+
+        // Prusa Connect Local exposes no camera source in phase 1 (#4238); treat any camera as standalone.
+        PrinterBackend.PrusaConnectLocal => CameraSource.Standalone,
         _ => CameraSource.Standalone,
     };
 

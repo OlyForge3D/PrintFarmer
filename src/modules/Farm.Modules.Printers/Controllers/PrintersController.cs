@@ -41,6 +41,7 @@ using PrinterDirectControl = Farm.Infrastructure.Services.Printers.PrinterDirect
 using PrinterSafetyOperation = Farm.Infrastructure.Services.Printers.PrinterSafetyOperation;
 using PrinterSafetyTelemetryNormalizer = Farm.Infrastructure.Services.Printers.PrinterSafetyTelemetryNormalizer;
 using PrinterSafetyValidationResult = Farm.Infrastructure.Services.Printers.PrinterSafetyValidationResult;
+using PrusaConnectLocalDeviceUrl = Farm.Infrastructure.Services.Printers.PrusaConnectLocalDeviceUrl;
 
 namespace Farm.Modules.Printers.Controllers;
 
@@ -409,6 +410,7 @@ public partial class PrintersController(
             PrinterBackend.OctoPrint => await TestOctoPrintConnectionAsync(httpClient, connectUri, effectiveApiKey, ct),
             PrinterBackend.SDCP => await TestSdcpConnectionAsync(connectUri, backendPort, ct),
             PrinterBackend.FlashForge => await TestFlashForgeConnectionAsync(connectUri, backendPort, ct),
+            PrinterBackend.PrusaConnectLocal => await TestPrusaConnectLocalConnectionAsync(httpClient, connectUri, apiKey, ct),
             _ => new TestConnectionResponse { Success = false, Message = $"Unsupported backend type: {backend}" }
         };
     }
@@ -689,6 +691,75 @@ public partial class PrintersController(
                 Success = false,
                 Message = $"OctoPrint returned status {(int)response.StatusCode}: {response.ReasonPhrase}"
             };
+        }
+        catch (TaskCanceledException)
+        {
+            return new TestConnectionResponse { Success = false, Message = "Connection timed out" };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new TestConnectionResponse { Success = false, Message = $"Connection failed: {ex.Message}" };
+        }
+    }
+
+    /// <summary>
+    /// Tests a Prusa Connect Local device URL with a read-only GET of the device resource.
+    /// </summary>
+    private static async Task<TestConnectionResponse> TestPrusaConnectLocalConnectionAsync(
+        HttpClient httpClient, Uri serverUrl, string? apiKey, CancellationToken ct)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(serverUrl, out Uri? origin, out Guid deviceId))
+        {
+            return new TestConnectionResponse
+            {
+                Success = false,
+                Message = "Prusa Connect Local URL must be http(s)://host:port/api/v1/devices/{device-id}"
+            };
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, PrusaConnectLocalDeviceUrl.Build(origin, deviceId));
+        request.Headers.Accept.ParseAdd("application/json");
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        }
+
+        try
+        {
+            using HttpResponseMessage response = await httpClient.SendAsync(request, ct);
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return new TestConnectionResponse { Success = false, Message = "Authentication failed - check the API token" };
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new TestConnectionResponse { Success = false, Message = "Device not found on the Prusa Connect Local server" };
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return new TestConnectionResponse
+                {
+                    Success = false,
+                    Message = $"Prusa Connect Local returned status {(int)response.StatusCode}"
+                };
+            }
+
+            using JsonDocument document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            bool matches = document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("id", out JsonElement id) &&
+                id.ValueKind == JsonValueKind.String &&
+                Guid.TryParse(id.GetString(), out Guid reported) &&
+                reported == deviceId;
+            return matches
+                ? new TestConnectionResponse { Success = true, Message = "Successfully connected to Prusa Connect Local device" }
+                : new TestConnectionResponse { Success = false, Message = "The server did not return the expected Prusa Connect Local device" };
+        }
+        catch (JsonException)
+        {
+            return new TestConnectionResponse { Success = false, Message = "The server did not return a Prusa Connect Local device" };
         }
         catch (TaskCanceledException)
         {
