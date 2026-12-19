@@ -132,6 +132,8 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 var bottom = farmScroll.frame.maxY
                 let scan = app.buttons["navigation.scan"]
                 if scan.exists { bottom = min(bottom, scan.frame.minY - 8) }
+                let inlineSearch = app.textFields["farm.search.field"]
+                if inlineSearch.exists { bottom = min(bottom, inlineSearch.frame.minY - 8) }
                 let keyboard = app.keyboards.firstMatch
                 if keyboard.exists { bottom = min(bottom, keyboard.frame.minY - 8) }
                 return farmScroll.frame.contains(point) && point.y < bottom ? point : nil
@@ -139,7 +141,10 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             // Search by name rather than scrolling through the full grid to locate a target card.
             if tapPoint() == nil, let name = Self.fixturePrinterNames[printerID] {
                 searchFarm(name)
-                XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+                // The app-owned field dismisses the keyboard on Return; native search may keep it on iPad.
+                if app.textFields["farm.search.field"].exists {
+                    XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+                }
                 _ = printerCard.waitForExistence(timeout: 8)
             }
             guard let point = tapPoint() else {
@@ -157,13 +162,18 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             let searchButton = app.buttons["farm.search"]
             let inline = app.textFields["farm.search.field"]
             let native = app.searchFields.element
+            let either = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'farm.search.field' OR elementType == %d",
+                XCUIElement.ElementType.searchField.rawValue
+            )).firstMatch
             func presentField() -> XCUIElement {
                 if !inline.exists && !native.exists {
                     XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
                     searchButton.tap()
                 }
+                // iOS 27.2 at accessibility sizes inserts the app-owned field; wait before choosing.
+                XCTAssertTrue(either.waitForExistence(timeout: 8))
                 let field = inline.exists ? inline : native
-                XCTAssertTrue(field.waitForExistence(timeout: 8))
                 field.tap()
                 return field
             }
@@ -1687,6 +1697,10 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
         XCTAssertTrue(farm.waitForExistence(timeout: 8))
         farm.tap()
+        let searchButton = app.buttons["farm.search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
+        searchButton.tap()
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Search must open the keyboard on the first tap")
         var keyboardUpField = CGRect.null
         searchFarm("Prusa MK4 #1") {
             XCTAssertTrue(self.app.keyboards.element.waitForExistence(timeout: 8))
@@ -1704,6 +1718,11 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         // iOS 27.2's native floating bar kept intercepting touches at its keyboard-up frame (#4240).
         let window = app.windows.element(boundBy: 0).frame
         XCTAssertFalse(keyboardUpField.isNull, "The keyboard-up search field frame must be recorded")
+        let geometry = XCTAttachment(string: "device=\(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.model) window=\(window) " +
+            "keyboardUpField=\(keyboardUpField) card=\(card.frame)")
+        geometry.name = "farm-search-geometry"
+        geometry.lifetime = .keepAlways
+        add(geometry)
         let overlap = keyboardUpField.insetBy(dx: 8, dy: 8).intersection(card.frame.insetBy(dx: 8, dy: 8))
         XCTAssertFalse(overlap.isEmpty, "The regression tap must hit the card inside the former band")
         attachScreen("farm-search-submitted")

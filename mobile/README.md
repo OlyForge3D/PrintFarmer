@@ -308,6 +308,13 @@ pending destination. If you leave Filament during an inventory NFC lookup,
 the result waits for your return unless a newer scan or link replaces it.
 A new inventory scan also replaces a spool link still loading or awaiting retry.
 
+On iOS 27.2 and later, at accessibility text sizes in compact width, Farm search
+uses an app-owned field above the Scan dock instead of the system floating
+search bar. The system bar keeps intercepting taps at its keyboard-up position
+after Return ([#4240](https://github.com/OlyForge3D/PrintFarmer/issues/4240)).
+Return keeps the query, Clear empties it, and Cancel (or the VoiceOver escape
+gesture) clears it and closes search.
+
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
 submitting the authenticated rerun; it is unavailable offline and in Demo mode.

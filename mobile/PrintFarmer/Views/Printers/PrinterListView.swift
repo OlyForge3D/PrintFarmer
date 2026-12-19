@@ -179,6 +179,14 @@ struct PrinterListView: View {
                     inlineSearch
                 }
             }
+            .onChange(of: usesInlineSearch) {
+                // Switching search modes mid-query must not leave the Farm filtered without a visible field.
+                guard !viewModel.searchText.isEmpty else { return }
+                isSearchPresented = true
+                Task { @MainActor in
+                    if !viewModel.searchText.isEmpty { isSearchPresented = true }
+                }
+            }
             .navigationTitle(navigationContext.navigationTitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -227,27 +235,31 @@ struct PrinterListView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($isInlineSearchFocused)
+                .onAppear { isInlineSearchFocused = true }
                 .onSubmit { isInlineSearchFocused = false }
                 .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
                 .accessibilityIdentifier("farm.search.field")
 
             if !viewModel.searchText.isEmpty {
-                inlineSearchButton("Clear text", icon: "delete.left") {
+                inlineSearchButton("Clear text", icon: "xmark.circle.fill") {
                     viewModel.searchText = ""
                 }
                 .accessibilityIdentifier("farm.search.clear")
             }
 
-            inlineSearchButton("Cancel search", icon: "xmark") {
-                isInlineSearchFocused = false
-                isSearchPresented = false
-                viewModel.searchText = ""
-            }
-            .accessibilityIdentifier("farm.search.cancel")
+            inlineSearchButton("Cancel search", icon: "xmark", action: cancelInlineSearch)
+                .accessibilityIdentifier("farm.search.cancel")
         }
         .padding(.horizontal)
         .padding(.vertical, 4)
         .background(Color.pfBackground)
+        .accessibilityAction(.escape, cancelInlineSearch)
+    }
+
+    private func cancelInlineSearch() {
+        isInlineSearchFocused = false
+        isSearchPresented = false
+        viewModel.searchText = ""
     }
 
     private func inlineSearchButton(
@@ -259,8 +271,8 @@ struct PrinterListView: View {
             Label(title, systemImage: icon)
                 .labelStyle(.iconOnly)
                 .frame(
-                    width: RootNavigationChrome.minimumTouchTarget,
-                    height: RootNavigationChrome.minimumTouchTarget
+                    minWidth: RootNavigationChrome.minimumTouchTarget,
+                    minHeight: RootNavigationChrome.minimumTouchTarget
                 )
                 .contentShape(Rectangle())
         }
