@@ -1,0 +1,168 @@
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Farm.Backend.Plugin.PrusaConnectLocal;
+
+// Wire models for the Prusa Connect Local HTTP API (snake_case JSON). Every property is
+// optional and unknown keys are ignored so newer server versions remain readable.
+
+/// <summary>A page of devices.</summary>
+internal sealed class PclDeviceList
+{
+    public List<PclDevice>? Items { get; set; }
+
+    public int? Total { get; set; }
+
+    public int? Limit { get; set; }
+
+    public int? Offset { get; set; }
+}
+
+/// <summary>A device managed by the Prusa Connect Local server.</summary>
+internal sealed class PclDevice
+{
+    public string? Kind { get; set; }
+
+    public string? Id { get; set; }
+
+    public string? Name { get; set; }
+
+    public string? Vendor { get; set; }
+
+    public string? Model { get; set; }
+
+    public string? Firmware { get; set; }
+
+    public string? Serial { get; set; }
+
+    public bool? Connected { get; set; }
+
+    public List<string>? Capabilities { get; set; }
+
+    /// <summary>Flat pointer-keyed state map (for example <c>/temperature/bed</c>).</summary>
+    public Dictionary<string, JsonElement>? State { get; set; }
+}
+
+/// <summary>Current and last job for a device.</summary>
+internal sealed class PclDeviceJobs
+{
+    public PclJob? Current { get; set; }
+
+    public PclJob? Last { get; set; }
+}
+
+/// <summary>A print job.</summary>
+internal sealed class PclJob
+{
+    public string? Id { get; set; }
+
+    public JsonElement? DeviceJobId { get; set; }
+
+    public string? DeviceId { get; set; }
+
+    public string? Path { get; set; }
+
+    public string? DisplayName { get; set; }
+
+    public string? State { get; set; }
+
+    public double? Progress { get; set; }
+
+    public long? TimeRemainingMs { get; set; }
+
+    public DateTimeOffset? Started { get; set; }
+
+    public DateTimeOffset? Ended { get; set; }
+
+    public string? Outcome { get; set; }
+}
+
+/// <summary>A page of job history.</summary>
+internal sealed class PclJobHistoryPage
+{
+    public List<PclJob>? Items { get; set; }
+
+    public string? Cursor { get; set; }
+}
+
+/// <summary>Storage list for a device.</summary>
+internal sealed class PclStorageList
+{
+    public List<PclStorage>? Items { get; set; }
+}
+
+/// <summary>A storage mount on a device.</summary>
+internal sealed class PclStorage
+{
+    public string? Mountpoint { get; set; }
+
+    public string? Name { get; set; }
+
+    public string? Type { get; set; }
+
+    public bool? ReadOnly { get; set; }
+}
+
+/// <summary>A directory listing.</summary>
+internal sealed class PclFileList
+{
+    public List<PclFileEntry>? Items { get; set; }
+
+    public bool? Stale { get; set; }
+}
+
+/// <summary>A file or folder entry.</summary>
+internal sealed class PclFileEntry
+{
+    public string? Path { get; set; }
+
+    public string? Name { get; set; }
+
+    public string? DisplayName { get; set; }
+
+    public bool? Folder { get; set; }
+
+    public long? Size { get; set; }
+
+    public DateTimeOffset? Modified { get; set; }
+}
+
+/// <summary>An RFC 9457 problem document.</summary>
+internal sealed class PclProblem
+{
+    public string? Title { get; set; }
+
+    public string? Detail { get; set; }
+
+    public int? Status { get; set; }
+}
+
+/// <summary>A CloudEvent envelope delivered over the event stream.</summary>
+internal sealed class PclCloudEvent
+{
+    public string? Type { get; set; }
+
+    public string? Subject { get; set; }
+
+    public JsonElement? Data { get; set; }
+}
+
+/// <summary>A telemetry sample payload: a single state-map path and its new value.</summary>
+internal sealed class PclTelemetrySample
+{
+    public string? Path { get; set; }
+
+    public JsonElement? Value { get; set; }
+}
+
+/// <summary>Shared JSON options for the Prusa Connect Local wire format.</summary>
+internal static class PclJson
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,
+    };
+}

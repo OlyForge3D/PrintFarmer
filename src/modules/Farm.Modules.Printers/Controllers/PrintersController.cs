@@ -41,6 +41,7 @@ using PrinterDirectControl = Farm.Infrastructure.Services.Printers.PrinterDirect
 using PrinterSafetyOperation = Farm.Infrastructure.Services.Printers.PrinterSafetyOperation;
 using PrinterSafetyTelemetryNormalizer = Farm.Infrastructure.Services.Printers.PrinterSafetyTelemetryNormalizer;
 using PrinterSafetyValidationResult = Farm.Infrastructure.Services.Printers.PrinterSafetyValidationResult;
+using PrusaConnectLocalDeviceUrl = Farm.Infrastructure.Services.Printers.PrusaConnectLocalDeviceUrl;
 
 namespace Farm.Modules.Printers.Controllers;
 
@@ -409,6 +410,8 @@ public partial class PrintersController(
             PrinterBackend.OctoPrint => await TestOctoPrintConnectionAsync(httpClient, connectUri, effectiveApiKey, ct),
             PrinterBackend.SDCP => await TestSdcpConnectionAsync(connectUri, backendPort, ct),
             PrinterBackend.FlashForge => await TestFlashForgeConnectionAsync(connectUri, backendPort, ct),
+            PrinterBackend.PrusaConnectLocal => await TestPrusaConnectLocalConnectionAsync(
+                httpClient, connectUri, connectUri != serverUrl ? serverUrl : null, apiKey, backendPort, PrusaConnectLocalRequestTimeout, ct),
             _ => new TestConnectionResponse { Success = false, Message = $"Unsupported backend type: {backend}" }
         };
     }
@@ -698,6 +701,157 @@ public partial class PrintersController(
         {
             return new TestConnectionResponse { Success = false, Message = $"Connection failed: {ex.Message}" };
         }
+    }
+
+    private const int MaxPrusaConnectLocalDeviceBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// Gets or sets the deadline covering the Prusa Connect Local device request and its bounded body read
+    /// (headers-first reads are not covered by <see cref="HttpClient.Timeout"/>). Tests shorten it.
+    /// </summary>
+    internal TimeSpan PrusaConnectLocalRequestTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Tests a Prusa Connect Local device URL with a read-only GET of the device resource.
+    /// </summary>
+    /// <param name="httpClient">Vetted egress client.</param>
+    /// <param name="serverUrl">Connection URL (pinned to the vetted address when available).</param>
+    /// <param name="pinnedOriginalUrl">The caller's original URL when <paramref name="serverUrl"/> was pinned; otherwise null.</param>
+    /// <param name="apiKey">
+    /// Optional bearer token. Only the API key is used (never the password) so the test matches the runtime client,
+    /// which authenticates with the stored API key alone.
+    /// </param>
+    /// <param name="backendPort">Optional port; applied when the URL has no explicit port and must match otherwise.</param>
+    /// <param name="requestTimeout">Deadline for the request plus the bounded body read.</param>
+    /// <param name="ct">Cancellation token.</param>
+    private static async Task<TestConnectionResponse> TestPrusaConnectLocalConnectionAsync(
+        HttpClient httpClient,
+        Uri serverUrl,
+        Uri? pinnedOriginalUrl,
+        string? apiKey,
+        int? backendPort,
+        TimeSpan requestTimeout,
+        CancellationToken ct)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(serverUrl, out Uri? origin, out Guid deviceId))
+        {
+            return new TestConnectionResponse
+            {
+                Success = false,
+                Message = "Prusa Connect Local URL must be http(s)://host:port/api/v1/devices/{device-id}"
+            };
+        }
+
+        Uri displayUrl = pinnedOriginalUrl ?? serverUrl;
+        if (backendPort.HasValue && backendPort.Value != origin.Port)
+        {
+            if (!displayUrl.IsDefaultPort)
+            {
+                return new TestConnectionResponse
+                {
+                    Success = false,
+                    Message = "The backend port does not match the port in the Prusa Connect Local URL"
+                };
+            }
+
+            if (backendPort.Value is < 1 or > 65535)
+            {
+                return new TestConnectionResponse { Success = false, Message = "The backend port is not a valid TCP port" };
+            }
+
+            origin = new UriBuilder(origin) { Port = backendPort.Value }.Uri;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, PrusaConnectLocalDeviceUrl.Build(origin, deviceId));
+        request.Headers.Accept.ParseAdd("application/json");
+        if (pinnedOriginalUrl is not null && origin.Port != serverUrl.Port)
+        {
+            request.Headers.Host = $"{pinnedOriginalUrl.Host}:{origin.Port}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(requestTimeout);
+        try
+        {
+            using HttpResponseMessage response = await httpClient.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return new TestConnectionResponse { Success = false, Message = "Authentication failed - check the API token" };
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new TestConnectionResponse { Success = false, Message = "Device not found on the Prusa Connect Local server" };
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return new TestConnectionResponse
+                {
+                    Success = false,
+                    Message = $"Prusa Connect Local returned status {(int)response.StatusCode}"
+                };
+            }
+
+            byte[]? body = await ReadBoundedBodyAsync(response.Content, MaxPrusaConnectLocalDeviceBytes, timeoutCts.Token);
+            if (body is null)
+            {
+                return new TestConnectionResponse { Success = false, Message = "The Prusa Connect Local device response was too large" };
+            }
+
+            using JsonDocument document = JsonDocument.Parse(body);
+            bool matches = document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("id", out JsonElement id) &&
+                id.ValueKind == JsonValueKind.String &&
+                Guid.TryParse(id.GetString(), out Guid reported) &&
+                reported == deviceId;
+            return matches
+                ? new TestConnectionResponse { Success = true, Message = "Successfully connected to Prusa Connect Local device" }
+                : new TestConnectionResponse { Success = false, Message = "The server did not return the expected Prusa Connect Local device" };
+        }
+        catch (JsonException)
+        {
+            return new TestConnectionResponse { Success = false, Message = "The server did not return a Prusa Connect Local device" };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new TestConnectionResponse { Success = false, Message = "Connection timed out" };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new TestConnectionResponse { Success = false, Message = $"Connection failed: {ex.Message}" };
+        }
+    }
+
+    /// <summary>Reads at most <paramref name="maxBytes"/>; returns null when the body is larger.</summary>
+    private static async Task<byte[]?> ReadBoundedBodyAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > maxBytes)
+        {
+            return null;
+        }
+
+        await using Stream stream = await content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + read > maxBytes)
+            {
+                return null;
+            }
+
+            await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
+        }
+
+        return buffer.ToArray();
     }
 
     /// <summary>

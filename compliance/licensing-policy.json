@@ -274,8 +274,15 @@
         "path": "src/tests/Farm.Modules.Printers.Tests/Controllers/PrintersControllerTestConnectionTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "2b37ca011dc0baf5ac3ceff7569d873e97e370f6c6cfa28ebfdc8fba20ed280a",
-        "contentSha256": "c8362150eb5833ded9b814f4b95011aa2f32deffa1781b043b26e25858bb2dc8",
+        "contentSha256": "f3b76d90aa58e10dc56e2a478c7185f7a966eca77c202f5daa1737b26cb7d523",
         "reason": "Synthetic credentialed printer.local URL tests rejection before network egress."
+      },
+      {
+        "path": "src/tests/Farm.Backend.Plugins.Tests/Backends/PrusaConnectLocalProtocolTests.cs",
+        "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
+        "matchSha256": "fdda8961c7346f6e935394f6a3c69be76d6d8ff3f18251e3cb5c4f6b65f296e3",
+        "contentSha256": "b1b35d1a0e70c06a2070e76275caf4e605d28ab572db84fae909bf95b7ff7237",
+        "reason": "Synthetic credentialed TEST-NET Prusa Connect Local device URL tests rejection of userinfo."
       },
       {
         "path": "src/tests/Farm.Modules.PrintQueue.Tests/Services/Queue/PrintJobManagementSecurityTests.cs",

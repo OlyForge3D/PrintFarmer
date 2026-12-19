@@ -684,7 +684,7 @@ public class PrintersService(
     {
         if (!string.IsNullOrWhiteSpace(job.ThumbnailUrl))
         {
-            return backend == PrinterBackend.PrusaLink
+            return backend is PrinterBackend.PrusaLink or PrinterBackend.PrusaConnectLocal
                 ? $"/api/printers/{printer.Id:D}/history/{Uri.EscapeDataString(job.JobId)}/thumbnail"
                 : job.ThumbnailUrl;
         }
@@ -6414,7 +6414,12 @@ public class PrintersService(
     {
         // Normalize the input: ensure scheme and remove port (port is stored separately in BackendPort)
         Uri uri = new(serverUrl);
-        string normalizedInputUrl = $"{uri.Scheme}://{uri.Host}";
+
+        // Prusa Connect Local addresses a single device by path (/api/v1/devices/{uuid}); keep it.
+        string preservedPath = backend == PrinterBackend.PrusaConnectLocal
+            ? uri.AbsolutePath.TrimEnd('/')
+            : string.Empty;
+        string normalizedInputUrl = $"{uri.Scheme}://{uri.Host}{preservedPath}";
 
         // Parse ServerUrl to resolve hostname and extract IP
         string? resolvedIp = null;
@@ -6429,6 +6434,13 @@ public class PrintersService(
                 if (firstIp is not null)
                 {
                     UriBuilder ub = new(uri) { Host = firstIp.ToString() };
+                    if (backend == PrinterBackend.PrusaConnectLocal)
+                    {
+                        ub.Path = preservedPath;
+                        ub.Query = string.Empty;
+                        ub.Fragment = string.Empty;
+                    }
+
                     resolvedBase = ub.Uri.ToString().TrimEnd('/');
                     resolvedIp = firstIp.ToString();
                 }

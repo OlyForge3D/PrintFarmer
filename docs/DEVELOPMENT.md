@@ -19,7 +19,8 @@ src/
 │   ├── Farm.Backend.Plugin.PrusaLink/ # Prusa 3D
 │   ├── Farm.Backend.Plugin.OctoPrint/ # OctoPrint
 │   ├── Farm.Backend.Plugin.Sdcp/      # Generic SDCP
-│   └── Farm.Backend.Plugin.FlashForge/ # FlashForge
+│   ├── Farm.Backend.Plugin.FlashForge/ # FlashForge
+│   └── Farm.Backend.Plugin.PrusaConnectLocal/ # Prusa Connect Local (read-only)
 ├── infra/
 │   ├── Domain/Entities.cs # Domain models
 │   ├── Models.cs          # DTOs

@@ -69,7 +69,13 @@ public enum PrinterBackend
     OctoPrint = 4,
 
     /// <summary>FlashForge proprietary TCP protocol (FlashForge/Adventurer/Creator printers).</summary>
-    FlashForge = 5
+    FlashForge = 5,
+
+    /// <summary>
+    /// Prusa Connect Local service (read-only in phase 1). One printer maps to one PCL device,
+    /// addressed as <c>http(s)://host:port/api/v1/devices/{device-uuid}</c>.
+    /// </summary>
+    PrusaConnectLocal = 6
 }
 
 /// <summary>

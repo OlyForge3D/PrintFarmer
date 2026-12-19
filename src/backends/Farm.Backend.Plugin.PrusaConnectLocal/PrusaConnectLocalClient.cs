@@ -1,0 +1,673 @@
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Text.Json;
+using Farm.Infrastructure;
+using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Printers;
+using Microsoft.Extensions.Logging;
+
+namespace Farm.Backend.Plugin.PrusaConnectLocal;
+
+/// <summary>
+/// Read-only backend client for a single device on a Prusa Connect Local server.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The printer's backend URL identifies the device (<c>/api/v1/devices/{uuid}</c>); see
+/// <see cref="PrusaConnectLocalDeviceUrl"/>. Every request is an HTTP GET issued through
+/// <see cref="PrusaConnectLocalApi"/>. The API key, when configured, is sent as a bearer token.
+/// </para>
+/// <para>
+/// History from Prusa Connect Local is observational only. It never supplies
+/// <see cref="HistoryListResponse.AuthorityEvidence"/>, so queue fences, completion
+/// reconciliation and orphan recovery never treat it as an authoritative source.
+/// </para>
+/// </remarks>
+public sealed class PrusaConnectLocalClient : IPrusaConnectLocalClient
+{
+    /// <summary>Maximum thumbnail size accepted.</summary>
+    internal const int MaxThumbnailBytes = 10 * 1024 * 1024;
+
+    internal const int DevicePageSize = 100;
+    internal const int MaxDevicePages = 10;
+    internal const int HistoryPageSize = 100;
+    internal const int MaxHistoryPages = 20;
+    internal const int MaxFileDirectoryDepth = 4;
+    internal const int MaxFileRequests = 50;
+    internal const int MaxFileItems = 2000;
+
+    private static readonly string[] PrintableExtensions = [".gcode", ".bgcode", ".gco", ".g"];
+
+    private static readonly HashSet<string> AllowedThumbnailTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+    };
+
+    private readonly HttpClient _httpClient;
+    private readonly PrusaConnectLocalApi _api;
+    private readonly ILogger<PrusaConnectLocalClient> _logger;
+    private readonly bool _ownsHttpClient;
+    private int _disposed;
+
+    /// <summary>Creates a client over a vetted HTTP client.</summary>
+    /// <param name="httpClient">The vetted egress HTTP client.</param>
+    /// <param name="logger">Logger.</param>
+    /// <param name="ownsHttpClient">Whether this client disposes <paramref name="httpClient"/>.</param>
+    public PrusaConnectLocalClient(HttpClient httpClient, ILogger<PrusaConnectLocalClient> logger, bool ownsHttpClient = false)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentNullException.ThrowIfNull(logger);
+        _httpClient = httpClient;
+        _api = new PrusaConnectLocalApi(httpClient);
+        _logger = logger;
+        _ownsHttpClient = ownsHttpClient;
+    }
+
+    /// <inheritdoc />
+    public PrinterControlCapabilities ControlCapabilities { get; } = new();
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<PrusaConnectLocalDeviceSummary>> ListDevicesAsync(
+        Uri serverUrl,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(serverUrl);
+        if (!serverUrl.IsAbsoluteUri ||
+            (serverUrl.Scheme != Uri.UriSchemeHttp && serverUrl.Scheme != Uri.UriSchemeHttps) ||
+            !string.IsNullOrEmpty(serverUrl.UserInfo))
+        {
+            throw new ArgumentException("An absolute http(s) server URL without credentials is required.", nameof(serverUrl));
+        }
+
+        Uri origin = new UriBuilder(serverUrl.Scheme, serverUrl.Host, serverUrl.Port).Uri;
+        List<PrusaConnectLocalDeviceSummary> devices = [];
+        HashSet<Guid> seen = [];
+        int offset = 0;
+        for (int page = 0; page < MaxDevicePages; page++)
+        {
+            PclDeviceList list = await _api.GetJsonAsync<PclDeviceList>(
+                PrusaConnectLocalApi.DeviceListUri(origin, DevicePageSize, offset), Bearer(credential), ct).ConfigureAwait(false);
+            List<PclDevice> items = list.Items ?? [];
+            foreach (PclDevice device in items)
+            {
+                if (!string.Equals(device.Kind ?? "printer", "printer", StringComparison.OrdinalIgnoreCase) ||
+                    !Guid.TryParseExact(device.Id, "D", out Guid id) ||
+                    id == Guid.Empty ||
+                    !seen.Add(id))
+                {
+                    continue;
+                }
+
+                devices.Add(new PrusaConnectLocalDeviceSummary(
+                    id,
+                    PrusaConnectLocalDeviceUrl.Build(origin, id),
+                    device.Name,
+                    device.Model,
+                    device.Serial,
+                    device.Firmware,
+                    device.Connected == true));
+            }
+
+            offset += items.Count;
+            if (items.Count == 0 || list.Total is not int total || offset >= total)
+            {
+                break;
+            }
+        }
+
+        return devices;
+    }
+
+    /// <inheritdoc />
+    public async Task<PrinterStatus> GetStatusAsync(string baseUrl, CancellationToken ct = default)
+    {
+        PrinterCompositeStatus status = await GetCompositeStatusAsync(baseUrl, ct).ConfigureAwait(false);
+        return new PrinterStatus(status.IsOnline, status.State);
+    }
+
+    /// <inheritdoc />
+    public Task<PrinterCompositeStatus> GetCompositeStatusAsync(string baseUrl, CancellationToken ct = default) =>
+        GetCompositeStatusAsync(baseUrl, credential: null, ct);
+
+    /// <summary>
+    /// Reads the composite status with an optional credential.
+    /// </summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="credential">Optional credential.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The composite status; offline when the server or device is unavailable.</returns>
+    public async Task<PrinterCompositeStatus> GetCompositeStatusAsync(
+        string baseUrl,
+        PrinterCredential? credential,
+        CancellationToken ct)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            return PrusaConnectLocalStateMapper.Offline();
+        }
+
+        try
+        {
+            string? bearer = Bearer(credential);
+            PclDevice device = await _api.GetJsonAsync<PclDevice>(
+                PrusaConnectLocalApi.DeviceUri(origin, deviceId), bearer, ct).ConfigureAwait(false);
+            if (device.Connected != true)
+            {
+                return PrusaConnectLocalStateMapper.Offline();
+            }
+
+            PclJob? current = null;
+            try
+            {
+                PclDeviceJobs jobs = await _api.GetJsonAsync<PclDeviceJobs>(
+                    PrusaConnectLocalApi.JobsUri(origin, deviceId), bearer, ct).ConfigureAwait(false);
+                current = jobs.Current;
+            }
+            catch (PrusaConnectLocalApiException ex) when (ex.Kind != PrusaConnectLocalFailureKind.Auth)
+            {
+                _logger.LogDebug("Prusa Connect Local job read failed ({Kind})", ex.Kind);
+            }
+
+            return PrusaConnectLocalStateMapper.MapComposite(
+                device.Connected,
+                device.State,
+                current,
+                CurrentJobThumbnailUrl(origin, deviceId, current));
+        }
+        catch (PrusaConnectLocalApiException ex)
+        {
+            _logger.LogDebug("Prusa Connect Local status read failed ({Kind}, {Status})", ex.Kind, (int?)ex.StatusCode);
+            return PrusaConnectLocalStateMapper.Offline();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<StandardPrinterInfo> GetPrinterInformationAsync(
+        string baseUrl,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        PclDevice device = await _api.GetJsonAsync<PclDevice>(
+            PrusaConnectLocalApi.DeviceUri(origin, deviceId), Bearer(credential), ct).ConfigureAwait(false);
+        int? toolCount = device.State is null ? null : PrusaConnectLocalStateMapper.GetInt(device.State, "/tool_count");
+        return new StandardPrinterInfo
+        {
+            Name = device.Name ?? string.Empty,
+            Firmware = device.Firmware ?? string.Empty,
+            Model = device.Model ?? string.Empty,
+            BackendVersion = null,
+            ApiVersion = "v1",
+            ToolCount = toolCount,
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<PrinterJob?> GetJobAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        PclDeviceJobs jobs = await _api.GetJsonAsync<PclDeviceJobs>(
+            PrusaConnectLocalApi.JobsUri(origin, deviceId), Bearer(credential), ct).ConfigureAwait(false);
+        return MapCurrentJob(origin, deviceId, jobs.Current);
+    }
+
+    /// <inheritdoc />
+    public Task<PrinterJob?> GetCurrentJobAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        GetJobAsync(baseUrl, credential, ct);
+
+    /// <inheritdoc />
+    public async Task<HistoryThumbnailContent?> GetCurrentJobThumbnailAsync(
+        string baseUrl,
+        string thumbnailUrl,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        if (!IsValidThumbnailUri(origin, deviceId, thumbnailUrl, out Uri? uri))
+        {
+            _logger.LogWarning("Rejected Prusa Connect Local thumbnail URL outside the device thumbnail endpoint");
+            return null;
+        }
+
+        return await FetchThumbnailAsync(uri, Bearer(credential), ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<HistoryListResponse?> GetHistoryListAsync(
+        string baseUrl,
+        int? limit = null,
+        int? start = null,
+        DateTime? since = null,
+        DateTime? before = null,
+        string? order = null,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        string? bearer = Bearer(credential);
+        List<HistoryJob> jobs = [];
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        string? cursor = null;
+        int examined = 0;
+        for (int page = 0; page < MaxHistoryPages; page++)
+        {
+            PclJobHistoryPage history = await _api.GetJsonAsync<PclJobHistoryPage>(
+                PrusaConnectLocalApi.JobHistoryUri(origin, deviceId, HistoryPageSize, cursor), bearer, ct).ConfigureAwait(false);
+            List<PclJob> items = history.Items ?? [];
+            examined += items.Count;
+            foreach (PclJob item in items)
+            {
+                HistoryJob? mapped = MapHistoryJob(origin, deviceId, item);
+                if (mapped is not null && seen.Add(mapped.JobId))
+                {
+                    jobs.Add(mapped);
+                }
+            }
+
+            // An empty (or repeated) cursor marks the end of history.
+            if (string.IsNullOrEmpty(history.Cursor) || history.Cursor == cursor || items.Count == 0)
+            {
+                break;
+            }
+
+            cursor = history.Cursor;
+        }
+
+        double? sinceSeconds = since is DateTime s ? ToUnixSeconds(s) : null;
+        double? beforeSeconds = before is DateTime b ? ToUnixSeconds(b) : null;
+        IEnumerable<HistoryJob> filtered = jobs.Where(j =>
+            (sinceSeconds is null || j.StartTime > sinceSeconds) &&
+            (beforeSeconds is null || j.StartTime < beforeSeconds));
+        filtered = string.Equals(order, "asc", StringComparison.OrdinalIgnoreCase)
+            ? filtered.OrderBy(j => j.StartTime)
+            : filtered.OrderByDescending(j => j.StartTime);
+
+        List<HistoryJob> all = filtered.ToList();
+        HistoryJob[] window = all
+            .Skip(Math.Max(0, start ?? 0))
+            .Take(limit is int l && l > 0 ? l : int.MaxValue)
+            .ToArray();
+
+        // AuthorityEvidence is intentionally left null: this history is non-authoritative.
+        return new HistoryListResponse
+        {
+            Count = all.Count,
+            Jobs = window,
+            ExaminedSourceEntries = examined,
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<HistoryJob?> GetHistoryJobAsync(
+        string baseUrl,
+        string jobId,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        PclJob? job = await GetDeviceJobAsync(origin, deviceId, jobId, Bearer(credential), ct).ConfigureAwait(false);
+        return job is null ? null : MapHistoryJob(origin, deviceId, job);
+    }
+
+    /// <inheritdoc />
+    public Task<HistoryTotals?> GetHistoryTotalsAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        Task.FromResult<HistoryTotals?>(null);
+
+    /// <inheritdoc />
+    /// <remarks>Read-only backend: never sends a request and always reports failure.</remarks>
+    public Task<bool> DeleteHistoryJobAsync(string baseUrl, string jobId, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        Task.FromResult(false);
+
+    /// <inheritdoc />
+    public async Task<HistoryThumbnailContent> GetHistoryThumbnailAsync(
+        string baseUrl,
+        string jobId,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        string? bearer = Bearer(credential);
+        PclJob? job = await GetDeviceJobAsync(origin, deviceId, jobId, bearer, ct).ConfigureAwait(false);
+        if (job is null || string.IsNullOrWhiteSpace(job.Path))
+        {
+            throw new KeyNotFoundException("History job thumbnail was not found.");
+        }
+
+        Uri uri = PrusaConnectLocalApi.ThumbnailUri(origin, deviceId, job.Path);
+        return await FetchThumbnailAsync(uri, bearer, ct).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException("History job thumbnail was not found.");
+    }
+
+    /// <inheritdoc />
+    public async Task<List<PrinterFileInfo>> GetFileListAsync(
+        string baseUrl,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        (Uri origin, Guid deviceId) = ParseOrThrow(baseUrl);
+        string? bearer = Bearer(credential);
+        PclStorageList storages = await _api.GetJsonAsync<PclStorageList>(
+            PrusaConnectLocalApi.StoragesUri(origin, deviceId), bearer, ct).ConfigureAwait(false);
+
+        List<PrinterFileInfo> files = [];
+        Queue<(string Path, int Depth)> pending = new();
+        foreach (PclStorage storage in storages.Items ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(storage.Mountpoint))
+            {
+                pending.Enqueue(("/" + storage.Mountpoint.Trim().Trim('/'), 0));
+            }
+        }
+
+        int requests = 1;
+        while (pending.Count > 0 && requests < MaxFileRequests && files.Count < MaxFileItems)
+        {
+            (string path, int depth) = pending.Dequeue();
+            requests++;
+            PclFileList listing;
+            try
+            {
+                listing = await _api.GetJsonAsync<PclFileList>(
+                    PrusaConnectLocalApi.FilesUri(origin, deviceId, path), bearer, ct).ConfigureAwait(false);
+            }
+            catch (PrusaConnectLocalApiException ex) when (ex.Kind == PrusaConnectLocalFailureKind.NotFound)
+            {
+                continue;
+            }
+
+            if (listing.Stale == true)
+            {
+                _logger.LogDebug("Prusa Connect Local reported a stale file listing; using it without refreshing");
+            }
+
+            foreach (PclFileEntry entry in listing.Items ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(entry.Path))
+                {
+                    continue;
+                }
+
+                if (entry.Folder == true)
+                {
+                    if (depth + 1 < MaxFileDirectoryDepth)
+                    {
+                        pending.Enqueue(("/" + entry.Path.Trim('/'), depth + 1));
+                    }
+
+                    continue;
+                }
+
+                if (!IsPrintableFile(entry.Path))
+                {
+                    continue;
+                }
+
+                files.Add(new PrinterFileInfo
+                {
+                    Name = !string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.DisplayName : entry.Name ?? entry.Path,
+                    Path = entry.Path,
+                    Size = entry.Size,
+                    Modified = entry.Modified?.ToUnixTimeSeconds(),
+                    ThumbnailUrl = null,
+                    ThumbnailPath = null,
+                });
+                if (files.Count >= MaxFileItems)
+                {
+                    break;
+                }
+            }
+        }
+
+        return files;
+    }
+
+    /// <inheritdoc />
+    public Task<bool> TestConnectionAsync(string baseUrl, CancellationToken ct = default) =>
+        TestConnectionAsync(baseUrl, credential: null, ct);
+
+    /// <inheritdoc />
+    public Task<bool> TestConnectionAsync(Uri baseUrl, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseUrl);
+        return TestConnectionAsync(baseUrl.ToString(), credential: null, ct);
+    }
+
+    /// <summary>Tests that the device URL resolves to a device on the server.</summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="credential">Optional credential.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><c>true</c> when the device was read successfully.</returns>
+    internal async Task<bool> TestConnectionAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            return false;
+        }
+
+        try
+        {
+            PclDevice device = await _api.GetJsonAsync<PclDevice>(
+                PrusaConnectLocalApi.DeviceUri(origin, deviceId), Bearer(credential), ct).ConfigureAwait(false);
+            return string.Equals(device.Id, deviceId.ToString("D"), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (PrusaConnectLocalApiException ex)
+        {
+            _logger.LogDebug("Prusa Connect Local connection test failed ({Kind})", ex.Kind);
+            return false;
+        }
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (_ownsHttpClient)
+        {
+#pragma warning disable IDISP007 // The client was created for this instance and ownership was transferred.
+            _httpClient.Dispose();
+#pragma warning restore IDISP007
+        }
+    }
+
+    /// <summary>Maps a job into a history entry.</summary>
+    /// <param name="origin">Server origin.</param>
+    /// <param name="deviceId">Device id.</param>
+    /// <param name="job">The job.</param>
+    /// <returns>The history entry, or <c>null</c> when the job lacks an id or start time.</returns>
+    internal static HistoryJob? MapHistoryJob(Uri origin, Guid deviceId, PclJob job)
+    {
+        if (string.IsNullOrWhiteSpace(job.Id) || job.Started is not DateTimeOffset started)
+        {
+            return null;
+        }
+
+        double startSeconds = started.ToUnixTimeMilliseconds() / 1000.0;
+        double? endSeconds = job.Ended is DateTimeOffset ended ? ended.ToUnixTimeMilliseconds() / 1000.0 : null;
+        double duration = endSeconds is double e && e >= startSeconds ? e - startSeconds : 0;
+
+        Dictionary<string, object> metadata = [];
+        string? deviceJobId = DeviceJobIdString(job.DeviceJobId);
+        if (deviceJobId is not null)
+        {
+            metadata["device_job_id"] = deviceJobId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(job.Path))
+        {
+            metadata["path"] = job.Path;
+        }
+
+        return new HistoryJob
+        {
+            JobId = job.Id,
+            Exists = false,
+            StartTime = startSeconds,
+            EndTime = endSeconds,
+            PrintDuration = duration,
+            TotalDuration = duration,
+            Filename = PrusaConnectLocalStateMapper.JobName(job) ?? string.Empty,
+            Status = MapHistoryStatus(job),
+            Metadata = metadata,
+            ThumbnailUrl = string.IsNullOrWhiteSpace(job.Path)
+                ? null
+                : PrusaConnectLocalApi.ThumbnailUri(origin, deviceId, job.Path).ToString(),
+        };
+    }
+
+    /// <summary>Maps a job outcome/state to the shared history status vocabulary.</summary>
+    /// <param name="job">The job.</param>
+    /// <returns>The status string.</returns>
+    internal static string MapHistoryStatus(PclJob job)
+    {
+        string outcome = (job.Outcome ?? string.Empty).Trim().ToLowerInvariant();
+        string state = (job.State ?? string.Empty).Trim().ToLowerInvariant();
+        string key = outcome.Length > 0 ? outcome : state;
+        return key switch
+        {
+            "finished" or "completed" or "complete" => "completed",
+            "stopped" or "cancelled" or "canceled" or "aborted" => "cancelled",
+            "error" or "failed" => "error",
+            _ when job.Ended is null && PrusaConnectLocalStateMapper.IsActiveJobState(state) => "in_progress",
+
+            // Unknown vocabulary is never passed through: consumers must not mistake it for a known outcome.
+            _ => "unknown",
+        };
+    }
+
+    internal static PrinterJob? MapCurrentJob(Uri origin, Guid deviceId, PclJob? job)
+    {
+        if (job is null)
+        {
+            return null;
+        }
+
+        double? elapsed = job.Started is DateTimeOffset started
+            ? Math.Max(0, ((job.Ended ?? DateTimeOffset.UtcNow) - started).TotalSeconds)
+            : null;
+        return new PrinterJob(
+            PrintState: string.IsNullOrWhiteSpace(job.State) ? null : job.State.Trim().ToLowerInvariant(),
+            Progress: job.Progress is double p && double.IsFinite(p) ? Math.Clamp(p, 0, 100) : null,
+            JobName: PrusaConnectLocalStateMapper.JobName(job),
+            ThumbnailUrl: CurrentJobThumbnailUrl(origin, deviceId, job),
+            PrintDurationSeconds: elapsed);
+    }
+
+    internal static string? CurrentJobThumbnailUrl(Uri origin, Guid deviceId, PclJob? job) =>
+        job is null || string.IsNullOrWhiteSpace(job.Path)
+            ? null
+            : PrusaConnectLocalApi.ThumbnailUri(origin, deviceId, job.Path).ToString();
+
+    internal static bool IsValidThumbnailUri(Uri origin, Guid deviceId, string? thumbnailUrl, [NotNullWhen(true)] out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(thumbnailUrl) ||
+            !Uri.TryCreate(thumbnailUrl, UriKind.Absolute, out Uri? parsed) ||
+            !string.IsNullOrEmpty(parsed.UserInfo) ||
+            !string.IsNullOrEmpty(parsed.Fragment) ||
+            !string.Equals(parsed.Scheme, origin.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(parsed.Host, origin.Host, StringComparison.OrdinalIgnoreCase) ||
+            parsed.Port != origin.Port ||
+            !string.Equals(parsed.AbsolutePath, PrusaConnectLocalApi.ThumbnailPath(deviceId), StringComparison.Ordinal) ||
+            !parsed.Query.StartsWith("?path=", StringComparison.Ordinal) ||
+            parsed.Query.Contains('&', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        uri = parsed;
+        return true;
+    }
+
+    internal static bool IsPrintableFile(string path) =>
+        PrintableExtensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool HasImageSignature(ReadOnlySpan<byte> content, string contentType) => contentType switch
+    {
+        "image/png" => content.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/jpeg" => content.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]),
+        "image/webp" => content.Length >= 12 &&
+            content[..4].SequenceEqual("RIFF"u8) &&
+            content.Slice(8, 4).SequenceEqual("WEBP"u8),
+        _ => false,
+    };
+
+    private Task<HistoryThumbnailContent?> FetchThumbnailAsync(Uri uri, string? bearer, CancellationToken ct) =>
+        _api.WithRequestTimeoutAsync(token => FetchThumbnailCoreAsync(uri, bearer, token), ct);
+
+    private async Task<HistoryThumbnailContent?> FetchThumbnailCoreAsync(Uri uri, string? bearer, CancellationToken ct)
+    {
+        using HttpResponseMessage response = await _api.SendGetAsync(
+            uri, bearer, "image/png, image/jpeg, image/webp", HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        await PrusaConnectLocalApi.EnsureSuccessAsync(response, ct).ConfigureAwait(false);
+        string? contentType = response.Content.Headers.ContentType?.MediaType?.Trim().ToLowerInvariant();
+        if (contentType is null || !AllowedThumbnailTypes.Contains(contentType))
+        {
+            throw new InvalidDataException("Prusa Connect Local returned an unsupported thumbnail content type.");
+        }
+
+        byte[] content = await PrusaConnectLocalApi.ReadBoundedAsync(response.Content, MaxThumbnailBytes, ct).ConfigureAwait(false);
+        if (!HasImageSignature(content, contentType))
+        {
+            throw new InvalidDataException("Prusa Connect Local thumbnail content does not match its content type.");
+        }
+
+        return new HistoryThumbnailContent(content, contentType);
+    }
+
+    private async Task<PclJob?> GetDeviceJobAsync(Uri origin, Guid deviceId, string jobId, string? bearer, CancellationToken ct)
+    {
+        if (!Guid.TryParseExact(jobId, "D", out Guid id) || id == Guid.Empty)
+        {
+            return null;
+        }
+
+        try
+        {
+            PclJob job = await _api.GetJsonAsync<PclJob>(PrusaConnectLocalApi.JobUri(origin, id), bearer, ct).ConfigureAwait(false);
+
+            // Job ids are server-wide; refuse a job that belongs to a different device.
+            return Guid.TryParse(job.DeviceId, out Guid owner) && owner == deviceId ? job : null;
+        }
+        catch (PrusaConnectLocalApiException ex) when (ex.Kind == PrusaConnectLocalFailureKind.NotFound)
+        {
+            return null;
+        }
+    }
+
+    private static (Uri Origin, Guid DeviceId) ParseOrThrow(string baseUrl) =>
+        PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId)
+            ? (origin, deviceId)
+            : throw new ArgumentException(
+                "The Prusa Connect Local printer URL must be http(s)://host:port/api/v1/devices/{device-uuid}.",
+                nameof(baseUrl));
+
+    internal static string? Bearer(PrinterCredential? credential) =>
+        string.IsNullOrWhiteSpace(credential?.ApiKey) ? null : credential.ApiKey.Trim();
+
+    private static string? DeviceJobIdString(JsonElement? value) => value?.ValueKind switch
+    {
+        JsonValueKind.String => value.Value.GetString(),
+        JsonValueKind.Number => value.Value.GetRawText(),
+        _ => null,
+    };
+
+    private static double ToUnixSeconds(DateTime value)
+    {
+        DateTime utc = value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
+        return new DateTimeOffset(utc).ToUnixTimeMilliseconds() / 1000.0;
+    }
+}

@@ -60,6 +60,7 @@ public sealed class PrinterCameraEndpointDetectionService(
         PrinterBackend.OctoPrint => "octoprint",
         PrinterBackend.SDCP => "sdcp",
         PrinterBackend.FlashForge => "flashforge",
+        PrinterBackend.PrusaConnectLocal => "prusaconnectlocal",
         _ => "unknown"
     };
 }
