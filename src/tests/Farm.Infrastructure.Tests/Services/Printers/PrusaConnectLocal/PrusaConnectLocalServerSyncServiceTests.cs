@@ -5,7 +5,7 @@ using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Farm.Infrastructure.Tests.PrusaConnectLocal;
+namespace Farm.Infrastructure.Tests.Services.Printers.PrusaConnectLocal;
 
 /// <summary>
 /// Server-level discovery and automatic enrolment (issue #4242). The Prusa Connect Local transport is
