@@ -623,7 +623,10 @@ def run(arguments, invocation_timeout=1440, finalization_timeout=120,
         "finalization_budget_seconds": finalization_timeout,
         "invocation_budget_seconds": invocation_timeout,
         "flush_seconds_included": flush_seconds,
-        "result_bundle_finalized": attempts[-1][3]["result_bundle_finalized"],
+        # True only when every attempt's bundle (primary and retry) was finalized.
+        "result_bundle_finalized": all(
+            attempt[3]["result_bundle_finalized"] for attempt in attempts
+        ),
         "verbose_simulator_diagnostics": "never",
         "max_attempts_per_test": 2 if retry_failed_tests else 1,
         "retry_selectors": selected,

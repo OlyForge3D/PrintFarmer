@@ -132,6 +132,7 @@ jobs:
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             build-for-testing 2>&1 | tee build/ui-coverage/build.log
       - name: Snapshot host load before capture
+        timeout-minutes: 3
         run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
       # Hosted runners vary: the operator set needs about 2330 s on a fast
       # runner and ran 14-18% slower per test on slow ones (on the prior and
@@ -194,17 +195,17 @@ jobs:
           if [ "$OPERATOR_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/attachments)
             if [ "$operator_reason" = invocation-timeout ]; then
-              blockers+=("Operator invocation exceeded its budget before this scenario ran; see Candidates.timing.json.")
+              blockers+=("Run note: the operator capture exceeded its invocation budget, so its later scenarios did not run (see Candidates.timing.json); root-state scenarios are unaffected.")
             fi
           elif [ ! -f build/ui-coverage/Candidates.xcresult/Info.plist ]; then
-            blockers+=("Infrastructure: the operator result bundle was not finalized (no Candidates.xcresult/Info.plist; runner termination: ${operator_reason:-unknown}), so no operator receipts could be exported. Not an accessibility result.")
+            blockers+=("Run note (infrastructure): the operator capture's result bundle was not finalized (no Candidates.xcresult/Info.plist; runner termination: ${operator_reason:-unknown}), so no operator-capture receipts could be exported; root-state scenarios are unaffected. Not an accessibility result.")
           else
-            blockers+=("Operator attachment export failed; inspect the export step log.")
+            blockers+=("Run note: operator-capture attachment export failed; inspect the export step log. Root-state scenarios are unaffected.")
           fi
           if [ "$ROOT_EXPORT" = success ]; then
             attachments+=(--attachments build/ui-coverage/root-attachments)
           else
-            blockers+=("Root-state capture or export did not complete; inspect root-test.log.")
+            blockers+=("Run note: root-state capture or export did not complete (inspect root-test.log); operator-capture scenarios are unaffected.")
           fi
           blocked=()
           if [ "${#blockers[@]}" -gt 0 ]; then

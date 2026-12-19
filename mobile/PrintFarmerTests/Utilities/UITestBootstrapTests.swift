@@ -117,6 +117,31 @@ final class UITestBootstrapTests: XCTestCase {
         )
     }
 
+    func test_stallProbe_reportsCPUConsumedSinceTheStallWindowBeganAndHostLoad() {
+        var probe = UITestMainThreadStallProbe(limit: 3)
+        var loadReads = 0
+        func tick(_ beat: UInt64, _ second: TimeInterval, cpu: TimeInterval?) -> String? {
+            probe.tick(
+                beat: beat, at: second, mainThreadCPU: cpu,
+                loadAverage: { loadReads += 1; return [8, 4, 2] }, processorCount: 4
+            )
+        }
+        XCTAssertNil(tick(1, 0, cpu: 1.0))
+        XCTAssertNil(tick(1, 1, cpu: 1.5))
+        // A beat restarts both the stall window and its CPU baseline.
+        XCTAssertNil(tick(2, 2, cpu: 5.0))
+        XCTAssertNil(tick(2, 3, cpu: 5.25))
+        XCTAssertNil(tick(2, 4, cpu: 5.5))
+        XCTAssertEqual(loadReads, 0, "Host load is read only when the watchdog fires")
+        XCTAssertEqual(
+            tick(2, 5, cpu: 5.75),
+            "UI-test main run loop stalled for 3s; main-thread CPU 0.75s (25% of stall); "
+                + "host load 8.00/4.00/2.00 on 4 CPUs; "
+                + "aborting to retain the main-thread backtrace (#3013)"
+        )
+        XCTAssertEqual(loadReads, 1)
+    }
+
     func test_stallReport_readsCPUTimeOfTheCallingThread() throws {
         let thread = pthread_mach_thread_np(pthread_self())
         let start = try XCTUnwrap(UITestMainThreadStallReport.cpuSeconds(of: thread))

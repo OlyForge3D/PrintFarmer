@@ -29,7 +29,9 @@ HOST_COMMANDS = (
     ("uptime", ["uptime"]),
     ("sysctl", ["sysctl", "hw.ncpu", "hw.memsize", "vm.loadavg", "kern.boottime"]),
     ("vm_stat", ["vm_stat"]),
-    ("top", ["top", "-l", "1", "-n", "15", "-o", "cpu", "-stats", "pid,command,cpu,mem,state"]),
+    # top's first sample has no CPU delta; the second ranks real per-process CPU.
+    ("top", ["top", "-l", "2", "-s", "1", "-n", "15", "-o", "cpu",
+             "-stats", "pid,command,cpu,mem,state"]),
 )
 
 
@@ -45,7 +47,7 @@ def snapshot_host(output, label, commands=None):
         lines.append(f"\n## {name}: {' '.join(command)}")
         try:
             result = subprocess.run(command, capture_output=True, text=True,
-                                    timeout=COMMAND_TIMEOUT_SECONDS)
+                                    errors="replace", timeout=COMMAND_TIMEOUT_SECONDS)
             lines.append(result.stdout.rstrip())
             if result.returncode:
                 lines.append(f"(exit {result.returncode}) {result.stderr.strip()}")
@@ -145,8 +147,9 @@ def main():
     ]
     try:
         run(options.output, options.label, directories, options.collect_reports)
-    except OSError as exc:
-        print(f"IOS_DIAGNOSTICS: collection incomplete: {exc}", flush=True)
+    except Exception as exc:  # Diagnostics must never fail the job they describe.
+        print(f"IOS_DIAGNOSTICS: collection incomplete: {type(exc).__name__}: {exc}",
+              flush=True)
     return 0
 
 

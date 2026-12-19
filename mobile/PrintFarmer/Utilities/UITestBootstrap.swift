@@ -3266,18 +3266,50 @@ enum UITestMainThreadStallReport {
     }
 }
 
+/// Pairs the stall meter with a main-thread CPU baseline covering the same
+/// window, and produces the abort text once the stall reaches its limit.
+struct UITestMainThreadStallProbe {
+    private var meter: UITestMainThreadStallMeter
+    private var cpuAtStallStart: TimeInterval?
+
+    init(limit: TimeInterval) {
+        meter = UITestMainThreadStallMeter(limit: limit)
+    }
+
+    /// Returns the abort message when the stall reaches the limit, else nil.
+    mutating func tick(
+        beat: UInt64,
+        at now: TimeInterval,
+        mainThreadCPU cpu: TimeInterval?,
+        loadAverage: () -> [Double]?,
+        processorCount: Int
+    ) -> String? {
+        let fired = meter.tick(beat: beat, at: now)
+        // The meter restarts its window whenever it reports zero stall, so the
+        // CPU baseline restarts with it and both cover the same interval.
+        if meter.stalled == 0 { cpuAtStallStart = cpu }
+        guard fired else { return nil }
+        let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
+        return UITestMainThreadStallReport.message(
+            stalled: meter.stalled,
+            mainThreadCPU: consumed,
+            loadAverage: loadAverage(),
+            processorCount: processorCount
+        )
+    }
+}
+
 private final class UITestMainThreadWatchdog: @unchecked Sendable {
     private let beats: UITestMainThreadBeatCounter
     private let mainThread: thread_act_t
     private let queue = DispatchQueue(label: "com.olyforge3d.printfarmer.uitesting.watchdog")
-    private var meter: UITestMainThreadStallMeter
-    private var cpuAtStallStart: TimeInterval?
+    private var probe: UITestMainThreadStallProbe
     private var timer: DispatchSourceTimer?
 
     init(beats: UITestMainThreadBeatCounter, limit: TimeInterval, mainThread: thread_act_t) {
         self.beats = beats
         self.mainThread = mainThread
-        meter = UITestMainThreadStallMeter(limit: limit)
+        probe = UITestMainThreadStallProbe(limit: limit)
     }
 
     func start() {
@@ -3290,21 +3322,14 @@ private final class UITestMainThreadWatchdog: @unchecked Sendable {
     }
 
     private func check() {
-        let cpu = UITestMainThreadStallReport.cpuSeconds(of: mainThread)
-        let fired = meter.tick(beat: beats.value, at: ProcessInfo.processInfo.systemUptime)
-        // The meter restarts its window whenever it reports zero stall, so the
-        // CPU baseline restarts with it and both cover the same interval.
-        if meter.stalled == 0 { cpuAtStallStart = cpu }
-        guard fired else { return }
-        let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
-        fatalError(
-            UITestMainThreadStallReport.message(
-                stalled: meter.stalled,
-                mainThreadCPU: consumed,
-                loadAverage: UITestMainThreadStallReport.hostLoadAverage(),
-                processorCount: ProcessInfo.processInfo.activeProcessorCount
-            )
-        )
+        guard let message = probe.tick(
+            beat: beats.value,
+            at: ProcessInfo.processInfo.systemUptime,
+            mainThreadCPU: UITestMainThreadStallReport.cpuSeconds(of: mainThread),
+            loadAverage: UITestMainThreadStallReport.hostLoadAverage,
+            processorCount: ProcessInfo.processInfo.activeProcessorCount
+        ) else { return }
+        fatalError(message)
     }
 }
 

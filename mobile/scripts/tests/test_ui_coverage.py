@@ -496,16 +496,18 @@ class CoverageReportTests(unittest.TestCase):
         self.assertIn("result bundle was not finalized", reason)
         self.assertIn("runner termination: invocation-timeout", reason)
         self.assertIn("Not an accessibility result", reason)
+        self.assertIn("root-state scenarios are unaffected", reason)
 
         overran = run("overran", "success", "success", reason="invocation-timeout", finalized=True)
         self.assertIn("build/ui-coverage/attachments", overran)
-        self.assertIn("exceeded its budget",
-                      overran[overran.index("--blocked-reason") + 1])
+        reason = overran[overran.index("--blocked-reason") + 1]
+        self.assertIn("exceeded its invocation budget", reason)
+        self.assertIn("root-state scenarios are unaffected", reason)
 
         export_failed = run("export-failed", "failure", "failure", finalized=True)
         reason = export_failed[export_failed.index("--blocked-reason") + 1]
-        self.assertIn("Operator attachment export failed", reason)
-        self.assertIn("Root-state capture or export did not complete", reason)
+        self.assertIn("operator-capture attachment export failed", reason)
+        self.assertIn("root-state capture or export did not complete", reason)
         self.assertNotIn("--attachments", export_failed)
 
         clean = run("clean", "success", "success", finalized=True)

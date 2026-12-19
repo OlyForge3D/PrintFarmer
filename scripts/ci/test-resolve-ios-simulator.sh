@@ -720,7 +720,7 @@ for name, count in simulator_jobs.items():
     text = (root / f'.github/workflows/{name}.yml').read_text()
     if name == 'ios-pr-ci':
         text = text.split('  test:\n', 1)[1]
-    assert text.count('runs-on: xcode-27') == count, name
+    assert len(re.findall(r'^    runs-on: xcode-27$', text, re.MULTILINE)) == count, name
     assert text.count('sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer') == count, name
     assert text.count('scripts/ci/resolve-ios-simulator.sh --verify-toolchain') == count, name
     assert text.count('SimRuntime.iOS-27-2"') + text.count('SimRuntime.iOS-27-2\n') == count, name

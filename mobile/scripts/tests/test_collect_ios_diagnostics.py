@@ -25,6 +25,8 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
         self.commands = patch.object(
             collector, "HOST_COMMANDS",
             (("echo", [sys.executable, "-c", "print('host ok')"]),
+             ("binary", [sys.executable, "-c",
+                         "import sys; sys.stdout.buffer.write(b'bad \\xff byte\\n')"]),
              ("missing", [str(self.root / "no-such-command")])),
         )
         self.commands.start()
@@ -72,6 +74,7 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
             self.assertIn(f"cpu_count: {os.cpu_count()}", text)
             self.assertRegex(text, r"loadavg: \d+\.\d\d \d+\.\d\d \d+\.\d\d")
             self.assertIn("host ok", text)
+            self.assertIn("bad \ufffd byte", text)
             self.assertIn("## missing:", text)
             self.assertIn("unavailable:", text)
 
@@ -101,6 +104,15 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
         index = self.collect("after", now=2000)
         self.assertEqual([entry["file"] for entry in index["reports"]],
                          ["PrintFarmer-same.ips", "PrintFarmer-same-1.ips"])
+
+    def test_unexpected_collection_errors_never_fail_the_step(self):
+        output = io.StringIO()
+        with patch.object(collector, "run", side_effect=ValueError("boom")), \
+                patch.object(sys, "argv", ["collect", "--output", str(self.output),
+                                           "--label", "after"]), \
+                patch("sys.stdout", new=output):
+            self.assertEqual(collector.main(), 0)
+        self.assertIn("collection incomplete: ValueError: boom", output.getvalue())
 
     def test_cli_never_fails_the_step_and_rejects_unknown_labels(self):
         environment = {**os.environ, "HOME": str(self.root)}
