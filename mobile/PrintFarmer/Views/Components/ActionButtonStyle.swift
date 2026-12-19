@@ -51,3 +51,62 @@ extension View {
         modifier(FullWidthActionButton(prominence: prominence))
     }
 }
+
+/// #4160: an ordinary navigation-bar dismiss action drawn on its own opaque,
+/// adaptive fill, so its label contrast never depends on the glass or content
+/// behind the bar. The fill is close to grouped backgrounds, so a 1 pt edge
+/// keeps the control's shape visible. It keeps the standard cancellation
+/// placement, the label as its accessibility name and a 44 × 44 pt target,
+/// and is present only while `isPresented`.
+struct OpaqueDismissToolbarItem: ViewModifier {
+    let title: LocalizedStringKey
+    let isPresented: Bool
+    let action: () -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            // The fill replaces the shared glass rather than sitting inside it.
+            content.toolbar {
+                if isPresented {
+                    ToolbarItem(placement: .cancellationAction) { button }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+            }
+        } else {
+            content.toolbar {
+                if isPresented {
+                    ToolbarItem(placement: .cancellationAction) { button }
+                }
+            }
+        }
+    }
+
+    private var button: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.body)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(Color.pfTextPrimary)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Color.pfBackgroundTertiary, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.pfBorderLight, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(ActionButtonStyle())
+        // iOS 27 otherwise proposes a 44 × 44 bar-item square, clipping the capsule.
+        .fixedSize()
+    }
+}
+
+extension View {
+    /// Adds an ordinary cancellation-placement dismiss action on an opaque fill (#4160).
+    func opaqueDismissToolbarItem(
+        _ title: LocalizedStringKey,
+        isPresented: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        modifier(OpaqueDismissToolbarItem(title: title, isPresented: isPresented, action: action))
+    }
+}
