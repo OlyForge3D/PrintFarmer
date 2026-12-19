@@ -212,6 +212,7 @@
 		A78230000000000000000004 /* ShiftTaskSignalRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78220000000000000000004 /* ShiftTaskSignalRTests.swift */; };
 		B36840000000000000000002 /* QueueCameraSignalRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B36840000000000000000001 /* QueueCameraSignalRTests.swift */; };
 		A78230000000000000000005 /* ShiftTaskViewPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78220000000000000000005 /* ShiftTaskViewPresentationTests.swift */; };
+		C41600000000000000000002 /* OpaqueDismissToolbarItemTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41600000000000000000001 /* OpaqueDismissToolbarItemTests.swift */; };
 		A78230000000000000000006 /* ShiftTasksUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78220000000000000000006 /* ShiftTasksUITests.swift */; };
 		A7F6E5D4C3B2A1F2E1D0C9B8 /* MockQRSpoolScannerService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6A7B8C9D0E1F2A3B4C5D6E7 /* MockQRSpoolScannerService.swift */; };
 		AC275E3BCF7CF6F70474DA5A /* RequestModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62BAD7F52A9EFEE471AA461C /* RequestModels.swift */; };
@@ -726,6 +727,7 @@
 		A78220000000000000000004 /* ShiftTaskSignalRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShiftTaskSignalRTests.swift; sourceTree = "<group>"; };
 		B36840000000000000000001 /* QueueCameraSignalRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueCameraSignalRTests.swift; sourceTree = "<group>"; };
 		A78220000000000000000005 /* ShiftTaskViewPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShiftTaskViewPresentationTests.swift; sourceTree = "<group>"; };
+		C41600000000000000000001 /* OpaqueDismissToolbarItemTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpaqueDismissToolbarItemTests.swift; sourceTree = "<group>"; };
 		A78220000000000000000006 /* ShiftTasksUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShiftTasksUITests.swift; sourceTree = "<group>"; };
 		A7B8C9D0E1F2A3B4C5D6E7F8 /* MockNFCService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockNFCService.swift; sourceTree = "<group>"; };
 		A9C4C4D554DEEE8404DCF48B /* MockNotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockNotificationService.swift; sourceTree = "<group>"; };
@@ -1353,6 +1355,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F25190000000000000000004 /* PrinterFilamentSectionTests.swift */,
 				F25220000000000000000002 /* PrinterDetailPanelsTests.swift */,
 				A78220000000000000000005 /* ShiftTaskViewPresentationTests.swift */,
+				C41600000000000000000001 /* OpaqueDismissToolbarItemTests.swift */,
 				25200000000000000000004A /* PrinterRunActionBarTests.swift */,
 			);
 			path = Views;
@@ -1874,6 +1877,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				A78230000000000000000004 /* ShiftTaskSignalRTests.swift in Sources */,
 				B36840000000000000000002 /* QueueCameraSignalRTests.swift in Sources */,
 				A78230000000000000000005 /* ShiftTaskViewPresentationTests.swift in Sources */,
+				C41600000000000000000002 /* OpaqueDismissToolbarItemTests.swift in Sources */,
 				F900A0010000000000000001 /* AutoDispatchServiceTests.swift in Sources */,
 				F900A0030000000000000003 /* JobServiceTests.swift in Sources */,
 				F1F1F1F100000000000000B1 /* SignalRServiceTests.swift in Sources */,
