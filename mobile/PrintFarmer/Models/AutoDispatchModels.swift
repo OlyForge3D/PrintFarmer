@@ -23,6 +23,17 @@ struct AutoDispatchStatus: Codable, Sendable {
     var attentionMessage: String?
 }
 
+extension AutoDispatchStatus {
+    /// The server reports an occupying job's status in preference to any
+    /// Ready workflow state; mirrors `PrintJobOccupancy` on the backend.
+    var reportsOccupyingJob: Bool {
+        switch PrintJobStatus(rawValue: state) {
+        case .starting, .printing, .paused: true
+        default: false
+        }
+    }
+}
+
 // MARK: - Ready Gate Check
 
 struct ReadyGateCheck: Codable, Sendable, Identifiable {
