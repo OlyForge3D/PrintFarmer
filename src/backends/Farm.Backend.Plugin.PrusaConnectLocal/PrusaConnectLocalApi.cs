@@ -143,6 +143,13 @@ internal sealed class PrusaConnectLocalApi
     public static Uri ThumbnailUri(Uri origin, Guid deviceId, string filePath) =>
         new(origin, $"{ThumbnailPath(deviceId)[1..]}?path={Uri.EscapeDataString(filePath.TrimStart('/'))}");
 
+    public static Uri CamerasUri(Uri origin, Guid deviceId) =>
+        new(origin, $"api/v1/cameras?device={deviceId:D}");
+
+    /// <summary>Builds the snapshot URL; the caller must have validated the camera name.</summary>
+    public static Uri CameraSnapshotUri(Uri origin, string cameraName) =>
+        new(origin, $"api/v1/cameras/{Uri.EscapeDataString(cameraName)}/snapshot");
+
     public static Uri EventsUri(Uri origin) =>
         new(origin, $"api/v1/events?types={Uri.EscapeDataString(TelemetryEventType)}");
 

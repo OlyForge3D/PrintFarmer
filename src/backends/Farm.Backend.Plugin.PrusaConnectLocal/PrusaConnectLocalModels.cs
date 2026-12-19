@@ -127,6 +127,34 @@ internal sealed class PclFileEntry
     public DateTimeOffset? Modified { get; set; }
 }
 
+/// <summary>The cameras the server exposes to the caller.</summary>
+internal sealed class PclCameraList
+{
+    public List<PclCamera>? Items { get; set; }
+}
+
+/// <summary>A camera associated with a device.</summary>
+internal sealed class PclCamera
+{
+    public string? DeviceId { get; set; }
+
+    public string? Name { get; set; }
+
+    public string? Type { get; set; }
+
+    public List<string>? Formats { get; set; }
+
+    public bool? Snapshot { get; set; }
+
+    public bool? Stream { get; set; }
+
+    public bool? Watch { get; set; }
+
+    public bool? Serving { get; set; }
+
+    public int? MinIntervalMs { get; set; }
+}
+
 /// <summary>An RFC 9457 problem document.</summary>
 internal sealed class PclProblem
 {
