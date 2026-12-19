@@ -87,13 +87,6 @@ large text, long content and distinct loading, offline and stale states.
 accessibility sizes render at the requested size; this document does not
 certify every printer-card state at those sizes.
 
-On iOS 27.2 and later, the Servers list keeps its native navigation title
-inline while the rows reflow for accessibility sizes. Switching between
-inline and large titles during a live Dynamic Type round trip on iOS 27.2
-left the first row 35 points higher even after its text returned to the
-original size ([#4223](https://github.com/OlyForge3D/PrintFarmer/issues/4223)).
-Keep the title mode stable rather than resetting the user's list position.
-
 The product defines Farm, Queue and Filament as the three core destinations,
 with Scan as an action, not a fourth tab. Regular-width iPad uses a sidebar;
 compact navigation and Scan are implemented in
