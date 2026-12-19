@@ -667,12 +667,23 @@ classify.
 | `unclassified`: every other repository path | | | | | |
 
 Canonical API corpus inputs also drive the iOS selector. Changes to
-`fixtures/wire-contracts/manifest.json`, API fixture JSON, `src/api/Program.cs`,
+`fixtures/wire-contracts/manifest.json` or API fixture JSON run the real iOS
+unit-test job so `WireContractCorpusTests` exercises the payloads through
+`APIClient`. Corpus documentation and lock files remain inert.
+
+Backend API-shape sources (`src/api/Program.cs`,
 `src/api/Startup/{Controller,SignalR}Startup.cs`, serialization-source C# under
 `src/infra/{Contracts,Domain,Dtos,Json,Models,Serialization}`, the canonical
-parts-inventory `ProblemDetails` producer, or any `src/infra/**/*Contract.cs`
-run the real iOS unit-test job so `WireContractCorpusTests` exercises the
-payloads through `APIClient`. Corpus documentation and lock files remain inert.
+parts-inventory `ProblemDetails` producer, and any `src/infra/**/*Contract.cs`)
+do **not** run Xcode (issue #4226). The iOS jobs never build or run the backend;
+they only decode the committed corpus, which a backend-only PR leaves unchanged,
+so an Xcode run there adds no signal. Those paths are instead gated on Linux:
+they select `Farm.Web.Api.Tests` (see the next paragraph), whose producer
+assertions compare real backend serialization against the committed fixtures.
+`test-select-ios-build.sh` asserts every such path both skips iOS and stays a
+dotnet-selector wire-contract input, so no API-shape change can skip both gates.
+The limit is the corpus itself: a DTO that no fixture exercises is unguarded by
+either gate, exactly as it was when Xcode ran on these paths.
 
 **`infra` and the `Farm.Web.Api` test legs (issue #2033):** an `src/infra/**`-only
 change no longer selects the `Farm.Web.Api.Tests`/`Farm.Web.IntegrationTests` matrix

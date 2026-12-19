@@ -155,13 +155,38 @@ case_pr_touching_mobile_runs_build() {
   assert_eq "reason" "$(get_output "$out" reason)" "iOS-relevant paths changed" || return 1
 }
 
-# Canonical API fixtures and the backend sources that define their serialized
-# shape must exercise the real iOS APIClient tests even without a mobile/** edit.
-case_api_wire_contract_inputs_run_build() {
+# Canonical API fixtures are what the iOS decoders actually read, so a fixture
+# edit must exercise the real iOS APIClient tests even without a mobile/** edit.
+case_api_wire_contract_fixtures_run_build() {
   local out="$1" repo base_sha path
   for path in \
       "fixtures/wire-contracts/manifest.json" \
-      "fixtures/wire-contracts/api/inventory/parts.populated.json" \
+      "fixtures/wire-contracts/api/inventory/parts.populated.json"; do
+    repo="$(mktemp -d)"
+    init_repo "$repo" || { rm -rf -- "$repo"; return 1; }
+    base_sha="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" checkout -q -b pr-branch
+    commit_file "$repo" "$path" "edit $path" || { rm -rf -- "$repo"; return 1; }
+
+    run_selector "$repo" "$out" \
+      EVENT_NAME=pull_request PR_BASE_SHA="$base_sha" \
+      PR_HEAD_SHA="$(git -C "$repo" rev-parse HEAD)" || { rm -rf -- "$repo"; return 1; }
+    rm -rf -- "$repo"
+
+    assert_eq "should_run ($path)" "$(get_output "$out" should_run)" "true" || return 1
+    assert_eq "reason ($path)" "$(get_output "$out" reason)" "iOS-relevant paths changed" || return 1
+    : > "$out"
+  done
+}
+
+# Backend API-shape sources skip Xcode (#4226): the iOS jobs never run the
+# backend and only decode the unchanged committed fixtures. They must instead
+# remain Linux wire-contract inputs that force Farm.Web.Api.Tests, so no
+# API-shape change can skip BOTH gates.
+case_backend_api_shape_skips_ios_but_selects_linux_contract_tests() {
+  local out="$1" repo base_sha path dotnet_out
+  local dotnet_selector="$REPO_ROOT/scripts/ci/select-dotnet-tests.sh"
+  for path in \
       "src/api/Program.cs" \
       "src/api/Startup/ControllerStartup.cs" \
       "src/api/Startup/SignalRStartup.cs" \
@@ -185,9 +210,21 @@ case_api_wire_contract_inputs_run_build() {
       PR_HEAD_SHA="$(git -C "$repo" rev-parse HEAD)" || { rm -rf -- "$repo"; return 1; }
     rm -rf -- "$repo"
 
-    assert_eq "should_run ($path)" "$(get_output "$out" should_run)" "true" || return 1
-    assert_eq "reason ($path)" "$(get_output "$out" reason)" "iOS-relevant paths changed" || return 1
+    assert_eq "should_run ($path)" "$(get_output "$out" should_run)" "false" || return 1
+    assert_eq "reason ($path)" "$(get_output "$out" reason)" "no iOS-relevant paths changed" || return 1
     : > "$out"
+
+    dotnet_out="$(mktemp)"
+    ( cd "$REPO_ROOT" && env EVENT_NAME=pull_request BASE_REF=development \
+        FORCE_FULL_SAFE="" CHANGED_FILES_FROM_Z="" CHANGED_FILES="$path" \
+        GITHUB_OUTPUT="$dotnet_out" bash "$dotnet_selector" >/dev/null 2>&1 )
+    if ! grep -q 'wire-contract' "$dotnet_out" ||
+      ! grep -q 'Farm\.Web\.Api\.Tests' "$dotnet_out"; then
+      printf '  MISMATCH %s: dotnet selector did not force Farm.Web.Api.Tests as a wire-contract input\n' "$path" >&2
+      rm -f "$dotnet_out"
+      return 1
+    fi
+    rm -f "$dotnet_out"
   done
 }
 
@@ -588,7 +625,8 @@ case_downstream_jobs_skip_only_on_explicit_false() {
 TESTS=(
   case_drifted_base_sha_ignores_base_branch_mobile_commits
   case_pr_touching_mobile_runs_build
-  case_api_wire_contract_inputs_run_build
+  case_api_wire_contract_fixtures_run_build
+  case_backend_api_shape_skips_ios_but_selects_linux_contract_tests
   case_ios_support_paths_run_build
   case_lookalike_paths_do_not_run_build
   case_unresolvable_merge_base_fails_safe
