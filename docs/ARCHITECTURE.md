@@ -679,8 +679,23 @@ App
    - Each enabled printer is mapped once per server origin and device UUID. If several
      printers name the same device, the lowest printer id owns it and the others are reported
      offline. Disabled, removed or remapped printers are reported offline.
+   - Cameras: the client lists the cameras the server associates with the device
+     (`GET /api/v1/cameras?device=<uuid>`) and reads JPEG snapshots by name
+     (`GET /api/v1/cameras/<name>/snapshot`) with the printer's bearer token, so the server's
+     per-device authorization applies. Cameras owned by another device are ignored. When the
+     printer has no configured camera snapshot URL, the printer snapshot endpoint returns a
+     snapshot from the first snapshot-capable camera (serving cameras first). Camera addresses
+     are never stored or returned and no camera records are created. A server without the
+     camera API (404), no camera, a camera without snapshots or no frame yet yields no
+     snapshot. Each snapshot reads the camera list and then the frame (two GETs); the list is
+     not cached and `min_interval_ms` is not enforced yet. Snapshots use each printer's own
+     credential and do not apply the duplicate-device ownership rule above, so a duplicate
+     printer can read frames only where the server authorizes its credential. The PCL bearer
+     token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
+     or WebRTC), camera setup and pairing are not supported.
    - All printer control capabilities report `false`. Upload, dispatch, controls, G-code and
-     cameras are deferred to later phases.
+     live camera view are deferred to later phases. Printers are added by registering their
+     server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with
      `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL
      (`http(s)://host[:port]`, no path) and an optional bearer key. The key is stored protected

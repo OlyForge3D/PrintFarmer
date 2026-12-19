@@ -90,6 +90,84 @@ final class ScanViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func testScannedSpoolKeepsTheIntentOfItsReadAcrossTheLookup() async {
+        let router = AppRouter()
+        let viewModel = ScanViewModel()
+        let spoolService = MockSpoolService()
+        spoolService.spoolsPageToReturn = SpoolmanPagedResult(items: [makeSpool(id: 5)], totalCount: 1)
+        let lookup = AsyncBarrier()
+        defer { lookup.close() }
+        spoolService.beforeListSpools = { await lookup.arriveAndWait() }
+        viewModel.configure(
+            scanner: nil,
+            barcodeIntakeService: MockBarcodeIntakeService(),
+            spoolService: spoolService,
+            navigationIntent: { router.navigationIntent }
+        )
+        let read = router.navigationIntent
+
+        let dispatch = Task { await viewModel.dispatch("printfarmer://spool/5") }
+        await lookup.waitUntilArrived()
+        router.navigate(to: .spoolDetail(id: 6), capabilities: .defaults)
+        lookup.release()
+        await dispatch.value
+
+        XCTAssertEqual(viewModel.pendingDeepLinkDestination, .spoolDetail(id: 5))
+        XCTAssertEqual(viewModel.pendingDeepLinkReadIntent, read, "Stamped when the code was read")
+        XCTAssertLessThan(read, router.navigationIntent)
+    }
+
+    @MainActor
+    func testNFCLinkKeepsTheIntentOfItsConfirmationAcrossTheLinkRequest() async {
+        struct Case {
+            let confirms: Bool
+            let linkDuringRequest: Bool
+            let opens: Int
+            let reason: String
+        }
+        let cases = [
+            Case(confirms: true, linkDuringRequest: false, opens: 5, reason: "The choice is newer than a link that arrived before it"),
+            Case(confirms: true, linkDuringRequest: true, opens: 7, reason: "A link during the link request is newer than the choice"),
+            Case(confirms: false, linkDuringRequest: false, opens: 6, reason: "An unconfirmed link keeps the tag read's older intent"),
+        ]
+        for testCase in cases {
+            let router = AppRouter()
+            let scan = UUID()
+            router.scanSheetPresented(scan)
+            let viewModel = ScanViewModel()
+            let spoolService = MockSpoolService()
+            spoolService.spoolsPageToReturn = SpoolmanPagedResult(items: [], totalCount: 0)
+            spoolService.tagScanToReturn = SpoolmanTagScanResponse(
+                matchedSpoolId: 77, matchedFilamentId: nil, spool: nil, filament: nil, created: false
+            )
+            viewModel.configure(
+                scanner: nil,
+                barcodeIntakeService: MockBarcodeIntakeService(),
+                spoolService: spoolService,
+                navigationIntent: { router.navigationIntent }
+            )
+            let tag = makeTag()
+            await runNFCScan(.nfcTag(tag), viewModel: viewModel)
+
+            router.navigate(to: .spoolDetail(id: 6), capabilities: .defaults)
+            viewModel.confirmNFCTagLink(uid: "04A1B2C3D4E5F6")
+            if testCase.confirms { viewModel.confirmNFCTagLink(uid: tag.uid) }
+            if testCase.linkDuringRequest { router.navigate(to: .spoolDetail(id: 7), capabilities: .defaults) }
+            viewModel.completeNFCTagLink(uid: tag.uid, to: makeSpool(id: 5))
+            XCTAssertEqual(viewModel.pendingDeepLinkDestination, .spoolDetail(id: 5))
+
+            // ScanFlowView's routing of the result.
+            let readIntent = viewModel.pendingDeepLinkReadIntent
+            router.beginScanFlowDismissal(queuedExternalRequestID: viewModel.finishNavigation())
+            router.routeScannerResult(.spoolDetail(id: 5), readIntent: readIntent, capabilities: .defaults)
+            router.completeScanFlowDismissal(capabilities: .defaults)
+            router.scanSheetDismissed(scan)
+            XCTAssertEqual(router.pendingSpoolHighlightId, testCase.opens, testCase.reason)
+            XCTAssertFalse(router.hasDeferredRoute)
+        }
+    }
+
+    @MainActor
     func testNFCLinkCompletionAfterCancelIsIgnored() async {
         let (viewModel, _, spoolService) = makeSubject()
         spoolService.spoolsPageToReturn = SpoolmanPagedResult(items: [], totalCount: 0)

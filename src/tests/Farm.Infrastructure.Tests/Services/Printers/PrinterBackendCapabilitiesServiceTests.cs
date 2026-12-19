@@ -116,6 +116,8 @@ public class PrinterBackendCapabilitiesServiceTests
         Assert.Equal(heaters, dto.SupportsBedTemperature);
         Assert.Equal(gcode, dto.SupportsExtrusion);
         Assert.Equal(gcode, dto.SupportsDisableMotors);
+        bool emergencyStop = backend is PrinterBackend.Moonraker or PrinterBackend.OctoPrint;
+        Assert.Equal(emergencyStop, dto.SupportsEmergencyStop);
         Assert.Equal(homing ? new[] { "x", "y", "z" } : [], dto.SupportedAxes);
         Assert.True(dto.SupportsZOffset);
         Assert.Equal(homing, dto.SupportsRelativeMovement);
@@ -140,6 +142,7 @@ public class PrinterBackendCapabilitiesServiceTests
             json.RootElement.GetProperty("movementSupportStatus").GetString());
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.GetProperty("supportsSpeedFactorControl").GetBoolean());
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.GetProperty("supportsFlowFactorControl").GetBoolean());
+        Assert.Equal(emergencyStop, json.RootElement.GetProperty("supportsEmergencyStop").GetBoolean());
         Assert.Equal(
             VerifiedSafetyDiscoveryState.Unavailable,
             dto.VerifiedSafety.Discovery.State);
@@ -498,6 +501,7 @@ public class PrinterBackendCapabilitiesServiceTests
         Assert.False(dto.SupportsBedTemperature);
         Assert.False(dto.SupportsExtrusion);
         Assert.False(dto.SupportsDisableMotors);
+        Assert.False(dto.SupportsEmergencyStop);
         Assert.Empty(dto.SupportedAxes);
     }
 
@@ -962,6 +966,7 @@ public class PrinterBackendCapabilitiesServiceTests
         Assert.False(dto.SupportsAbsoluteMovement);
         Assert.False(dto.SupportsExtrusion);
         Assert.False(dto.SupportsDisableMotors);
+        Assert.False(dto.SupportsEmergencyStop);
         Assert.False(dto.SupportsZOffset);
         Assert.False(dto.SupportsZOffsetFirmwareSave);
         Assert.False(dto.SupportsHoming);

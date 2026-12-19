@@ -296,6 +296,18 @@ exactly three tabs: **Farm · Queue · Filament**. Regular-width iPad presents
 those same items in a `NavigationSplitView` sidebar, without Floor/Oversight
 sections or a duplicate Fleet destination.
 
+Compact tabs retain searches, filters and open details. A link or notification
+closes Queue history, including a completed job's details, before presenting
+its destination. During editing, including on a printer opened from History,
+finish or dismiss the sheet first. Farm also closes History before returning
+to the printer list. If you tap Farm or open a link during a spool assignment
+(including NFC), navigation waits for the request to finish and for you to
+acknowledge the result. A swipe already in progress cannot displace the
+waiting link. Only the newest link is kept. A server change discards that
+pending destination. If you leave Filament during an inventory NFC lookup,
+the result waits for your return unless a newer scan or link replaces it.
+A new inventory scan also replaces a spool link still loading or awaiting retry.
+
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
 submitting the authenticated rerun; it is unavailable offline and in Demo mode.
@@ -353,7 +365,10 @@ is follow-on work in #3235.
 
 Printer detail opens on **Status**. While printing or paused, it shows the
 current model thumbnail. If a camera is also available, use **Show camera**
-and **Show model** to switch. Status keeps the camera ready while it is in
+and **Show model** to switch. On compact screens with room at standard
+text sizes, **Show model** sits in the camera header so the print actions
+stay closer to the camera. At larger sizes it has its own row below the
+image. Status keeps the camera ready while it is in
 the foreground and remembers your selection when you visit another panel
 during the same job. Without a usable thumbnail, Status falls back to the
 camera; **Retry model preview** loads the thumbnail again without leaving
@@ -362,6 +377,12 @@ temperatures; missing, offline or unconfirmed readings are unavailable,
 not zero. A printer configured without a heated bed omits the bed reading.
 At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
+
+When you open a bed-clear notification or Ready link, PrintFarmer checks
+the printer's current dispatch status. If a job is starting, printing or
+paused, the app explains why you need to wait instead of asking you to
+clear the bed. It sends no Ready command and does not retry automatically.
+Open the link again after the job ends to review the latest status.
 
 After **Mark Ready** from a bed-clear notification or ready link, **Status**
 and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
@@ -391,8 +412,14 @@ stays available during unrelated commands. It reports the backend response
 for the named printer. Even if accepted, check that the printer has stopped.
 On Status, **Pause**, **Resume** and confirmed **Cancel** control a running
 print even when the printer is Out of Service. Active job details offer
-**Pause**, **Resume** and **Abort**. Abort requeues the job rather than
-cancelling it. Each command waits only for its own
+**Pause**, **Resume** and **Abort**. When you return or pull to refresh,
+these controls wait for fresh job status. If the read fails or is interrupted,
+pull down to refresh again. Abort remains available during a pending Pause or
+Resume and requeues the job rather than cancelling it. If the status
+check fails after acceptance, refresh before repeating Pause or Resume.
+An interrupted refresh also keeps Start Print and Cancel disabled and
+clears any open cancellation prompt until you can review the refreshed job.
+Each command waits only for its own
 response, so another pending request does not block cancellation. The app
 sends these controls directly for signed-in users on visible printers,
 without checking queue permissions or replaying a request. Acceptance
@@ -453,6 +480,10 @@ Homing visibility and dispatch use independent All/XY/Z evidence, not jogging
 support. A failed capability read remains unknown and shows a read-only retry
 affordance; it is not cached as permanent unsupported state.
 Preheat stays hidden and refuses dispatch until hotend support is confirmed.
+In **Control → Heat**, XX Large and XXX Large put **More** and **Cool down**
+below the three materials. At accessibility sizes all five controls stack
+at full width so material names and temperature pairs stay intact. Scroll
+to reach the nozzle and bed editors above the pinned Emergency Stop.
 **Cool down** is always offered and is idle-only: it is disabled while a job is
 starting, printing or paused (Emergency stop covers stopping a print). Idle, it
 calls `POST /heaters/off` when the backend reports `supportsHeaterShutdown`,
