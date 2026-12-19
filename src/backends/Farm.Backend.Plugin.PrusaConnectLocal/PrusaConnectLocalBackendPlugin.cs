@@ -66,6 +66,10 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
         });
 
         services.AddSingleton<IHostedService, PrusaConnectLocalTelemetryService>();
+
+        // Server-level discovery and automatic enrolment (issue #4242).
+        services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceDirectory, PrusaConnectLocalDeviceDirectory>();
+        services.AddSingleton<IHostedService, PrusaConnectLocalServerDiscoveryService>();
     }
 
     /// <inheritdoc />

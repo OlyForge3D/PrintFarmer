@@ -1,0 +1,359 @@
+using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Security;
+using Microsoft.EntityFrameworkCore;
+
+namespace Farm.Infrastructure.Services.PrusaConnectLocal;
+
+/// <summary>A registered Prusa Connect Local server. The API key is never returned.</summary>
+public sealed record PrusaConnectLocalServerDto(
+    Guid Id,
+    string Name,
+    string BaseUrl,
+    bool HasApiKey,
+    bool IsEnabled,
+    bool AutoEnrollEnabled,
+    DateTime CreatedAtUtc,
+    DateTime UpdatedAtUtc,
+    DateTime? LastSyncAttemptAtUtc,
+    DateTime? LastSyncSucceededAtUtc,
+    string? LastSyncError,
+    int DeviceCount,
+    int EnrolledCount,
+    int AttentionCount,
+    int MissingCount);
+
+/// <summary>A device in a server's enrolment ledger.</summary>
+public sealed record PrusaConnectLocalDeviceDto(
+    Guid Id,
+    Guid DeviceId,
+    string? Name,
+    string? Model,
+    string? Serial,
+    string? Firmware,
+    bool Connected,
+    bool PresentOnServer,
+    DateTime FirstSeenAtUtc,
+    DateTime LastSeenAtUtc,
+    PrusaConnectLocalDeviceState State,
+    string? StateDetail,
+    Guid? PrinterId,
+    Guid? ConflictPrinterId);
+
+/// <summary>Request to register a server.</summary>
+public sealed class CreatePrusaConnectLocalServerRequest
+{
+    public string Name { get; set; } = string.Empty;
+
+    public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>The bearer API key; omit for an open server.</summary>
+    public string? ApiKey { get; set; }
+
+    public bool IsEnabled { get; set; } = true;
+
+    public bool AutoEnrollEnabled { get; set; } = true;
+}
+
+/// <summary>Partial update of a server. Null properties are left unchanged.</summary>
+public sealed class UpdatePrusaConnectLocalServerRequest
+{
+    public string? Name { get; set; }
+
+    public string? BaseUrl { get; set; }
+
+    /// <summary>A new API key. Leave null to keep the stored key.</summary>
+    public string? ApiKey { get; set; }
+
+    /// <summary>Removes the stored API key.</summary>
+    public bool ClearApiKey { get; set; }
+
+    public bool? IsEnabled { get; set; }
+
+    public bool? AutoEnrollEnabled { get; set; }
+}
+
+/// <summary>Administers Prusa Connect Local servers and their device ledgers.</summary>
+public interface IPrusaConnectLocalServerService
+{
+    Task<IReadOnlyList<PrusaConnectLocalServerDto>> ListAsync(CancellationToken ct);
+
+    Task<PrusaConnectLocalServerDto?> GetAsync(Guid id, CancellationToken ct);
+
+    /// <summary>Registers a server.</summary>
+    /// <exception cref="ArgumentException">The request is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The server URL is already registered.</exception>
+    Task<PrusaConnectLocalServerDto> CreateAsync(CreatePrusaConnectLocalServerRequest request, CancellationToken ct);
+
+    /// <summary>Updates a server.</summary>
+    /// <exception cref="ArgumentException">The request is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The server URL is already registered.</exception>
+    Task<PrusaConnectLocalServerDto?> UpdateAsync(Guid id, UpdatePrusaConnectLocalServerRequest request, CancellationToken ct);
+
+    /// <summary>Removes the server and its ledger. Enrolled printers are kept.</summary>
+    Task<bool> DeleteAsync(Guid id, CancellationToken ct);
+
+    Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct);
+
+    /// <summary>Clears a device's conflict or removed state so the next sync re-evaluates it.</summary>
+    Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
+}
+
+/// <inheritdoc />
+public sealed class PrusaConnectLocalServerService(
+    AppDbContext db,
+    ISensitiveDataProtector protector,
+    TimeProvider? timeProvider = null) : IPrusaConnectLocalServerService
+{
+    private const int MaxNameLength = 200;
+    private const int MaxApiKeyLength = 512;
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<PrusaConnectLocalServerDto>> ListAsync(CancellationToken ct)
+    {
+        List<PrusaConnectLocalServer> servers = await db.PrusaConnectLocalServers
+            .AsNoTracking()
+            .Include(s => s.Devices)
+            .OrderBy(s => s.Name)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        return servers.Select(ToDto).ToList();
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalServerDto?> GetAsync(Guid id, CancellationToken ct)
+    {
+        PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+            .AsNoTracking()
+            .Include(s => s.Devices)
+            .FirstOrDefaultAsync(s => s.Id == id, ct)
+            .ConfigureAwait(false);
+        return server is null ? null : ToDto(server);
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalServerDto> CreateAsync(CreatePrusaConnectLocalServerRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string name = ValidateName(request.Name);
+        string baseUrl = NormalizeBaseUrl(request.BaseUrl);
+        await EnsureUniqueAsync(baseUrl, null, ct).ConfigureAwait(false);
+
+        DateTime now = _time.GetUtcNow().UtcDateTime;
+        PrusaConnectLocalServer server = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            BaseUrl = baseUrl,
+            EncryptedApiKey = ProtectKey(request.ApiKey),
+            IsEnabled = request.IsEnabled,
+            AutoEnrollEnabled = request.AutoEnrollEnabled,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+        };
+        _ = db.PrusaConnectLocalServers.Add(server);
+        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return ToDto(server);
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalServerDto?> UpdateAsync(Guid id, UpdatePrusaConnectLocalServerRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+            .Include(s => s.Devices)
+            .FirstOrDefaultAsync(s => s.Id == id, ct)
+            .ConfigureAwait(false);
+        if (server is null)
+        {
+            return null;
+        }
+
+        if (request.ClearApiKey && request.ApiKey is not null)
+        {
+            throw new ArgumentException("Provide either a new API key or clearApiKey, not both.");
+        }
+
+        if (request.Name is not null)
+        {
+            server.Name = ValidateName(request.Name);
+        }
+
+        if (request.BaseUrl is not null)
+        {
+            string baseUrl = NormalizeBaseUrl(request.BaseUrl);
+            await EnsureUniqueAsync(baseUrl, server.Id, ct).ConfigureAwait(false);
+            server.BaseUrl = baseUrl;
+        }
+
+        if (request.ClearApiKey)
+        {
+            server.EncryptedApiKey = null;
+        }
+        else if (request.ApiKey is not null)
+        {
+            server.EncryptedApiKey = ProtectKey(request.ApiKey);
+        }
+
+        server.IsEnabled = request.IsEnabled ?? server.IsEnabled;
+        server.AutoEnrollEnabled = request.AutoEnrollEnabled ?? server.AutoEnrollEnabled;
+        server.UpdatedAtUtc = _time.GetUtcNow().UtcDateTime;
+        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return ToDto(server);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> DeleteAsync(Guid id, CancellationToken ct)
+    {
+        PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+            .Include(s => s.Devices)
+            .FirstOrDefaultAsync(s => s.Id == id, ct)
+            .ConfigureAwait(false);
+        if (server is null)
+        {
+            return false;
+        }
+
+        db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
+        _ = db.PrusaConnectLocalServers.Remove(server);
+        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct)
+    {
+        if (!await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == serverId, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        List<PrusaConnectLocalDevice> devices = await db.PrusaConnectLocalDevices
+            .AsNoTracking()
+            .Where(d => d.ServerId == serverId)
+            .OrderBy(d => d.Name)
+            .ThenBy(d => d.DeviceId)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        return devices.Select(ToDto).ToList();
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct)
+    {
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        if (device is null)
+        {
+            return null;
+        }
+
+        if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.PrinterId is null)
+        {
+            device.State = PrusaConnectLocalDeviceState.Discovered;
+            device.StateDetail = "Will be re-evaluated on the next sync.";
+            device.ConflictPrinterId = null;
+            device.PrinterId = null;
+            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
+
+        return ToDto(device);
+    }
+
+    /// <summary>Normalizes a server URL to its origin, rejecting anything but a plain http(s) origin.</summary>
+    /// <param name="value">The URL entered by the administrator.</param>
+    /// <returns>The origin without a trailing slash.</returns>
+    internal static string NormalizeBaseUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) ||
+            !Uri.TryCreate(value.Trim(), UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            string.IsNullOrEmpty(uri.Host) ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            uri.AbsolutePath != "/")
+        {
+            throw new ArgumentException("Server URL must be an http(s) origin such as http://10.0.0.70:8080, without a path, credentials or query.");
+        }
+
+        return uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+    }
+
+    private static string ValidateName(string? name)
+    {
+        string trimmed = name?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0 || trimmed.Length > MaxNameLength)
+        {
+            throw new ArgumentException($"Name is required and must be at most {MaxNameLength} characters.");
+        }
+
+        return trimmed;
+    }
+
+    private string? ProtectKey(string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return null;
+        }
+
+        string trimmed = apiKey.Trim();
+        if (trimmed.Length > MaxApiKeyLength || trimmed.Any(char.IsControl))
+        {
+            throw new ArgumentException("API key is invalid.");
+        }
+
+        return protector.Protect(trimmed);
+    }
+
+    private async Task EnsureUniqueAsync(string baseUrl, Guid? excludeId, CancellationToken ct)
+    {
+        bool exists = await db.PrusaConnectLocalServers
+            .AnyAsync(s => s.BaseUrl == baseUrl && (excludeId == null || s.Id != excludeId), ct)
+            .ConfigureAwait(false);
+        if (exists)
+        {
+            throw new InvalidOperationException("A Prusa Connect Local server with this URL is already registered.");
+        }
+    }
+
+    private static PrusaConnectLocalServerDto ToDto(PrusaConnectLocalServer s) => new(
+        s.Id,
+        s.Name,
+        s.BaseUrl,
+        !string.IsNullOrEmpty(s.EncryptedApiKey),
+        s.IsEnabled,
+        s.AutoEnrollEnabled,
+        s.CreatedAtUtc,
+        s.UpdatedAtUtc,
+        s.LastSyncAttemptAtUtc,
+        s.LastSyncSucceededAtUtc,
+        s.LastSyncError,
+        s.Devices.Count,
+        s.Devices.Count(d => d.State == PrusaConnectLocalDeviceState.Enrolled && d.PrinterId != null),
+        s.Devices.Count(d => d.PresentOnServer && d.State is
+            PrusaConnectLocalDeviceState.MigrationCandidate or
+            PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere or
+            PrusaConnectLocalDeviceState.IdentityUnverified or
+            PrusaConnectLocalDeviceState.EnrollmentFailed),
+        s.Devices.Count(d => !d.PresentOnServer));
+
+    private static PrusaConnectLocalDeviceDto ToDto(PrusaConnectLocalDevice d) => new(
+        d.Id,
+        d.DeviceId,
+        d.Name,
+        d.Model,
+        d.Serial,
+        d.Firmware,
+        d.Connected,
+        d.PresentOnServer,
+        d.FirstSeenAtUtc,
+        d.LastSeenAtUtc,
+        d.State,
+        d.StateDetail,
+        d.PrinterId,
+        d.ConflictPrinterId);
+}
