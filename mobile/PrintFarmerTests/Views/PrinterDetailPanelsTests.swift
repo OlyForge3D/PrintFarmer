@@ -141,9 +141,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
                               "Selected Control \(selectedFrame) must be visible in \(selectorViewport) at \(context)")
                 XCTAssertLessThanOrEqual(selectedFrame.maxY, stopFrame.minY + 1e-6,
                                          "Selected Control \(selectedFrame) must sit above Emergency Stop \(stopFrame) at \(context)")
+                XCTAssertNotNil(detail.nativeWebURL, "The fixture must show the web link at \(context)")
                 for label in ["‹ Farm", "Open in web"] {
-                    guard let frame = VisibleText.elements(in: controller.view)
-                        .first(where: { $0.accessibilityLabel == label })?.accessibilityFrame else { continue }
+                    let frame = try XCTUnwrap(VisibleText.elements(in: controller.view)
+                        .first(where: { $0.accessibilityLabel == label })?.accessibilityFrame, "\(label) at \(context)")
                     XCTAssertLessThanOrEqual(frame.maxY, selectedFrame.minY + 1e-6,
                                              "\(label) \(frame) must sit above the selected Control \(selectedFrame) at \(context)")
                 }

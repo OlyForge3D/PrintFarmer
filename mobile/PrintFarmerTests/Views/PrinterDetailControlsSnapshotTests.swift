@@ -90,7 +90,6 @@ private struct PrinterDetailShellHarness: View {
     let printer: Printer
     let showsWebLink: Bool
     @ObservedObject var probe: PrinterDetailShellProbe
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var page: some View {
         ScrollView {
@@ -121,20 +120,7 @@ private struct PrinterDetailShellHarness: View {
 
             if showsWebLink {
                 Button {} label: {
-                    Group {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.body.weight(.medium))
-                                .frame(minWidth: 44, minHeight: 44)
-                        } else {
-                            Text("Open in web ↗")
-                                .font(.subheadline.weight(.medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(minHeight: 44)
-                        }
-                    }
-                    .foregroundStyle(Color.pfTextSecondary)
-                    .contentShape(Rectangle())
+                    PrinterDetailWebLinkLabel()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open in web")

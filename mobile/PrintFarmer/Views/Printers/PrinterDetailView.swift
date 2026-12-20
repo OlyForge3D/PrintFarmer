@@ -231,12 +231,6 @@ struct PrinterDetailView: View {
         .padding(.vertical, 6)
     }
 
-    /// Leads with the outcome so it stays legible inside the bounded area;
-    /// VoiceOver reads the full message.
-    static func emergencyStopFeedbackSummary(_ response: PrintControlFeedback<PrinterRunActionKind>) -> String {
-        response.accepted ? "Accepted. Check the printer to confirm." : response.message
-    }
-
     /// The bottom inset shrinks the pager and header. Unbounded feedback at
     /// accessibility sizes left the pager no height, which removed Emergency
     /// Stop (#4162). At those sizes one line keeps the outcome legible and the
@@ -254,7 +248,7 @@ struct PrinterDetailView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(feedback, id: \.kind) { response in
                         Label(
-                            Self.emergencyStopFeedbackSummary(response),
+                            response.outcomeFirstMessage,
                             systemImage: response.accepted ? "info.circle" : "exclamationmark.triangle"
                         )
                         .font(.footnote)
@@ -569,20 +563,7 @@ struct PrinterDetailView: View {
 
             if let nativeWebURL = viewModel.nativeWebURL {
                 Link(destination: nativeWebURL) {
-                    Group {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.body.weight(.medium))
-                                .frame(minWidth: 44, minHeight: 44)
-                        } else {
-                            Text("Open in web ↗")
-                                .font(.subheadline.weight(.medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(minHeight: 44)
-                        }
-                    }
-                    .foregroundStyle(Color.pfTextSecondary)
-                    .contentShape(Rectangle())
+                    PrinterDetailWebLinkLabel()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open in web")
@@ -2168,5 +2149,29 @@ struct PrinterDetailControlsUnavailable: View {
             .accessibilityLabel("Controls")
             .accessibilityHint("Available when the printer is online.")
             .accessibilityIdentifier("printer.detail.control.unavailable")
+    }
+}
+
+/// The detail header's web link. At accessibility sizes it is an icon so the
+/// header stays one row and the identity and panel selector keep their height
+/// on short phones (#4162). Callers supply the "Open in web" label.
+struct PrinterDetailWebLinkLabel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.body.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+            } else {
+                Text("Open in web ↗")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+            }
+        }
+        .foregroundStyle(Color.pfTextSecondary)
+        .contentShape(Rectangle())
     }
 }
