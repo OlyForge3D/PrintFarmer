@@ -1,0 +1,151 @@
+diff --git a/mobile/PrintFarmerUITests/ShiftTasksUITests.swift b/mobile/PrintFarmerUITests/ShiftTasksUITests.swift
+index 57e1ce85245a62790edec0273d853bf7d7f6a370..9e26daac80bd7b365af7c00f2e3e0a65662a75e1 100644
+--- a/mobile/PrintFarmerUITests/ShiftTasksUITests.swift
++++ b/mobile/PrintFarmerUITests/ShiftTasksUITests.swift
+@@ -49,3 +49,146 @@ class QueueUITestBase: PrintFarmerUITestCase {
+         )
+     }
+ }
++
++@MainActor
++final class HistoryLandscapeUITests: ScreenshotCaptureUITestCase {
++    private struct Geometry: Codable, Equatable {
++        let window, sheet, bar, list, done: CGRect
++        let ids: [String]
++        let rows: [CGRect]
++    }
++
++    private struct Receipt: Encodable {
++        let arguments: [String]
++        let before, after: Geometry
++        let orientation, zone: String
++        let gmtBefore, gmtAfter: String
++        let offset, comparisons: Int
++        let seconds: Double
++        let confirmed: Bool
++    }
++
++    private nonisolated(unsafe) var zoneAtLaunch = ""
++    private nonisolated(unsafe) var offsetAtLaunch = Int.min
++
++    override func setUp() {
++        let zone = TimeZone.current
++        zoneAtLaunch = zone.identifier
++        offsetAtLaunch = zone.secondsFromGMT(for: Date(timeIntervalSince1970: 1797586860))
++        print("R35-before-launch zone=\(zoneAtLaunch) offset=\(offsetAtLaunch)")
++        super.setUp()
++    }
++
++    override func tearDown() {
++        MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait }
++        super.tearDown()
++    }
++
++    private func geometry() throws -> Geometry {
++        func nodes(_ node: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
++            [node] + node.children.flatMap { nodes($0) }
++        }
++        func one(_ matches: [any XCUIElementSnapshot]) throws -> any XCUIElementSnapshot {
++            XCTAssertEqual(matches.count, 1)
++            return try XCTUnwrap(matches.first)
++        }
++        let root = try app.snapshot()
++        let all = nodes(root)
++        let windows = all.filter { node in
++            node.elementType == .window && nodes(node).contains { $0.identifier == "jobList.history" }
++        }
++        let window = try one(windows)
++        let sheet = try one(nodes(window).filter { $0.identifier == "jobList.history" })
++        let content = nodes(sheet)
++        let bar = try one(content.filter {
++            $0.elementType == .navigationBar && $0.identifier == "Job History"
++        })
++        let done = try one(content.filter {
++            $0.elementType == .button && $0.identifier == "jobList.history.done"
++        })
++        XCTAssertEqual(all.filter { $0.identifier == "jobList.history.done" && $0.elementType == .button }.count, 1)
++        XCTAssertEqual(done.label, "Done")
++        let list = try one(content.filter { $0.elementType == .collectionView })
++        let rows = nodes(list).filter { $0.elementType == .button && $0.identifier.hasPrefix("job.row.") }
++        XCTAssertEqual(rows.first?.identifier, "job.row.30000000-0003-0000-0000-000000000007")
++        XCTAssertEqual(XCUIDevice.shared.orientation, .landscapeLeft)
++        return Geometry(window: window.frame, sheet: sheet.frame, bar: bar.frame, list: list.frame,
++                        done: done.frame, ids: rows.map { $0.identifier }, rows: rows.map { $0.frame })
++    }
++
++    private func keep(_ data: Data, _ name: String, _ type: String = "public.png") {
++        let item = XCTAttachment(data: data, uniformTypeIdentifier: type)
++        item.name = "4166-landscape-" + name
++        item.lifetime = .keepAlways
++        add(item)
++    }
++
++    func testHistoryLandscapeLarge() throws {
++        captureThemeMode = "dark"
++        captureContentSize = "UICTContentSizeCategoryL"
++        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
++        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
++        XCUIDevice.shared.orientation = .landscapeLeft
++        let rotation = ProcessInfo.processInfo.systemUptime + 10
++        var previousWindow = CGRect.zero
++        var rotated = false
++        while ProcessInfo.processInfo.systemUptime < rotation {
++            let frame = app.windows.firstMatch.frame
++            if frame.width > frame.height, frame == previousWindow, XCUIDevice.shared.orientation == .landscapeLeft {
++                rotated = true
++                break
++            }
++            previousWindow = frame
++            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
++        }
++        XCTAssertTrue(rotated)
++        openJobHistoryMenuAndSelect()
++        XCTAssertTrue(app.navigationBars["Job History"].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.buttons["job.row.30000000-0003-0000-0000-000000000007"].waitForExistence(timeout: 8))
++        XCTAssertTrue(app.buttons["jobList.history.done"].waitForExistence(timeout: 8))
++        let day = ISO8601DateFormatter()
++        day.timeZone = TimeZone(secondsFromGMT: 0)
++        day.formatOptions = [.withFullDate]
++        var firstCapture: Date?
++        let start = ProcessInfo.processInfo.systemUptime
++        var previous: Data?
++        var last: Data?
++        var matches = 0
++        while ProcessInfo.processInfo.systemUptime - start < 20 {
++            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
++            let first = try geometry()
++            if firstCapture == nil { firstCapture = Date() }
++            let image = XCUIScreen.main.screenshot().pngRepresentation
++            previous = last
++            last = image
++            matches = image == previous ? matches + 1 : 0
++            guard matches >= 3 else { continue }
++            let confirmation = XCUIScreen.main.screenshot().pngRepresentation
++            let lastCapture = Date()
++            previous = image
++            last = confirmation
++            let second = try geometry()
++            let elapsed = ProcessInfo.processInfo.systemUptime - start
++            guard image == confirmation, first == second, elapsed <= 20 else {
++                matches = 0
++                continue
++            }
++            let gmtBefore = day.string(from: try XCTUnwrap(firstCapture))
++            let gmtAfter = day.string(from: lastCapture)
++            let zone = TimeZone.current
++            XCTAssertEqual(zoneAtLaunch, zone.identifier)
++            XCTAssertEqual(offsetAtLaunch, zone.secondsFromGMT(for: Date(timeIntervalSince1970: 1797586860)))
++            let record = Receipt(arguments: app.launchArguments, before: first, after: second,
++                                 orientation: "landscapeLeft", zone: zoneAtLaunch,
++                                 gmtBefore: gmtBefore, gmtAfter: gmtAfter, offset: offsetAtLaunch,
++                                 comparisons: matches, seconds: elapsed, confirmed: true)
++            keep(confirmation, "original")
++            keep(try JSONEncoder().encode(record), "record", "public.plain-text")
++            keep(Data(app.debugDescription.utf8), "hierarchy", "public.plain-text")
++            return
++        }
++        if let previous { keep(previous, "previous") }
++        if let last { keep(last, "last") }
++        XCTFail("History did not settle in 20 seconds")
++    }
++}

@@ -1,0 +1,102 @@
+name: iOS 4166 r8 History receipts
+on:
+  push:
+    branches: [jpapiez-squad-4166-r8-phone, jpapiez-squad-4166-r8-tablet]
+permissions:
+  contents: read
+concurrency:
+  group: ios-4165-4166-direct
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.repository == 'OlyForge3D/PrintFarmer' && github.event.created && github.run_attempt == 1
+    name: Native receipts (${{ github.ref_name }}, ${{ matrix.lane }})
+    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      # One lane at a time; each lane is its own job with its own clean owned leg device (r8 L82, OA-1 N3/N4).
+      max-parallel: 1
+      matrix:
+        lane: [strict, capture-before, capture-after]
+    # B4166K-04: step caps 5+5+2+5+20+45+165+5+5 = 257 before the always() upload (12); job cap 270 (proof.JOB_CAP).
+    # One selector is about 15 (invocation limit) + 5 (export) min; worst lane is 8 selectors.
+    timeout-minutes: 270
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ github.ref_name == 'jpapiez-squad-4166-r8-phone' && 'iPhone' || 'iPad' }}
+      MODEL: ${{ github.ref_name == 'jpapiez-squad-4166-r8-phone' && 'iPhone 15' || 'iPad Pro 13-inch (M5)' }}
+      DEVICE_TYPE: ${{ github.ref_name == 'jpapiez-squad-4166-r8-phone' && 'com.apple.CoreSimulator.SimDeviceType.iPhone-15' || 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      KIT_LANE: ${{ matrix.lane }}
+      PROBE: .github/qualify-4166-r8/proof.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Admit first creation push only, re-check development and rebuild every pinned tree
+        id: admission
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 -B -c 'import sys; assert sys.flags.optimize == 0'
+          mkdir evidence
+          python3 -B "$PROBE" admit
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4166-r8/* .github/workflows/ios-4166-r8.yml > evidence/sources.txt
+
+      - name: Test kit logic with stubbed commands
+        timeout-minutes: 2
+        run: python3 -B -m unittest discover -s .github/qualify-4166-r8 -p 'test_*.py' -v
+
+      - name: Verify the migration profile and create only this leg's device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          (cd mobile && sw_vers > ../evidence/host.txt &&
+            xcodebuild -version > ../evidence/xcode.txt &&
+            ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain)
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          xcrun --sdk iphonesimulator --show-sdk-path > evidence/sdk-path.txt
+          xcrun --sdk iphonesimulator --show-sdk-version > evidence/sdk-version.txt
+          xcrun --sdk iphonesimulator --show-sdk-build-version > evidence/sdk-build.txt
+          [[ "$(cat evidence/sdk-version.txt)" == 27.2 && "$(cat evidence/sdk-build.txt)" == 24B8118 ]]
+          python3 -B "$PROBE" create
+
+      # One hard cap across boot, bootstatus and the single ISO 8601 status bar override.
+      - name: Boot the leg device with pinned system chrome
+        id: boot
+        timeout-minutes: 20
+        run: python3 -B "$PROBE" boot
+
+      - name: Build this lane's exact tree
+        id: build
+        timeout-minutes: 45
+        run: python3 -B "$PROBE" build
+      - name: Run each selector once, serially, and keep every receipt
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 165
+        run: python3 -B "$PROBE" observe
+
+      - name: Delete only the created device
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python3 -B "$PROBE" cleanup
+
+      - name: Run record, executed-blob records and SHA-256 manifest
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python3 -B "$PROBE" manifest
+
+      - name: Retain raw receipts including incomplete and negative results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        timeout-minutes: 12
+        with:
+          name: ios-4166-r8-${{ env.IOS_SIMULATOR_DEVICE_FAMILY }}-${{ matrix.lane }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
