@@ -448,6 +448,7 @@
 		F7060002000000000000C012 /* PrintFarmerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C011 /* PrintFarmerUITests.swift */; };
 		F7060002000000000000C022 /* LoginFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C021 /* LoginFlowUITests.swift */; };
 		F7060002000000000000C032 /* PrinterListUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C031 /* PrinterListUITests.swift */; };
+		C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000001 /* RootTitleAlignmentUITests.swift */; };
 		F7060002000000000000C042 /* OperatorShellUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C041 /* OperatorShellUITests.swift */; };
 		F7060003000000000000A002 /* UITestBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060003000000000000A001 /* UITestBootstrap.swift */; };
 		F7060003000000000000B002 /* UITestBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060003000000000000B001 /* UITestBootstrapTests.swift */; };
@@ -860,6 +861,7 @@
 		F7060002000000000000C011 /* PrintFarmerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintFarmerUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C021 /* LoginFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginFlowUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C031 /* PrinterListUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterListUITests.swift; sourceTree = "<group>"; };
+		C41650000000000000000001 /* RootTitleAlignmentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTitleAlignmentUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C041 /* OperatorShellUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperatorShellUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C0F1 /* PrintFarmerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PrintFarmerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7060003000000000000A001 /* UITestBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestBootstrap.swift; sourceTree = "<group>"; };
@@ -1638,6 +1640,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F7060002000000000000C011 /* PrintFarmerUITests.swift */,
 				F7060002000000000000C021 /* LoginFlowUITests.swift */,
 				F7060002000000000000C031 /* PrinterListUITests.swift */,
+				C41650000000000000000001 /* RootTitleAlignmentUITests.swift */,
 				F7060002000000000000C041 /* OperatorShellUITests.swift */,
 				F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */,
 				3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */,
@@ -2171,6 +2174,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				F7060002000000000000C012 /* PrintFarmerUITests.swift in Sources */,
 				F7060002000000000000C022 /* LoginFlowUITests.swift in Sources */,
 				F7060002000000000000C032 /* PrinterListUITests.swift in Sources */,
+				C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */,
 				F7060002000000000000C042 /* OperatorShellUITests.swift in Sources */,
 				7C577362C4221D29A187CCD3 /* ScanStationUITests.swift in Sources */,
 				F7940002000000000000C001 /* JobDetailIPadNavigationUITests.swift in Sources */,
