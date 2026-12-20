@@ -48,6 +48,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var compactIdentityHeight: CGFloat = 0
     @State private var selectorRowHeight: CGFloat = 0
+    @State private var pagerHeight: CGFloat = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -77,7 +78,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     )
                 }
 
-                TabView(selection: $selection) {
+                TabView(selection: pagerSelection) {
                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
                     page(control(), panel: .control).tag(PrinterDetailPanel.control)
                     page(filament(), panel: .filament).tag(PrinterDetailPanel.filament)
@@ -86,6 +87,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 #if os(iOS)
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 #endif
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pagerHeight = $0 }
             }
         }
         .onChange(of: controlsAvailable) { _, newValue in
@@ -94,6 +96,22 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     }
 
     static var minimumPageHeight: CGFloat { 100 }
+
+    /// A collapsed page `TabView` falls back to its first page and writes that
+    /// into `selection`. Emergency Stop exists only while Control is selected,
+    /// so only a pager tall enough to swipe may change the selection (#4162).
+    static func acceptsPagerSelection(pagerHeight: CGFloat) -> Bool {
+        pagerHeight >= 44
+    }
+
+    private var pagerSelection: Binding<PrinterDetailPanel> {
+        Binding {
+            selection
+        } set: { newValue in
+            guard Self.acceptsPagerSelection(pagerHeight: pagerHeight) else { return }
+            selection = newValue
+        }
+    }
 
     /// Gives the header its ideal height, capped so the page keeps
     /// `minimumPageHeight`, and gives the page all remaining height. A plain
@@ -182,6 +200,14 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 }
                 .onChange(of: selectorRowHeight) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
+                }
+                // A shrinking viewport can clip the revealed selection, e.g. when
+                // Emergency Stop feedback grows the bottom inset (#4162). Growth
+                // cannot clip it, so it keeps any position the user scrolled to.
+                .onChange(of: height) { previous, current in
+                    if current < previous {
+                        Self.scrollToSelection(selection, proxy: proxy)
+                    }
                 }
             }
             .frame(height: height, alignment: .top)

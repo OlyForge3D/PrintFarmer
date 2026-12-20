@@ -42,6 +42,33 @@ private struct PrinterDetailPanelReentryHarness: View {
     }
 }
 
+/// Drives the panels host's own height so a test can collapse the pager
+/// directly, independent of whichever inset shrinks it in production (#4162).
+@MainActor
+private final class PagerHeightProbe: ObservableObject {
+    @Published var height: CGFloat = 400
+    var selection: PrinterDetailPanel = .control
+}
+
+private struct PagerHeightHarness: View {
+    @ObservedObject var probe: PagerHeightProbe
+    @State private var selection: PrinterDetailPanel = .control
+    let printer: Printer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PrinterDetailPanelsHost(
+                selection: $selection, controlsAvailable: true, printer: printer,
+                status: { Text("Status body") }, control: { Text("Control body") },
+                filament: { Text("Filament body") }, queue: { Text("Queue body") }
+            )
+            .frame(height: probe.height)
+            Spacer(minLength: 0)
+        }
+        .onChange(of: selection, initial: true) { _, newValue in probe.selection = newValue }
+    }
+}
+
 /// Mirrors `PrinterDetailView`'s shell around the panels host (#4162): the
 /// Farm / Open in web header as a top safe-area inset (`detailHeader`) and, on
 /// Control, the pinned Emergency Stop bar as a bottom inset (the
@@ -78,11 +105,8 @@ private struct PrinterDetailShellHarness: View {
     }
 
     private var detailHeader: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
         // Same controls, styles and spacing as `PrinterDetailView.detailHeader`.
-        return layout {
+        HStack(spacing: 12) {
             Button {} label: {
                 Text("‹ Farm")
                     .font(.body.weight(.medium))
@@ -93,20 +117,27 @@ private struct PrinterDetailShellHarness: View {
             }
             .buttonStyle(.plain)
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
 
             if showsWebLink {
                 Button {} label: {
-                    Text("Open in web ↗")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.pfTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.body.weight(.medium))
+                                .frame(minWidth: 44, minHeight: 44)
+                        } else {
+                            Text("Open in web ↗")
+                                .font(.subheadline.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    .foregroundStyle(Color.pfTextSecondary)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open in web")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     probe.webLinkFrame = $0
                 }
@@ -1747,6 +1778,49 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
             && inner.minY >= outer.minY - noise && inner.maxY <= outer.maxY + noise
     }
 
+    /// The Emergency Stop inset only exists while Control is selected, so a
+    /// pager that loses its height must not move the selection (#4162).
+    func test_collapsedPagerKeepsTheRetainedSelection() async throws {
+        let printer = try makePrinter(backend: .moonraker)
+        for textSize in [DynamicTypeSize.large, .accessibility5] {
+            for collapsed in [CGFloat(0), 1, 20, 60] {
+                let context = "\(textSize) collapsed to \(collapsed)"
+                let probe = PagerHeightProbe()
+                let (window, controller) = install(
+                    PagerHeightHarness(probe: probe, printer: printer).environment(\.dynamicTypeSize, textSize)
+                )
+                defer { window.isHidden = true }
+                window.frame.size = CGSize(width: 320, height: 568)
+                controller.view.frame = window.bounds
+                try await settle(controller)
+                XCTAssertEqual(probe.selection, .control, context)
+
+                probe.height = collapsed
+                for _ in 0..<4 { try await settle(controller) }
+                XCTAssertEqual(probe.selection, .control, "The collapsed pager must keep Control at \(context)")
+
+                probe.height = 400
+                for _ in 0..<4 { try await settle(controller) }
+                XCTAssertEqual(probe.selection, .control, "Restoring the pager must keep Control at \(context)")
+                let selector = nativeControls(in: controller.view)
+                if let segmented = selector.compactMap({ $0 as? UISegmentedControl }).first {
+                    XCTAssertEqual(segmented.selectedSegmentIndex, 1, "The selector must still show Control at \(context)")
+                } else {
+                    XCTAssertTrue(
+                        try panelControl("printer.detail.panel.select.control", in: controller).isSelected,
+                        "The selector must still show Control at \(context)"
+                    )
+                }
+                let body = VisibleText.elements(in: controller.view).first { $0.accessibilityLabel == "Control body" }
+                let bodyFrame = try XCTUnwrap(body?.accessibilityFrame, "Control page at \(context)")
+                XCTAssertTrue(
+                    window.bounds.contains(CGPoint(x: bodyFrame.midX, y: bodyFrame.midY)),
+                    "The pager must show the Control page at \(context): \(bodyFrame)"
+                )
+            }
+        }
+    }
+
     func test_visibilityComparisonToleratesOnlyFloatingPointNoise() {
         let outer = CGRect(x: 0, y: 125.33333333333331, width: 320, height: 102)
         XCTAssertTrue(Self.containsIgnoringFloatingPointNoise(
@@ -1793,9 +1867,9 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
         enum Contract { case pinnedIdentity, selectedVisible, degraded }
         // PrinterDetailView hides the navigation bar and insets the host by its
-        // detailHeader (~116pt at AX5: "Farm" stacked over "Open in web") and, on
-        // Control, the E-Stop bar (~75pt). Landscape iPhone SE (375pt) therefore
-        // leaves ~184pt. With a 100pt page, the ~63pt compact identity and a ~63pt
+        // detailHeader (~64pt at AX5: "Farm" and the web icon share one row) and, on
+        // Control, the E-Stop bar (~75pt) plus up to one line of its feedback
+        // (~57pt). Landscape iPhone SE (375pt) therefore leaves ~184pt. With a 100pt page, the ~63pt compact identity and a ~63pt
         // selector row cannot both fit there, so the identity scrolls with the
         // selector. Below one row the page still keeps 100pt.
         let hosts: [(height: CGFloat, contract: Contract)] = [
