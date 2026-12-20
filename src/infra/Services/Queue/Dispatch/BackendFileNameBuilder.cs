@@ -90,15 +90,16 @@ internal static class BackendFileNameBuilder
 
     /// <summary>
     /// Prusa Connect Local refuses a path that starts or ends in white space, ends in a dot, or
-    /// holds a control character, and treats '\' like any other character the printer's FAT
-    /// storage may reject. Sanitize here so the persisted identity equals the uploaded name.
+    /// holds a control character, and the printer's FAT storage rejects the characters PrusaLink
+    /// names avoid. Sanitize here so the persisted identity equals the uploaded name.
     /// </summary>
     private static string SanitizeForPrusaConnectLocal(string name)
     {
         var builder = new StringBuilder(name.Length);
         foreach (char c in name)
         {
-            _ = char.IsControl(c) || c == '\\' ? builder.Append('_') : builder.Append(c);
+            bool unsafeChar = char.IsControl(c) || Array.IndexOf(PrusaLinkUnsafeChars, c) >= 0;
+            _ = unsafeChar ? builder.Append('_') : builder.Append(c);
         }
 
         string sanitized = builder.ToString().Trim().TrimEnd('.', ' ');

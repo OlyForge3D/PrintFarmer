@@ -243,6 +243,8 @@ public sealed class PrusaConnectLocalDispatchTests
     [Theory]
     [InlineData("""{"ok":false,"fault_code":"core.printer/TIMED_OUT"}""")]
     [InlineData("""{"ok":false,"fault_code":"core.printer/OUTCOME_UNKNOWN"}""")]
+    [InlineData("""{"ok":false,"fault_code":"core.printer/SOMETHING_NEW","machine_reason":"link lost"}""")]
+    [InlineData("""{"ok":false,"fault_code":"extension.vendor/COMMAND_REFUSED"}""")]
     [InlineData("""{"ok":false,"pending":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
     [InlineData("""{"ok":false,"duplicate":true}""")]
     [InlineData("{}")]
@@ -282,8 +284,80 @@ public sealed class PrusaConnectLocalDispatchTests
         handler.CommandCount.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("""{"ok":false,"command_id":"cmd-1","fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"not ready"}""")]
+    [InlineData("""{"ok":false}""")]
+    [InlineData("""{"ok":false,"fault_code":"core.printer/CAPABILITY_NOT_SUPPORTED"}""")]
+    public async Task PrinterRefusal_IsRejected_OnlyForProvenRefusalCodes(string body)
+    {
+        using var handler = new PclHandler { Command = _ => Json(body) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Rejected);
+        result.FailedStage.Should().Be(UploadAndPrintStage.StartingPrint);
+        handler.CommandCount.Should().Be(1);
+    }
+
     [Fact]
-    public async Task PrinterRefusal_IsRejected_WithFaultCode()
+    public async Task ProvenRefusalWithStalledProblemBody_StaysRejected()
+    {
+        using var handler = new PclHandler
+        {
+            Command = _ =>
+            {
+                HttpResponseMessage response = new(HttpStatusCode.Conflict) { Content = new StreamContent(new StallingStream()) };
+                response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/problem+json");
+                return response;
+            },
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.Rejected);
+        result.ErrorMessage.Should().Contain("pcl_http_409");
+    }
+
+    [Fact]
+    public async Task Dispatch_LeavesTheCallersStreamOpen()
+    {
+        using var handler = new PclHandler();
+        using var client = CreateClient(handler);
+        using var content = new MemoryStream(Gcode);
+
+        await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", content);
+
+        content.CanRead.Should().BeTrue();
+    }
+
+    [Fact]
+    public void JobIdentity_UsesThePrinterPath_NotTheDisplayName()
+    {
+        var job = new PclJob
+        {
+            Id = "11111111-0000-4000-8000-000000000001",
+            Path = "/usb/part.bgcode",
+            DisplayName = "Benchy",
+            State = "PRINTING",
+            Started = DateTimeOffset.UtcNow.AddMinutes(-5),
+        };
+        var state = new Dictionary<string, JsonElement> { ["/state"] = JsonSerializer.SerializeToElement("PRINTING") };
+
+        PrinterCompositeStatus status = PrusaConnectLocalStateMapper.MapComposite(true, state, job, null);
+        var history = PrusaConnectLocalClient.MapHistoryJob(new Uri(Origin), Guid.Parse(DeviceId), job);
+
+        status.JobName.Should().Be("Benchy");
+        status.JobFileName.Should().Be("part.bgcode");
+        history!.Filename.Should().Be("part.bgcode");
+
+        var aliased = new PclJob { Path = "/usb/PARTLO~1.BGC", DisplayName = "part long name.bgcode" };
+        PrusaConnectLocalStateMapper.JobFileName(aliased).Should().Be("part long name.bgcode");
+    }
+
+    [Fact]
+    public async Task PrinterRefusal_ReportsFaultCodeAndReason()
     {
         using var handler = new PclHandler
         {
@@ -391,6 +465,41 @@ public sealed class PrusaConnectLocalDispatchTests
     private sealed class SynchronousProgress(List<UploadAndPrintStage> stages) : IProgress<UploadAndPrintStage>
     {
         public void Report(UploadAndPrintStage value) => stages.Add(value);
+    }
+
+    private sealed class StallingStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class NonSeekableStream(byte[] data) : MemoryStream(data)

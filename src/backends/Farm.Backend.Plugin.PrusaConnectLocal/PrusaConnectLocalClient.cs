@@ -715,7 +715,11 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         return result;
     }
 
-    /// <summary>Maps the start command answer; refusals with an uncertain fault stay Unknown.</summary>
+    /// <summary>
+    /// Maps the start command answer. A 400/401/403/404/409/422 proves the server never sent it.
+    /// A printer refusal (<c>200 ok:false</c>) is Rejected only for fault codes that prove the
+    /// printer did not carry it out; the registry is open, so any other code stays Unknown.
+    /// </summary>
     internal static UploadAndPrintResult MapStartResponse(PclCommandResponse response, string landedPath)
     {
         PrusaConnectLocalCommandSubmission submission = MapCommandResponse(response);
@@ -724,7 +728,8 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             case BackendControlStatus.Accepted:
                 // The command id is not a print job id, so only the file identity is reported.
                 return UploadAndPrintResult.Ok(backendFileIdentity: landedPath);
-            case BackendControlStatus.Rejected when !IsUncertainFault(submission.Outcome.ErrorCode):
+            case BackendControlStatus.Rejected
+                when response.StatusCode != HttpStatusCode.OK || IsProvenStartRefusal(submission.Outcome.ErrorCode):
                 return UploadAndPrintResult.Fail(
                     UploadAndPrintStage.StartingPrint,
                     $"Prusa Connect Local refused the print start ({submission.Outcome.ErrorCode}): {submission.Outcome.ErrorDetail}");
@@ -786,11 +791,10 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         fileName.IndexOfAny(['/', '\\']) < 0 &&
         !fileName.Any(char.IsControl);
 
-    private static bool IsUncertainFault(string? code) =>
-        code is not null &&
-        (code.Contains("TIMED_OUT", StringComparison.OrdinalIgnoreCase) ||
-         code.Contains("TIMEOUT", StringComparison.OrdinalIgnoreCase) ||
-         code.Contains("OUTCOME_UNKNOWN", StringComparison.OrdinalIgnoreCase));
+    private static bool IsProvenStartRefusal(string? code) =>
+        code is "core.printer/COMMAND_REFUSED"
+            or "core.printer/COMMAND_REFUSED_WITHOUT_REASON"
+            or "core.printer/CAPABILITY_NOT_SUPPORTED";
 
     private async Task<((UploadAndPrintStage Stage, string Message)? Failure, string LandedPath)> UploadForStartAsync(
         Uri origin,
@@ -980,7 +984,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             EndTime = endSeconds,
             PrintDuration = duration,
             TotalDuration = duration,
-            Filename = PrusaConnectLocalStateMapper.JobName(job) ?? string.Empty,
+            Filename = PrusaConnectLocalStateMapper.JobFileName(job) ?? PrusaConnectLocalStateMapper.JobName(job) ?? string.Empty,
             Status = MapHistoryStatus(job),
             Metadata = metadata,
             ThumbnailUrl = string.IsNullOrWhiteSpace(job.Path)

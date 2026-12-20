@@ -108,6 +108,8 @@ internal sealed class PrusaConnectLocalApi
 
     private const int MaxProblemBytes = 16 * 1024;
 
+    private static readonly TimeSpan ProblemReadBudget = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan FallbackRequestTimeout = TimeSpan.FromSeconds(30);
 
     private readonly HttpClient _httpClient;
@@ -254,7 +256,7 @@ internal sealed class PrusaConnectLocalApi
     /// Streams <paramref name="length"/> bytes of <paramref name="content"/> to printer storage once,
     /// under <paramref name="timeout"/>. The upload cannot start a print. Timeouts and transport
     /// failures surface as <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are
-    /// returned to the caller for classification. The request disposes <paramref name="content"/>.
+    /// returned to the caller for classification. The caller keeps ownership of <paramref name="content"/>.
     /// </summary>
     public Task<PclUploadResponse> UploadFileContentAsync(
         Uri fileContentUri,
@@ -284,7 +286,7 @@ internal sealed class PrusaConnectLocalApi
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
         }
 
-        request.Content = new StreamContent(content);
+        request.Content = new StreamContent(new NonOwningStream(content));
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         request.Content.Headers.ContentLength = length;
         using HttpResponseMessage response = await _httpClient
@@ -537,12 +539,51 @@ internal sealed class PrusaConnectLocalApi
 
         try
         {
-            byte[] body = await ReadBoundedAsync(response.Content, MaxProblemBytes, ct).ConfigureAwait(false);
+            // A definitive status has already arrived, so its body is best-effort and bounded.
+            using CancellationTokenSource budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(ProblemReadBudget);
+            byte[] body = await ReadBoundedAsync(response.Content, MaxProblemBytes, budget.Token).ConfigureAwait(false);
             return JsonSerializer.Deserialize<PclProblem>(body, PclJson.Options);
         }
-        catch (Exception ex) when (ex is JsonException or PrusaConnectLocalApiException or IOException or HttpRequestException)
+        catch (Exception ex) when (ex is JsonException or PrusaConnectLocalApiException or IOException or HttpRequestException or OperationCanceledException)
         {
             return null;
         }
     }
+}
+
+/// <summary>A read-only pass-through that leaves the wrapped stream open when disposed.</summary>
+internal sealed class NonOwningStream(Stream inner) : Stream
+{
+    public override bool CanRead => inner.CanRead;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        inner.ReadAsync(buffer, cancellationToken);
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

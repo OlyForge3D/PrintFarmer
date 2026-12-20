@@ -701,16 +701,28 @@ App
      3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
         and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
         **Accepted** and reports the landed path as the backend file identity (the command id is
-        not a job id). A proven refusal (the statuses and `ok: false` rules above) is
-        **Rejected** and releases the claim. Everything else after the request may have left (any
-        other status including 504, a timeout, transport loss, an unreadable or contradictory
-        answer, or a fault code naming a timeout or unknown outcome) is **Unknown**: the claim is
-        kept and queue reconciliation decides from printer telemetry. Nothing re-dispatches
-        automatically.
+        not a job id). Only a proven refusal is **Rejected** and releases the claim: HTTP
+        400/401/403/404/409/422 (even when the problem body cannot be read in time), or HTTP 200
+        `ok: false` whose `fault_code` is `core.printer/COMMAND_REFUSED`,
+        `core.printer/COMMAND_REFUSED_WITHOUT_REASON` or `core.printer/CAPABILITY_NOT_SUPPORTED`
+        and is not contradicted by `pending` or `duplicate`. Everything else after the request
+        may have left (any other status including 504, a timeout, transport loss, cancellation,
+        an unreadable or contradictory answer, or any other fault code, since the registry is
+        open) is **Unknown**: the claim is kept and queue reconciliation decides from printer
+        telemetry. Nothing re-dispatches automatically.
 
      File names are sanitized for PCL path rules (no leading or trailing white space, no
-     trailing dot, no control characters) when the attempt is claimed; the client refuses an
-     invalid name before sending anything.
+     trailing dot, no control characters, and `_` for the characters PrusaLink names avoid)
+     when the attempt is claimed; the client refuses an invalid name before sending anything.
+     Because the upload uses `replace=true`, a file already on the printer storage under the
+     same name is overwritten, as with the other backends.
+
+     Reconciliation compares a job's file name with the persisted identity but never adopts on
+     a name match alone; it also needs telemetry proving the job started after the claim.
+     Buddy firmware reports a long name as an 8.3 alias in the job path, so a `display_name`
+     that is itself a print file name is used, otherwise the last path segment; a title-only
+     `display_name` is never the identity. Freshness uses the time the device read was issued,
+     and SSE deltas do not advance it.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
