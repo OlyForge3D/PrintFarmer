@@ -7,9 +7,13 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Farm.Backend.Plugin.PrusaConnectLocal;
+using Farm.Infrastructure;
+using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
 
@@ -313,6 +317,35 @@ public sealed class PrusaConnectLocalControlTests
 
         interfaces.Should().Contain([typeof(ISupportsControlOperations), typeof(ISupportsControlOutcomes)]);
         interfaces.Should().NotContain([typeof(ISupportsGcodeExecution), typeof(ISupportsMovement), typeof(ISupportsStartPrint)]);
+    }
+
+    [Fact]
+    public async Task Capabilities_ReportLifecycleControls_WithoutEmergencyStopOrMotorControls()
+    {
+        using var handler = new RecordingHandler(_ => throw new InvalidOperationException("No request expected."));
+        using var client = CreateClient(handler);
+        var clients = new Mock<IBackendClientFactory>();
+        clients.Setup(f => f.GetClient(It.IsAny<PrinterBackend>())).Returns(client);
+        var factory = new BackendCapabilityFactory(clients.Object, NullLogger<BackendCapabilityFactory>.Instance);
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Name = "pcl-capabilities",
+            Backend = (int)PrinterBackend.PrusaConnectLocal,
+            ServerUrl = DeviceUrl,
+        };
+        var repo = new Mock<IPrintersRepository>();
+        repo.Setup(r => r.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        var service = new PrinterBackendCapabilitiesService(repo.Object, factory, clients.Object);
+
+        PrinterBackendCapabilitiesDto dto = (await service.GetByPrinterIdAsync(printer.Id, CancellationToken.None))!;
+
+        dto.SupportsControlOperations.Should().BeTrue();
+        dto.SupportsEmergencyStop.Should().BeFalse("PCL has no emergency-stop command; Reset Printer is not a substitute");
+        dto.SupportsDisableMotors.Should().BeFalse();
+        dto.SupportsMovement.Should().BeFalse();
+        dto.SupportsTemperatureControl.Should().BeFalse();
+        typeof(PrusaConnectLocalClient).GetInterfaces().Should().NotContain(typeof(ISupportsEmergencyStop));
     }
 
     private static Task<BackendControlOutcome> InvokeAsync(PrusaConnectLocalClient client, string operation, PrinterCredential credential) =>
