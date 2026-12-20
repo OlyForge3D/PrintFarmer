@@ -410,7 +410,9 @@ describe('PrusaConnectLocalServersPage', () => {
     await user.click(within(confirm).getByRole('button', { name: 'Add printer' }));
 
     const choice = await screen.findByRole('dialog', { name: 'Resolve Bench 04' });
-    expect(await within(choice).findByRole('alert')).toHaveTextContent(refusal);
+    const alert = await within(choice).findByRole('alert');
+    expect(alert).toHaveTextContent(refusal);
+    await waitFor(() => expect(document.activeElement).toContainElement(alert));
     expect(within(choice).queryByRole('radio', { name: /add as a new printer/ })).not.toBeInTheDocument();
     expect(within(choice).getByRole('button', { name: 'Continue' })).toBeDisabled();
     expect(api.post).toHaveBeenCalledTimes(1);

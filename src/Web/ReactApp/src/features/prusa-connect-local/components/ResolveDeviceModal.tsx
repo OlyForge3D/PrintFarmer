@@ -58,6 +58,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   const confirmTextId = useId();
   const confirmBodyRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
+  const unlinkedRef = useRef<HTMLDivElement>(null);
   const stepChanged = useRef(false);
 
   // Both steps share one Modal, so its open-time focus does not run again. Move focus explicitly so a
@@ -68,8 +69,11 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
       confirmBodyRef.current?.focus();
     } else if (selected) {
       optionsRef.current?.querySelector<HTMLInputElement>(`input[value="${CSS.escape(selected)}"]`)?.focus();
+    } else if (unlinkedError) {
+      // The focused footer button becomes a disabled Continue, which would drop focus out of the dialog.
+      unlinkedRef.current?.focus();
     }
-  }, [confirming, selected]);
+  }, [confirming, selected, unlinkedError]);
 
   const goToStep = (next: boolean) => {
     stepChanged.current = true;
@@ -171,7 +175,11 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
         <p id={questionId} className="text-sm text-pf-text-primary">
           Which PrintFarmer printer is &ldquo;{name}&rdquo;{identity ? ` (${identity})` : ''}?
         </p>
-        {unlinkedError && <Alert variant="error">{unlinkedError}</Alert>}
+        {unlinkedError && (
+          <div ref={unlinkedRef} tabIndex={-1} className="focus:outline-hidden">
+            <Alert variant="error">{unlinkedError}</Alert>
+          </div>
+        )}
         {isLoading ? (
           <div className="flex justify-center py-4" role="status" aria-label="Loading printers">
             <Spinner />

@@ -221,16 +221,18 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             device.State = PrusaConnectLocalDeviceState.Enrolled;
             device.ResolvedAtUtc = now;
             device.ResolvedBy = Truncate(actor, 256);
+
+            // Once add-as-new has committed a printer, cancelling would orphan it unlinked and unaudited.
+            CancellationToken linkCt = request.AddAsNew ? CancellationToken.None : ct;
             await AddAuditAsync(
                 device,
                 request.AddAsNew ? PrusaConnectLocalResolutionAction.AddedAsNew : PrusaConnectLocalResolutionAction.SwitchedInPlace,
                 previousBackend,
-                ct).ConfigureAwait(false);
+                linkCt).ConfigureAwait(false);
             Guid printerId = device.PrinterId!.Value;
             try
             {
-                // Once add-as-new has committed a printer, cancelling the link would orphan it unaudited.
-                _ = await db.SaveChangesAsync(request.AddAsNew ? CancellationToken.None : ct).ConfigureAwait(false);
+                _ = await db.SaveChangesAsync(linkCt).ConfigureAwait(false);
             }
             catch (DbUpdateException ex)
             {
@@ -238,12 +240,12 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
                 if (request.AddAsNew)
                 {
                     // The enroller has already committed the printer, so "try again" would add it twice.
-                    string created = await PrinterNameAsync(printerId, ct).ConfigureAwait(false) ?? "the new printer";
                     logger.LogWarning(
                         ex,
                         "Printer {PrinterId} was added for Prusa Connect Local device {DeviceId} but linking it failed",
                         printerId,
                         device.DeviceId);
+                    string created = await PrinterNameAsync(printerId, CancellationToken.None).ConfigureAwait(false) ?? "the new printer";
                     return PrusaConnectLocalResolutionResult.Refused(
                         $"\"{created}\" was added but could not be linked to this device. Resolve the device to \"{created}\" instead of adding it again.",
                         PrusaConnectLocalResolutionResult.AddedButUnlinked);
