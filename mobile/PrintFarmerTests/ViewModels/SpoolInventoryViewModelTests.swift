@@ -1271,3 +1271,29 @@ final class SpoolInventoryViewModelTests: XCTestCase {
         )
     }
 }
+
+/// #4199: iOS 27.2 drops More menu item images at accessibility text sizes, so
+/// the active choice must be marked in its title there and only there.
+final class InventoryMenuChoiceTests: XCTestCase {
+    func testSelectedChoiceIsMarkedInTextAtAccessibilitySizes() {
+        XCTAssertEqual(
+            InventoryMenuChoice.title("PETG", isSelected: true, accessibilityTextSize: true),
+            "Selected: PETG"
+        )
+        XCTAssertEqual(
+            InventoryMenuChoice.title("No NFC", isSelected: true, accessibilityTextSize: true),
+            "Selected: No NFC"
+        )
+    }
+
+    func testUnselectedAndStandardSizeTitlesStayUnchanged() {
+        XCTAssertEqual(
+            InventoryMenuChoice.title("PETG", isSelected: false, accessibilityTextSize: true),
+            "PETG"
+        )
+        XCTAssertEqual(
+            InventoryMenuChoice.title("No NFC", isSelected: true, accessibilityTextSize: false),
+            "No NFC"
+        )
+    }
+}

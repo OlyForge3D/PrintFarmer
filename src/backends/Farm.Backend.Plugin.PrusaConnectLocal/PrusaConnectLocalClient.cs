@@ -202,6 +202,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             BackendVersion = null,
             ApiVersion = "v1",
             ToolCount = toolCount,
+            Serial = string.IsNullOrWhiteSpace(device.Serial) ? null : device.Serial,
         };
     }
 

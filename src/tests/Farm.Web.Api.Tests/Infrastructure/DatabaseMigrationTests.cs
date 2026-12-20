@@ -93,7 +93,8 @@ public sealed class DatabaseMigrationTests
             "20261218003900_PreserveAbortedPrintIdentity",
             "20261218003930_RetainAppliedAbortForBedClearance",
             "20261218004000_ScopeAbortedHistoryToEndpoint",
-            "20261218185639_AddIdleAbsenceReconciliationWindow");
+            "20261218185639_AddIdleAbsenceReconciliationWindow",
+            "20261219201139_AddPrusaConnectLocalServers");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1054,7 +1055,8 @@ public sealed class DatabaseMigrationTests
             "20261218003900_PreserveAbortedPrintIdentity",
             "20261218003930_RetainAppliedAbortForBedClearance",
             "20261218004000_ScopeAbortedHistoryToEndpoint",
-            "20261218185639_AddIdleAbsenceReconciliationWindow");
+            "20261218185639_AddIdleAbsenceReconciliationWindow",
+            "20261219201139_AddPrusaConnectLocalServers");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1633,6 +1635,7 @@ public sealed class DatabaseMigrationTests
                 "20261218003940_RetainAppliedAbortForBedClearance",
                 "20261218004010_ScopeAbortedHistoryToEndpoint",
                 "20261218185507_AddIdleAbsenceReconciliationWindow",
+                "20261219201125_AddPrusaConnectLocalServers",
             ]
             :
             [
@@ -1694,6 +1697,7 @@ public sealed class DatabaseMigrationTests
                 "20261218003950_RetainAppliedAbortForBedClearance",
                 "20261218004020_ScopeAbortedHistoryToEndpoint",
                 "20261218185602_AddIdleAbsenceReconciliationWindow",
+                "20261219201132_AddPrusaConnectLocalServers",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

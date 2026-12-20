@@ -282,6 +282,10 @@ remain available; calibration still requires fresh safety evidence.
 - Use **Check Connection** to verify reachability. The app checks `/health` and
   `/healthz`; network failures are shown in the editor and saved status appears
   in the server list.
+- On iOS 27.2 and later, the Servers title stays inline while the list rows
+  reflow for accessibility text sizes. This avoids the 35-point scroll shift
+  observed when the navigation title changed modes during a live Dynamic Type
+  round trip ([#4223](https://github.com/OlyForge3D/PrintFarmer/issues/4223)).
 
 ### Switching Servers
 

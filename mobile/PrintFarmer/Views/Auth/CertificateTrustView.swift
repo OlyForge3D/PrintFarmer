@@ -13,9 +13,14 @@ struct CertificateTrustView: View {
     NavigationStack {
       Form {
         Section {
-          Label("Untrusted Certificate", systemImage: "exclamationmark.triangle.fill")
-            .font(.title2.bold())
-            .foregroundStyle(Color.pfWarning)
+          Label {
+            Text("Untrusted Certificate")
+              .foregroundStyle(warningTitleColor)
+          } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(Color.pfWarning)
+          }
+          .font(.title2.bold())
 
           Text(
             "This certificate is not issued by a trusted authority. Only continue if this fingerprint matches the one shown by your PrintFarmer server. If you did not expect this, tap Cancel."
@@ -101,6 +106,14 @@ struct CertificateTrustView: View {
     .interactiveDismissDisabled(false)
     .accessibilityAddTraits(.isModal)
     .accessibilityIdentifier("certificateTrustSheet")
+  }
+
+  private var warningTitleColor: Color {
+    // Use primary text starting with iOS 27, where the shortfall was measured.
+    if #available(iOS 27.0, *) {
+      return .pfTextPrimary
+    }
+    return .pfWarning
   }
 
   private var trustActions: some View {
