@@ -17,6 +17,77 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
 
+    /// #4162: on a short phone at accessibility sizes, accepted Emergency Stop
+    /// feedback grows the bottom inset. Control must stay selected, and the
+    /// Emergency Stop control and its feedback must remain on screen.
+    func testEmergencyStopFeedbackKeepsControlSelectedOnShortAccessibilityPhones() async throws {
+        executionTimeAllowance = 120
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
+            for textSize in [DynamicTypeSize.accessibility3, .accessibility5] {
+                let context = "\(Int(size.width))x\(Int(size.height)) \(textSize)"
+                let fixture = try detailHostFixture()
+                let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
+                detail.configure(printerService: fixture.services.printerService)
+                await detail.loadPrinter()
+                let controller = DetailHostingController(rootView: try host(
+                    PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
+                ).environment(\.dynamicTypeSize, textSize))
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.isHidden = false
+                controller.view.frame = window.bounds
+                defer { window.isHidden = true; window.rootViewController = nil }
+
+                func selectorButton(_ panel: PrinterDetailPanel) -> UIControl? {
+                    views(UIControl.self, in: controller.view)
+                        .first { $0.accessibilityIdentifier == "printer.detail.panel.select.\(panel.rawValue)" }
+                }
+                func controlSelected() -> Bool {
+                    if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                        return segmented.selectedSegmentIndex == 1
+                    }
+                    return selectorButton(.control)?.isSelected == true
+                }
+                func showsEmergencyStop() -> Bool {
+                    VisibleText.collect(in: controller.view).contains(PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop))
+                }
+                try await waitForHost("Detail selector at \(context)", in: controller.view) {
+                    controller.hasAppeared && (selectorButton(.control) != nil
+                        || !self.views(UISegmentedControl.self, in: controller.view).isEmpty)
+                }
+                if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                    segmented.selectedSegmentIndex = 1
+                    segmented.sendActions(for: .valueChanged)
+                } else {
+                    try XCTUnwrap(selectorButton(.control), context).sendActions(for: .touchUpInside)
+                }
+                try await waitForHost("Control with Emergency Stop at \(context)", in: controller.view) {
+                    controlSelected() && showsEmergencyStop()
+                }
+
+                detail.requestEmergencyStop()
+                await detail.confirmAction()
+                XCTAssertTrue(detail.printControls.feedback.contains { $0.kind == .emergencyStop && $0.accepted }, context)
+                try await waitForHost("Emergency Stop feedback at \(context)", in: controller.view) {
+                    VisibleText.collect(in: controller.view).contains { $0.contains("Emergency Stop request accepted") }
+                }
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    controller.view.setNeedsLayout()
+                    controller.view.layoutIfNeeded()
+                }
+                XCTAssertTrue(controlSelected(), "Emergency Stop feedback must not change the selected panel at \(context)")
+                XCTAssertTrue(showsEmergencyStop(), "Emergency Stop must stay available after feedback at \(context)")
+                let stop = VisibleText.elements(in: controller.view).first {
+                    $0.accessibilityLabel == PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop)
+                }
+                let stopFrame = try XCTUnwrap(stop?.accessibilityFrame, context)
+                XCTAssertTrue(window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(stopFrame),
+                              "Emergency Stop \(stopFrame) must stay on screen at \(context)")
+            }
+        }
+    }
+
     func testMovePositionReadoutHidesOnlyWhenNoPositionIsReported() {
         let show = PrinterInstrumentPanelControls.showsPositionReadout
         XCTAssertTrue(show(0, 0, 5, "xyz"))

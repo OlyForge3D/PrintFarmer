@@ -175,6 +175,7 @@ struct PrinterDetailView: View {
     // `.status` whenever this view is (re)constructed for a printer/server,
     // matching `viewModel`/`coverageViewModel`'s own per-identity lifetime.
     @State private var selectedPanel: PrinterDetailPanel = .status
+    @State private var emergencyStopFeedbackHeight: CGFloat = 0
     // The command owner outlives page visibility and access changes.
     @State private var controlsViewModel: PrinterControlsViewModel?
     @State private var controlsComposition: PrinterControlsComposition?
@@ -223,11 +224,32 @@ struct PrinterDetailView: View {
                 emergencyStopFillsAvailableWidth: fillsWidth,
                 onSelect: { kind in handleRunAction(kind) }
             )
-            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
+            emergencyStopFeedback(viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
         }
         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
         .padding(.horizontal)
         .padding(.vertical, 6)
+    }
+
+    /// The bottom inset shrinks the pager. Unbounded feedback at accessibility
+    /// sizes leaves it no height, so the pager falls back to Status and removes
+    /// Emergency Stop (#4162). Longer feedback scrolls within this bound.
+    static let emergencyStopFeedbackMaximumHeight: CGFloat = 96
+
+    @ViewBuilder
+    private func emergencyStopFeedback(_ feedback: [PrintControlFeedback<PrinterRunActionKind>]) -> some View {
+        if !feedback.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    PrintControlFeedbackView(feedback: feedback)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { emergencyStopFeedbackHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(emergencyStopFeedbackHeight, Self.emergencyStopFeedbackMaximumHeight))
+            .accessibilityIdentifier("printer.detail.emergencyStop.feedback")
+        }
     }
 
     /// Pager neighbors stay mounted; camera work requires visible Status

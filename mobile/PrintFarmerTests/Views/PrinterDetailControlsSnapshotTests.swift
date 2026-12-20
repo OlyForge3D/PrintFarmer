@@ -1668,10 +1668,10 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         }
     }
 
-    /// #4162: returning to Control from another page adds the Emergency Stop
-    /// inset after the selector has scrolled, so the header viewport shrinks.
-    /// The selected Control button must still end fully inside it.
-    func test_returningToControlKeepsSelectedPanelVisibleAfterEmergencyStopInset() async throws {
+    /// #4162: returning to Control through the selector re-adds the Emergency
+    /// Stop inset and animates the large-text header back to the selection. Once
+    /// settled, the selected Control button must be fully inside the header.
+    func test_returningToControlSettlesWithSelectedPanelVisible() async throws {
         let printer = try makePrinter(backend: .moonraker, name: "North Farm Printer Station Distinct Unit 02")
         for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
             for textSize in [DynamicTypeSize.accessibility3, .accessibility5] {
@@ -1701,6 +1701,15 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         try await settle(controller)
                         try await settle(controller)
                     }
+                    func controlFrameAndViewport() throws -> (CGRect, CGRect) {
+                        let control = try panelControl("printer.detail.panel.select.control", in: controller)
+                        // Below the simulated status bar.
+                        var viewport = window.bounds.inset(by: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0))
+                        if let header = enclosingScrollView(of: control) {
+                            viewport = viewport.intersection(header.convert(header.bounds, to: window))
+                        }
+                        return (control.convert(control.bounds, to: window), viewport)
+                    }
 
                     for away in [PrinterDetailPanel.status, .filament, .queue] {
                         let context = "\(Int(size.width))x\(Int(size.height)) \(textSize) web=\(showsWebLink) via \(away.title)"
@@ -1709,30 +1718,63 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                         try await choose(.control)
                         XCTAssertNotNil(probe.emergencyStopBarFrame, "Emergency Stop must return with Control at \(context)")
 
-                        let control = try panelControl("printer.detail.panel.select.control", in: controller)
-                        XCTAssertTrue(control.isSelected, context)
-                        let frame = control.convert(control.bounds, to: window)
-                        // Below the simulated status bar.
-                        var viewport = window.bounds.inset(by: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0))
-                        if let header = enclosingScrollView(of: control) {
-                            viewport = viewport.intersection(header.convert(header.bounds, to: window))
-                        }
                         XCTAssertTrue(
-                            Self.containsAtPixelPrecision(viewport, frame, scale: window.screen.scale),
+                            try panelControl("printer.detail.panel.select.control", in: controller).isSelected, context
+                        )
+                        // The selection scroll animates; wait it out (bounded), then
+                        // assert the settled geometry. A steady-state clip times out.
+                        try? await settle(controller, "Control revealed at \(context)") {
+                            guard let (frame, viewport) = try? controlFrameAndViewport() else { return false }
+                            return Self.containsIgnoringFloatingPointNoise(viewport, frame)
+                        }
+                        let (frame, viewport) = try controlFrameAndViewport()
+                        XCTAssertTrue(
+                            Self.containsIgnoringFloatingPointNoise(viewport, frame),
                             "Control \(frame) is not fully visible in \(viewport) at \(context)"
                         )
                     }
+
                 }
             }
         }
     }
 
-    /// Frame arithmetic leaves sub-pixel noise (125.33333333333333 vs
-    /// 125.33333333333331); compare whole device pixels, never whole points.
-    private static func containsAtPixelPrecision(_ outer: CGRect, _ inner: CGRect, scale: CGFloat) -> Bool {
-        func pixels(_ value: CGFloat) -> CGFloat { (value * scale).rounded() }
-        return pixels(inner.minX) >= pixels(outer.minX) && pixels(inner.maxX) <= pixels(outer.maxX)
-            && pixels(inner.minY) >= pixels(outer.minY) && pixels(inner.maxY) <= pixels(outer.maxY)
+    /// Frame arithmetic leaves floating-point noise (125.33333333333333 vs
+    /// 125.33333333333331). Tolerate only that, never a fraction of a pixel.
+    private static func containsIgnoringFloatingPointNoise(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        let noise: CGFloat = 1e-6
+        return inner.minX >= outer.minX - noise && inner.maxX <= outer.maxX + noise
+            && inner.minY >= outer.minY - noise && inner.maxY <= outer.maxY + noise
+    }
+
+    func test_visibilityComparisonToleratesOnlyFloatingPointNoise() {
+        let outer = CGRect(x: 0, y: 125.33333333333331, width: 320, height: 102)
+        XCTAssertTrue(Self.containsIgnoringFloatingPointNoise(
+            outer, CGRect(x: 19, y: 125.33333333333333, width: 282, height: 61)
+        ))
+        XCTAssertTrue(Self.containsIgnoringFloatingPointNoise(
+            CGRect(x: 0, y: 125.33333333333333, width: 320, height: 102),
+            CGRect(x: 19, y: 125.33333333333331, width: 282, height: 61)
+        ))
+        XCTAssertTrue(Self.containsIgnoringFloatingPointNoise(outer, outer))
+        for scale: CGFloat in [2, 3] {
+            let halfPixel = 0.5 / scale
+            for edge in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge] {
+                for overflow in [halfPixel, 1 / scale, 8.7] {
+                    var inner = outer
+                    switch edge {
+                    case .minXEdge: inner.origin.x -= overflow; inner.size.width += overflow
+                    case .maxXEdge: inner.size.width += overflow
+                    case .minYEdge: inner.origin.y -= overflow; inner.size.height += overflow
+                    case .maxYEdge: inner.size.height += overflow
+                    }
+                    XCTAssertFalse(
+                        Self.containsIgnoringFloatingPointNoise(outer, inner),
+                        "\(overflow)pt overflow on \(edge) at \(scale)x must fail"
+                    )
+                }
+            }
+        }
     }
 
     func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
