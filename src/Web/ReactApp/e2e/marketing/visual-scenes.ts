@@ -13,6 +13,7 @@ export type VisualScene = {
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   marker?: string;
   contentMarkers?: string[];
+  rowMarkers?: { table: string; row: string; text: string }[];
   tab?: string | RegExp;
   tabId?: string;
   subTabId?: string;
@@ -211,7 +212,16 @@ const prusaConnectLocalScenes: VisualScene[] = (['dark', 'light'] as const).flat
     heading: 'Integrations',
     headingLevel: 1 as const,
     marker: 'Added via another PCL server',
-    contentMarkers: ['Failed', 'Identity unverified', 'Missing', 'Already in PrintFarmer via PrusaLink'],
+    rowMarkers: [
+      { table: 'Servers', row: 'Alpha workshop PCL', text: 'Completed' },
+      { table: 'Servers', row: 'Bravo annex PCL', text: 'Failed' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MK4S A', text: 'Added' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture Core One', text: 'Already in PrintFarmer via PrusaLink' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture XL', text: 'Added via another PCL server' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture XL', text: 'Bravo annex PCL' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MINI', text: 'Identity unverified' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MK4S B', text: 'Missing' },
+    ],
     prusaConnectLocal: true,
   })),
 );

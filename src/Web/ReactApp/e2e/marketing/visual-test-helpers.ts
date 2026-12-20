@@ -856,6 +856,10 @@ export async function prepareVisualScene(context: BrowserContext, page: Page, sc
     for (const marker of scene.contentMarkers ?? []) {
       await expect(page.getByText(marker, { exact: false }).first()).toBeVisible();
     }
+    // Row-scoped so a matching column header cannot satisfy a per-row state check.
+    for (const { table, row, text } of scene.rowMarkers ?? []) {
+      await expect(page.getByRole('table', { name: table }).getByRole('row').filter({ hasText: row })).toContainText(text);
+    }
     if (
       scene.overlay !== 'capability-loading' &&
       scene.overlay !== 'lazy-route-loading' &&

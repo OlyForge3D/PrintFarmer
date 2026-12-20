@@ -427,8 +427,9 @@ const prusaConnectLocalResponses: Record<string, unknown> = {
       lastSyncAttemptAtUtc: '2026-10-30T13:30:00Z',
       lastSyncSucceededAtUtc: '2026-10-29T08:00:00Z',
       lastSyncError: 'Synthetic fixture: connection refused by pcl-bravo.example.invalid.',
-      deviceCount: 0,
-      enrolledCount: 0,
+      // Owns Fixture XL, which Alpha reports as added via this server.
+      deviceCount: 1,
+      enrolledCount: 1,
       attentionCount: 0,
       missingCount: 0,
     },
