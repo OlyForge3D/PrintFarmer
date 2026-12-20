@@ -16,6 +16,21 @@ public interface IPrinterMonitoringReader
     /// <summary>Returns whether a printer has assigned work or cached active-print evidence.</summary>
     Task<bool> HasActiveWorkAsync(Guid printerId, CancellationToken ct);
 
+    /// <summary>Returns the printers among <paramref name="printerIds"/> that have active work, in one job query.</summary>
+    async Task<IReadOnlySet<Guid>> GetPrintersWithActiveWorkAsync(IReadOnlyCollection<Guid> printerIds, CancellationToken ct)
+    {
+        HashSet<Guid> busy = [];
+        foreach (Guid id in printerIds)
+        {
+            if (await HasActiveWorkAsync(id, ct).ConfigureAwait(false))
+            {
+                _ = busy.Add(id);
+            }
+        }
+
+        return busy;
+    }
+
     /// <summary>Reads in-service printers and active-work state.</summary>
     Task<IReadOnlyList<PrinterMonitoringSnapshot>> GetSnapshotsAsync(CancellationToken ct);
 
@@ -48,6 +63,33 @@ public sealed class PrinterMonitoringService(
         PrinterStatusCacheSnapshot? snapshot = statusCache.GetSnapshot(printerId);
         return snapshot?.Status is { IsOnline: true } status
             && PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlySet<Guid>> GetPrintersWithActiveWorkAsync(IReadOnlyCollection<Guid> printerIds, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(printerIds);
+        if (printerIds.Count == 0)
+        {
+            return new HashSet<Guid>();
+        }
+
+        List<Guid> withJobs = await db.PrintJobs.AsNoTracking()
+            .Where(job => job.AssignedPrinterId != null && printerIds.Contains(job.AssignedPrinterId.Value)
+                && (job.Status == PrintJobStatus.Assigned || job.Status == PrintJobStatus.Starting
+                    || job.Status == PrintJobStatus.Printing || job.Status == PrintJobStatus.Paused))
+            .Select(job => job.AssignedPrinterId!.Value).Distinct().ToListAsync(ct).ConfigureAwait(false);
+        HashSet<Guid> busy = withJobs.ToHashSet();
+        foreach (Guid id in printerIds)
+        {
+            if (!busy.Contains(id) && statusCache.GetSnapshot(id)?.Status is { IsOnline: true } status
+                && PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State))
+            {
+                _ = busy.Add(id);
+            }
+        }
+
+        return busy;
     }
 
     /// <summary>Returns in-service printers and their active-work state.</summary>

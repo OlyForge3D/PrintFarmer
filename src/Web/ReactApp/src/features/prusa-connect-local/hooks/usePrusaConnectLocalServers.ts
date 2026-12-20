@@ -99,7 +99,8 @@ export function useResolvePrusaConnectLocalDevice() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ serverId, deviceRowId, request }: { serverId: string; deviceRowId: string; request: ResolvePrusaConnectLocalDeviceRequest }) =>
-      (await apiClient.post<PrusaConnectLocalDevice>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/resolve`, request)).data,
+      // 204 when the change committed but the device row was deleted concurrently; callers refetch either way.
+      (await apiClient.post<PrusaConnectLocalDevice | ''>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/resolve`, request)).data || null,
     onSettled: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
   });
 }
@@ -108,7 +109,7 @@ export function useUndoPrusaConnectLocalResolution() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({ serverId, deviceRowId }: { serverId: string; deviceRowId: string }) =>
-      (await apiClient.post<PrusaConnectLocalDevice>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/undo-resolve`)).data,
+      (await apiClient.post<PrusaConnectLocalDevice | ''>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/undo-resolve`)).data || null,
     onSettled: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
   });
 }

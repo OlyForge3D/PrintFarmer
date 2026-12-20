@@ -38,6 +38,17 @@ public class PrusaConnectLocalServersControllerTests
     }
 
     [Fact]
+    public async Task CommittedChange_WhoseDeviceCannotBeReRead_IsNoContentNotNotFound()
+    {
+        Guid server = Guid.NewGuid();
+        Guid device = Guid.NewGuid();
+        _ = _resolution.Setup(r => r.UndoAsync(server, device, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrusaConnectLocalResolutionResult(null, null));
+
+        (await _controller.UndoResolveDeviceAsync(server, device, default)).Result.Should().BeOfType<NoContentResult>();
+    }
+
+    [Fact]
     public void Controller_RequiresPrintersAdmin()
     {
         RequirePermissionAttribute attribute = typeof(PrusaConnectLocalServersController).GetCustomAttribute<RequirePermissionAttribute>()!;

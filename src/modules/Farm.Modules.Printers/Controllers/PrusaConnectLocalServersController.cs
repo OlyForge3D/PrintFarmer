@@ -165,6 +165,7 @@ public sealed class PrusaConnectLocalServersController(
     /// </summary>
     [HttpPost("{id:guid}/devices/{deviceId:guid}/resolve")]
     [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -187,6 +188,7 @@ public sealed class PrusaConnectLocalServersController(
     /// <summary>Switches a manually linked printer back to its earlier connection. Refused with 409 while it is busy.</summary>
     [HttpPost("{id:guid}/devices/{deviceId:guid}/undo-resolve")]
     [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<PrusaConnectLocalDeviceDto>> UndoResolveDeviceAsync(Guid id, Guid deviceId, CancellationToken ct) =>
@@ -198,10 +200,14 @@ public sealed class PrusaConnectLocalServersController(
         User.Identity?.Name ??
         "unknown";
 
+    // A committed change whose device row vanished before it could be re-read (a concurrent server delete) is
+    // still a success: 204 rather than a 404 that would suggest nothing happened.
     private ActionResult<PrusaConnectLocalDeviceDto> ToActionResult(PrusaConnectLocalResolutionResult result) =>
-        result.NotFound || (result.Error is null && result.Device is null)
+        result.NotFound
             ? NotFound(new { error = "Device not found" })
             : result.Error is not null
                 ? Conflict(new { error = result.Error })
-                : Ok(result.Device);
+                : result.Device is null
+                    ? NoContent()
+                    : Ok(result.Device);
 }

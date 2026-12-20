@@ -747,9 +747,13 @@ App
      stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
    - **Manual resolution (issue #4272).** For `IdentityUnverified`, `MigrationCandidate` and
      `AlreadyEnrolledElsewhere` rows, `GET .../devices/{rowId}/resolution-candidates` lists
-     exactly same-model PrusaLink and PCL printers (no upgrade family, so a switch never keeps
-     another model's build envelope) with an `unavailableReason` when one cannot be picked
-     (busy, or already linked to another device). `POST .../devices/{rowId}/resolve` with
+     same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
+     (busy, or already linked to another device). When both models are known, only an exact
+     model can be picked, so a switch never keeps another model's build envelope; a printer of
+     another model in the same upgrade family (the kind that holds the device during sync) is
+     listed as unavailable with "Different model (…). Update its model to … first." When either
+     model is unknown or unmapped it is not ruled out and `modelKnown` is false ("model
+     unknown"). `POST .../devices/{rowId}/resolve` with
      `{ printerId }` switches that printer to the device in place, keeping its ID, history,
      stats and settings, or with `{ addAsNew: true }` creates a new printer. Adding as new is
      refused unless the device is `IdentityUnverified`, because the other states are an exact
@@ -761,8 +765,12 @@ App
      as a protected `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve`
      restores that connection when `canUndoResolution` is true, and the device needs resolving
      again. Undo is refused if the printer was changed after the switch or another printer now
-     uses its earlier address. Both actions are audit-logged with `ResolvedAtUtc` and
-     `ResolvedBy`. Deleting a server discards its rollback snapshots (logged as a warning), so
+     uses its earlier address. Each resolve and undo appends a row to
+     `PrusaConnectLocalResolutionAuditEntries` (actor, time, action, server, device, printer,
+     previous and new backend) in the same save as the change; the table has no foreign keys,
+     so the trail outlives deleted servers and printers. The ledger row also keeps
+     `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted concurrently after a
+     committed change, the endpoints return 204 instead of the device. Deleting a server discards its rollback snapshots (logged as a warning), so
      switched printers can no longer be switched back. The admin page shows
      *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
      "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.

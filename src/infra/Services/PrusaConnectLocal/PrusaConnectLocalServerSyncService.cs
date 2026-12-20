@@ -680,6 +680,22 @@ public sealed class PrusaConnectLocalServerSyncService(
             : string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The catalog model a device reports when a printer is a different model of its upgrade family (so it holds
+    /// the device during sync but cannot be switched to it until its model is updated); otherwise null.
+    /// </summary>
+    internal static string? UpgradeOnlyCatalogModel(string? deviceModel, Printer printer) =>
+        MayBeSameModel(deviceModel, printer, includeUpgrades: true) && !MayBeSameModel(deviceModel, printer)
+            ? CatalogModelByDeviceModel[deviceModel!.Trim()]
+            : null;
+
+    /// <summary>Whether both models are mapped, so <see cref="MayBeSameModel"/> compared them rather than assuming a match.</summary>
+    internal static bool ModelsComparable(string? deviceModel, Printer printer) =>
+        !string.IsNullOrWhiteSpace(deviceModel) &&
+        CatalogModelByDeviceModel.ContainsKey(deviceModel.Trim()) &&
+        printer.Model?.Name?.Trim() is { Length: > 0 } printerModel &&
+        MappedCatalogModels.Contains(printerModel);
+
     private static string DescribeBlockers(List<Printer> printers)
     {
         IEnumerable<string> names = printers.Take(3).Select(p => $"\"{Truncate(p.Name, 64)}\"");

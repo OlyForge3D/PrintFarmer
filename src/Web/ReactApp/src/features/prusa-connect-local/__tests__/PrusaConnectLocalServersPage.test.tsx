@@ -328,6 +328,9 @@ describe('PrusaConnectLocalServersPage', () => {
 
     await screen.findByRole('dialog', { name: 'Switch Link 04 to Prusa Connect Local?' });
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/keeps its history/));
+    expect(document.activeElement).toHaveRole('group');
+    expect(document.activeElement).toHaveAccessibleName('Switch Link 04 to Prusa Connect Local?');
+    expect(document.activeElement).toHaveAccessibleDescription(/keeps its history, stats and settings/);
     await user.keyboard('{Enter}');
     expect(api.post).not.toHaveBeenCalled();
 

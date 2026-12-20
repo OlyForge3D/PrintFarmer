@@ -28,6 +28,23 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
     private readonly Mock<IPrinterBackendCapabilitiesService> _capabilities = new();
     private Guid _manufacturerId;
 
+    public PrusaConnectLocalDeviceResolutionServiceTests() =>
+        _ = _monitoring
+            .Setup(m => m.GetPrintersWithActiveWorkAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
+            {
+                HashSet<Guid> busy = [];
+                foreach (Guid id in ids)
+                {
+                    if (await _monitoring.Object.HasActiveWorkAsync(id, ct))
+                    {
+                        _ = busy.Add(id);
+                    }
+                }
+
+                return (IReadOnlySet<Guid>)busy;
+            });
+
     public void Dispose()
     {
         _db.Database.CloseConnection();
@@ -326,20 +343,116 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task UpgradeFamilyPrinter_IsNotACandidate_AndCannotBeSwitched()
+    public async Task UpgradeFamilyPrinter_IsListedUnavailable_AndCannotBeSwitchedUntilItsModelIsUpdated()
     {
         (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("MK4S");
         Printer mk4 = await AddPrinterAsync("mk4-01", PrusaLinkBackend, "Prusa MK4");
         Printer mk4s = await AddPrinterAsync("mk4s-01", PrusaLinkBackend, "Prusa MK4S");
+        _ = await AddPrinterAsync("xl-01", PrusaLinkBackend, "Prusa XL");
 
         IReadOnlyList<PrusaConnectLocalResolutionCandidateDto> candidates = (await CreateService().ListCandidatesAsync(server.Id, device.Id, default))!;
         PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
             server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = mk4.Id }, Actor, default);
 
-        candidates.Select(c => c.PrinterId).Should().Equal(mk4s.Id);
-        result.Error.Should().NotBeNull("a switch would keep the MK4's model and build envelope");
+        candidates.Select(c => c.PrinterId).Should().Equal([mk4s.Id, mk4.Id], "pickable printers come first; another family is not listed");
+        candidates[0].UnavailableReason.Should().BeNull();
+        candidates[1].UnavailableReason.Should().Be("Different model (Prusa MK4). Update its model to Prusa MK4S first.");
+        candidates[1].ModelKnown.Should().BeTrue("both models are known, so the printer shows its catalogued model");
+        result.Error.Should().Be("\"mk4-01\" is a Prusa MK4. Update its model to Prusa MK4S first.",
+            "a switch would keep the MK4's model and build envelope");
         (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == mk4.Id)).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+        (await _db.PrusaConnectLocalResolutionAuditEntries.CountAsync()).Should().Be(0, "a refusal is not audited as a change");
     }
+
+    [Fact]
+    public async Task ListCandidates_UnmappedPrinterModel_IsOfferedAsModelUnknown()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("MK4S");
+        Printer custom = await AddPrinterAsync("custom-01", PrusaLinkBackend, "Custom Prusa Frankenstein");
+
+        IReadOnlyList<PrusaConnectLocalResolutionCandidateDto> candidates = (await CreateService().ListCandidatesAsync(server.Id, device.Id, default))!;
+
+        candidates.Should().ContainSingle(c => c.PrinterId == custom.Id && !c.ModelKnown && c.UnavailableReason == null);
+    }
+
+    [Fact]
+    public async Task ResolveAndUndo_AppendAuditEntries_InTheSameSave()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+        _ = await CreateService().UndoAsync(server.Id, device.Id, "other-admin", default);
+
+        List<PrusaConnectLocalResolutionAuditEntry> entries = await _db.PrusaConnectLocalResolutionAuditEntries
+            .AsNoTracking().ToListAsync();
+        entries = [.. entries.OrderBy(e => (int)e.Action)];
+        entries.Should().HaveCount(2);
+        entries[0].Action.Should().Be(PrusaConnectLocalResolutionAction.SwitchedInPlace);
+        entries[0].Actor.Should().Be(Actor);
+        entries[0].PrinterId.Should().Be(printer.Id);
+        entries[0].PrinterName.Should().Be("col1");
+        entries[0].ServerId.Should().Be(server.Id);
+        entries[0].DeviceId.Should().Be(DeviceId);
+        entries[0].PreviousBackend.Should().Be(PrinterBackend.PrusaLink);
+        entries[0].NewBackend.Should().Be(PrinterBackend.PrusaConnectLocal);
+        entries[1].Action.Should().Be(PrusaConnectLocalResolutionAction.SwitchedBack);
+        entries[1].Actor.Should().Be("other-admin");
+        entries[1].PreviousBackend.Should().Be(PrinterBackend.PrusaConnectLocal);
+        entries[1].NewBackend.Should().Be(PrinterBackend.PrusaLink);
+    }
+
+    [Fact]
+    public async Task AuditEntries_OutliveTheServerAndPrinter()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+
+        _ = await _db.PrusaConnectLocalServers.Where(s => s.Id == server.Id).ExecuteDeleteAsync();
+        _ = await _db.Printers.Where(p => p.Id == printer.Id).ExecuteDeleteAsync();
+
+        (await _db.PrusaConnectLocalResolutionAuditEntries.AsNoTracking().SingleAsync()).PrinterName.Should().Be("col1");
+    }
+
+    [Fact]
+    public async Task MonitoringService_BatchedActiveWork_MatchesThePerPrinterCheck()
+    {
+        Printer withJob = await AddPrinterAsync("job", PrusaLinkBackend, "Prusa MK4");
+        Printer printing = await AddPrinterAsync("printing", PrusaLinkBackend, "Prusa MK4");
+        Printer offlineStale = await AddPrinterAsync("offline", PrusaLinkBackend, "Prusa MK4");
+        Printer idle = await AddPrinterAsync("idle", PrusaLinkBackend, "Prusa MK4");
+        _ = _db.PrintJobs.Add(NewJob(withJob.Id, PrintJobStatus.Printing));
+        _ = _db.PrintJobs.Add(NewJob(idle.Id, PrintJobStatus.Completed));
+        _ = await _db.SaveChangesAsync();
+        Mock<IPrinterStatusCacheReader> cache = new();
+        _ = cache.Setup(c => c.GetSnapshot(printing.Id))
+            .Returns(new PrinterStatusCacheSnapshot(new PrinterStatusDto(printing.Id, true, "Printing"), DateTime.UtcNow));
+        _ = cache.Setup(c => c.GetSnapshot(offlineStale.Id))
+            .Returns(new PrinterStatusCacheSnapshot(new PrinterStatusDto(offlineStale.Id, false, "Printing"), DateTime.UtcNow));
+        PrinterMonitoringService service = new(_db, cache.Object);
+        Guid[] ids = [withJob.Id, printing.Id, offlineStale.Id, idle.Id];
+
+        IReadOnlySet<Guid> batched = await service.GetPrintersWithActiveWorkAsync(ids, default);
+
+        batched.Should().BeEquivalentTo([withJob.Id, printing.Id]);
+        foreach (Guid id in ids)
+        {
+            (await service.HasActiveWorkAsync(id, default)).Should().Be(batched.Contains(id));
+        }
+    }
+
+    private static PrintJob NewJob(Guid printerId, PrintJobStatus status) => new()
+    {
+        Id = Guid.NewGuid(),
+        Revision = 1,
+        Name = "Synthetic job",
+        AssignedPrinterId = printerId,
+        Status = status,
+        CreatedAt = DateTime.UtcNow,
+        UpdatedAt = DateTime.UtcNow,
+        QueuedAt = DateTime.UtcNow,
+    };
 
     private const PrinterBackend PrusaLinkBackend = PrinterBackend.PrusaLink;
 
@@ -410,7 +523,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             _ = _db.PrinterModels.Add(model);
         }
 
-        string host = name switch { "col1" => "192.0.2.36", "col2" => "192.0.2.38", "col3" => "192.0.2.37", "col-1" => "192.0.2.39", "mk4-01" => "192.0.2.41", "mk4s-01" => "192.0.2.42", _ => "192.0.2.86" };
+        string host = name switch { "col1" => "192.0.2.36", "col2" => "192.0.2.38", "col3" => "192.0.2.37", "col-1" => "192.0.2.39", "mk4-01" => "192.0.2.41", "mk4s-01" => "192.0.2.42", _ => $"{name}.example.test" };
         Printer printer = new()
         {
             Id = Guid.NewGuid(),

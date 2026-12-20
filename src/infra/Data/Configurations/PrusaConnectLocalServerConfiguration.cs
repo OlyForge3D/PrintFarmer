@@ -47,3 +47,21 @@ public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<Pru
             .OnDelete(DeleteBehavior.SetNull);
     }
 }
+
+public class PrusaConnectLocalResolutionAuditEntryConfiguration : IEntityTypeConfiguration<PrusaConnectLocalResolutionAuditEntry>
+{
+    public void Configure(EntityTypeBuilder<PrusaConnectLocalResolutionAuditEntry> builder)
+    {
+        _ = builder.ToTable("PrusaConnectLocalResolutionAuditEntries");
+        _ = builder.HasKey(e => e.Id);
+        _ = builder.Property(e => e.Actor).IsRequired().HasMaxLength(256);
+        _ = builder.Property(e => e.Action).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(e => e.ServerName).HasMaxLength(200);
+        _ = builder.Property(e => e.DeviceName).HasMaxLength(200);
+        _ = builder.Property(e => e.PrinterName).HasMaxLength(256);
+        _ = builder.Property(e => e.PreviousBackend).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(e => e.NewBackend).HasConversion<string>().HasMaxLength(32);
+        _ = builder.HasIndex(e => e.PrinterId);
+        _ = builder.HasIndex(e => e.OccurredAtUtc);
+    }
+}

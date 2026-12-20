@@ -52,6 +52,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   const chosen = candidates.find((c) => c.printerId === selected) ?? null;
   const unavailable = candidates.filter((c) => c.unavailableReason);
   const unavailableId = useId();
+  const confirmTextId = useId();
   const confirmBodyRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const stepChanged = useRef(false);
@@ -116,15 +117,23 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
           </div>
         )}
       >
-        <div ref={confirmBodyRef} tabIndex={-1} className="space-y-3 text-sm text-pf-text-primary focus:outline-hidden">
+        {/* A labelled group with a description is announced when it receives focus. */}
+        <div
+          ref={confirmBodyRef}
+          tabIndex={-1}
+          role="group"
+          aria-label={title}
+          aria-describedby={confirmTextId}
+          className="space-y-3 text-sm text-pf-text-primary focus:outline-hidden"
+        >
           {chosen ? (
-            <p>
+            <p id={confirmTextId}>
               {chosen.name} keeps its history, stats and settings. It will connect through {server.name}
               {chosen.host ? ` instead of ${chosen.host}` : ''}. Its {BACKEND_LABELS[chosen.backend]} address and
               credentials are kept encrypted so you can switch back.
             </p>
           ) : (
-            <p>Only do this if {name} is not already in PrintFarmer. Otherwise one printer will appear twice.</p>
+            <p id={confirmTextId}>Only do this if {name} is not already in PrintFarmer. Otherwise one printer will appear twice.</p>
           )}
           {submitError && <Alert variant="error">{submitError}</Alert>}
         </div>
