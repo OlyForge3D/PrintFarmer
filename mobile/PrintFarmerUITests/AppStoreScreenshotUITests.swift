@@ -4,7 +4,7 @@ import CryptoKit
 import Vision
 import notify
 
-private struct ScreenshotPixelRect: Equatable {
+struct ScreenshotPixelRect: Equatable {
     let x: Int
     let y: Int
     let width: Int
@@ -46,7 +46,7 @@ private struct ScreenshotPixelRect: Equatable {
     }
 }
 
-private struct ScreenshotPixelBuffer {
+struct ScreenshotPixelBuffer {
     let width: Int
     let height: Int
     let rgba: [UInt8]
@@ -172,6 +172,114 @@ private struct ScreenshotPixelBuffer {
             return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+    }
+
+    struct GlyphContrast {
+        let ratio: Double
+        let fill: UInt32
+        let glyph: UInt32
+    }
+
+    /// Text occupies a minority of a label's frame, so the median-luminance pixel
+    /// is its fill, even over glass; the pixel farthest from that fill is the glyph
+    /// ink (#4218, #4251). Antialiasing only lowers other pixels' contrast.
+    func glyphContrast(in region: ScreenshotPixelRect) -> GlyphContrast? {
+        guard region.isValid(in: self) else { return nil }
+        var colors: [(rgb: UInt32, luminance: Double)] = []
+        for y in region.y..<(region.y + region.height) {
+            for x in region.x..<(region.x + region.width) {
+                let color = rgb(x: x, y: y)
+                colors.append((color, relativeLuminance(color)))
+            }
+        }
+        colors.sort { $0.luminance < $1.luminance }
+        guard let first = colors.first, let last = colors.last else { return nil }
+        let fill = colors[colors.count / 2]
+        func ratio(_ luminance: Double) -> Double {
+            (max(luminance, fill.luminance) + 0.05) / (min(luminance, fill.luminance) + 0.05)
+        }
+        let glyph = ratio(first.luminance) >= ratio(last.luminance) ? first : last
+        return GlyphContrast(ratio: ratio(glyph.luminance), fill: fill.rgb, glyph: glyph.rgb)
+    }
+}
+
+struct RenderedTextContrast {
+    let ratio: Double
+    let auditIssues: [String]
+}
+
+extension XCTestCase {
+    /// Measures the settled, lossless rendering of `element` and runs the native
+    /// contrast audit on the same screen. The screenshot and a receipt are kept
+    /// as before/after evidence (#4218, #4251).
+    @MainActor
+    func measureRenderedTextContrast(
+        of element: XCUIElement,
+        in app: XCUIApplication,
+        inset: CGFloat = 0,
+        name: String
+    ) throws -> RenderedTextContrast {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        var previous: Data?
+        var matchingFrames = 0
+        var settled: Data?
+        var frame = CGRect.null
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let current = element.exists && element.isHittable ? element.frame : .null
+            let data = XCUIScreen.main.screenshot().pngRepresentation
+            matchingFrames = !current.isNull && current == frame && data == previous ? matchingFrames + 1 : 0
+            previous = data
+            frame = current
+            if matchingFrames >= 3 {
+                settled = data
+                break
+            }
+        }
+        if let previous {
+            let attachment = XCTAttachment(data: previous, uniformTypeIdentifier: "public.png")
+            attachment.name = "contrast-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let image = try XCTUnwrap(settled, "\(name) did not settle")
+        let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let cgImage = try XCTUnwrap(UIImage(data: image)?.cgImage)
+        let pixels = try XCTUnwrap(ScreenshotPixelBuffer(cgImage: cgImage, colorSpace: sRGB))
+        let region = try XCTUnwrap(ScreenshotPixelRect(
+            points: frame.insetBy(dx: inset, dy: inset),
+            window: app.windows.firstMatch.frame,
+            imageWidth: pixels.width,
+            imageHeight: pixels.height
+        ), "\(name) frame \(frame) is outside the window")
+        let sample = try XCTUnwrap(pixels.glyphContrast(in: region), "\(name) has no measurable pixels")
+
+        var auditIssues: [String] = []
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            let element = issue.element.map { "\($0.label) \(NSCoder.string(for: $0.frame))" } ?? "unavailable"
+            auditIssues.append("\(issue.compactDescription): \(element)")
+            return true
+        }
+        let receipt: [String: Any] = [
+            "name": name,
+            "ratio": (sample.ratio * 1000).rounded() / 1000,
+            "fill": String(format: "#%06x", sample.fill),
+            "glyph": String(format: "#%06x", sample.glyph),
+            "framePoints": NSCoder.string(for: frame),
+            "inset": inset,
+            "nativeContrastAudit": auditIssues,
+            "device": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "unknown",
+            "runtime": UIDevice.current.systemVersion,
+            "sha256": SHA256.hash(data: image).map { String(format: "%02x", $0) }.joined(),
+        ]
+        let receiptAttachment = XCTAttachment(
+            data: try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]),
+            uniformTypeIdentifier: "public.json"
+        )
+        receiptAttachment.name = "contrast-receipt-\(name)"
+        receiptAttachment.lifetime = .keepAlways
+        add(receiptAttachment)
+        return RenderedTextContrast(ratio: sample.ratio, auditIssues: auditIssues)
     }
 }
 

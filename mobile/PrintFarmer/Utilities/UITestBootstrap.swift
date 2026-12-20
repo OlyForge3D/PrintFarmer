@@ -69,6 +69,7 @@ enum UITestBootstrap {
         case loading
         case snapshot
         case certificate
+        case offlineReview = "offline-review"
     }
 
     nonisolated static func catalogRootState(in arguments: [String]) -> CatalogRootState? {
@@ -82,6 +83,33 @@ enum UITestBootstrap {
 
     static var catalogRootState: CatalogRootState? {
         catalogRootState(in: CommandLine.arguments)
+    }
+
+    /// A synthetic parked write for the Review & Retry sheet. Presentation only:
+    /// nothing is queued, fetched, or retried.
+    static func catalogOfflineWriteReview(in arguments: [String]) -> OfflineWriteReview? {
+        guard catalogRootState(in: arguments) == .offlineReview else { return nil }
+        let key = "37290000-0000-0000-0000-000000000003"
+        let item = OfflineWriteItem(
+            id: UUID(uuidString: "37290000-0000-0000-0000-000000000002")!,
+            serverID: UUID(uuidString: "37290000-0000-0000-0000-000000000004")!,
+            userID: UUID(uuidString: "37290000-0000-0000-0000-000000000005")!,
+            createdAt: Date(timeIntervalSince1970: 1_767_225_600),
+            idempotencyKey: key,
+            operation: .partAdjustment(
+                sku: "BRACKET-01",
+                request: AdjustPartInventoryRequest(
+                    delta: -1, reason: .qcReject, jobId: nil, binCode: nil, notes: nil, operationKey: key
+                )
+            ),
+            status: .conflict(OfflineWriteConflict(
+                reason: .businessConflict, message: "Synthetic conflict for UI testing."
+            ))
+        )
+        return OfflineWriteReview(
+            entry: OfflineWriteQueueEntry(item: item, isReplaying: false),
+            currentOnHandBySku: ["BRACKET-01": 12]
+        )
     }
 
     static func catalogCertificateRequest(in arguments: [String]) -> CertificateTrustRequest? {

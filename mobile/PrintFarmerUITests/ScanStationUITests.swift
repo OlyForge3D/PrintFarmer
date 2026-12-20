@@ -266,6 +266,48 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
 
 @MainActor
 final class ScanStationUITests: ScanInteractionTestCase {
+    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
+    /// clear 4.5:1 against their rendered background, with no native finding.
+    func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {
+        // Report every site and appearance, not only the first failure.
+        continueAfterFailure = true
+        let base = app.launchArguments
+        let sites: [(name: String, arguments: [String], bar: String, label: String)] = [
+            ("scan-not-found-done", ["--uitesting-scan-code", "printfarmer://spool/987654"], "Not Found", "Done"),
+            ("scan-unrecognized-done", [
+                "--uitesting-scan-code", "printfarmer://printer/00000000-0000-0000-0000-000000000001/ready"
+            ], "Unrecognized", "Done"),
+            ("map-barcode-skip", ["--uitesting-scan-code", "4006381333931"], "Map Barcode", "Skip"),
+            ("link-nfc-tag-cancel", [
+                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
+            ], "Link NFC Tag", "Cancel"),
+        ]
+        for site in sites {
+            for appearance in ["dark", "light"] {
+                app.launchArguments = base
+                relaunchAppForTest(additionalArguments: [
+                    "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+                    "-pf_theme_mode", appearance,
+                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                ] + site.arguments)
+                XCUIDevice.shared.orientation = .portrait
+                try spoolTap(app.buttons["navigation.scan"])
+                try spoolTap(app.buttons[site.bar == "Link NFC Tag" ? "scan.nfc" : "scan.primary"])
+                let button = app.navigationBars[site.bar].buttons[site.label]
+                try spoolRequire(button)
+                // Inset past the control's rim and shadow, as #4215 does.
+                let result = try measureRenderedTextContrast(
+                    of: button, in: app, inset: 6, name: "\(site.name)-\(appearance)"
+                )
+                XCTAssertGreaterThanOrEqual(result.ratio, 4.5, "\(site.name) in \(appearance) mode")
+                XCTAssertFalse(
+                    result.auditIssues.contains { $0.contains(": \(site.label) ") },
+                    "\(site.name) in \(appearance) mode: \(result.auditIssues)"
+                )
+            }
+        }
+    }
+
     func testFloatingScanOpensBarcodeAndNFCFromEveryTab() {
         for id in ["tab.farm", "tab.queue", "tab.filament"] {
             let destination = shellDestinationButton(tabIdentifier: id, timeout: 8)

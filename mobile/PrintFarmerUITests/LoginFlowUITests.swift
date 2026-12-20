@@ -46,6 +46,67 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
         ]
     }
 
+    // MARK: - iOS 27 Contrast
+
+    private func relaunchCatalogRoot(_ state: String, appearance: String) {
+        app.launchArguments = [
+            "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-\(state)",
+        ] + additionalLaunchArguments + [
+            "-pf_theme_mode", appearance,
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
+        relaunchAppForTest(additionalArguments: [])
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// #4251: the optional amber warning row must clear 4.5:1 on its own fill.
+    func testCertificateTrustWarningTextMeetsContrastFloor() throws {
+        continueAfterFailure = true
+        for appearance in ["dark", "light"] {
+            relaunchCatalogRoot("certificate", appearance: appearance)
+            XCTAssertTrue(app.staticTexts["certificateTrustEndpointText"].waitForExistence(timeout: 15))
+            // The optional warning row sits below the fold on iPhone.
+            let warning = app.staticTexts["This synthetic certificate is for UI testing only."]
+            for _ in 0..<6 where !(warning.exists && warning.isHittable) {
+                app.descendants(matching: .any)["certificateTrustSheet"].firstMatch.swipeUp()
+            }
+            XCTAssertTrue(warning.wait(for: \.isHittable, toEqual: true, timeout: 5), appearance)
+            let result = try measureRenderedTextContrast(
+                of: warning, in: app, name: "certificate-warning-\(appearance)"
+            )
+            XCTAssertGreaterThanOrEqual(result.ratio, 4.5, appearance)
+            XCTAssertFalse(result.auditIssues.contains { $0.contains(": This synthetic") }, "\(result.auditIssues)")
+        }
+    }
+
+    /// #4218: Review & Retry's Cancel uses the opaque toolbar dismiss control.
+    func testOfflineReviewCancelMeetsContrastFloor() throws {
+        continueAfterFailure = true
+        for appearance in ["dark", "light"] {
+            relaunchCatalogRoot("offline-review", appearance: appearance)
+            let cancel = app.buttons["offlineQueue.review.cancel"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 15))
+            let result = try measureRenderedTextContrast(
+                of: cancel, in: app, inset: 6, name: "offline-review-cancel-\(appearance)"
+            )
+            XCTAssertGreaterThanOrEqual(result.ratio, 4.5, appearance)
+            XCTAssertFalse(result.auditIssues.contains { $0.contains(": Cancel ") }, "\(result.auditIssues)")
+        }
+    }
+
+    /// #4224: the native audit's live text-size round trip must not move the
+    /// Certificate Trust content, or the audit measures text over the wrong fill.
+    func testCertificateTrustRestoresContentAfterLiveTextSizeChanges() throws {
+        relaunchCatalogRoot("certificate", appearance: "dark")
+        let endpoint = app.staticTexts["certificateTrustEndpointText"].firstMatch
+        XCTAssertTrue(endpoint.waitForExistence(timeout: 15))
+        let before = endpoint.frame
+        try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
+        XCTAssertTrue(endpoint.waitForExistence(timeout: 5))
+        XCTAssertEqual(endpoint.frame, before)
+    }
+
     // MARK: - Login Screen Presence
 
     func testLoginScreenAppears() {
