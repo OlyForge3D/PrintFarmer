@@ -84,7 +84,7 @@ class MainTests(unittest.TestCase):
         output = self.root / "diagnostics" / "quiescence.json"
         with patch.object(gate.os, "getloadavg", return_value=(1e6, 0, 0)), \
                 patch("sys.stdout") as stdout:
-            code = gate.main(["--no-spotlight", "--timeout", "0", "--output", str(output)])
+            code = gate.main(["--timeout", "0", "--output", str(output)])
         printed = "".join(call.args[0] for call in stdout.write.call_args_list)
         self.assertEqual(code, 0)
         self.assertIn("::warning::Host load stayed above", printed)
@@ -95,7 +95,7 @@ class MainTests(unittest.TestCase):
                           return_value={"outcome": "quiescent", "samples": [{"load1": 1.0}],
                                         "waited_seconds": 15.0, "threshold_load1": 18.0, "cpu_count": 3}) as waiting, \
                 patch("sys.stdout"):
-            self.assertEqual(gate.main(["--no-spotlight"]), 0)
+            self.assertEqual(gate.main([]), 0)
         kwargs = waiting.call_args.kwargs
         self.assertEqual(
             (kwargs["max_load_per_cpu"], kwargs["settle_samples"], kwargs["interval"], kwargs["timeout"]),
@@ -107,11 +107,19 @@ class MainTests(unittest.TestCase):
         output.write_text("")
         with patch.object(gate.os, "getloadavg", side_effect=OSError("Load averages are unobtainable")), \
                 patch("sys.stdout") as stdout:
-            code = gate.main(["--no-spotlight", "--output", str(output / "quiescence.json")])
+            code = gate.main(["--output", str(output / "quiescence.json")])
         printed = "".join(call.args[0] for call in stdout.write.call_args_list)
         self.assertEqual(code, 0)
         self.assertIn("::warning::Host load could not be sampled (OSError: Load averages are unobtainable)", printed)
         self.assertIn("::warning::Could not write", printed)
+
+    def test_default_run_waits_without_touching_spotlight(self):
+        result = {"outcome": "quiescent", "samples": [{"load1": 1.0}], "waited_seconds": 15.0,
+                  "threshold_load1": 18.0, "cpu_count": 3}
+        with patch.object(gate, "disable_spotlight") as spotlight, \
+                patch.object(gate, "wait_for_quiescence", return_value=result), patch("sys.stdout"):
+            self.assertEqual(gate.main([]), 0)
+        spotlight.assert_not_called()
 
     def test_spotlight_only_does_not_wait(self):
         with patch.object(gate, "disable_spotlight", return_value={"ok": True}) as spotlight, \
@@ -121,7 +129,7 @@ class MainTests(unittest.TestCase):
         waiting.assert_not_called()
 
     def test_rejects_invalid_and_conflicting_options(self):
-        for args in (["--settle-samples", "0"], ["--interval", "0"], ["--no-spotlight", "--spotlight-only"]):
+        for args in (["--settle-samples", "0"], ["--interval", "0"], ["--no-spotlight"]):
             with self.subTest(args=args):
                 completed = subprocess.run([sys.executable, str(SCRIPT), *args],
                                            capture_output=True, text=True, timeout=60)
@@ -133,7 +141,7 @@ class MainTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 steps = (workflows / name).read_text().split(job_marker, 1)[1].split("\n      - name: ")
                 spotlight = [i for i, s in enumerate(steps) if "wait-for-host-quiescence.py --spotlight-only" in s]
-                settle = [i for i, s in enumerate(steps) if "wait-for-host-quiescence.py --no-spotlight" in s]
+                settle = [i for i, s in enumerate(steps) if "wait-for-host-quiescence.py --output" in s]
                 build = [i for i, s in enumerate(steps) if "build-for-testing" in s]
                 tests = [i for i, s in enumerate(steps) if "scripts/run-tests.py" in s]
                 self.assertEqual((len(spotlight), len(settle), len(build)), (1, 1, 1))

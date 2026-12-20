@@ -8,9 +8,11 @@ launch handshake and accessibility queries then run 100-800x slower, so the
 app watchdog fires or XCTest loses the launched process. Load decays to about
 4 per CPU within roughly 15 minutes, and later steps ran at about 4-33 per CPU.
 
-This step turns off Spotlight indexing (best effort) and polls the one-minute
-load average until it stays at or below the per-CPU threshold for
---settle-samples consecutive samples, or until --timeout passes. It never
+By default it polls the one-minute load average until it stays at or below
+the per-CPU threshold for --settle-samples consecutive samples, or until
+--timeout passes; it never changes Spotlight. CI separately passes
+--spotlight-only right after checkout to turn off indexing (best effort) and
+exit. It never
 fails the job: on timeout, or if load cannot be read, it warns and lets the
 tests run. The JSON it writes records the wait. The 6-per-CPU threshold is
 provisional; retune it from those records.
@@ -106,15 +108,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--settle-samples", type=int, default=2)
     parser.add_argument("--interval", type=float, default=15.0)
     parser.add_argument("--timeout", type=float, default=900.0)
-    spotlight = parser.add_mutually_exclusive_group()
-    spotlight.add_argument("--no-spotlight", action="store_true", help="Leave Spotlight indexing unchanged.")
-    spotlight.add_argument("--spotlight-only", action="store_true", help="Turn off Spotlight indexing without waiting.")
+    parser.add_argument(
+        "--spotlight-only",
+        action="store_true",
+        help="Turn off Spotlight indexing on every volume (sudo -n mdutil -a -i off) and exit without waiting. "
+        "Only CI should pass this; without it the script never changes indexing.",
+    )
     args = parser.parse_args(argv)
     if args.settle_samples < 1 or args.interval <= 0 or args.timeout < 0 or args.max_load_per_cpu <= 0:
         parser.error("settle samples, interval and load threshold must be positive; timeout non-negative")
 
     result: dict = {"spotlight": None}
-    if not args.no_spotlight:
+    if args.spotlight_only:
         result["spotlight"] = disable_spotlight()
         state = "off" if result["spotlight"]["ok"] else "unchanged (" + result["spotlight"].get(
             "error", result["spotlight"].get("output", "")

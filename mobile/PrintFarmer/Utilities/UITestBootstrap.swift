@@ -3180,7 +3180,8 @@ final class UITestMainThreadBeatCounter: @unchecked Sendable {
 
 /// Accumulates stall time only across contiguous watchdog ticks. A gap longer
 /// than `maxTickGap` means the whole process was suspended or starved, which
-/// is not evidence that the main thread alone stopped, so it restarts timing.
+/// is not evidence that the main thread alone stopped, so it restarts timing,
+/// unless the caller has shown the process kept running and asks to bridge it.
 struct UITestMainThreadStallMeter {
     let limit: TimeInterval
     let maxTickGap: TimeInterval
@@ -3193,7 +3194,7 @@ struct UITestMainThreadStallMeter {
         self.maxTickGap = maxTickGap
     }
 
-    mutating func tick(beat: UInt64, at now: TimeInterval) -> Bool {
+    mutating func tick(beat: UInt64, at now: TimeInterval, bridgeGap: Bool = false) -> Bool {
         defer {
             lastBeat = beat
             lastTick = now
@@ -3203,7 +3204,7 @@ struct UITestMainThreadStallMeter {
             return false
         }
         let gap = now - lastTick
-        guard gap >= 0, gap <= maxTickGap else {
+        guard gap >= 0, gap <= maxTickGap || bridgeGap else {
             stalled = 0
             return false
         }
@@ -3275,8 +3276,9 @@ enum UITestMainThreadStallReport {
 /// the CPU count, and the main thread kept running at no less than
 /// `minimumFairShareFraction` of its fair share of the CPUs (CPUs / load1),
 /// and never below `minimumProgressShare`, but below `maximumStarvedShare` of
-/// one CPU. A blocked thread (deadlock or wait)
-/// accumulates almost no CPU and still aborts at `limit`; so does a busy
+/// one CPU, over the whole stall and over the last `recentWindow`. A blocked
+/// thread (deadlock or wait) accumulates almost no CPU, at least recently, and
+/// still aborts at `limit`; so does a busy
 /// thread on a host whose load does not explain the stall. Under load a busy
 /// thread cannot be told apart from a starved one, so it too is deferred, but
 /// every stall aborts at `starvedLimit`, before XCTest's 60s snapshot timeout.
@@ -3290,8 +3292,14 @@ struct UITestMainThreadStallProbe {
     static let minimumProgressShare = 0.003
     static let maximumStarvedShare = 0.5
 
+    /// The starvation test must also hold over this most recent span, so an
+    /// early CPU burst cannot keep a since-blocked thread deferred.
+    static let recentWindow: TimeInterval = 5
+
     private var meter: UITestMainThreadStallMeter
     private var cpuAtStallStart: TimeInterval?
+    private var lastCPU: TimeInterval?
+    private var recent: [(time: TimeInterval, cpu: TimeInterval)] = []
     private var deferredForStarvation = false
     private let starvedLimit: TimeInterval
 
@@ -3322,12 +3330,22 @@ struct UITestMainThreadStallProbe {
         loadAverage: () -> [Double]?,
         processorCount: Int
     ) -> String? {
-        let fired = meter.tick(beat: beat, at: now)
+        // Once deferred, a late watchdog tick is bridged only if the main
+        // thread's CPU advanced across it: the process kept running, starved.
+        // No progress means the whole process was suspended, so timing restarts.
+        let progressed = cpu.flatMap { now in lastCPU.map { now > $0 } } ?? false
+        let fired = meter.tick(beat: beat, at: now, bridgeGap: deferredForStarvation && progressed)
+        lastCPU = cpu
         // The meter restarts its window whenever it reports zero stall, so the
-        // CPU baseline restarts with it and both cover the same interval.
+        // CPU baselines restart with it and all cover the same interval.
         if meter.stalled == 0 {
             cpuAtStallStart = cpu
+            recent = []
             deferredForStarvation = false
+        }
+        if let cpu {
+            recent.append((now, cpu))
+            while recent.count > 1, recent[1].time <= now - Self.recentWindow { recent.removeFirst() }
         }
         guard fired else { return nil }
         let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
@@ -3335,6 +3353,11 @@ struct UITestMainThreadStallProbe {
         if meter.stalled < starvedLimit, Self.isStarved(
             stalled: meter.stalled,
             mainThreadCPU: consumed,
+            loadAverage: load,
+            processorCount: processorCount
+        ), let cpu, let baseline = recent.first, now > baseline.time, Self.isStarved(
+            stalled: now - baseline.time,
+            mainThreadCPU: cpu - baseline.cpu,
             loadAverage: load,
             processorCount: processorCount
         ) {

@@ -145,7 +145,7 @@ jobs:
       # hundreds right after boot; start capture once the host settles (#4248, #4268).
       - name: Wait for host to settle before capture
         timeout-minutes: 16
-        run: python3 scripts/wait-for-host-quiescence.py --no-spotlight --output build/ui-coverage/diagnostics/quiescence.json
+        run: python3 scripts/wait-for-host-quiescence.py --output build/ui-coverage/diagnostics/quiescence.json
       # Hosted runners vary: the operator set needs about 2330 s on a fast
       # runner and ran 14-18% slower per test on slow ones (on the prior and
       # current runtimes alike), overrunning the old 2700 s budget. 3300 s covers a 1.4x

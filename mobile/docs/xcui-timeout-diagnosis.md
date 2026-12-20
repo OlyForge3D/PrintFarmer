@@ -954,12 +954,13 @@ minutes. Both failures fell in that window: in #4248 the aborts came 4 and 8
 minutes into the first test step, and in #4268 the app's first heartbeat
 arrived 185s into the launch.
 
-Two harness changes remove the storm:
+Two harness changes keep tests out of the storm:
 
 - `scripts/wait-for-host-quiescence.py --spotlight-only` turns off Spotlight
   indexing (`sudo -n mdutil -a -i off`) right after checkout, before the
   build writes DerivedData.
-- `scripts/wait-for-host-quiescence.py --no-spotlight` runs after the build.
+- `scripts/wait-for-host-quiescence.py` (without `--spotlight-only`, so it
+  never changes indexing) runs after the build.
   It holds the first XCUI or catalog test until the one-minute load stays at
   or below 6 per CPU for two 15s samples, or 15 minutes pass. That leaves
   margin above the roughly 4 per CPU a settled host reaches, well below the
@@ -967,6 +968,11 @@ Two harness changes remove the storm:
   `diagnostics/quiescence.json`, which records every sample and the wait. The
   gate never fails the job. On timeout, or if load cannot be read, it warns
   and the tests run.
+
+On this change's first catalog run (iPhone, run 50650484975) load was still
+333 after the build with Spotlight off, so indexing is not the whole storm.
+The gate held capture for 377s until load1 reached 12.6. Peak load during
+capture then fell from 436 to 131, and test time from 2096s to 1915s.
 
 Job ceilings grew by the full 18 minutes of the two new steps (XCUI 120 to
 138 minutes, catalog 151 to 169 minutes), so existing slack is unchanged.

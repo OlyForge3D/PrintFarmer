@@ -557,7 +557,7 @@ jobs:
       # hundreds right after boot; start XCUI once the host settles (#4248, #4268).
       - name: Wait for host to settle before XCUI
         timeout-minutes: 16
-        run: python3 scripts/wait-for-host-quiescence.py --no-spotlight --output "build-${{ matrix.key }}/diagnostics/quiescence.json"
+        run: python3 scripts/wait-for-host-quiescence.py --output "build-${{ matrix.key }}/diagnostics/quiescence.json"
 
       - name: Run login XCUI
         id: login-xcui

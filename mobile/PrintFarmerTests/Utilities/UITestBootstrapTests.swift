@@ -201,6 +201,56 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(firstAbort(cpuShare: 0.49, load1: 12)?.second, 45)
     }
 
+    func test_stallMeter_bridgesALongGapOnlyWhenAsked() {
+        var meter = UITestMainThreadStallMeter(limit: 10)
+        XCTAssertFalse(meter.tick(beat: 1, at: 0))
+        XCTAssertFalse(meter.tick(beat: 1, at: 4, bridgeGap: true))
+        XCTAssertEqual(meter.stalled, 4)
+        XCTAssertFalse(meter.tick(beat: 1, at: 8))
+        XCTAssertEqual(meter.stalled, 0)
+    }
+
+    func test_stallProbe_keepsTheStarvedDeadlineAcrossLateWatchdogTicks() {
+        // A starved watchdog can tick late; the deferred stall must still abort
+        // at 45s of wall time, before XCTest's 60s timeout.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...22) + Array(26...60)
+        let fired = seconds.first { second in
+            probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: 0.01 * Double(second),
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 45)
+    }
+
+    func test_stallProbe_restartsTimingWhenTheWholeProcessWasSuspended() {
+        // No main-thread CPU across the gap means the process was suspended,
+        // not starved, so the stall restarts instead of being bridged.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...22) + Array(40...120)
+        let fired = seconds.first { second in
+            let cpu = second <= 22 ? 0.01 * Double(second) : 0.22 + 0.01 * Double(second - 40)
+            return probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: cpu,
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 40 + 45)
+    }
+
+    func test_stallProbe_doesNotDeferAThreadThatBurstThenBlocked() {
+        // 0.2s of CPU early, then none: 1% over the stall, but 0% recently.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let fired = (0...60).first { second in
+            probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: second == 0 ? 0 : 0.2,
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 20)
+    }
+
     func test_stallProbe_abortsADeferredStallOnceTheHostRecovers() {
         var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
         var load1 = 600.0
