@@ -44,7 +44,94 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         case inventory, picker, printer, scanner, missingSpool
     }
 
-    private func prepareAddSpoolFixture(extraArguments: [String] = []) {
+    func testInvalidWeightsExplainCorrectionAtStandardText() throws {
+        try exerciseWeightValidation(contentSize: "UICTContentSizeCategoryL")
+    }
+
+    func testInvalidWeightsExplainCorrectionAtLargestText() throws {
+        try exerciseWeightValidation(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    /// #4126: an invalid weight is explained on its own field, keeps the form and
+    /// focus, and clears with Save re-enabled once a valid value is restored.
+    private func exerciseWeightValidation(contentSize: String) throws {
+        let suffix = contentSize.hasSuffix("XXXL") ? "largest" : "standard"
+        prepareAddSpoolFixture(contentSize: contentSize)
+        try spoolTap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 10))
+        try spoolTap(app.buttons["inventory.addSpool"])
+        try assertAdaptiveAddSpool()
+        try selectExistingSpoolFilament()
+
+        let save = app.buttons["addSpool.save"]
+        let total = weightField("Total weight in grams")
+        let spool = weightField("Spool weight in grams")
+        let totalError = app.staticTexts["addSpool.totalWeight.error"]
+        let spoolError = app.staticTexts["addSpool.spoolWeight.error"]
+        let totalMessage = "Total weight must be greater than 0 g."
+
+        try replaceWeight(spool, with: "0")
+        XCTAssertFalse(spoolError.exists, "A zero spool weight is valid.")
+        XCTAssertTrue(save.isEnabled, "A zero spool weight must not disable Save.")
+
+        try replaceWeight(total, with: "0")
+        attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
+        XCTAssertTrue(totalError.waitForExistence(timeout: 5), "The invalid total must be explained on its field.")
+        XCTAssertEqual(totalError.label, totalMessage)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(spoolError.exists)
+        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true, "Feedback must not take focus while typing.")
+        XCTAssertEqual(total.value as? String, "0")
+        XCTAssertEqual(spool.value as? String, "0")
+        XCTAssertTrue(total.label.contains(totalMessage), "VoiceOver must hear the correction when revisiting the field.")
+
+        try replaceWeight(total, with: "750")
+        XCTAssertTrue(totalError.waitForNonExistence(timeout: 5), "Correcting the total must clear its message.")
+        XCTAssertFalse(total.label.contains(totalMessage))
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertEqual(spool.value as? String, "0")
+        attachScreenshot(named: "add-spool-restored-total-\(suffix)")
+
+        // Large text scrolls the filament row out of the loaded Form, so return to it.
+        let picker = app.buttons["addSpool.filament"]
+        for _ in 0..<10 where !(picker.exists && picker.isHittable) { app.swipeDown() }
+        XCTAssertTrue(
+            (picker.value as? String)?.contains("Prusament PLA") == true,
+            "The selected filament must be kept through invalid entry."
+        )
+
+        // An emptied total must not keep a stale parsed weight behind a placeholder.
+        try replaceWeight(total, with: "")
+        XCTAssertTrue(totalError.waitForExistence(timeout: 5), "An empty total must be explained.")
+        XCTAssertFalse(save.isEnabled, "An empty total must not save a stale weight.")
+        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true)
+        try replaceWeight(total, with: "750")
+        XCTAssertTrue(totalError.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(save.isEnabled)
+
+        try spoolTap(app.buttons["addSpool.cancel"])
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
+        XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Invalid entry must never write a spool.")
+    }
+
+    private func weightField(_ label: String) -> XCUIElement {
+        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+    }
+
+    private func replaceWeight(_ field: XCUIElement, with text: String) throws {
+        // Large text keeps lower Form rows unloaded until they are scrolled into view.
+        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeUp() }
+        try spoolRequire(field)
+        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+        let existing = (field.value as? String) ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count + 2) + text)
+    }
+
+    private func prepareAddSpoolFixture(
+        extraArguments: [String] = [],
+        contentSize: String = "UICTContentSizeCategoryL"
+    ) {
         for name in ["spool-created-count", "spool-created-id", "spool-created-filament",
                      "nfc-link-count", "nfc-link-spool", "nfc-scan-count"] {
             var token: Int32 = NOTIFY_TOKEN_INVALID
@@ -60,7 +147,7 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
             "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
             "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle",
             "-pf_theme_mode", "dark",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-UIPreferredContentSizeCategoryName", contentSize,
         ] + extraArguments)
     }
 

@@ -94,12 +94,24 @@ final class AddSpoolViewModel {
         }
     }
 
+    static let totalWeightCorrection = "Total weight must be greater than 0 g."
+    static let spoolWeightCorrection = "Spool weight must be 0 g or more."
+
+    /// Correction for an invalid total weight, shown on its field (#4126).
+    var totalWeightMessage: String? {
+        totalWeightG.isFinite && totalWeightG > 0 ? nil : Self.totalWeightCorrection
+    }
+
+    /// Correction for an invalid spool weight; zero is valid (#4126).
+    var spoolWeightMessage: String? {
+        spoolWeightG.isFinite && spoolWeightG >= 0 ? nil : Self.spoolWeightCorrection
+    }
+
     var isFormValid: Bool {
         guard uncertainCreation == nil else { return false }
         if createdSpool != nil { return true }
         guard hasLoadedReferenceData, !isLoading,
-              totalWeightG.isFinite, totalWeightG > 0,
-              spoolWeightG.isFinite, spoolWeightG >= 0 else { return false }
+              totalWeightMessage == nil, spoolWeightMessage == nil else { return false }
         if isFilamentSelectionLocked { return true }
         if !isCreatingFilament {
             return filaments.contains { $0.id > 0 && $0.id == selectedFilamentId }

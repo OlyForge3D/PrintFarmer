@@ -451,42 +451,70 @@ struct AddSpoolView: View {
     // MARK: - Weight
 
     private var weightSection: some View {
+        Section("Weight") {
+            weightRow(
+                title: "Total Weight",
+                accessibilityLabel: "Total weight in grams",
+                value: $viewModel.totalWeightG,
+                message: viewModel.totalWeightMessage,
+                identifier: "addSpool.totalWeight"
+            )
+            weightRow(
+                title: "Spool Weight",
+                accessibilityLabel: "Spool weight in grams",
+                value: $viewModel.spoolWeightG,
+                message: viewModel.spoolWeightMessage,
+                identifier: "addSpool.spoolWeight"
+            )
+        }
+    }
+
+    /// A non-optional numeric field keeps its last parsed value when emptied, so an
+    /// empty field could save a stale weight. Map empty to NaN, which validation rejects.
+    private static func emptyAsInvalid(_ value: Binding<Double>) -> Binding<Double?> {
+        Binding(
+            get: { value.wrappedValue.isNaN ? nil : value.wrappedValue },
+            set: { value.wrappedValue = $0 ?? .nan }
+        )
+    }
+
+    /// The correction sits inside the field's own row, so showing or clearing it never
+    /// inserts a Form row that could take keyboard focus from the field (#4126).
+    private func weightRow(
+        title: String,
+        accessibilityLabel: String,
+        value: Binding<Double>,
+        message: String?,
+        identifier: String
+    ) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout())
-        return Section("Weight") {
+        return VStack(alignment: .leading, spacing: 4) {
             layout {
-                DynamicTypeText(text: "Total Weight")
+                DynamicTypeText(text: title)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
-                    TextField("grams", value: $viewModel.totalWeightG, format: .number)
+                    TextField("grams", value: Self.emptyAsInvalid(value), format: .number)
                         #if os(iOS)
                         .keyboardType(.decimalPad)
                         #endif
                         .multilineTextAlignment(.trailing)
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
-                        .accessibilityLabel("Total weight in grams")
+                        // VoiceOver reads the correction whenever the field is revisited.
+                        .accessibilityLabel(message.map { "\(accessibilityLabel), \($0)" } ?? accessibilityLabel)
+                        .accessibilityIdentifier(identifier)
                     DynamicTypeText(text: "g", textColor: .secondaryLabel)
                         .fixedSize(horizontal: true, vertical: false)
                         .accessibilityHidden(true)
                 }
             }
-
-            layout {
-                DynamicTypeText(text: "Spool Weight")
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                HStack {
-                    TextField("grams", value: $viewModel.spoolWeightG, format: .number)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
-                        .accessibilityLabel("Spool weight in grams")
-                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityHidden(true)
-                }
+            if let message {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfError)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(identifier).error")
             }
         }
     }

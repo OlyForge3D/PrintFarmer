@@ -249,6 +249,38 @@ final class AddSpoolViewModelTests: XCTestCase {
         XCTAssertEqual(service.createSpoolCallCount, 0)
     }
 
+    func testWeightCorrectionsNameTheInvalidFieldAndClearOnRestore() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage, "A zero spool weight is valid.")
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [0, -100, Double.nan, Double.infinity] {
+            viewModel.totalWeightG = invalid
+            XCTAssertEqual(viewModel.totalWeightMessage, AddSpoolViewModel.totalWeightCorrection)
+            XCTAssertNil(viewModel.spoolWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.totalWeightG = 750
+        XCTAssertNil(viewModel.totalWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [-1, Double.nan, -Double.infinity] {
+            viewModel.spoolWeightG = invalid
+            XCTAssertEqual(viewModel.spoolWeightMessage, AddSpoolViewModel.spoolWeightCorrection)
+            XCTAssertNil(viewModel.totalWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+        XCTAssertEqual(viewModel.selectedFilamentId, 42, "Corrections must keep the selection.")
+
+        await viewModel.saveSpool()
+        XCTAssertEqual(service.createSpoolCallCount, 1)
+        XCTAssertEqual(service.createSpoolCalledWith?.initialWeight, 750)
+    }
+
     func testZeroSpoolWeightStillOmitsOptionalSpoolWeight() async {
         viewModel.selectedFilamentId = 42
         viewModel.spoolWeightG = 0
