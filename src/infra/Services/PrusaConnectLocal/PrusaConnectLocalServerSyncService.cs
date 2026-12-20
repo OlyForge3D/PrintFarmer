@@ -289,6 +289,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         UpsertLedger(server, listed, now);
 
         List<Printer> printers = await db.Printers
+            .Include(p => p.Model)
             .Where(p => p.Backend == (int)PrinterBackend.PrusaConnectLocal || p.Backend == (int)PrinterBackend.PrusaLink)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -443,7 +444,12 @@ public sealed class PrusaConnectLocalServerSyncService(
             string? serial = await context.ReadSerialAsync(candidate, serialReader, ct).ConfigureAwait(false);
             if (serial is null)
             {
-                unreadable.Add(candidate);
+                // A disabled printer cannot answer; it must not block enrolment forever.
+                if (candidate.IsEnabled)
+                {
+                    unreadable.Add(candidate);
+                }
+
                 continue;
             }
 
@@ -461,6 +467,21 @@ public sealed class PrusaConnectLocalServerSyncService(
 
                 return Outcome.None;
             }
+        }
+
+        // PrusaLink and Prusa Connect Local report serials in different formats, so a mismatch never rules a
+        // PrusaLink printer out. Any same-model PrusaLink printer may be this device and needs an operator.
+        List<Printer> possiblySame = candidates
+            .Where(p => p.Backend == (int)PrinterBackend.PrusaLink && MayBeSameModel(device.Model, p))
+            .OrderByDescending(p => p.IsEnabled)
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (possiblySame.Count > 0)
+        {
+            device.ConflictPrinterId = possiblySame[0].Id;
+            string detail = $"The serial number of {DescribeBlockers(possiblySame)} (PrusaLink) cannot be compared with this device, so duplicates cannot be ruled out.";
+            SetState(device, PrusaConnectLocalDeviceState.IdentityUnverified, Truncate(detail, 500));
+            return Outcome.None;
         }
 
         if (candidates.Count > 0 && (unreadable.Count > 0 || device.Serial is null))
@@ -602,6 +623,40 @@ public sealed class PrusaConnectLocalServerSyncService(
         // Printer creation may rewrite a hostname to an IP; the original URL keeps the entered host.
         return PrusaConnectLocalDeviceUrl.TryParse(printer.OriginalServerUrl, out Uri? original, out Guid originalId) &&
             originalId == deviceId && SameOrigin(original, origin);
+    }
+
+    /// <summary>Prusa Connect Local model codes and the PrintFarmer catalog model each one denotes.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> CatalogModelByDeviceModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["COREONE"] = "Prusa CORE One",
+            ["COREONEL"] = "Prusa CORE One L",
+            ["MK3.5"] = "Prusa MK3.5",
+            ["MK4"] = "Prusa MK4",
+            ["MK4S"] = "Prusa MK4S",
+            ["MINI"] = "Prusa MINI",
+            ["XL"] = "Prusa XL",
+        };
+
+    private static readonly HashSet<string> MappedCatalogModels =
+        new(CatalogModelByDeviceModel.Values, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a printer could be the same physical model as a device. Unknown device models, and printers
+    /// whose catalog model is not one the table maps to, are never ruled out.
+    /// </summary>
+    internal static bool MayBeSameModel(string? deviceModel, Printer printer)
+    {
+        string? printerModel = printer.Model?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(deviceModel) ||
+            !CatalogModelByDeviceModel.TryGetValue(deviceModel.Trim(), out string? catalogModel) ||
+            string.IsNullOrEmpty(printerModel) ||
+            !MappedCatalogModels.Contains(printerModel))
+        {
+            return true;
+        }
+
+        return string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string DescribeBlockers(List<Printer> printers)
