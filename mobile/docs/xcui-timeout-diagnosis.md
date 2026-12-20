@@ -980,7 +980,9 @@ Job ceilings grew by the full 18 minutes of the two new steps (XCUI 120 to
 The watchdog keeps its 20s limit and defers a stall to 45s only when host load
 explains it: load1 at least twice the CPU count, and a main thread that kept
 at least a quarter of its fair share of the CPUs (CPUs / load1), and never
-less than 0.3% of a CPU, but less than half a CPU. #4248 measured XCTest's own
+less than 0.3% of a CPU, but less than half a CPU. The share must hold both over
+the whole stall and over the last 5 seconds, so a thread that burst early and
+then blocked aborts at 20s. #4248 measured XCTest's own
 accessibility traversal on the app's main thread running 100-800x slower than
 elsewhere in the shard. At load 300-600 on 3 CPUs that is about 0.5-1% of a
 CPU, its fair share. A blocked thread (deadlock or wait) accumulates almost no
@@ -988,7 +990,11 @@ CPU and still aborts at 20s, as does a thread holding half a CPU or more, or
 any stall on a host below twice its CPU count. Under heavy load a busy main
 thread cannot be told apart from a starved one, so it is deferred too. Every
 stall still aborts by 45s, before XCTest's 60s snapshot timeout, with a
-backtrace, and the abort text says when a stall was deferred.
+backtrace, and the abort text says when a stall was deferred. A starved
+watchdog can itself tick late: during a deferred stall, a gap longer than 3s is
+counted toward the 45s when the main thread used CPU across it, so late ticks
+cannot push the abort past XCTest's timeout. A gap with no main-thread CPU
+means the whole process was suspended, and the stall restarts as before.
 
 #### Runner self-test shutdown scheduling
 
