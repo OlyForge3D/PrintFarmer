@@ -11,7 +11,8 @@ namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 /// <summary>Outcome of one server synchronization.</summary>
 /// <param name="ServerId">The server identifier.</param>
 /// <param name="Succeeded">Whether the server could be enumerated.</param>
-/// <param name="Error">The sanitized failure, when not succeeded.</param>
+/// <param name="Error">The sanitized failure when not succeeded, or the partial-listing warning when
+/// the server's device list could not be proven complete.</param>
 /// <param name="DevicesSeen">Devices listed by the server.</param>
 /// <param name="Enrolled">Printers created in this run.</param>
 /// <param name="Adopted">Existing printers linked in this run.</param>
@@ -73,7 +74,10 @@ public sealed record PrusaConnectLocalConnectionTestResult(bool Succeeded, strin
 /// <list type="bullet">
 /// <item>A failed enumeration only records the error on the server; the ledger and printers are untouched,
 /// and printer status keeps coming from the per-printer telemetry, which reports offline.</item>
-/// <item>Devices missing from a successful enumeration are flagged not present; printers are never deleted.</item>
+/// <item>Devices missing from a successful enumeration are flagged not present only when the listing is
+/// proven complete (issue #4264). A partial listing upserts and enrols the devices it lists, leaves unlisted
+/// ledger rows unchanged, and records <see cref="PartialListing"/> as the server's last sync error.
+/// Printers are never deleted.</item>
 /// <item>An existing Prusa Connect Local printer for the same device and server origin is adopted, not duplicated.</item>
 /// <item>A serial match with a printer on another backend makes the device a migration candidate; a match with
 /// another Prusa Connect Local enrolment is a conflict. Neither is auto-added.</item>
@@ -99,6 +103,9 @@ public sealed class PrusaConnectLocalServerSyncService(
     internal const string KeyUnreadable = "The stored API key could not be decrypted. Re-enter the key.";
 
     internal const string KeyRequiredForNewUrl = PrusaConnectLocalServerService.KeyRequiredForNewUrl;
+
+    internal const string PartialListing =
+        "The server's device list was incomplete, so devices it did not list were left unchanged.";
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
@@ -149,10 +156,10 @@ public sealed class PrusaConnectLocalServerSyncService(
 
         try
         {
-            IReadOnlyList<PrusaConnectLocalDeviceInfo> listed = await directory
+            PrusaConnectLocalDeviceListing listed = await directory
                 .ListDevicesAsync(new Uri(baseUrl), apiKey, ct)
                 .ConfigureAwait(false);
-            return new PrusaConnectLocalConnectionTestResult(true, null, listed.Count);
+            return new PrusaConnectLocalConnectionTestResult(true, null, listed.Devices.Count);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -271,7 +278,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             return await FailAsync(server, KeyUnreadable, ct).ConfigureAwait(false);
         }
 
-        IReadOnlyList<PrusaConnectLocalDeviceInfo> listed;
+        PrusaConnectLocalDeviceListing listed;
         try
         {
             listed = await directory.ListDevicesAsync(origin, apiKey, ct).ConfigureAwait(false);
@@ -286,7 +293,17 @@ public sealed class PrusaConnectLocalServerSyncService(
             return await FailAsync(server, DescribeFailure(ex), ct).ConfigureAwait(false);
         }
 
-        UpsertLedger(server, listed, now);
+        HashSet<Guid> seen = UpsertLedger(server, listed, now);
+        string? partialWarning = null;
+        if (!listed.IsComplete)
+        {
+            logger.LogWarning(
+                "Prusa Connect Local server {ServerId} returned an incomplete device listing ({Completeness}, {DeviceCount} devices); unlisted devices were left unchanged",
+                server.Id,
+                listed.Completeness,
+                listed.Devices.Count);
+            partialWarning = PartialListing;
+        }
 
         List<Printer> printers = await db.Printers
             .Where(p => p.Backend == (int)PrinterBackend.PrusaConnectLocal || p.Backend == (int)PrinterBackend.PrusaLink)
@@ -300,7 +317,9 @@ public sealed class PrusaConnectLocalServerSyncService(
         SyncContext context = new(server, origin, apiKey, printers, linkedByPrinter);
         int enrolled = 0;
         int adopted = 0;
-        foreach (PrusaConnectLocalDevice device in server.Devices.Where(d => d.PresentOnServer).OrderBy(d => d.FirstSeenAtUtc).ToList())
+
+        // Only devices in this listing are resolved; rows a partial listing left unchanged keep their last decision.
+        foreach (PrusaConnectLocalDevice device in server.Devices.Where(d => seen.Contains(d.DeviceId)).OrderBy(d => d.FirstSeenAtUtc).ToList())
         {
             Outcome outcome = await ResolveAsync(context, device, ct).ConfigureAwait(false);
             enrolled += outcome == Outcome.Enrolled ? 1 : 0;
@@ -312,7 +331,7 @@ public sealed class PrusaConnectLocalServerSyncService(
 
         PropagateServerSettings(context);
         server.LastSyncSucceededAtUtc = now;
-        server.LastSyncError = null;
+        server.LastSyncError = partialWarning;
         _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         int conflicts = server.Devices.Count(d => d.PresentOnServer && d.State is
@@ -320,14 +339,14 @@ public sealed class PrusaConnectLocalServerSyncService(
             PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere or
             PrusaConnectLocalDeviceState.IdentityUnverified or
             PrusaConnectLocalDeviceState.EnrollmentFailed);
-        return new PrusaConnectLocalSyncResult(server.Id, true, null, listed.Count, enrolled, adopted, conflicts);
+        return new PrusaConnectLocalSyncResult(server.Id, true, partialWarning, listed.Devices.Count, enrolled, adopted, conflicts);
     }
 
-    private void UpsertLedger(PrusaConnectLocalServer server, IReadOnlyList<PrusaConnectLocalDeviceInfo> listed, DateTime now)
+    private HashSet<Guid> UpsertLedger(PrusaConnectLocalServer server, PrusaConnectLocalDeviceListing listing, DateTime now)
     {
         Dictionary<Guid, PrusaConnectLocalDevice> existing = server.Devices.ToDictionary(d => d.DeviceId);
         HashSet<Guid> seen = [];
-        foreach (PrusaConnectLocalDeviceInfo info in listed)
+        foreach (PrusaConnectLocalDeviceInfo info in listing.Devices)
         {
             if (info.DeviceId == Guid.Empty || !seen.Add(info.DeviceId))
             {
@@ -359,11 +378,19 @@ public sealed class PrusaConnectLocalServerSyncService(
             row.LastSeenAtUtc = now;
         }
 
+        // A device absent from a listing not proven complete may still be on the server (issue #4264).
+        if (!listing.IsComplete)
+        {
+            return seen;
+        }
+
         foreach (PrusaConnectLocalDevice row in server.Devices.Where(d => !seen.Contains(d.DeviceId)))
         {
             row.PresentOnServer = false;
             row.Connected = false;
         }
+
+        return seen;
     }
 
     private async Task<Outcome> ResolveAsync(SyncContext context, PrusaConnectLocalDevice device, CancellationToken ct)

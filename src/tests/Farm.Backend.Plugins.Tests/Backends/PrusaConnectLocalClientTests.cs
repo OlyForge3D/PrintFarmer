@@ -9,6 +9,7 @@ using Farm.Backend.Plugin.PrusaConnectLocal;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.PrusaConnectLocal;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Farm.Backend.Plugins.Tests.Backends;
@@ -276,16 +277,138 @@ public sealed class PrusaConnectLocalClientTests
         using var handler = new RecordingHandler(request =>
             request.RequestUri!.Query.Contains("offset=0", StringComparison.Ordinal)
                 ? Json($$"""{"items":[{"kind":"printer","id":"{{DeviceId}}","name":"A","model":"MK4","serial":"SYNTHETIC0001","connected":true}],"total":2,"limit":1,"offset":0}""")
-                : Json($$"""{"items":[{"kind":"printer","id":"{{OtherDeviceId}}","name":"B","connected":false},{"kind":"printer","id":"not-a-uuid"}],"total":2,"limit":1,"offset":1}"""));
+                : Json($$"""{"items":[{"kind":"printer","id":"{{OtherDeviceId}}","name":"B","connected":false}],"total":2,"limit":1,"offset":1}"""));
         using var client = CreateClient(handler);
 
-        IReadOnlyList<PrusaConnectLocalDeviceSummary> devices = await client.ListDevicesAsync(new Uri(Origin));
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+        IReadOnlyList<PrusaConnectLocalDeviceSummary> devices = list.Devices;
 
         handler.Requests.Should().HaveCount(2);
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Complete);
         devices.Should().HaveCount(2);
         devices[0].DeviceUrl.Should().Be(DeviceUrl);
         devices[0].Serial.Should().Be("SYNTHETIC0001");
         devices[1].Connected.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ListDevicesAsync_NonPrinterItems_AreSkippedWithoutBreakingCompleteness()
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"camera","id":"not-a-uuid"}],"total":2}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Complete);
+        list.Devices.Should().ContainSingle().Which.DeviceId.Should().Be(Guid.Parse(DeviceId));
+    }
+
+    [Theory]
+    [InlineData("\"not-a-uuid\"")]
+    [InlineData("\"00000000-0000-0000-0000-000000000000\"")]
+    [InlineData("null")]
+    public async Task ListDevicesAsync_PrinterWithUnreadableId_IsInconsistent(string idJson)
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"printer","id":{{idJson}}}],"total":2}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+        list.Devices.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ListDevicesAsync_EmptyListingWithZeroTotal_IsComplete()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"items":[],"total":0}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Devices.Should().BeEmpty();
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Complete);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("""{"items":[]}""")]
+    [InlineData("""{"items":[{"kind":"printer","id":"11111111-2222-4333-8444-555555555555"}]}""")]
+    public async Task ListDevicesAsync_TotalNotReported_IsNotComplete(string page)
+    {
+        using var handler = new RecordingHandler(_ => Json(page));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.TotalNotReported);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ListDevicesAsync_PageCapReachedBeforeTotal_IsNotComplete()
+    {
+        using var handler = new RecordingHandler(request =>
+        {
+            int offset = OffsetOf(request);
+            return Json($$"""{"items":[{"kind":"printer","id":"{{SyntheticDeviceId(offset + 1)}}"}],"total":5000}""");
+        });
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.PageLimitReached);
+        list.Devices.Should().HaveCount(PrusaConnectLocalClient.MaxDevicePages);
+        handler.Requests.Should().HaveCount(PrusaConnectLocalClient.MaxDevicePages);
+    }
+
+    [Fact]
+    public async Task ListDevicesAsync_EmptyPageBeforeTotal_IsNotComplete()
+    {
+        using var handler = new RecordingHandler(request => OffsetOf(request) == 0
+            ? Json($$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"}],"total":3}""")
+            : Json("""{"items":[],"total":3}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.EndedBeforeTotal);
+        list.Devices.Should().ContainSingle();
+        handler.Requests.Should().HaveCount(2);
+    }
+
+    [Theory]
+    [InlineData(2, 3, false)]
+    [InlineData(-1, -1, false)]
+    [InlineData(2, 2, true)]
+    public async Task ListDevicesAsync_ShiftingTotalOrRepeatedDevice_IsInconsistent(int firstTotal, int secondTotal, bool repeatDevice)
+    {
+        string secondId = repeatDevice ? DeviceId : OtherDeviceId;
+        using var handler = new RecordingHandler(request => OffsetOf(request) == 0
+            ? Json($$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"}],"total":{{firstTotal}}}""")
+            : Json($$"""{"items":[{"kind":"printer","id":"{{secondId}}"}],"total":{{secondTotal}}}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ListDevicesAsync_MoreItemsThanReportedTotal_IsInconsistent(int total)
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"printer","id":"{{OtherDeviceId}}"}],"total":{{total}}}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+        list.Devices.Should().HaveCount(2);
     }
 
     [Fact]
@@ -296,10 +419,11 @@ public sealed class PrusaConnectLocalClientTests
         using var client = CreateClient(handler);
         var directory = new PrusaConnectLocalDeviceDirectory(client);
 
-        IReadOnlyList<Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceInfo> devices =
+        Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceListing listing =
             await directory.ListDevicesAsync(new Uri(Origin), "synthetic-token", CancellationToken.None);
 
-        devices.Should().ContainSingle().Which.Should().Be(
+        listing.IsComplete.Should().BeTrue();
+        listing.Devices.Should().ContainSingle().Which.Should().Be(
             new Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceInfo(
                 Guid.Parse(DeviceId), "A", "MK4", "SYNTHETIC0001", "6.2.0", true));
         handler.Requests.Should().ContainSingle().Which.Method.Should().Be(HttpMethod.Get);
@@ -454,6 +578,14 @@ public sealed class PrusaConnectLocalClientTests
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static int OffsetOf(HttpRequestMessage request) =>
+        int.Parse(
+            request.RequestUri!.Query.TrimStart('?').Split('&').Single(p => p.StartsWith("offset=", StringComparison.Ordinal))["offset=".Length..],
+            System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string SyntheticDeviceId(int index) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{index:D8}-0000-4000-8000-000000000000");
 
     private static HttpResponseMessage Problem(HttpStatusCode status) =>
         new(status)
