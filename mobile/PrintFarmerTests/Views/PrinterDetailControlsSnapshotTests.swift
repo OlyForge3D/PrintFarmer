@@ -42,6 +42,116 @@ private struct PrinterDetailPanelReentryHarness: View {
     }
 }
 
+/// Mirrors `PrinterDetailView`'s shell around the panels host (#4162): the
+/// Farm / Open in web header as a top safe-area inset (`detailHeader`) and, on
+/// Control, the pinned Emergency Stop bar as a bottom inset (the
+/// `safeAreaInset(edge: .bottom)` in `printerContent`), below a 20pt status-bar
+/// inset as on 320x568 and 375x667 phones. Keep these in step with
+/// `PrinterDetailView`. Toggling `isDetailPresented` re-enters the host with its
+/// retained selection.
+@MainActor
+private final class PrinterDetailShellProbe: ObservableObject {
+    @Published var isDetailPresented = true
+    /// The production Emergency Stop bar's window frame while it is mounted.
+    var emergencyStopBarFrame: CGRect?
+    var webLinkFrame: CGRect?
+}
+
+@MainActor
+private struct PrinterDetailShellHarness: View {
+    @State var selection: PrinterDetailPanel
+    let printer: Printer
+    let showsWebLink: Bool
+    @ObservedObject var probe: PrinterDetailShellProbe
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(1...12, id: \.self) { row in
+                    Text("Detail page row \(row)")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private var detailHeader: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 12))
+        // Same controls, styles and spacing as `PrinterDetailView.detailHeader`.
+        return layout {
+            Button {} label: {
+                Text("‹ Farm")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            }
+
+            if showsWebLink {
+                Button {} label: {
+                    Text("Open in web ↗")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.pfTextSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    probe.webLinkFrame = $0
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .background(Color.pfBackground)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if probe.isDetailPresented {
+                PrinterDetailPanelsHost(
+                    selection: $selection, controlsAvailable: true, printer: printer,
+                    status: { page }, control: { page }, filament: { page }, queue: { page }
+                )
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if selection == .control {
+                        // Same bar and outer padding as `emergencyStopActionBar(for:fillsWidth: true)`.
+                        VStack(alignment: .center, spacing: 4) {
+                            PrinterRunActionBar(
+                                presentation: PrinterRunActionPresentation(descriptors: [.init(kind: .emergencyStop)]),
+                                emergencyStopFillsAvailableWidth: true,
+                                onSelect: { _ in }
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.horizontal)
+                        .padding(.vertical, 6)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            probe.emergencyStopBarFrame = $0
+                        }
+                        .onDisappear { probe.emergencyStopBarFrame = nil }
+                    }
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { detailHeader }
+        .safeAreaPadding(.top, 20)
+    }
+}
+
 @MainActor
 final class PrinterCardSnapshotTests: XCTestCase {
     func testCardSnapshotsAdaptToPhoneTabletAppearanceAndLargestType() throws {
@@ -1413,6 +1523,149 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         XCTAssertTrue(pageScroll.isScrollEnabled, "Overflowing page content must remain scrollable")
         XCTAssertGreaterThanOrEqual(pageViewport.height, 100, "The header must leave a usable page viewport")
         XCTAssertLessThanOrEqual(controlFrame.maxY, pageViewport.minY, "The header must not cover the selected control")
+    }
+
+    /// #4162: the printer detail shell (top Farm / web header, Control's pinned
+    /// Emergency Stop) must keep every panel title inside its button and the
+    /// window, reveal the selected panel on first entry and on re-entry, and
+    /// leave a 100pt unobstructed page viewport on short phone hosts.
+    func test_detailShellKeepsSelectorTitlesSelectionAndPageUsableAtLargeText() async throws {
+        let printer = try makePrinter(backend: .moonraker, name: "North Farm Printer Station Distinct Unit 02")
+        let titles = Set(PrinterDetailPanel.allCases.map(\.title))
+        func scrollViews(in view: UIView) -> [UIScrollView] {
+            ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        func labels(in view: UIView) -> [UILabel] {
+            guard !view.isHidden, view.alpha > 0 else { return [] }
+            return ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
+        }
+
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
+            for textSize in [DynamicTypeSize.large, .accessibility3, .accessibility5] {
+                for showsWebLink in [false, true] {
+                    for selection in PrinterDetailPanel.allCases {
+                        let host = "\(Int(size.width))x\(Int(size.height)) \(textSize) web=\(showsWebLink) \(selection.title)"
+                        let probe = PrinterDetailShellProbe()
+                        let content = PrinterDetailShellHarness(
+                            selection: selection, printer: printer, showsWebLink: showsWebLink, probe: probe
+                        )
+                        .environment(\.dynamicTypeSize, textSize)
+                        .frame(width: size.width, height: size.height)
+                        let (window, controller) = install(content)
+                        defer { window.isHidden = true }
+                        controller.safeAreaRegions = []
+                        window.frame.size = size
+                        controller.view.frame = window.bounds
+                        try await settle(controller)
+                        try await settle(controller)
+
+                        func assertLayout(_ phase: String) throws {
+                            let context = "\(host) \(phase)"
+                            let titleLabels = labels(in: controller.view).filter { titles.contains($0.text ?? "") }
+                            XCTAssertEqual(Set(titleLabels.compactMap(\.text)), titles, context)
+                            for label in titleLabels {
+                                let font = try XCTUnwrap(label.font)
+                                let required = (try XCTUnwrap(label.text) as NSString).size(withAttributes: [.font: font])
+                                XCTAssertGreaterThanOrEqual(label.bounds.width + 1, ceil(required.width), "\(label.text ?? "") \(context)")
+                                XCTAssertGreaterThanOrEqual(label.bounds.height + 1, ceil(font.lineHeight), "\(label.text ?? "") \(context)")
+                                let frame = label.convert(label.bounds, to: window)
+                                XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(label.text ?? "") leaves the window at \(context)")
+                                XCTAssertLessThanOrEqual(frame.maxX, size.width + 0.5, "\(label.text ?? "") leaves the window at \(context)")
+                            }
+
+                            if showsWebLink {
+                                // The window sits at the screen origin, so global and window frames agree.
+                                let frame = try XCTUnwrap(probe.webLinkFrame, "Open in web at \(context)")
+                                XCTAssertTrue(
+                                    window.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                                    "Open in web \(frame) leaves the window at \(context)"
+                                )
+                                XCTAssertGreaterThanOrEqual(frame.height, 44, "Open in web at \(context)")
+                            }
+
+                            let selectorControls = nativeControls(in: controller.view)
+                                .filter { ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select") }
+                            for control in selectorControls {
+                                XCTAssertGreaterThanOrEqual(control.bounds.height, 44, context)
+                                XCTAssertGreaterThanOrEqual(control.bounds.width, 44, context)
+                            }
+
+                            // The selected destination: its button, or the one-row native picker.
+                            let selectedView: UIView = try selectorControls
+                                .first { $0.accessibilityIdentifier == "printer.detail.panel.select.\(selection.rawValue)" }
+                                ?? XCTUnwrap(
+                                    nativeControls(in: controller.view).first { $0 is UISegmentedControl },
+                                    "No panel selector at \(context)"
+                                )
+                            XCTAssertTrue(
+                                (selectedView as? UISegmentedControl).map {
+                                    $0.selectedSegmentIndex == PrinterDetailPanel.allCases.firstIndex(of: selection)
+                                } ?? (selectedView as? UIControl)?.isSelected ?? false,
+                                "The retained selection must stay selected at \(context)"
+                            )
+                            let selectedFrame = selectedView.convert(selectedView.bounds, to: window)
+                            let headerScroll = enclosingScrollView(of: selectedView)
+                            // Below the simulated status bar.
+                            let screen = window.bounds.inset(by: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0))
+                            let selectorViewport = headerScroll.map {
+                                $0.convert($0.bounds, to: window).intersection(screen)
+                            } ?? screen
+                            XCTAssertTrue(
+                                Self.isFullyVisible(selectedFrame, in: selectorViewport),
+                                "Selected panel \(selectedFrame) is not visible in \(selectorViewport) at \(context)"
+                            )
+
+                            let pageScroll = try XCTUnwrap(
+                                scrollViews(in: controller.view)
+                                    .filter { $0 !== headerScroll && !(headerScroll.map($0.isDescendant(of:)) ?? false) }
+                                    .filter { $0.contentSize.height > 0 && $0.contentSize.width <= $0.bounds.width + 1 }
+                                    .filter { $0.convert($0.bounds, to: window).intersects(window.bounds) }
+                                    .max { $0.contentSize.height < $1.contentSize.height },
+                                "No visible page scroll view at \(context)"
+                            )
+                            var usable = pageScroll.convert(pageScroll.bounds, to: window).intersection(window.bounds)
+                            usable.origin.y += pageScroll.adjustedContentInset.top
+                            usable.size.height -= pageScroll.adjustedContentInset.top + pageScroll.adjustedContentInset.bottom
+                            // The window sits at the screen origin, so global and window frames agree.
+                            let estop = probe.emergencyStopBarFrame
+                            XCTAssertEqual(estop != nil, selection == .control, "Emergency Stop presence at \(context)")
+                            if let estop {
+                                XCTAssertGreaterThanOrEqual(estop.height, 44, "Emergency Stop bar at \(context)")
+                                XCTAssertLessThanOrEqual(estop.maxY, size.height + 0.5, "Emergency Stop leaves the window at \(context)")
+                                usable.size.height = min(usable.height, estop.minY - usable.minY)
+                            }
+                            XCTAssertGreaterThanOrEqual(
+                                usable.minY + 0.5, selectedFrame.maxY,
+                                "The page starts under the selected panel at \(context)"
+                            )
+                            // Compare at device-pixel precision: frame arithmetic can land a hair below
+                            // an exact 100pt floor (e.g. 99.99999999999997) without losing a pixel.
+                            let scale = window.screen.scale
+                            XCTAssertGreaterThanOrEqual(
+                                (usable.height * scale).rounded() / scale, 100,
+                                "Unobstructed page viewport \(usable) at \(context)"
+                            )
+                            XCTAssertTrue(pageScroll.isScrollEnabled, "The page must remain scrollable at \(context)")
+                        }
+
+                        try assertLayout("first entry")
+                        probe.isDetailPresented = false
+                        try await settle(controller)
+                        XCTAssertFalse(
+                            nativeControls(in: controller.view).contains {
+                                $0 is UISegmentedControl
+                                    || ($0.accessibilityIdentifier ?? "").hasPrefix("printer.detail.panel.select")
+                            },
+                            "The detail host must unmount before re-entry at \(host)"
+                        )
+                        probe.isDetailPresented = true
+                        try await settle(controller)
+                        try await settle(controller)
+                        try assertLayout("re-entry")
+                    }
+                }
+            }
+        }
     }
 
     func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
