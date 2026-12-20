@@ -91,6 +91,16 @@ final class ThemeColorsTests: XCTestCase {
                 "Cancel", style: style,
                 NavigationStack { ServerEditorView(viewModel: editor, mode: .add) }
             )
+            // #4218: a confirming action shares the opaque fill beside its dismiss.
+            let review = try XCTUnwrap(UITestBootstrap.catalogOfflineWriteReview(in: [
+                "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-offline-review",
+            ]))
+            for label in ["Cancel", "Retry as New"] {
+                try await assertToolbarLabelContrast(
+                    label, style: style,
+                    OfflineWriteReviewSheet(review: review, onCancel: {}, onRetryAsNew: {})
+                )
+            }
         }
     }
 

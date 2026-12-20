@@ -14,7 +14,6 @@ import SwiftUI
 // every network effect goes through the coordinator's single owner.
 struct OfflineQueueStatusView: View {
     @Environment(ServiceContainer.self) private var services
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: OfflineQueueStatusViewModel?
 
     var body: some View {
@@ -27,7 +26,7 @@ struct OfflineQueueStatusView: View {
         }
         .navigationTitle("Offline Queue")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        .accessibilitySizedTitleDisplayMode()
         #endif
         .task {
             if viewModel == nil {
@@ -231,16 +230,8 @@ struct OfflineWriteReviewSheet: View {
                 }
             }
             .navigationTitle("Review & Retry")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
-                        .accessibilityIdentifier("offlineQueue.review.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Retry as New", action: onRetryAsNew)
-                        .accessibilityIdentifier("offlineQueue.review.confirm")
-                }
-            }
+            .opaqueDismissToolbarItem("Cancel", identifier: "offlineQueue.review.cancel", action: onCancel)
+            .opaqueConfirmToolbarItem("Retry as New", identifier: "offlineQueue.review.confirm", action: onRetryAsNew)
         }
     }
 }

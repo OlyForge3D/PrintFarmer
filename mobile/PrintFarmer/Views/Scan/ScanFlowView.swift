@@ -343,11 +343,7 @@ private struct UnrecognizedScanView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .opaqueDismissToolbarItem("Done") { dismiss() }
         }
     }
 }
