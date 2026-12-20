@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
@@ -84,19 +85,29 @@ public sealed record PrusaConnectLocalConnectionTestResult(bool Succeeded, strin
 /// <item>When a candidate printer's serial cannot be read, enrolment fails closed and is retried next sync.</item>
 /// <item>New printers are In Service with auto-dispatch off.</item>
 /// </list>
-/// Syncs are serialized in-process so cross-server serial checks see each other's enrolments.
+/// <para>Syncs and ledger edits hold the cluster-wide <see cref="IPrusaConnectLocalSyncCoordinator"/> lease
+/// (issue #4265), so instances never enrol the same device or serial twice. Every write of a pass is fenced
+/// by that lease; a pass that loses it stops without writing.</para>
 /// </remarks>
 public sealed class PrusaConnectLocalServerSyncService(
     AppDbContext db,
     ISensitiveDataProtector protector,
     IPrinterSerialReader serialReader,
     IPrusaConnectLocalPrinterEnroller enroller,
+    IPrusaConnectLocalSyncCoordinator coordinator,
     ILogger<PrusaConnectLocalServerSyncService> logger,
     IPrusaConnectLocalDeviceDirectory? directory = null,
     TimeProvider? timeProvider = null) : IPrusaConnectLocalServerSyncService
 {
-    /// <summary>Serializes syncs and ledger edits in-process.</summary>
-    internal static readonly SemaphoreSlim SyncGate = new(1, 1);
+    /// <summary>How long an administrator-requested sync or ledger edit waits for the lease.</summary>
+    internal static readonly TimeSpan InteractiveLeaseWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a background pass waits for the lease before skipping a server.</summary>
+    internal static readonly TimeSpan BackgroundLeaseWait = TimeSpan.FromSeconds(5);
+
+    internal const string SyncBusy = "Another synchronization is in progress. Try again shortly.";
+
+    internal const string SyncInterrupted = "Synchronization stopped because another instance took over. It will be retried.";
 
     internal const string UnexpectedFailure = "Synchronization failed unexpectedly. Check the server logs.";
 
@@ -108,6 +119,12 @@ public sealed class PrusaConnectLocalServerSyncService(
         "The server's device list was incomplete, so devices it did not list were left unchanged.";
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    private IPrusaConnectLocalSyncLease? _lease;
+
+    internal TimeSpan InteractiveWait { get; init; } = InteractiveLeaseWait;
+
+    internal TimeSpan BackgroundWait { get; init; } = BackgroundLeaseWait;
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalConnectionTestResult?> TestConnectionAsync(
@@ -185,7 +202,18 @@ public sealed class PrusaConnectLocalServerSyncService(
         List<PrusaConnectLocalSyncResult> results = [];
         foreach (Guid id in ids)
         {
-            PrusaConnectLocalSyncResult? result = await SyncAsync(id, ct).ConfigureAwait(false);
+            await using IPrusaConnectLocalSyncLease? lease = await coordinator
+                .TryAcquireAsync(BackgroundWait, ct)
+                .ConfigureAwait(false);
+            if (lease is null)
+            {
+                logger.LogInformation(
+                    "Skipped Prusa Connect Local server {ServerId} this pass because another synchronization holds the lease",
+                    id);
+                continue;
+            }
+
+            PrusaConnectLocalSyncResult? result = await SyncUnderLeaseAsync(id, lease, ct).ConfigureAwait(false);
             if (result is not null)
             {
                 results.Add(result);
@@ -198,7 +226,21 @@ public sealed class PrusaConnectLocalServerSyncService(
     /// <inheritdoc />
     public async Task<PrusaConnectLocalSyncResult?> SyncAsync(Guid serverId, CancellationToken ct)
     {
-        await SyncGate.WaitAsync(ct).ConfigureAwait(false);
+        await using IPrusaConnectLocalSyncLease? lease = await coordinator
+            .TryAcquireAsync(InteractiveWait, ct)
+            .ConfigureAwait(false);
+        if (lease is null)
+        {
+            bool exists = await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == serverId, ct).ConfigureAwait(false);
+            return exists ? new PrusaConnectLocalSyncResult(serverId, false, SyncBusy, 0, 0, 0, 0) : null;
+        }
+
+        return await SyncUnderLeaseAsync(serverId, lease, ct).ConfigureAwait(false);
+    }
+
+    private async Task<PrusaConnectLocalSyncResult?> SyncUnderLeaseAsync(Guid serverId, IPrusaConnectLocalSyncLease lease, CancellationToken ct)
+    {
+        _lease = lease;
         try
         {
             return await SyncCoreAsync(serverId, ct).ConfigureAwait(false);
@@ -207,6 +249,10 @@ public sealed class PrusaConnectLocalServerSyncService(
         {
             throw;
         }
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            return Interrupted(serverId);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Prusa Connect Local server {ServerId} synchronization failed", serverId);
@@ -214,7 +260,24 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
         finally
         {
-            _ = SyncGate.Release();
+            _lease = null;
+        }
+    }
+
+    private PrusaConnectLocalSyncResult Interrupted(Guid serverId)
+    {
+        logger.LogWarning("Prusa Connect Local server {ServerId} synchronization stopped after losing the sync lease", serverId);
+        db.ChangeTracker.Clear();
+        return new PrusaConnectLocalSyncResult(serverId, false, SyncInterrupted, 0, 0, 0, 0);
+    }
+
+    /// <summary>Saves pending changes fenced by the pass's lease.</summary>
+    /// <exception cref="PrusaConnectLocalSyncLeaseLostException">The lease was lost; nothing was saved.</exception>
+    private async Task SaveFencedAsync(CancellationToken ct)
+    {
+        if (_lease is null || !await _lease.SaveChangesAsync(db, ct).ConfigureAwait(false))
+        {
+            throw new PrusaConnectLocalSyncLeaseLostException();
         }
     }
 
@@ -234,7 +297,11 @@ public sealed class PrusaConnectLocalServerSyncService(
         server.LastSyncError = UnexpectedFailure;
         try
         {
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await SaveFencedAsync(ct).ConfigureAwait(false);
+        }
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            return Interrupted(serverId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -294,6 +361,9 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
 
         HashSet<Guid> seen = UpsertLedger(server, listed, now);
+
+        // Persist the listing first so a rolled-back enrolment can never take new ledger rows with it.
+        await SaveFencedAsync(ct).ConfigureAwait(false);
         string? partialWarning = null;
         if (!listed.IsComplete)
         {
@@ -326,13 +396,13 @@ public sealed class PrusaConnectLocalServerSyncService(
             adopted += outcome == Outcome.Adopted ? 1 : 0;
 
             // Persist each decision so a later failure cannot lose an enrolment already created.
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await SaveFencedAsync(ct).ConfigureAwait(false);
         }
 
         PropagateServerSettings(context);
         server.LastSyncSucceededAtUtc = now;
         server.LastSyncError = partialWarning;
-        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await SaveFencedAsync(ct).ConfigureAwait(false);
 
         int conflicts = server.Devices.Count(d => d.PresentOnServer && d.State is
             PrusaConnectLocalDeviceState.MigrationCandidate or
@@ -507,8 +577,18 @@ public sealed class PrusaConnectLocalServerSyncService(
             return Outcome.None;
         }
 
+        // Settle this device's pending decision so the enrolment transaction holds only the enrolment.
+        await SaveFencedAsync(ct).ConfigureAwait(false);
+        HashSet<object> trackedBefore = db.ChangeTracker.Entries().Select(e => e.Entity).ToHashSet(ReferenceEqualityComparer.Instance);
+        await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
+            // The fence locks the lease row until commit, so no other instance can enrol concurrently.
+            if (!await _lease!.FenceAsync(db, ct).ConfigureAwait(false))
+            {
+                throw new PrusaConnectLocalSyncLeaseLostException();
+            }
+
             Guid printerId = await enroller.EnrollAsync(
                 new PrusaConnectLocalEnrollmentRequest(
                     context.Origin,
@@ -521,6 +601,7 @@ public sealed class PrusaConnectLocalServerSyncService(
 
             // Save inside the try so a failing insert is contained to this device.
             _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
             logger.LogInformation("Enrolled Prusa Connect Local device {DeviceId} from server {ServerId} as printer {PrinterId}", device.DeviceId, device.ServerId, printerId);
             return Outcome.Enrolled;
         }
@@ -528,13 +609,25 @@ public sealed class PrusaConnectLocalServerSyncService(
         {
             throw;
         }
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Failed to enrol Prusa Connect Local device {DeviceId} from server {ServerId}", device.DeviceId, device.ServerId);
+            try
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception rollbackEx)
+            {
+                logger.LogWarning(rollbackEx, "Rolling back the enrolment of Prusa Connect Local device {DeviceId} failed", device.DeviceId);
+            }
 
-            // A failed insert stays tracked and would poison every later save in this pass.
+            // Rows the enrolment created were rolled back; tracking them would poison every later save in this pass.
             foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in db.ChangeTracker.Entries()
-                .Where(e => e.State == EntityState.Added && e.Entity is not PrusaConnectLocalDevice)
+                .Where(e => !trackedBefore.Contains(e.Entity))
                 .ToList())
             {
                 entry.State = EntityState.Detached;
@@ -582,7 +675,7 @@ public sealed class PrusaConnectLocalServerSyncService(
     private async Task<PrusaConnectLocalSyncResult> FailAsync(PrusaConnectLocalServer server, string error, CancellationToken ct)
     {
         server.LastSyncError = error;
-        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await SaveFencedAsync(ct).ConfigureAwait(false);
         return new PrusaConnectLocalSyncResult(server.Id, false, error, 0, 0, 0, 0);
     }
 

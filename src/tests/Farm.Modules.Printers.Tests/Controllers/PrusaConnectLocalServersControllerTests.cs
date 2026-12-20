@@ -42,4 +42,18 @@ public class PrusaConnectLocalServersControllerTests
         (await _controller.TestConnectionAsync(unknown, default)).Result.Should().BeOfType<NotFoundObjectResult>();
         (await _controller.TestConnectionAsync(invalid, default)).Result.Should().BeOfType<BadRequestObjectResult>();
     }
+
+    [Fact]
+    public async Task LedgerEdits_MapSyncLeaseContentionToConflict()
+    {
+        Mock<IPrusaConnectLocalServerService> servers = new();
+        _ = servers.Setup(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        _ = servers.Setup(s => s.RetryDeviceAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        PrusaConnectLocalServersController controller = new(servers.Object, _sync.Object);
+
+        (await controller.DeleteAsync(Guid.NewGuid(), default)).Should().BeOfType<ConflictObjectResult>();
+        (await controller.RetryDeviceAsync(Guid.NewGuid(), Guid.NewGuid(), default)).Result.Should().BeOfType<ConflictObjectResult>();
+    }
 }

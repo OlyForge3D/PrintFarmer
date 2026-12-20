@@ -7567,6 +7567,35 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.ToTable("PrusaConnectLocalServers", (string)null);
                 });
 
+            modelBuilder.Entity("Farm.Infrastructure.Domain.PrusaConnectLocalSyncLease", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("AcquiredAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("OwnerId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OwnerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PrusaConnectLocalSyncLeases", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1
+                        });
+                });
+
             modelBuilder.Entity("Farm.Infrastructure.Domain.QueueDispatchAttempt", b =>
                 {
                     b.Property<Guid>("Id")

@@ -730,9 +730,20 @@ App
      next sync corrects. Any other listing is partial: listed devices are still updated and enrolled, but unlisted
      rows keep their previous state, the sync still succeeds, and `lastSyncError` records a
      warning that the device list was incomplete. Servers that never report `total` therefore
-     never flag devices as missing. Syncs, server deletion and device
-     retries are serialized per API process; running several API instances against one
-     database can race on enrolment.
+     never flag devices as missing. Syncs, server deletion and device retries hold one
+     cluster-wide database lease (the single `PrusaConnectLocalSyncLeases` row, issue #4265),
+     so several API instances sharing a database never enrol a device or serial twice. A
+     holder renews the lease every 20 seconds; a crashed holder's lease expires after 60
+     seconds and is then taken over (logged as a warning). Every ledger or enrolment write is
+     fenced: it first re-checks the lease's per-acquisition owner token inside its own
+     transaction, which also locks the lease row until commit, and an enrolment's printer
+     insert is rolled back with its ledger update. A pass whose lease was taken over stops
+     without writing and returns `Synchronization stopped because another instance took
+     over`. Ownership depends only on that token, not on clocks; clock skew between instances
+     only changes when an abandoned lease may be taken over and must stay well below 60
+     seconds. A background pass waits 5 seconds per server and skips servers while another
+     instance holds the lease. A manual sync waits 30 seconds and then returns `succeeded:
+     false` with a busy error; server deletion and device retry return 409 instead.
    - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local
      servers* (`/admin/settings?tab=integrations&sub=prusa-connect-local`, `printers:admin`)
      lists servers and the selected server's device ledger, and adds, edits, syncs and retries

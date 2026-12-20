@@ -22,12 +22,16 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     private readonly FakeDirectory _directory = new();
     private readonly FakeSerialReader _serials = new();
     private readonly FakeEnroller _enroller;
+    private readonly PrusaConnectLocalSyncCoordinator _coordinator;
     private Guid _manufacturerId;
     private Guid _modelId;
 
     public PrusaConnectLocalServerSyncServiceTests()
     {
         _enroller = new FakeEnroller(this);
+        _coordinator = new PrusaConnectLocalSyncCoordinator(
+            new SharedConnectionFactory(_db),
+            NullLogger<PrusaConnectLocalSyncCoordinator>.Instance);
     }
 
     public void Dispose()
@@ -267,7 +271,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(first.Id, default);
         _directory.Devices = [Device(DeviceB, "SN-A")];
         _ = await CreateSync().SyncAsync(second.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalDeviceDto enrolled = (await service.ListDevicesAsync(first.Id, default))!.Single();
         PrusaConnectLocalDeviceDto conflict = (await service.ListDevicesAsync(second.Id, default))!.Single();
@@ -340,7 +344,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(server.Id, default);
         PrusaConnectLocalDevice removed = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
         _db.ChangeTracker.Clear();
-        _ = await new PrusaConnectLocalServerService(_db, _protector).RetryDeviceAsync(server.Id, removed.Id, default);
+        _ = await new PrusaConnectLocalServerService(_db, _protector, _coordinator).RetryDeviceAsync(server.Id, removed.Id, default);
         _ = await CreateSync().SyncAsync(server.Id, default);
 
         removed.State.Should().Be(PrusaConnectLocalDeviceState.Removed);
@@ -492,7 +496,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     [Fact]
     public async Task ServerService_StoresKeyProtectedAndNeverReturnsIt()
     {
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalServerDto dto = await service.CreateAsync(
             new CreatePrusaConnectLocalServerRequest { Name = "Farm PCL", BaseUrl = "HTTP://192.0.2.10:8080/", ApiKey = "secret" },
@@ -512,7 +516,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     [Fact]
     public async Task ServerService_ChangingUrlKeepsNoStoredKeyWithoutANewKey()
     {
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
         PrusaConnectLocalServerDto created = await service.CreateAsync(
             new CreatePrusaConnectLocalServerRequest { Name = "Farm PCL", BaseUrl = Origin, ApiKey = "secret" }, default);
         const string moved = "http://198.51.100.7:8080";
@@ -569,6 +573,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             _protector,
             _serials,
             _enroller,
+            _coordinator,
             NullLogger<PrusaConnectLocalServerSyncService>.Instance,
             _directory);
     }
@@ -579,6 +584,8 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         bool autoEnroll = true,
         bool enabled = true)
     {
+        // Seed the catalog outside any enrolment: a failed enrolment rolls back everything it created.
+        await EnsureCatalogAsync();
         PrusaConnectLocalServer server = new()
         {
             Id = Guid.NewGuid(),
@@ -634,6 +641,13 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
         return printer;
+    }
+
+    /// <summary>Gives the coordinator its own contexts over the test's single in-memory connection.</summary>
+    private sealed class SharedConnectionFactory(AppDbContext db) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(db.Database.GetDbConnection()).Options);
     }
 
     private sealed class FakeProtector : ISensitiveDataProtector
