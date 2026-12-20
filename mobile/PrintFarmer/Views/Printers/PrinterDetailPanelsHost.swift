@@ -46,6 +46,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @ViewBuilder let filament: () -> Filament
     @ViewBuilder let queue: () -> Queue
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var compactIdentityHeight: CGFloat = 0
     @State private var selectorRowHeight: CGFloat = 0
     @State private var pagerHeight: CGFloat = 0
@@ -193,7 +194,12 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
-                    Self.scrollToSelection(selected, animated: previous != selected, proxy: proxy)
+                    // Settles on the current selection, not `selected`, so a quick
+                    // re-selection never snaps back to the panel left behind.
+                    let current = $selection
+                    Self.scrollToSelection(
+                        selected, animated: previous != selected && !reduceMotion, proxy: proxy
+                    ) { current.wrappedValue }
                 }
                 .onChange(of: pinsIdentity) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
@@ -220,24 +226,27 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     /// Runs after the current layout pass: on first appearance and when the
     /// identity moves into the scroll content, targets are not yet positioned.
     private static func scrollToSelection(
-        _ selected: PrinterDetailPanel, animated: Bool = false, proxy: ScrollViewProxy
+        _ selected: PrinterDetailPanel,
+        animated: Bool = false,
+        proxy: ScrollViewProxy,
+        settledSelection: (() -> PrinterDetailPanel)? = nil
     ) {
-        func reveal() {
+        func reveal(_ panel: PrinterDetailPanel) {
             proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
-            proxy.scrollTo(selected, anchor: .bottom)
+            proxy.scrollTo(panel, anchor: .bottom)
         }
         DispatchQueue.main.async {
             guard animated else {
-                withTransaction(Transaction(animation: nil)) { reveal() }
+                withTransaction(Transaction(animation: nil)) { reveal(selected) }
                 return
             }
             // Selecting Control adds the Emergency Stop inset in the same update,
             // and on iOS 27.2 that resize drops the animated scroll (#4162). Settle
             // on the selection once the animation ends, without moving it again.
             withAnimation(.default, completionCriteria: .logicallyComplete) {
-                reveal()
+                reveal(selected)
             } completion: {
-                withTransaction(Transaction(animation: nil)) { reveal() }
+                withTransaction(Transaction(animation: nil)) { reveal(settledSelection?() ?? selected) }
             }
         }
     }
