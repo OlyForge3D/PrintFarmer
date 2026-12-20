@@ -259,6 +259,7 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/OperatorShellUITests",
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
+            "PrintFarmerUITests/QueueReorderUITests",
             "PrintFarmerUITests/PrinterListUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
@@ -321,6 +322,7 @@ class EventTests(unittest.TestCase):
                 [
                     "PrintFarmerUITests/ScanSpoolLifecycleUITests",
                     "PrintFarmerUITests/ScanStationUITests",
+                    "PrintFarmerUITests/QueueReorderUITests",
                 ],
             )
 
@@ -946,7 +948,8 @@ class RunnerTests(unittest.TestCase):
                 "ipad-2",
                 "build-ipad-2/XCUIShard",
                 "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests "
-                "-only-testing:PrintFarmerUITests/ScanStationUITests",
+                "-only-testing:PrintFarmerUITests/ScanStationUITests "
+                "-only-testing:PrintFarmerUITests/QueueReorderUITests",
                 "success",
                 0,
             ),

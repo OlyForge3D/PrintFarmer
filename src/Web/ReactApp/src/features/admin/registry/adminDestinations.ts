@@ -584,6 +584,20 @@ export const ADMIN_DESTINATIONS: readonly AdminDestination[] = [
     requiredPermission: { resource: 'webhooks', action: 'admin' },
     keywords: ['webhook', 'endpoint', 'automation', 'callback'],
   },
+  {
+    id: 'int-prusa-connect-local',
+    kind: 'configuration',
+    settingsGroup: 'integrations',
+    label: 'Prusa Connect Local servers',
+    description: 'Register Prusa Connect Local servers and review the printers they add.',
+    path: '/admin/settings?tab=integrations&sub=prusa-connect-local',
+    icon: ServerIcon,
+    group: 'integrations',
+    // Backed by PrusaConnectLocalServersController, `[RequirePermission("printers", "admin")]`.
+    requiredRole: null,
+    requiredPermission: { resource: 'printers', action: 'admin' },
+    keywords: ['prusa', 'connect', 'local', 'pcl', 'server', 'printer', 'sync', 'enrol'],
+  },
 
   // ── General ───────────────────────────────────────────────────────────
   {

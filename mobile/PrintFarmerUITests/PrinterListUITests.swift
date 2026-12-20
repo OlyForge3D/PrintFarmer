@@ -70,6 +70,64 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertGreaterThanOrEqual(moreFilters.frame.height, 44)
     }
 
+    /// #4199: iOS 27.2 drops More menu item images at AX5, so the active
+    /// choices must be marked in their visible, spoken titles instead.
+    func testInventoryMoreMenuMarksActiveChoicesInTextAtLargestAccessibilitySize() {
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
+        XCTAssertTrue(filament.exists)
+        filament.tap()
+        let more = app.buttons["inventory.filter.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        let filters = app.descendants(matching: .any)["inventory.filters"]
+        for _ in 0..<3 where more.frame.maxX > filters.frame.maxX {
+            filters.swipeLeft()
+        }
+        XCTAssertTrue(more.isHittable)
+        more.tap()
+
+        let noNFC = app.buttons["inventory.filter.no-nfc"]
+        XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
+        XCTAssertEqual(noNFC.label, "No NFC")
+        noNFC.tap()
+
+        more.tap()
+        XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
+        XCTAssertEqual(noNFC.label, "Selected: No NFC")
+        XCTAssertEqual(
+            app.buttons.matching(identifier: "inventory.filter.no-nfc").count, 1,
+            "The No NFC choice keeps exactly one accessibility identifier"
+        )
+        attachMoreMenuScreenshot("No NFC selected")
+
+        // ABS is a More menu material on both device families. iOS 27.2 may
+        // omit identifiers inside the menu's Section, so fall back to the label.
+        let abs = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR (identifier == '' AND label == %@)",
+                        "inventory.filter.material.ABS", "ABS")
+        ).firstMatch
+        XCTAssertTrue(abs.waitForExistence(timeout: 5), "Overflow materials must remain available")
+        abs.tap()
+
+        more.tap()
+        let selectedABS = app.buttons.matching(
+            NSPredicate(format: "(identifier == %@ OR identifier == '') AND label == %@",
+                        "inventory.filter.material.ABS", "Selected: ABS")
+        ).firstMatch
+        XCTAssertTrue(selectedABS.waitForExistence(timeout: 5), "The active material must be marked in text")
+        XCTAssertEqual(noNFC.label, "Selected: No NFC")
+        attachMoreMenuScreenshot("ABS and No NFC selected")
+    }
+
+    private func attachMoreMenuScreenshot(_ state: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "Issue 4199 More menu AX5 \(state)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testTapPrinterNavigatesToDetail() {
         openFarm()
         let printerCard = app.buttons["farm-card-\(printerID)"]

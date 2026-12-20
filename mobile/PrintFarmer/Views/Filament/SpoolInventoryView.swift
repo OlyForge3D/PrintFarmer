@@ -245,7 +245,11 @@ struct SpoolInventoryView: View {
                 withAnimation { viewModel.showOnlyMissingNFC.toggle() }
             } label: {
                 Label(
-                    "No NFC",
+                    InventoryMenuChoice.title(
+                        "No NFC",
+                        isSelected: viewModel.showOnlyMissingNFC,
+                        accessibilityTextSize: dynamicTypeSize.isAccessibilitySize
+                    ),
                     systemImage: viewModel.showOnlyMissingNFC ? "checkmark" : "wave.3.right.circle"
                 )
             }
@@ -317,7 +321,14 @@ struct SpoolInventoryView: View {
             }
         } label: {
             if viewModel.selectedMaterial == material {
-                Label(material, systemImage: "checkmark")
+                Label(
+                    InventoryMenuChoice.title(
+                        material,
+                        isSelected: true,
+                        accessibilityTextSize: dynamicTypeSize.isAccessibilitySize
+                    ),
+                    systemImage: "checkmark"
+                )
             } else {
                 Text(material)
             }
@@ -686,5 +697,15 @@ struct SpoolInventoryRowView: View {
         }
         .frame(width: 44, height: 44)
         .accessibilityHidden(true)
+    }
+}
+
+/// Titles for the Filament More menu's choices. iOS 27.2 drops menu item
+/// images at accessibility text sizes (#4199), so the checkmark alone cannot
+/// mark the active choice there; the title carries the state in text, which
+/// VoiceOver also reads.
+enum InventoryMenuChoice {
+    static func title(_ name: String, isSelected: Bool, accessibilityTextSize: Bool) -> String {
+        isSelected && accessibilityTextSize ? "Selected: \(name)" : name
     }
 }

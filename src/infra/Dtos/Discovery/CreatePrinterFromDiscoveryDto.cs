@@ -92,6 +92,13 @@ public class CreatePrinterFromDiscoveryDto : DiscoveryPrinterInfoDto
     public List<CreateToolheadDto>? Toolheads { get; set; }
 
     /// <summary>
+    /// Server-side only: creates the printer with auto-dispatch off and detached from model dispatch
+    /// defaults, so automatic enrolment never makes a printer eligible for dispatched work.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DisableAutoDispatch { get; set; }
+
+    /// <summary>
     /// Create from discovered printer info with optional catalog metadata.
     /// </summary>
     /// <param name="discovered">The discovered printer information.</param>
