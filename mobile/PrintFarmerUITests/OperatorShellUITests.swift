@@ -369,6 +369,31 @@ final class OperatorShellUITests: QueueUITestBase {
         XCTAssertFalse(app.buttons["settings.navigation"].exists)
     }
 
+    func testServersRestoresFirstRowAfterLiveTextSizeChanges() throws {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ])
+        app.buttons["navigation.account"].tap()
+        app.buttons["account.destination.manageServers"].tap()
+        let list = app.descendants(matching: .any)["serversList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 8))
+        let firstRow = list.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "UI Test Server,")).firstMatch
+        XCTAssertTrue(firstRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let originalFrame = firstRow.frame
+        XCTAssertFalse(originalFrame.isEmpty)
+
+        try app.performAccessibilityAudit(for: .dynamicType)
+
+        XCTAssertTrue(
+            firstRow.wait(for: \.frame, toEqual: originalFrame, timeout: 5),
+            "First server moved from \(originalFrame) to \(firstRow.frame)"
+        )
+        XCTAssertTrue(firstRow.isHittable)
+    }
+
     func testTabletAccountWithFilamentSelectedPassesNativeAudit() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         relaunchAppForTest(additionalArguments: [
