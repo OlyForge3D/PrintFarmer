@@ -1693,7 +1693,10 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
     }
 
-    func testReturnLetsTapReachPrinterInsideFormerFloatingSearchBand() {
+    func testReturnLetsTapReachPrinterInsideFormerFloatingSearchBand() throws {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            throw XCTSkip("#4240 and its mitigation are compact-width only")
+        }
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
         XCTAssertTrue(farm.waitForExistence(timeout: 8))
         farm.tap()

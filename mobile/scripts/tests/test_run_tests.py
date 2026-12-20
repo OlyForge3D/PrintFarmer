@@ -260,6 +260,7 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
             "PrintFarmerUITests/PrinterListUITests",
+            "PrintFarmerUITests/FarmSearchTapUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType",
