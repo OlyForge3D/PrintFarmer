@@ -244,6 +244,7 @@ public sealed class PrusaConnectLocalDispatchTests
     [InlineData("""{"ok":false,"fault_code":"core.printer/TIMED_OUT"}""")]
     [InlineData("""{"ok":false,"fault_code":"core.printer/OUTCOME_UNKNOWN"}""")]
     [InlineData("""{"ok":false,"fault_code":"core.printer/SOMETHING_NEW","machine_reason":"link lost"}""")]
+    [InlineData("""{"ok":false}""")]
     [InlineData("""{"ok":false,"fault_code":"extension.vendor/COMMAND_REFUSED"}""")]
     [InlineData("""{"ok":false,"pending":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
     [InlineData("""{"ok":false,"duplicate":true}""")]
@@ -286,7 +287,7 @@ public sealed class PrusaConnectLocalDispatchTests
 
     [Theory]
     [InlineData("""{"ok":false,"command_id":"cmd-1","fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"not ready"}""")]
-    [InlineData("""{"ok":false}""")]
+    [InlineData("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED_WITHOUT_REASON"}""")]
     [InlineData("""{"ok":false,"fault_code":"core.printer/CAPABILITY_NOT_SUPPORTED"}""")]
     public async Task PrinterRefusal_IsRejected_OnlyForProvenRefusalCodes(string body)
     {

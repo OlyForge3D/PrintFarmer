@@ -717,8 +717,8 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
 
     /// <summary>
     /// Maps the start command answer. A 400/401/403/404/409/422 proves the server never sent it.
-    /// A printer refusal (<c>200 ok:false</c>) is Rejected only for fault codes that prove the
-    /// printer did not carry it out; the registry is open, so any other code stays Unknown.
+    /// A printer refusal (<c>200 ok:false</c>) is Rejected only for a stated fault code that proves the
+    /// printer did not carry it out; the registry is open, so a missing or other code stays Unknown.
     /// </summary>
     internal static UploadAndPrintResult MapStartResponse(PclCommandResponse response, string landedPath)
     {
@@ -729,7 +729,8 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
                 // The command id is not a print job id, so only the file identity is reported.
                 return UploadAndPrintResult.Ok(backendFileIdentity: landedPath);
             case BackendControlStatus.Rejected
-                when response.StatusCode != HttpStatusCode.OK || IsProvenStartRefusal(submission.Outcome.ErrorCode):
+                when response.StatusCode != HttpStatusCode.OK ||
+                     (!string.IsNullOrWhiteSpace(response.Result?.FaultCode) && IsProvenStartRefusal(submission.Outcome.ErrorCode)):
                 return UploadAndPrintResult.Fail(
                     UploadAndPrintStage.StartingPrint,
                     $"Prusa Connect Local refused the print start ({submission.Outcome.ErrorCode}): {submission.Outcome.ErrorDetail}");

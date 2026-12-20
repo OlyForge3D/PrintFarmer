@@ -703,7 +703,7 @@ App
         **Accepted** and reports the landed path as the backend file identity (the command id is
         not a job id). Only a proven refusal is **Rejected** and releases the claim: HTTP
         400/401/403/404/409/422 (even when the problem body cannot be read in time), or HTTP 200
-        `ok: false` whose `fault_code` is `core.printer/COMMAND_REFUSED`,
+        `ok: false` whose `fault_code` is present and is `core.printer/COMMAND_REFUSED`,
         `core.printer/COMMAND_REFUSED_WITHOUT_REASON` or `core.printer/CAPABILITY_NOT_SUPPORTED`
         and is not contradicted by `pending` or `duplicate`. Everything else after the request
         may have left (any other status including 504, a timeout, transport loss, cancellation,
