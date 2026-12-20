@@ -69,6 +69,11 @@ export function PrinterActionBar({
           {isShutdown ? <RefreshIcon className="h-4 w-4" /> : <EmergencyStopIcon className="h-4 w-4" />}
         </ControlPadButton>}
       </div>
+      {!isShutdown && !showEmergencyStop && (
+        <p className={layout === 'sidebar' ? 'text-[10px] text-pf-text-secondary' : 'text-xs text-pf-text-secondary'}>
+          No emergency stop on this printer
+        </p>
+      )}
     </div>
   );
 }

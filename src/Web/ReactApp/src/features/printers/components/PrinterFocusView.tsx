@@ -193,6 +193,9 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
             </Button>}
             {small && menuButton}
           </div>
+          {!actions.showEmergencyStop && <p className="pf-focus-extra text-xs text-pf-text-secondary">
+            This printer has no emergency stop. Cancel the print or use the printer&apos;s power switch.
+          </p>}
           {!claim && isActive && <div className="pf-focus-extra">
             <SkipObjectEntry key={jobKey} printer={printer}
               blockedReason={!skipAllowed ? 'Object exclusion is not supported on this printer.' : undefined} />

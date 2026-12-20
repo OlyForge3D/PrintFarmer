@@ -116,6 +116,7 @@ describe('PrinterFocusView', () => {
     render(<PrinterFocusView printer={printer} backendCapabilities={caps} onBack={mocks.back} history={{}} />, { wrapper: Wrapper });
     const bar = within(screen.getByRole('group', { name: 'Primary printer controls' }));
     expect(bar.queryAllByRole('button', { name: 'Emergency Stop' })).toHaveLength(visible ? 1 : 0);
+    expect(screen.queryAllByText(/This printer has no emergency stop/)).toHaveLength(visible ? 0 : 1);
     expect(bar.getByRole('button', { name: 'Cancel print…' })).toBeVisible();
     expect(mocks.emergencyStop).not.toHaveBeenCalled();
   });
