@@ -253,10 +253,11 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Resolve_AddAsNew_LinkFailure_NamesTheCreatedPrinterInsteadOfInvitingADuplicate()
+    public async Task Resolve_AddAsNew_LinkFailure_RollsBackTheAddedPrinter()
     {
         (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
-        Printer created = await AddPrinterAsync("col-1", PrinterBackend.PrusaConnectLocal, "Prusa CORE One L");
+        Printer linked = await AddPrinterAsync("col-1", PrinterBackend.PrusaConnectLocal, "Prusa CORE One L");
+        Guid modelId = linked.ModelId;
         _ = _db.PrusaConnectLocalDevices.Add(new PrusaConnectLocalDevice
         {
             Id = Guid.NewGuid(),
@@ -264,24 +265,81 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             DeviceId = Guid.NewGuid(),
             Name = "Other",
             State = PrusaConnectLocalDeviceState.Enrolled,
-            PrinterId = created.Id,
+            PrinterId = linked.Id,
             FirstSeenAtUtc = DateTime.UtcNow,
             LastSeenAtUtc = DateTime.UtcNow,
         });
         _ = await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
 
-        // The enroller commits a printer the ledger cannot link (its unique printer index is already taken).
+        // The enroller saves a printer in the open transaction, then the link fails on the unique printer index.
+        Guid addedId = Guid.NewGuid();
         _ = _enroller.Setup(e => e.EnrollAsync(It.IsAny<PrusaConnectLocalEnrollmentRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(created.Id);
+            .Returns(async (PrusaConnectLocalEnrollmentRequest request, CancellationToken ct) =>
+            {
+                _ = _db.Printers.Add(new Printer
+                {
+                    Id = addedId,
+                    Name = "col-added",
+                    ServerUrl = "http://192.0.2.40",
+                    OriginalServerUrl = "http://192.0.2.40",
+                    BackendPort = 80,
+                    Backend = (int)PrinterBackend.PrusaConnectLocal,
+                    ModelId = modelId,
+                    IsEnabled = true,
+                });
+                _ = await _db.SaveChangesAsync(ct);
+                return linked.Id;
+            });
 
         PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
             server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
 
-        result.Error.Should().Be("\"col-1\" was added but could not be linked to this device. Resolve the device to \"col-1\" instead of adding it again.");
-        result.ErrorCode.Should().Be(PrusaConnectLocalResolutionResult.AddedButUnlinked);
+        result.Error.Should().Be("Creating the printer failed. Try again.");
+        result.ErrorCode.Should().BeNull();
+        (await _db.Printers.AsNoTracking().AnyAsync(p => p.Id == addedId)).Should().BeFalse();
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).State
             .Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
         (await _db.PrusaConnectLocalResolutionAuditEntries.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ResolveAndUndo_WhileAnotherInstanceHoldsTheSyncLease_AreRefusedAsBusy()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrinterBackend.PrusaLink, "Prusa CORE One L");
+        Mock<IPrusaConnectLocalSyncCoordinator> held = new();
+        _ = held.Setup(c => c.TryAcquireAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IPrusaConnectLocalSyncLease?)null);
+
+        Func<Task> resolve = () => CreateService(held.Object).ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+        Func<Task> undo = () => CreateService(held.Object).UndoAsync(server.Id, device.Id, Actor, default);
+
+        _ = await resolve.Should().ThrowAsync<PrusaConnectLocalSyncBusyException>();
+        _ = await undo.Should().ThrowAsync<PrusaConnectLocalSyncBusyException>();
+        held.Verify(c => c.TryAcquireAsync(PrusaConnectLocalServerSyncService.InteractiveLeaseWait, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id)).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+    }
+
+    [Fact]
+    public async Task Resolve_LeaseTakenOverBeforeTheFence_ChangesNothing()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrinterBackend.PrusaLink, "Prusa CORE One L");
+        Mock<IPrusaConnectLocalSyncLease> lost = new();
+        _ = lost.Setup(l => l.FenceAsync(It.IsAny<AppDbContext>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        Mock<IPrusaConnectLocalSyncCoordinator> coordinator = new();
+        _ = coordinator.Setup(c => c.TryAcquireAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lost.Object);
+
+        Func<Task> resolve = () => CreateService(coordinator.Object).ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+
+        _ = await resolve.Should().ThrowAsync<PrusaConnectLocalSyncBusyException>();
+        (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id)).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).PrinterId.Should().BeNull();
+        lost.Verify(l => l.DisposeAsync(), Times.Once);
     }
 
     [Theory]
@@ -507,18 +565,29 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
 
     private const PrinterBackend PrusaLinkBackend = PrinterBackend.PrusaLink;
 
-    private PrusaConnectLocalDeviceResolutionService CreateService()
+    private PrusaConnectLocalDeviceResolutionService CreateService(IPrusaConnectLocalSyncCoordinator? coordinator = null)
     {
         _db.ChangeTracker.Clear();
+        PrusaConnectLocalSyncCoordinator real = new(
+            new SharedConnectionFactory(_db),
+            NullLogger<PrusaConnectLocalSyncCoordinator>.Instance);
         return new PrusaConnectLocalDeviceResolutionService(
             _db,
             _protector,
             _monitoring.Object,
             _enroller.Object,
-            new PrusaConnectLocalServerService(_db, _protector),
+            new PrusaConnectLocalServerService(_db, _protector, real),
             NullLogger<PrusaConnectLocalDeviceResolutionService>.Instance,
+            coordinator ?? real,
             _invalidator.Object,
             capabilities: _capabilities.Object);
+    }
+
+    /// <summary>Gives the coordinator its own contexts over the test's single in-memory connection.</summary>
+    private sealed class SharedConnectionFactory(AppDbContext db) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(db.Database.GetDbConnection()).Options);
     }
 
     private async Task<(PrusaConnectLocalServer Server, PrusaConnectLocalDevice Device)> AddDeviceAsync(

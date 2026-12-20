@@ -22,6 +22,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<PrusaConnectLocalResolutionAuditEntry> PrusaConnectLocalResolutionAuditEntries => Set<PrusaConnectLocalResolutionAuditEntry>();
 
+    public DbSet<PrusaConnectLocalSyncLease> PrusaConnectLocalSyncLeases => Set<PrusaConnectLocalSyncLease>();
+
     public DbSet<PrinterGroupAccess> PrinterGroupAccesses => Set<PrinterGroupAccess>();
 
     public DbSet<BedType> BedTypes => Set<BedType>();

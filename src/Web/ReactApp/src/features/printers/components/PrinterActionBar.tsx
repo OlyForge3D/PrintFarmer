@@ -16,6 +16,8 @@ interface PrinterActionBarProps {
   canPauseOrResume: boolean;
   canCancel: boolean;
   canEmergencyStop: boolean;
+  /** False only when the backend explicitly lacks a native emergency stop. */
+  showEmergencyStop?: boolean;
   onControlAction: (action: 'pause' | 'resume' | 'cancel' | 'stop' | 'firmware-restart') => Promise<void>;
 }
 
@@ -28,6 +30,7 @@ export function PrinterActionBar({
   canPauseOrResume,
   canCancel,
   canEmergencyStop,
+  showEmergencyStop = true,
   onControlAction,
 }: PrinterActionBarProps) {
   return (
@@ -54,7 +57,8 @@ export function PrinterActionBar({
         >
           <XCircleIcon className="h-4 w-4" ariaLabel="Cancel" />
         </ControlPadButton>
-        <ControlPadButton
+        {/* In shutdown this pad is Firmware Restart, which is unrelated to emergency-stop support. */}
+        {(isShutdown || showEmergencyStop) && <ControlPadButton
           variant={isShutdown ? 'secondary' : 'danger'}
           disabled={!canEmergencyStop || (isShutdown ? controlActionPending : emergencyStopPending)}
           onClick={() => onControlAction(isShutdown ? 'firmware-restart' : 'stop')}
@@ -63,8 +67,13 @@ export function PrinterActionBar({
           padSize="small"
         >
           {isShutdown ? <RefreshIcon className="h-4 w-4" /> : <EmergencyStopIcon className="h-4 w-4" />}
-        </ControlPadButton>
+        </ControlPadButton>}
       </div>
+      {!isShutdown && !showEmergencyStop && (
+        <p className={layout === 'sidebar' ? 'text-[10px] text-pf-text-secondary' : 'text-xs text-pf-text-secondary'}>
+          No emergency stop on this printer
+        </p>
+      )}
     </div>
   );
 }

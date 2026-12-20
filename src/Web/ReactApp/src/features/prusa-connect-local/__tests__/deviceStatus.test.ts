@@ -18,6 +18,7 @@ function device(overrides: Partial<PrusaConnectLocalDevice>): PrusaConnectLocalD
     stateDetail: null,
     printerId: null,
     conflictPrinterId: null,
+    listedByLastSync: true,
     printerName: null,
     conflictPrinterName: null,
     conflictServerName: null,

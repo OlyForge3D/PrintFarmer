@@ -2,7 +2,7 @@ import type { BrowserContext } from '@playwright/test';
 import { inventoryRouteSeeds } from '../fixtures/toolbar-routes-inventory';
 import { toolbarRouteUser } from '../fixtures/toolbar-routed';
 import { toolbarAdminSeeds } from '../fixtures/toolbar-routes-admin';
-import { MotionType, PrinterBackend, PrintJobPriority, PrintProjectStatus, type BackgroundServiceStatus, type BackgroundServicesSummary, type CostSummary, type NfcDeviceDto, type NfcScanHistoryDto, type Printer, type ManufacturerDto, type PrinterModelDto, type PrintProjectListDto, type QueueChangeFeed, type QueueChangeWatermark, type QueueHistoryPageDto, type QueueOverviewDto, type QueuedPrintJobWithFileMetaDto, type SpoolmanFilament, type TimezoneInfo } from '../../src/types/api';
+import { MotionType, PrinterBackend, PrintJobPriority, PrintProjectStatus, type BackgroundServiceStatus, type BackgroundServicesSummary, type CostSummary, type NfcDeviceDto, type NfcScanHistoryDto, type Printer, type ManufacturerDto, type PrinterModelDto, type PrintProjectListDto, type PrusaConnectLocalDevice, type PrusaConnectLocalServer, type QueueChangeFeed, type QueueChangeWatermark, type QueueHistoryPageDto, type QueueOverviewDto, type QueuedPrintJobWithFileMetaDto, type SpoolmanFilament, type TimezoneInfo } from '../../src/types/api';
 import { MaintenanceAlertStatus, type MaintenanceAlert } from '../../src/types/maintenance';
 
 export const captureOrigin = 'http://127.0.0.1:4178';
@@ -382,6 +382,127 @@ const syntheticPrinterGroup = {
   printerCount: 0,
 };
 
+const pclServerBase = {
+  hasApiKey: true,
+  isEnabled: true,
+  autoEnrollEnabled: true,
+  createdAtUtc: '2026-10-01T09:00:00Z',
+  updatedAtUtc: '2026-10-01T09:00:00Z',
+};
+const pclDeviceBase = {
+  firmware: '6.2.0',
+  connected: true,
+  presentOnServer: true,
+  firstSeenAtUtc: '2026-10-01T09:05:00Z',
+  lastSeenAtUtc: '2026-10-30T13:45:00Z',
+  stateDetail: null,
+  printerId: null,
+  conflictPrinterId: null,
+  listedByLastSync: true,
+  printerName: null,
+  conflictPrinterName: null,
+  conflictServerName: null,
+};
+// Names sort Alpha before Bravo so the populated ledger is the default selection.
+const prusaConnectLocalResponses: Record<string, unknown> = {
+  'GET /api/prusa-connect-local/servers': [
+    {
+      ...pclServerBase,
+      id: 'fixture-pcl-server-01',
+      name: 'Alpha workshop PCL',
+      baseUrl: 'http://pcl-alpha.example.invalid',
+      lastSyncAttemptAtUtc: '2026-10-30T13:45:00Z',
+      lastSyncSucceededAtUtc: '2026-10-30T13:45:00Z',
+      // A partial listing: the sync succeeded but left Fixture MINI unrefreshed.
+      lastSyncError: "The server's device list was incomplete, so devices it did not list were left unchanged.",
+      lastSyncStatus: 'Warning',
+      deviceCount: 5,
+      enrolledCount: 2,
+      attentionCount: 3,
+      missingCount: 1,
+    },
+    {
+      ...pclServerBase,
+      id: 'fixture-pcl-server-02',
+      name: 'Bravo annex PCL',
+      baseUrl: 'http://pcl-bravo.example.invalid',
+      autoEnrollEnabled: false,
+      lastSyncAttemptAtUtc: '2026-10-30T13:30:00Z',
+      lastSyncSucceededAtUtc: '2026-10-29T08:00:00Z',
+      lastSyncError: 'Synthetic fixture: connection refused by pcl-bravo.example.invalid.',
+      lastSyncStatus: 'Failed',
+      // Owns Fixture XL, which Alpha reports as added via this server.
+      deviceCount: 1,
+      enrolledCount: 1,
+      attentionCount: 0,
+      missingCount: 0,
+    },
+  ] satisfies PrusaConnectLocalServer[],
+  'GET /api/prusa-connect-local/servers/fixture-pcl-server-01/devices': [
+    {
+      ...pclDeviceBase,
+      id: 'fixture-pcl-device-01',
+      deviceId: 'synthetic-device-01',
+      name: 'Fixture MK4S A',
+      model: 'MK4S',
+      serial: 'SYN-PCL-0001',
+      state: 'Enrolled',
+      printerId: 'fixture-pcl-printer-01',
+      printerName: 'Fixture MK4S A',
+    },
+    {
+      ...pclDeviceBase,
+      id: 'fixture-pcl-device-02',
+      deviceId: 'synthetic-device-02',
+      name: 'Fixture Core One',
+      model: 'COREONE',
+      serial: 'SYN-PCL-0002',
+      state: 'MigrationCandidate',
+      conflictPrinterId: 'fixture-pcl-printer-02',
+      conflictPrinterName: 'Fixture Core One (PrusaLink)',
+    },
+    {
+      ...pclDeviceBase,
+      id: 'fixture-pcl-device-03',
+      deviceId: 'synthetic-device-03',
+      name: 'Fixture XL',
+      model: 'XL',
+      serial: 'SYN-PCL-0003',
+      connected: false,
+      state: 'AlreadyEnrolledElsewhere',
+      conflictPrinterId: 'fixture-pcl-printer-03',
+      conflictPrinterName: 'Fixture XL',
+      conflictServerName: 'Bravo annex PCL',
+    },
+    {
+      ...pclDeviceBase,
+      id: 'fixture-pcl-device-04',
+      deviceId: 'synthetic-device-04',
+      name: 'Fixture MINI',
+      model: 'MINI',
+      serial: null,
+      lastSeenAtUtc: '2026-10-30T11:15:00Z',
+      listedByLastSync: false,
+      state: 'IdentityUnverified',
+    },
+    {
+      ...pclDeviceBase,
+      id: 'fixture-pcl-device-05',
+      deviceId: 'synthetic-device-05',
+      name: 'Fixture MK4S B',
+      model: 'MK4S',
+      serial: 'SYN-PCL-0005',
+      connected: false,
+      presentOnServer: false,
+      lastSeenAtUtc: '2026-10-28T10:00:00Z',
+      listedByLastSync: false,
+      state: 'Enrolled',
+      printerId: 'fixture-pcl-printer-05',
+      printerName: 'Fixture MK4S B',
+    },
+  ] satisfies PrusaConnectLocalDevice[],
+};
+
 const syntheticRole = {
   id: 'fixture-role',
   name: 'coverage_role',
@@ -567,6 +688,7 @@ type CaptureOptions = {
   printQueue?: boolean;
   printerMaintenance?: boolean;
   printerGroupsPopulated?: boolean;
+  prusaConnectLocal?: boolean;
   filesLibrary?: boolean;
   filesLibraryPopulated?: boolean;
   setupWizard?: boolean;
@@ -597,6 +719,7 @@ export async function isolateCapture(context: BrowserContext, {
   printQueue = false,
   printerMaintenance = false,
   printerGroupsPopulated = false,
+  prusaConnectLocal = false,
   filesLibrary = false,
   filesLibraryPopulated = false,
   setupWizard = false,
@@ -1065,6 +1188,7 @@ export async function isolateCapture(context: BrowserContext, {
         !Object.hasOwn(responses, key) &&
         !((dashboard || flow.setupCompletion) && Object.hasOwn(dashboardResponses, key)) &&
         !(printQueue && Object.hasOwn(queueResponses, key)) &&
+        !(prusaConnectLocal && Object.hasOwn(prusaConnectLocalResponses, key)) &&
         !(printerMaintenance && Object.hasOwn(printerMaintenanceResponses, key)) &&
         !(filesLibrary && Object.hasOwn(filesLibraryResponses, key)) &&
         !(filesLibrary && flow.overlayMutation === 'file-delete-partial' && Object.hasOwn(filesLibraryPartialDeleteResponse, key)) &&
@@ -1120,6 +1244,8 @@ export async function isolateCapture(context: BrowserContext, {
           ? filesLibraryPopulated ? filesLibraryPopulatedResponses[key] : filesLibraryResponses[key]
         : printQueue && Object.hasOwn(queueResponses, key)
           ? queueResponses[key]
+        : prusaConnectLocal && Object.hasOwn(prusaConnectLocalResponses, key)
+          ? prusaConnectLocalResponses[key]
         : flow.overlayMutation === 'location-create-success' && createdLocation &&
           (key === 'GET /api/locations' || key === 'GET /api/locations/tree') &&
           Array.isArray(responses[key])

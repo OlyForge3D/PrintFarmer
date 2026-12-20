@@ -7657,6 +7657,35 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.ToTable("PrusaConnectLocalServers", (string)null);
                 });
 
+            modelBuilder.Entity("Farm.Infrastructure.Domain.PrusaConnectLocalSyncLease", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("AcquiredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OwnerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("OwnerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PrusaConnectLocalSyncLeases", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1
+                        });
+                });
+
             modelBuilder.Entity("Farm.Infrastructure.Domain.QueueDispatchAttempt", b =>
                 {
                     b.Property<Guid>("Id")

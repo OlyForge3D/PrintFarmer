@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
@@ -42,7 +43,10 @@ public sealed record PrusaConnectLocalResolutionResult(
     bool NotFound = false,
     string? ErrorCode = null)
 {
-    /// <summary>A printer was added but could not be linked; adding again would create a duplicate.</summary>
+    /// <summary>
+    /// A printer was added but could not be linked. No longer emitted now that add-as-new is one fenced
+    /// transaction; kept so clients that handle it stay compatible.
+    /// </summary>
     public const string AddedButUnlinked = "addedButUnlinked";
 
     internal static PrusaConnectLocalResolutionResult Missing { get; } = new(null, null, NotFound: true);
@@ -74,6 +78,7 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
     IPrusaConnectLocalPrinterEnroller enroller,
     IPrusaConnectLocalServerService servers,
     ILogger<PrusaConnectLocalDeviceResolutionService> logger,
+    IPrusaConnectLocalSyncCoordinator coordinator,
     IPrinterCacheInvalidator? cacheInvalidator = null,
     TimeProvider? timeProvider = null,
     IPrinterBackendCapabilitiesService? capabilities = null) : IPrusaConnectLocalDeviceResolutionService
@@ -165,42 +170,52 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             throw new ArgumentException("Choose either an existing printer or addAsNew.");
         }
 
-        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        await using IPrusaConnectLocalSyncLease lease = await AcquireLeaseAsync(ct).ConfigureAwait(false);
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .Include(d => d.Server)
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        if (device?.Server is null)
         {
-            PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
-                .Include(d => d.Server)
-                .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
-                .ConfigureAwait(false);
-            if (device?.Server is null)
+            return PrusaConnectLocalResolutionResult.Missing;
+        }
+
+        if (!device.PresentOnServer || device.PrinterId is not null || !ResolvableStates.Contains(device.State))
+        {
+            return PrusaConnectLocalResolutionResult.Refused(NotResolvable);
+        }
+
+        if (!device.Server.IsEnabled)
+        {
+            return PrusaConnectLocalResolutionResult.Refused($"Enable \"{device.Server.Name}\" before resolving its devices.");
+        }
+
+        // Only an unverified identity may be a new printer. The other states are an exact serial or device match.
+        if (request.AddAsNew && device.State != PrusaConnectLocalDeviceState.IdentityUnverified)
+        {
+            string conflict = await PrinterNameAsync(device.ConflictPrinterId, ct).ConfigureAwait(false) ?? "an existing printer";
+            return PrusaConnectLocalResolutionResult.Refused(
+                $"\"{device.Name ?? "This device"}\" matches \"{conflict}\" exactly, so it cannot be added as a new printer.");
+        }
+
+        if (!Uri.TryCreate(device.Server.BaseUrl, UriKind.Absolute, out Uri? origin) || !TryReadServerKey(device.Server, out string? apiKey))
+        {
+            return PrusaConnectLocalResolutionResult.Refused(KeyUnreadable);
+        }
+
+        DateTime now = _time.GetUtcNow().UtcDateTime;
+        Guid printerId;
+
+        // Like automatic enrolment, the fence keeps the lease row locked until commit, so a sync on another
+        // instance cannot enrol this device meanwhile, and an added printer is created and linked atomically.
+        await using (IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false))
+        {
+            if (!await lease.FenceAsync(db, ct).ConfigureAwait(false))
             {
-                return PrusaConnectLocalResolutionResult.Missing;
+                db.ChangeTracker.Clear();
+                throw new PrusaConnectLocalSyncBusyException();
             }
 
-            if (!device.PresentOnServer || device.PrinterId is not null || !ResolvableStates.Contains(device.State))
-            {
-                return PrusaConnectLocalResolutionResult.Refused(NotResolvable);
-            }
-
-            if (!device.Server.IsEnabled)
-            {
-                return PrusaConnectLocalResolutionResult.Refused($"Enable \"{device.Server.Name}\" before resolving its devices.");
-            }
-
-            // Only an unverified identity may be a new printer. The other states are an exact serial or device match.
-            if (request.AddAsNew && device.State != PrusaConnectLocalDeviceState.IdentityUnverified)
-            {
-                string conflict = await PrinterNameAsync(device.ConflictPrinterId, ct).ConfigureAwait(false) ?? "an existing printer";
-                return PrusaConnectLocalResolutionResult.Refused(
-                    $"\"{device.Name ?? "This device"}\" matches \"{conflict}\" exactly, so it cannot be added as a new printer.");
-            }
-
-            if (!Uri.TryCreate(device.Server.BaseUrl, UriKind.Absolute, out Uri? origin) || !TryReadServerKey(device.Server, out string? apiKey))
-            {
-                return PrusaConnectLocalResolutionResult.Refused(KeyUnreadable);
-            }
-
-            DateTime now = _time.GetUtcNow().UtcDateTime;
             PrinterBackend? previousBackend = null;
             string? error;
             if (request.AddAsNew)
@@ -221,34 +236,25 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             device.State = PrusaConnectLocalDeviceState.Enrolled;
             device.ResolvedAtUtc = now;
             device.ResolvedBy = Truncate(actor, 256);
-
-            // Once add-as-new has committed a printer, cancelling would orphan it unlinked and unaudited.
-            CancellationToken linkCt = request.AddAsNew ? CancellationToken.None : ct;
             await AddAuditAsync(
                 device,
                 request.AddAsNew ? PrusaConnectLocalResolutionAction.AddedAsNew : PrusaConnectLocalResolutionAction.SwitchedInPlace,
                 previousBackend,
-                linkCt).ConfigureAwait(false);
-            Guid printerId = device.PrinterId!.Value;
+                ct).ConfigureAwait(false);
+            printerId = device.PrinterId!.Value;
             try
             {
-                _ = await db.SaveChangesAsync(linkCt).ConfigureAwait(false);
+                _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                await transaction.CommitAsync(ct).ConfigureAwait(false);
             }
             catch (DbUpdateException ex)
             {
+                // Nothing was committed, including a printer the enroller added.
                 db.ChangeTracker.Clear();
                 if (request.AddAsNew)
                 {
-                    // The enroller has already committed the printer, so "try again" would add it twice.
-                    logger.LogWarning(
-                        ex,
-                        "Printer {PrinterId} was added for Prusa Connect Local device {DeviceId} but linking it failed",
-                        printerId,
-                        device.DeviceId);
-                    string created = await PrinterNameAsync(printerId, CancellationToken.None).ConfigureAwait(false) ?? "the new printer";
-                    return PrusaConnectLocalResolutionResult.Refused(
-                        $"\"{created}\" was added but could not be linked to this device. Resolve the device to \"{created}\" instead of adding it again.",
-                        PrusaConnectLocalResolutionResult.AddedButUnlinked);
+                    logger.LogWarning(ex, "Adding Prusa Connect Local device {DeviceId} as a new printer failed", device.DeviceId);
+                    return PrusaConnectLocalResolutionResult.Refused("Creating the printer failed. Try again.");
                 }
 
                 if (ex is DbUpdateConcurrencyException)
@@ -259,117 +265,118 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
                 logger.LogWarning(ex, "Saving the resolution of Prusa Connect Local device {DeviceId} failed", device.DeviceId);
                 return PrusaConnectLocalResolutionResult.Refused("The change could not be saved. Try again.");
             }
+        }
 
-            cacheInvalidator?.Invalidate(printerId);
-            capabilities?.InvalidateVerifiedSafety(printerId);
-            logger.LogInformation(
-                "Prusa Connect Local device {DeviceId} on server {ServerId} resolved by {Actor} as printer {PrinterId} ({Resolution})",
-                device.DeviceId,
-                serverId,
-                device.ResolvedBy,
-                printerId,
-                request.AddAsNew ? "added as new" : "switched in place");
-            return new PrusaConnectLocalResolutionResult(await servers.GetDeviceAsync(serverId, deviceRowId, ct).ConfigureAwait(false), null);
-        }
-        finally
-        {
-            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
-        }
+        cacheInvalidator?.Invalidate(printerId);
+        capabilities?.InvalidateVerifiedSafety(printerId);
+        logger.LogInformation(
+            "Prusa Connect Local device {DeviceId} on server {ServerId} resolved by {Actor} as printer {PrinterId} ({Resolution})",
+            device.DeviceId,
+            serverId,
+            device.ResolvedBy,
+            printerId,
+            request.AddAsNew ? "added as new" : "switched in place");
+        return new PrusaConnectLocalResolutionResult(await servers.GetDeviceAsync(serverId, deviceRowId, ct).ConfigureAwait(false), null);
     }
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalResolutionResult> UndoAsync(Guid serverId, Guid deviceRowId, string actor, CancellationToken ct)
     {
-        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
+        await using IPrusaConnectLocalSyncLease lease = await AcquireLeaseAsync(ct).ConfigureAwait(false);
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .Include(d => d.Server)
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        if (device?.Server is null)
+        {
+            return PrusaConnectLocalResolutionResult.Missing;
+        }
+
+        Printer? printer = device.PrinterId is Guid id
+            ? await db.Printers.FirstOrDefaultAsync(p => p.Id == id, ct).ConfigureAwait(false)
+            : null;
+        if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.RollbackSnapshot is null || printer is null)
+        {
+            return PrusaConnectLocalResolutionResult.Refused(NothingToUndo);
+        }
+
+        // An edit after the switch is intentional; restoring the snapshot over it would silently undo that edit.
+        if (printer.Backend != (int)PrinterBackend.PrusaConnectLocal ||
+            !Uri.TryCreate(device.Server.BaseUrl, UriKind.Absolute, out Uri? origin) ||
+            !string.Equals(printer.ServerUrl, PrusaConnectLocalDeviceUrl.Build(origin, device.DeviceId), StringComparison.OrdinalIgnoreCase))
+        {
+            return PrusaConnectLocalResolutionResult.Refused(
+                $"\"{printer.Name}\" was changed after it was switched, so switching back would overwrite those changes.");
+        }
+
+        ConnectionSnapshot? snapshot = ReadSnapshot(device.RollbackSnapshot);
+        if (snapshot is null)
+        {
+            return PrusaConnectLocalResolutionResult.Refused(SnapshotUnreadable);
+        }
+
+        string? urlOwner = await UrlOwnerAsync(snapshot.ServerUrl, printer.Id, ct).ConfigureAwait(false);
+        if (urlOwner is not null)
+        {
+            return PrusaConnectLocalResolutionResult.Refused(
+                $"\"{printer.Name}\" cannot be switched back because \"{urlOwner}\" now uses its earlier address.");
+        }
+
+        string? busy = await DescribeBusyAsync(printer, ct).ConfigureAwait(false);
+        if (busy is not null)
+        {
+            return PrusaConnectLocalResolutionResult.Refused($"\"{printer.Name}\" cannot be switched back now. {busy}");
+        }
+
+        var switchedFrom = (PrinterBackend)printer.Backend;
+        snapshot.ApplyTo(printer);
+        ClearBackendIdentity(printer);
+        device.PrinterId = null;
+        device.ConflictPrinterId = printer.Id;
+        device.RollbackSnapshot = null;
+        device.State = PrusaConnectLocalDeviceState.IdentityUnverified;
+        device.StateDetail = "Switched back by an administrator. Resolve the device to link it again.";
+        device.ResolvedAtUtc = _time.GetUtcNow().UtcDateTime;
+        device.ResolvedBy = Truncate(actor, 256);
+        AddAudit(device, PrusaConnectLocalResolutionAction.SwitchedBack, printer, switchedFrom);
+        bool saved;
         try
         {
-            PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
-                .Include(d => d.Server)
-                .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
-                .ConfigureAwait(false);
-            if (device?.Server is null)
-            {
-                return PrusaConnectLocalResolutionResult.Missing;
-            }
-
-            Printer? printer = device.PrinterId is Guid id
-                ? await db.Printers.FirstOrDefaultAsync(p => p.Id == id, ct).ConfigureAwait(false)
-                : null;
-            if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.RollbackSnapshot is null || printer is null)
-            {
-                return PrusaConnectLocalResolutionResult.Refused(NothingToUndo);
-            }
-
-            // An edit after the switch is intentional; restoring the snapshot over it would silently undo that edit.
-            if (printer.Backend != (int)PrinterBackend.PrusaConnectLocal ||
-                !Uri.TryCreate(device.Server.BaseUrl, UriKind.Absolute, out Uri? origin) ||
-                !string.Equals(printer.ServerUrl, PrusaConnectLocalDeviceUrl.Build(origin, device.DeviceId), StringComparison.OrdinalIgnoreCase))
-            {
-                return PrusaConnectLocalResolutionResult.Refused(
-                    $"\"{printer.Name}\" was changed after it was switched, so switching back would overwrite those changes.");
-            }
-
-            ConnectionSnapshot? snapshot = ReadSnapshot(device.RollbackSnapshot);
-            if (snapshot is null)
-            {
-                return PrusaConnectLocalResolutionResult.Refused(SnapshotUnreadable);
-            }
-
-            string? urlOwner = await UrlOwnerAsync(snapshot.ServerUrl, printer.Id, ct).ConfigureAwait(false);
-            if (urlOwner is not null)
-            {
-                return PrusaConnectLocalResolutionResult.Refused(
-                    $"\"{printer.Name}\" cannot be switched back because \"{urlOwner}\" now uses its earlier address.");
-            }
-
-            string? busy = await DescribeBusyAsync(printer, ct).ConfigureAwait(false);
-            if (busy is not null)
-            {
-                return PrusaConnectLocalResolutionResult.Refused($"\"{printer.Name}\" cannot be switched back now. {busy}");
-            }
-
-            var switchedFrom = (PrinterBackend)printer.Backend;
-            snapshot.ApplyTo(printer);
-            ClearBackendIdentity(printer);
-            device.PrinterId = null;
-            device.ConflictPrinterId = printer.Id;
-            device.RollbackSnapshot = null;
-            device.State = PrusaConnectLocalDeviceState.IdentityUnverified;
-            device.StateDetail = "Switched back by an administrator. Resolve the device to link it again.";
-            device.ResolvedAtUtc = _time.GetUtcNow().UtcDateTime;
-            device.ResolvedBy = Truncate(actor, 256);
-            AddAudit(device, PrusaConnectLocalResolutionAction.SwitchedBack, printer, switchedFrom);
-            try
-            {
-                _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-                return PrusaConnectLocalResolutionResult.Refused("The printer changed while it was being switched back. Try again.");
-            }
-            catch (DbUpdateException ex)
-            {
-                logger.LogWarning(ex, "Switching printer {PrinterId} back from Prusa Connect Local failed", printer.Id);
-                db.ChangeTracker.Clear();
-                return PrusaConnectLocalResolutionResult.Refused("The change could not be saved. Try again.");
-            }
-
-            cacheInvalidator?.Invalidate(printer.Id);
-            capabilities?.InvalidateVerifiedSafety(printer.Id);
-            logger.LogInformation(
-                "Prusa Connect Local device {DeviceId} on server {ServerId}: {Actor} switched printer {PrinterId} back to its earlier connection",
-                device.DeviceId,
-                serverId,
-                device.ResolvedBy,
-                printer.Id);
-            return new PrusaConnectLocalResolutionResult(await servers.GetDeviceAsync(serverId, deviceRowId, ct).ConfigureAwait(false), null);
+            saved = await lease.SaveChangesAsync(db, ct).ConfigureAwait(false);
         }
-        finally
+        catch (DbUpdateConcurrencyException)
         {
-            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
+            db.ChangeTracker.Clear();
+            return PrusaConnectLocalResolutionResult.Refused("The printer changed while it was being switched back. Try again.");
         }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Switching printer {PrinterId} back from Prusa Connect Local failed", printer.Id);
+            db.ChangeTracker.Clear();
+            return PrusaConnectLocalResolutionResult.Refused("The change could not be saved. Try again.");
+        }
+
+        if (!saved)
+        {
+            db.ChangeTracker.Clear();
+            throw new PrusaConnectLocalSyncBusyException();
+        }
+
+        cacheInvalidator?.Invalidate(printer.Id);
+        capabilities?.InvalidateVerifiedSafety(printer.Id);
+        logger.LogInformation(
+            "Prusa Connect Local device {DeviceId} on server {ServerId}: {Actor} switched printer {PrinterId} back to its earlier connection",
+            device.DeviceId,
+            serverId,
+            device.ResolvedBy,
+            printer.Id);
+        return new PrusaConnectLocalResolutionResult(await servers.GetDeviceAsync(serverId, deviceRowId, ct).ConfigureAwait(false), null);
     }
+
+    /// <summary>Resolutions hold the same cluster-wide lease as synchronization (issue #4265).</summary>
+    private async Task<IPrusaConnectLocalSyncLease> AcquireLeaseAsync(CancellationToken ct) =>
+        await coordinator.TryAcquireAsync(PrusaConnectLocalServerSyncService.InteractiveLeaseWait, ct).ConfigureAwait(false)
+            ?? throw new PrusaConnectLocalSyncBusyException();
 
     private async Task<(string? Error, PrinterBackend? PreviousBackend)> SwitchPrinterAsync(PrusaConnectLocalDevice device, Guid printerId, Uri origin, string? apiKey, CancellationToken ct)
     {

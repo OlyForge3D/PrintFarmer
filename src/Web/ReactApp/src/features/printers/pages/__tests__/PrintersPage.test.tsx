@@ -20,6 +20,7 @@ import type { SortDirection } from '@/common/hooks/useTableSort';
 const mockRefetchPrinters = vi.fn();
 const mockUsePrinters = vi.fn();
 const mockUsePrinterCameraUrls = vi.fn();
+const mockUsePrinterBackendCapabilities = vi.fn();
 const mockUseBedTypes = vi.fn();
 const mockQueryClient = {
   invalidateQueries: vi.fn(),
@@ -56,7 +57,7 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/common/hooks/useApi', () => ({
   usePrinters: () => mockUsePrinters(),
   useDeletePrinter: () => ({ mutateAsync: vi.fn() }),
-  usePrinterBackendCapabilities: () => ({ data: [] }),
+  usePrinterBackendCapabilities: () => mockUsePrinterBackendCapabilities(),
   usePrinterCameraUrls: () => mockUsePrinterCameraUrls(),
   useBedTypes: () => mockUseBedTypes(),
 }));
@@ -138,11 +139,12 @@ vi.mock('@/features/printers/components/PrinterFocusView', () => ({
 }));
 
 vi.mock('@/features/printers/components/DetailedPrinterCard', () => ({
-  DetailedPrinterCard: ({ printer }: { printer: Printer }) => (
+  DetailedPrinterCard: ({ printer, backendCapabilities }: { printer: Printer; backendCapabilities?: { supportsEmergencyStop?: boolean } }) => (
     <div
       data-testid={`detailed-card-${printer.id}`}
       data-camera-stream={printer.cameraStreamUrl ?? ''}
       data-camera-snapshot={printer.cameraSnapshotUrl ?? ''}
+      data-supports-emergency-stop={String(backendCapabilities?.supportsEmergencyStop)}
     >
       {printer.name}
     </div>
@@ -311,6 +313,7 @@ describe('PrintersPage', () => {
     mockQueryClient.invalidateQueries.mockClear();
     mockQueryClient.refetchQueries.mockClear();
     mockUsePrinterCameraUrls.mockReturnValue({ data: [] });
+    mockUsePrinterBackendCapabilities.mockReturnValue({ data: [], isError: false });
     mockUseBedTypes.mockClear();
     mockUseBedTypes.mockReturnValue({ data: [{ id: 'textured', name: 'Textured' }] });
   });
@@ -385,6 +388,22 @@ describe('PrintersPage', () => {
       );
     });
     expect(screen.getByTestId('detailed-card-printer-2')).toHaveAttribute('data-camera-stream', '');
+  });
+
+  it('does not let stale unsupported emergency-stop data survive a failed capability refetch', async () => {
+    const caps = [
+      { printerId: 'printer-1', supportsControlOperations: true, supportsEmergencyStop: false },
+      { printerId: 'printer-2', supportsControlOperations: true, supportsEmergencyStop: true },
+    ];
+    mockUsePrinterBackendCapabilities.mockReturnValue({ data: caps, isError: false });
+    const { unmount } = renderPage('/printers?view=detailed');
+    await waitFor(() => expect(screen.getByTestId('detailed-card-printer-1')).toHaveAttribute('data-supports-emergency-stop', 'false'));
+    unmount();
+
+    mockUsePrinterBackendCapabilities.mockReturnValue({ data: caps, isError: true });
+    renderPage('/printers?view=detailed');
+    await waitFor(() => expect(screen.getByTestId('detailed-card-printer-1')).toHaveAttribute('data-supports-emergency-stop', 'undefined'));
+    expect(screen.getByTestId('detailed-card-printer-2')).toHaveAttribute('data-supports-emergency-stop', 'true');
   });
 
   it('opens the details sidebar when loaded from /printers/:printerId', () => {

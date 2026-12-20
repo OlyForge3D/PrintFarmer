@@ -88,4 +88,28 @@ public class PrusaConnectLocalServersControllerTests
         (await _controller.TestConnectionAsync(unknown, default)).Result.Should().BeOfType<NotFoundObjectResult>();
         (await _controller.TestConnectionAsync(invalid, default)).Result.Should().BeOfType<BadRequestObjectResult>();
     }
+
+    [Fact]
+    public async Task LedgerEdits_MapSyncLeaseContentionToConflict()
+    {
+        Mock<IPrusaConnectLocalServerService> servers = new();
+        _ = servers.Setup(s => s.DeleteAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        _ = servers.Setup(s => s.RetryDeviceAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        _ = _resolution.Setup(s => s.ResolveAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<ResolvePrusaConnectLocalDeviceRequest>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        _ = _resolution.Setup(s => s.UndoAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrusaConnectLocalSyncBusyException());
+        PrusaConnectLocalServersController controller = new(servers.Object, _sync.Object, _resolution.Object)
+        {
+            ControllerContext = _controller.ControllerContext,
+        };
+
+        (await controller.DeleteAsync(Guid.NewGuid(), default)).Should().BeOfType<ConflictObjectResult>();
+        (await controller.RetryDeviceAsync(Guid.NewGuid(), Guid.NewGuid(), default)).Result.Should().BeOfType<ConflictObjectResult>();
+        (await controller.ResolveDeviceAsync(Guid.NewGuid(), Guid.NewGuid(), new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, default))
+            .Result.Should().BeOfType<ConflictObjectResult>();
+        (await controller.UndoResolveDeviceAsync(Guid.NewGuid(), Guid.NewGuid(), default)).Result.Should().BeOfType<ConflictObjectResult>();
+    }
 }

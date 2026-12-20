@@ -762,6 +762,7 @@ public static class ServiceCollectionExtensions
         // directory and periodic discovery are registered by the Prusa Connect Local plugin.
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerService>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerSyncService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerSyncService>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalSyncCoordinator, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalSyncCoordinator>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrinterSerialReader, Farm.Infrastructure.Services.PrusaConnectLocal.BackendPrinterSerialReader>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalPrinterEnroller, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalPrinterEnroller>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceResolutionService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceResolutionService>();

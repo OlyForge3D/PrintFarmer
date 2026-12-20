@@ -7,7 +7,7 @@ import { PrusaConnectLocalServersPage } from '@/features/prusa-connect-local/pag
 import type { PrusaConnectLocalDevice, PrusaConnectLocalServer } from '@/types/api';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 
 vi.mock('@/services/api', () => ({ apiClient: api }));
 vi.mock('sonner', () => ({ toast }));
@@ -27,6 +27,7 @@ function server(overrides: Partial<PrusaConnectLocalServer>): PrusaConnectLocalS
     lastSyncAttemptAtUtc: '2026-12-19T16:42:00Z',
     lastSyncSucceededAtUtc: '2026-12-19T16:42:00Z',
     lastSyncError: null,
+    lastSyncStatus: 'Succeeded',
     deviceCount: 5,
     enrolledCount: 1,
     attentionCount: 2,
@@ -51,6 +52,7 @@ function device(overrides: Partial<PrusaConnectLocalDevice>): PrusaConnectLocalD
     stateDetail: null,
     printerId: null,
     conflictPrinterId: null,
+    listedByLastSync: true,
     printerName: null,
     conflictPrinterName: null,
     conflictServerName: null,
@@ -436,5 +438,73 @@ describe('PrusaConnectLocalServersPage', () => {
 
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${BASE}/north/devices/b2/undo-resolve`));
     expect(screen.queryByRole('button', { name: /Resolve/ })).not.toBeInTheDocument();
+  });
+
+  it('reports a partial sync only through the persistent Warning cell, without a toast', async () => {
+    let synced = false;
+    api.get.mockImplementation(async (url: string) => {
+      if (url === BASE) {
+        return { data: [synced ? server({ lastSyncStatus: 'Warning', lastSyncError: 'Listed 3 of 5 devices.' }) : server({})] };
+      }
+      if (url === `${BASE}/north/devices`) return { data: devices };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    api.post.mockImplementation(async () => {
+      synced = true;
+      return { data: { serverId: 'north', succeeded: true, error: 'Listed 3 of 5 devices.', devicesSeen: 3, enrolled: 0, adopted: 0, conflicts: 0 } };
+    });
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+
+    const serverRow = within(await screen.findByRole('table', { name: 'Servers' })).getAllByRole('row')[1];
+    await waitFor(() => expect(serverRow).toHaveTextContent('Warning'));
+    expect(within(serverRow).getByRole('button', { name: 'Sync warning: Listed 3 of 5 devices.' })).toBeInTheDocument();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('shows a partial last sync as a warning and unlisted devices as connection unknown', async () => {
+    const partial = server({ lastSyncStatus: 'Warning', lastSyncError: 'Listed 1 of 2 devices.' });
+    api.get.mockImplementation(async (url: string) => {
+      if (url === BASE) return { data: [partial] };
+      if (url === `${BASE}/north/devices`) {
+        return {
+          data: [
+            device({ id: 'b1', name: 'Bench 01' }),
+            device({ id: 'b2', name: 'Bench 02', connected: true, listedByLastSync: false, lastSeenAtUtc: '2026-12-19T15:00:00Z' }),
+          ],
+        };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    const serverRow = within(await screen.findByRole('table', { name: 'Servers' })).getAllByRole('row')[1];
+    expect(serverRow).toHaveTextContent('Warning');
+    expect(serverRow).not.toHaveTextContent('Failed');
+    expect(within(serverRow).getByRole('button', { name: 'Sync warning: Listed 1 of 2 devices.' })).toBeInTheDocument();
+
+    const deviceTable = await screen.findByRole('table', { name: 'Devices from North lab' });
+    const row = (name: string) => within(deviceTable).getAllByRole('row').find((r) => r.querySelector('td')?.textContent === name)!;
+    const connectedCell = (name: string) => within(row(name)).getAllByRole('cell')[3];
+    expect(connectedCell('Bench 01')).toHaveTextContent(/^Yes$/);
+    expect(connectedCell('Bench 02')).toHaveTextContent('Unknown');
+    expect(connectedCell('Bench 02')).not.toHaveTextContent('Yes');
+    expect(within(connectedCell('Bench 02')).getByRole('button', { name: /^Connection unknown: Not listed by the last sync\. Last seen .+, connected\.$/ })).toBeInTheDocument();
+  });
+
+  it('keeps a failed sync after an earlier success as failed', async () => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url === BASE) return { data: [server({ lastSyncStatus: 'Failed', lastSyncError: 'Server unreachable.', lastSyncSucceededAtUtc: '2026-12-18T10:00:00Z' })] };
+      if (url === `${BASE}/north/devices`) return { data: [] };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderPage();
+
+    const serverRow = within(await screen.findByRole('table', { name: 'Servers' })).getAllByRole('row')[1];
+    expect(serverRow).toHaveTextContent('Failed');
+    expect(within(serverRow).getByRole('button', { name: 'Sync failed: Server unreachable.' })).toBeInTheDocument();
   });
 });

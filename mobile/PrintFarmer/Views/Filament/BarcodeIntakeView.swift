@@ -456,7 +456,7 @@ private struct UnknownBarcodeView: View {
             HStack {
                 Text("Total Weight")
                 Spacer()
-                TextField("grams", value: $totalWeightG, format: .number)
+                TextField("grams", value: $totalWeightG.weightEntry, format: WeightEntryFormat())
                     #if os(iOS)
                     .keyboardType(.decimalPad)
                     #endif
@@ -469,7 +469,7 @@ private struct UnknownBarcodeView: View {
             HStack {
                 Text("Spool Weight")
                 Spacer()
-                TextField("grams", value: $spoolWeightG, format: .number)
+                TextField("grams", value: $spoolWeightG.weightEntry, format: WeightEntryFormat())
                     #if os(iOS)
                     .keyboardType(.decimalPad)
                     #endif
