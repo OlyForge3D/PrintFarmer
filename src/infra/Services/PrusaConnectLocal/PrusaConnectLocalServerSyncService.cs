@@ -623,23 +623,21 @@ public sealed class PrusaConnectLocalServerSyncService(
             {
                 await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception rollbackEx)
+            finally
             {
-                logger.LogWarning(rollbackEx, "Rolling back the enrolment of Prusa Connect Local device {DeviceId} failed", device.DeviceId);
-            }
+                // Rows the enrolment created were rolled back; tracking them would poison every later save in this pass.
+                foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in db.ChangeTracker.Entries()
+                    .Where(e => !trackedBefore.Contains(e.Entity))
+                    .ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
 
-            // Rows the enrolment created were rolled back; tracking them would poison every later save in this pass.
-            foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in db.ChangeTracker.Entries()
-                .Where(e => !trackedBefore.Contains(e.Entity))
-                .ToList())
-            {
-                entry.State = EntityState.Detached;
-            }
-
-            if (device.PrinterId is Guid failedId)
-            {
-                _ = context.LinkedByPrinter.Remove(failedId);
-                device.PrinterId = null;
+                if (device.PrinterId is Guid failedId)
+                {
+                    _ = context.LinkedByPrinter.Remove(failedId);
+                    device.PrinterId = null;
+                }
             }
 
             SetState(device, PrusaConnectLocalDeviceState.EnrollmentFailed, "Creating the printer failed. Retrying on the next sync.");
