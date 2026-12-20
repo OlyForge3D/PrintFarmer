@@ -26,6 +26,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
     private readonly Mock<IPrusaConnectLocalPrinterEnroller> _enroller = new();
     private readonly Mock<IPrinterCacheInvalidator> _invalidator = new();
     private readonly Mock<IPrinterBackendCapabilitiesService> _capabilities = new();
+    private readonly RecordingNotifier _membership = new();
+    private readonly RecordingCameraTrigger _cameras = new();
     private Guid _manufacturerId;
 
     public PrusaConnectLocalDeviceResolutionServiceTests() =>
@@ -82,6 +84,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         ledger.ResolvedAtUtc.Should().NotBeNull();
         ledger.RollbackSnapshot.Should().StartWith("protected:", "the earlier credentials must stay protected");
         _invalidator.Verify(i => i.Invalidate(printer.Id), Times.Once);
+        _membership.Calls.Should().Be(0, "a switch keeps the printer's identity, so queue membership is unchanged");
+        _cameras.Requests.Should().BeEmpty();
     }
 
     [Fact]
@@ -231,6 +235,25 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         _enroller.Verify(e => e.EnrollAsync(
             It.Is<PrusaConnectLocalEnrollmentRequest>(r => r.ApiKey == "server-key" && r.Device.DeviceId == DeviceId),
             It.IsAny<CancellationToken>()), Times.Once);
+        _cameras.Requests.Should().Equal(created.Id);
+        _membership.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Resolve_AddAsNew_FailedMembershipHint_StillSucceeds()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer created = await AddPrinterAsync("col-1", PrinterBackend.PrusaConnectLocal, "Prusa CORE One L");
+        _ = _enroller.Setup(e => e.EnrollAsync(It.IsAny<PrusaConnectLocalEnrollmentRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(created.Id);
+        _membership.Throw = true;
+
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
+
+        result.Error.Should().BeNull();
+        result.Device!.PrinterId.Should().Be(created.Id);
+        _membership.Calls.Should().Be(1);
     }
 
     [Fact]
@@ -298,6 +321,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         result.Error.Should().Be("Creating the printer failed. Try again.");
         result.ErrorCode.Should().BeNull();
         (await _db.Printers.AsNoTracking().AnyAsync(p => p.Id == addedId)).Should().BeFalse();
+        _cameras.Requests.Should().BeEmpty();
+        _membership.Calls.Should().Be(0);
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).State
             .Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
         (await _db.PrusaConnectLocalResolutionAuditEntries.CountAsync()).Should().Be(0);
@@ -340,6 +365,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id)).Backend.Should().Be((int)PrinterBackend.PrusaLink);
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).PrinterId.Should().BeNull();
         lost.Verify(l => l.DisposeAsync(), Times.Once);
+        _cameras.Requests.Should().BeEmpty();
+        _membership.Calls.Should().Be(0);
     }
 
     [Theory]
@@ -580,7 +607,29 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             NullLogger<PrusaConnectLocalDeviceResolutionService>.Instance,
             coordinator ?? real,
             _invalidator.Object,
-            capabilities: _capabilities.Object);
+            capabilities: _capabilities.Object,
+            membershipNotifier: _membership,
+            cameraSyncTrigger: _cameras);
+    }
+
+    private sealed class RecordingNotifier : Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier
+    {
+        public int Calls { get; private set; }
+
+        public bool Throw { get; set; }
+
+        public Task NotifyMembershipChangedAsync(CancellationToken ct = default)
+        {
+            Calls++;
+            return Throw ? Task.FromException(new InvalidOperationException("hub unavailable")) : Task.CompletedTask;
+        }
+    }
+
+    private sealed class RecordingCameraTrigger : Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger
+    {
+        public List<Guid> Requests { get; } = [];
+
+        public void RequestSync(Guid printerId) => Requests.Add(printerId);
     }
 
     /// <summary>Gives the coordinator its own contexts over the test's single in-memory connection.</summary>

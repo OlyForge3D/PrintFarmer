@@ -81,7 +81,9 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
     IPrusaConnectLocalSyncCoordinator coordinator,
     IPrinterCacheInvalidator? cacheInvalidator = null,
     TimeProvider? timeProvider = null,
-    IPrinterBackendCapabilitiesService? capabilities = null) : IPrusaConnectLocalDeviceResolutionService
+    IPrinterBackendCapabilitiesService? capabilities = null,
+    Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
+    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null) : IPrusaConnectLocalDeviceResolutionService
 {
     internal const string NotResolvable = "Only devices that need resolution can be resolved.";
     internal const string KeyUnreadable = "The server's stored API key cannot be read. Enter the API key again.";
@@ -269,6 +271,11 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
 
         cacheInvalidator?.Invalidate(printerId);
         capabilities?.InvalidateVerifiedSafety(printerId);
+        if (request.AddAsNew)
+        {
+            await NotifyAddedAsync(printerId).ConfigureAwait(false);
+        }
+
         logger.LogInformation(
             "Prusa Connect Local device {DeviceId} on server {ServerId} resolved by {Actor} as printer {PrinterId} ({Resolution})",
             device.DeviceId,
@@ -377,6 +384,29 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
     private async Task<IPrusaConnectLocalSyncLease> AcquireLeaseAsync(CancellationToken ct) =>
         await coordinator.TryAcquireAsync(PrusaConnectLocalServerSyncService.InteractiveLeaseWait, ct).ConfigureAwait(false)
             ?? throw new PrusaConnectLocalSyncBusyException();
+
+    /// <summary>
+    /// Sends the printer-created notifications that printer creation skips inside the resolution transaction,
+    /// as automatic enrolment does. The printer is committed, so a failure here never fails the request.
+    /// </summary>
+    private async Task NotifyAddedAsync(Guid printerId)
+    {
+        cameraSyncTrigger?.RequestSync(printerId);
+        if (membershipNotifier is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await membershipNotifier.NotifyMembershipChangedAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // A missed hint only delays clients until their next refresh.
+            logger.LogWarning(ex, "Could not announce added printer {PrinterId} to queue clients", printerId);
+        }
+    }
 
     private async Task<(string? Error, PrinterBackend? PreviousBackend)> SwitchPrinterAsync(PrusaConnectLocalDevice device, Guid printerId, Uri origin, string? apiKey, CancellationToken ct)
     {
