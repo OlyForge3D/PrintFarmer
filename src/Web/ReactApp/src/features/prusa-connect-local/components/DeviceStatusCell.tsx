@@ -34,18 +34,13 @@ export function DeviceStatusCell({ device, onRetry, isRetrying }: DeviceStatusCe
   );
 }
 
-export function DevicePrinterLink({ device }: { device: PrusaConnectLocalDevice }) {
-  const printerId = device.printerId ?? device.conflictPrinterId;
-  if (!printerId) {
-    return (
-      <>
-        <span aria-hidden="true">&mdash;</span>
-        <span className="sr-only">No printer</span>
-      </>
-    );
-  }
+const CONFLICT_RELATION: Partial<Record<PrusaConnectLocalDevice['state'], { prefix: string; suffix?: string }>> = {
+  IdentityUnverified: { prefix: 'Blocked by' },
+  MigrationCandidate: { prefix: 'Managed by', suffix: '(PrusaLink)' },
+  AlreadyEnrolledElsewhere: { prefix: 'Duplicate of' },
+};
 
-  const name = (device.printerId ? device.printerName : device.conflictPrinterName) ?? 'Printer';
+function PrinterLink({ printerId, name }: { printerId: string; name: string }) {
   return (
     <Link
       to={`/printers/${printerId}`}
@@ -54,5 +49,29 @@ export function DevicePrinterLink({ device }: { device: PrusaConnectLocalDevice 
       {name}
       <span aria-hidden="true"> &#8599;</span>
     </Link>
+  );
+}
+
+export function DevicePrinterLink({ device }: { device: PrusaConnectLocalDevice }) {
+  if (device.printerId) {
+    return <PrinterLink printerId={device.printerId} name={device.printerName ?? 'Printer'} />;
+  }
+
+  const relation = device.presentOnServer ? CONFLICT_RELATION[device.state] : undefined;
+  if (!device.conflictPrinterId || !relation) {
+    return (
+      <>
+        <span aria-hidden="true">&mdash;</span>
+        <span className="sr-only">No printer</span>
+      </>
+    );
+  }
+
+  return (
+    <span className="text-pf-text-secondary">
+      {relation.prefix}{' '}
+      <PrinterLink printerId={device.conflictPrinterId} name={device.conflictPrinterName ?? 'another printer'} />
+      {relation.suffix && <> {relation.suffix}</>}
+    </span>
   );
 }

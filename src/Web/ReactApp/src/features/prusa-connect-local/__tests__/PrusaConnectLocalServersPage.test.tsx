@@ -67,8 +67,11 @@ const servers = [
 const devices = [
   device({ id: 'b1', name: 'Bench 01', printerId: 'p1', printerName: 'Bench 01' }),
   device({ id: 'b3', name: 'Bench 03', state: 'AlreadyEnrolledElsewhere', conflictPrinterId: 'p3', conflictPrinterName: 'Overflow 03', conflictServerName: 'Overflow lab' }),
+  device({ id: 'b4', name: 'Bench 04', state: 'IdentityUnverified', conflictPrinterId: 'p4', conflictPrinterName: 'Retired 04', stateDetail: 'The serial number of printer "Retired 04" could not be read.' }),
   device({ id: 'b5', name: 'Bench 05', presentOnServer: false, printerId: 'p5', printerName: 'Bench 05' }),
   device({ id: 'b6', name: 'Bench 06', state: 'EnrollmentFailed', stateDetail: 'Creating the printer failed.' }),
+  device({ id: 'b7', name: 'Bench 07', state: 'MigrationCandidate', conflictPrinterId: 'p7', conflictPrinterName: 'Link 07' }),
+  device({ id: 'b8', name: 'Bench 08', presentOnServer: false, state: 'IdentityUnverified', conflictPrinterId: 'p8', conflictPrinterName: 'Retired 08' }),
 ];
 
 function renderPage() {
@@ -107,6 +110,14 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(row('Bench 03')).toHaveTextContent('Added via another PCL server');
     expect(row('Bench 03')).toHaveTextContent('Overflow lab');
     expect(within(row('Bench 03')).getByRole('link', { name: /Overflow 03/ })).toHaveAttribute('href', '/printers/p3');
+    expect(within(row('Bench 03')).getByText(/Duplicate of/)).toHaveTextContent('Duplicate of Overflow 03');
+    expect(row('Bench 04')).toHaveTextContent('Identity unverified');
+    expect(within(row('Bench 04')).getByText(/Blocked by/)).toHaveTextContent('Blocked by Retired 04');
+    expect(within(row('Bench 04')).getByRole('link', { name: /Retired 04/ })).toHaveAttribute('href', '/printers/p4');
+    expect(within(row('Bench 07')).getByText(/Managed by/)).toHaveTextContent(/^Managed by Link 07\W*\(PrusaLink\)$/);
+    expect(within(row('Bench 08')).queryByRole('link')).not.toBeInTheDocument();
+    expect(row('Bench 08')).not.toHaveTextContent('Blocked by');
+    expect(within(row('Bench 01')).queryByText(/Blocked by|Managed by|Duplicate of/)).not.toBeInTheDocument();
     expect(row('Bench 05')).toHaveTextContent('Missing');
     expect(row('Bench 05')).not.toHaveTextContent('Added');
     expect(row('Bench 06')).toHaveTextContent('Add failed');
