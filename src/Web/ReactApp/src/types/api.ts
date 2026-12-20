@@ -802,6 +802,8 @@ export interface PrinterBackendCapabilitiesDto {
   supportsHomingXY?: boolean;
   supportsHomingZ?: boolean;
   supportsDisableMotors?: boolean;
+  /** Native emergency stop; absent on older servers, where Emergency Stop stays visible. */
+  supportsEmergencyStop?: boolean;
   supportsExtrusion?: boolean;
   supportsFilamentLoad?: boolean;
   supportsFilamentUnload?: boolean;

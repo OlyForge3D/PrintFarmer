@@ -132,8 +132,9 @@
   .pf-focus-primary > :not([aria-haspopup="menu"]) { flex: 1; min-width: 0; }
   .pf-focus-primary > button { justify-content: center; padding-inline: 0.5rem; }
   .pf-focus-primary > .pf-focus-stop { flex: 0 0 6rem; white-space: normal; line-height: 1rem; }
-  .pf-focus-primary:has(> [role="alert"], > .pf-focus-service) { flex-wrap: wrap; }
+  .pf-focus-primary:has(> [role="alert"], > .pf-focus-service, > .pf-focus-stop-note) { flex-wrap: wrap; }
   .pf-focus-primary > [role="alert"],
   .pf-focus-primary > .pf-focus-service { flex: 1 0 100%; }
+  .pf-focus-primary > .pf-focus-stop-note { flex: 1 0 100%; order: -1; }
   .pf-focus-primary [role="alert"] button { min-height: 2.75rem; }
 }
