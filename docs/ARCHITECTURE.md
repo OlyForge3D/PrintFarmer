@@ -24,7 +24,7 @@ PrintFarmer uses a **two-tier client-server architecture** with real-time commun
 │    • OctoPrint                         │
 │    • SDCP (Generic printers)           │
 │    • FlashForge (FlashForge printers)  │
-│    • Prusa Connect Local (read-only)   │
+│    • Prusa Connect Local (monitoring)  │
 │    • Core (base interfaces)            │
 │  - Background services                 │
 │  - Job queue management                │
@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (read-only, GET-only)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands only)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -656,14 +656,34 @@ App
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
 
-4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phase 1, read-only)
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–2: monitoring plus pause, resume and stop)
    - One PrintFarmer printer per PCL device. The printer URL includes the device path:
      `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
    - Authentication: when the server requires it, store the bearer token in the printer's
      API key field. It is sent as `Authorization: Bearer <token>` and is never logged.
-   - HTTP is GET-only through the vetted egress client. The plugin reads devices, jobs, job
+   - Reads are GET-only through the vetted egress client. The plugin reads devices, jobs, job
      history, storages, files and thumbnails. It never requests a file-list refresh.
+   - Lifecycle controls (pinned to the PCL v0.1.0-beta.4 command contract): Pause, Resume and
+     Cancel send `POST /api/v1/devices/<device-uuid>/commands` with only the verb
+     `core.command.pause_print`, `core.command.resume_print` or `core.command.stop_print` and a
+     fresh idempotency key. Each command is submitted once and never retried or replayed.
+     The typed outcome (`ISupportsControlOutcomes`) is:
+     - **Accepted**: HTTP 200 with `ok: true`. The printer took the command; physical completion
+       is not confirmed.
+     - **Rejected**: HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it
+       sends to the printer, so these prove the command was not delivered. An invalid device URL is
+       rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
+       refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
+       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
+     - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
+       Check the printer before retrying.
+
+     A single read of `GET /api/v1/commands/<command_id>` reports physical completion as open,
+     succeeded, failed (`failed`, `refused`, `unauthorized`) or unknown (`timed_out`,
+     `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
+     does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
+     Cancel confirmation and Out of Service eligibility are unchanged.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
@@ -693,7 +713,7 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - All printer control capabilities report `false`. Upload, dispatch, controls, G-code and
+   - Motion and temperature control capabilities report `false`. Upload, dispatch, G-code and
      live camera view are deferred to later phases. Printers are added by registering their
      server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with

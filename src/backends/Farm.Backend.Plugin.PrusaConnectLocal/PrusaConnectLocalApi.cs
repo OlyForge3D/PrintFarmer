@@ -65,13 +65,29 @@ internal sealed class PrusaConnectLocalApiException : HttpRequestException
     public string? ProblemDetail { get; }
 }
 
+/// <summary>The only command verbs this backend may send. There is deliberately no raw G-code verb.</summary>
+public enum PrusaConnectLocalLifecycleVerb
+{
+    PausePrint,
+    ResumePrint,
+    StopPrint,
+}
+
+/// <summary>The status and parsed body of a command submission.</summary>
+/// <param name="StatusCode">The HTTP status returned by the server.</param>
+/// <param name="Result">The printer result for HTTP 200; null when absent or malformed.</param>
+/// <param name="Problem">The problem document for an error status, when supplied.</param>
+internal sealed record PclCommandResponse(HttpStatusCode StatusCode, PclPrinterResult? Result, PclProblem? Problem);
+
 /// <summary>
-/// Low-level, GET-only transport for the Prusa Connect Local HTTP API.
+/// Low-level transport for the Prusa Connect Local HTTP API.
 /// </summary>
 /// <remarks>
-/// Every request is created by <see cref="SendGetAsync"/>, which only ever constructs
-/// <see cref="HttpMethod.Get"/> messages; there is intentionally no code path that can send
-/// another verb. The bearer token is attached only when supplied and is never logged.
+/// Reads are created by <see cref="SendGetAsync"/>, which only constructs
+/// <see cref="HttpMethod.Get"/> messages. The single write path is
+/// <see cref="SendLifecycleCommandAsync"/>, which can only POST one of the
+/// <see cref="PrusaConnectLocalLifecycleVerb"/> values to the device command endpoint; it never
+/// retries. The bearer token is attached only when supplied and is never logged.
 /// The transport borrows the injected (vetted egress) client and owns no disposable state.
 /// </remarks>
 internal sealed class PrusaConnectLocalApi
@@ -152,6 +168,76 @@ internal sealed class PrusaConnectLocalApi
 
     public static Uri EventsUri(Uri origin) =>
         new(origin, $"api/v1/events?types={Uri.EscapeDataString(TelemetryEventType)}");
+
+    public static Uri CommandsUri(Uri origin, Guid deviceId) =>
+        new(origin, $"api/v1/devices/{deviceId:D}/commands");
+
+    public static Uri CommandUri(Uri origin, string commandId) =>
+        new(origin, $"api/v1/commands/{Uri.EscapeDataString(commandId)}");
+
+    /// <summary>The wire verb for a lifecycle command (PCL v0.1.0-beta.4 command registry).</summary>
+    public static string VerbName(PrusaConnectLocalLifecycleVerb verb) => verb switch
+    {
+        PrusaConnectLocalLifecycleVerb.PausePrint => "core.command.pause_print",
+        PrusaConnectLocalLifecycleVerb.ResumePrint => "core.command.resume_print",
+        PrusaConnectLocalLifecycleVerb.StopPrint => "core.command.stop_print",
+        _ => throw new ArgumentOutOfRangeException(nameof(verb)),
+    };
+
+    /// <summary>
+    /// Submits one lifecycle command exactly once. Timeouts and transport failures surface as
+    /// <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are returned to the
+    /// caller for classification. Never retries.
+    /// </summary>
+    public Task<PclCommandResponse> SendLifecycleCommandAsync(
+        Uri commandsUri,
+        PrusaConnectLocalLifecycleVerb verb,
+        string idempotencyKey,
+        string? bearerToken,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(commandsUri);
+        ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
+        string body = JsonSerializer.Serialize(
+            new PclPrinterCommand { Verb = VerbName(verb), Key = idempotencyKey }, PclJson.Options);
+        return WithRequestTimeoutAsync(token => SendLifecycleCommandCoreAsync(commandsUri, body, bearerToken, token), ct);
+    }
+
+    private async Task<PclCommandResponse> SendLifecycleCommandCoreAsync(
+        Uri commandsUri,
+        string body,
+        string? bearerToken,
+        CancellationToken ct)
+    {
+        using HttpRequestMessage request = new(HttpMethod.Post, commandsUri);
+        request.Headers.Accept.ParseAdd("application/json");
+        if (!string.IsNullOrEmpty(bearerToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _httpClient
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
+            return new PclCommandResponse(response.StatusCode, null, problem);
+        }
+
+        byte[] content = await ReadBoundedAsync(response.Content, MaxJsonBytes, ct).ConfigureAwait(false);
+        PclPrinterResult? result;
+        try
+        {
+            result = JsonSerializer.Deserialize<PclPrinterResult>(content, PclJson.Options);
+        }
+        catch (JsonException)
+        {
+            result = null;
+        }
+
+        return new PclCommandResponse(response.StatusCode, result, null);
+    }
 
     /// <summary>Fetches and deserializes a JSON document with bounded size.</summary>
     public Task<T> GetJsonAsync<T>(Uri uri, string? bearerToken, CancellationToken ct)
@@ -317,21 +403,28 @@ internal sealed class PrusaConnectLocalApi
         HttpResponseMessage response,
         CancellationToken ct)
     {
+        PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
+        return (problem?.Title, problem?.Detail);
+    }
+
+    private static async Task<PclProblem?> TryReadProblemDocumentAsync(
+        HttpResponseMessage response,
+        CancellationToken ct)
+    {
         string? mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "application/problem+json", StringComparison.OrdinalIgnoreCase))
         {
-            return (null, null);
+            return null;
         }
 
         try
         {
             byte[] body = await ReadBoundedAsync(response.Content, MaxProblemBytes, ct).ConfigureAwait(false);
-            PclProblem? problem = JsonSerializer.Deserialize<PclProblem>(body, PclJson.Options);
-            return (problem?.Title, problem?.Detail);
+            return JsonSerializer.Deserialize<PclProblem>(body, PclJson.Options);
         }
         catch (Exception ex) when (ex is JsonException or PrusaConnectLocalApiException or IOException or HttpRequestException)
         {
-            return (null, null);
+            return null;
         }
     }
 }

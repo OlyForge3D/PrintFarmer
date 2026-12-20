@@ -10,13 +10,15 @@ using Microsoft.Extensions.Logging;
 namespace Farm.Backend.Plugin.PrusaConnectLocal;
 
 /// <summary>
-/// Read-only backend client for a single device on a Prusa Connect Local server.
+/// Backend client for a single device on a Prusa Connect Local server.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The printer's backend URL identifies the device (<c>/api/v1/devices/{uuid}</c>); see
-/// <see cref="PrusaConnectLocalDeviceUrl"/>. Every request is an HTTP GET issued through
-/// <see cref="PrusaConnectLocalApi"/>. The API key, when configured, is sent as a bearer token.
+/// <see cref="PrusaConnectLocalDeviceUrl"/>. Reads are HTTP GETs issued through
+/// <see cref="PrusaConnectLocalApi"/>; the only writes are the pause, resume and stop lifecycle
+/// commands, each submitted once and never replayed. The API key, when configured, is sent as a
+/// bearer token.
 /// </para>
 /// <para>
 /// History from Prusa Connect Local is observational only. It never supplies
@@ -499,6 +501,168 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             _logger.LogDebug("Prusa Connect Local connection test failed ({Kind})", ex.Kind);
             return false;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> PauseAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await PauseWithOutcomeAsync(baseUrl, credential, ct).ConfigureAwait(false)).Status == BackendControlStatus.Accepted;
+
+    /// <inheritdoc />
+    public async Task<bool> ResumeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await ResumeWithOutcomeAsync(baseUrl, credential, ct).ConfigureAwait(false)).Status == BackendControlStatus.Accepted;
+
+    /// <inheritdoc />
+    public async Task<bool> CancelAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await CancelWithOutcomeAsync(baseUrl, credential, ct).ConfigureAwait(false)).Status == BackendControlStatus.Accepted;
+
+    /// <inheritdoc />
+    public async Task<BackendControlOutcome> PauseWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.PausePrint, credential, ct).ConfigureAwait(false)).Outcome;
+
+    /// <inheritdoc />
+    public async Task<BackendControlOutcome> ResumeWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.ResumePrint, credential, ct).ConfigureAwait(false)).Outcome;
+
+    /// <inheritdoc />
+    public async Task<BackendControlOutcome> CancelWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.StopPrint, credential, ct).ConfigureAwait(false)).Outcome;
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalCommandSubmission> SendLifecycleCommandAsync(
+        string baseUrl,
+        PrusaConnectLocalLifecycleVerb verb,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            BackendControlOutcome invalid = BackendControlOutcome.Rejected(
+                "invalid_device_url",
+                "The printer URL is not a Prusa Connect Local device URL; the command was not sent.");
+            return new(invalid, null, false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        PclCommandResponse response;
+        try
+        {
+            // A fresh key per submission: the server only deduplicates while a command is running,
+            // and an uncertain submission is never replayed by this client.
+            response = await _api.SendLifecycleCommandAsync(
+                PrusaConnectLocalApi.CommandsUri(origin, deviceId),
+                verb,
+                Guid.NewGuid().ToString("N"),
+                Bearer(credential),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
+        {
+            _logger.LogWarning("Prusa Connect Local {Verb} delivery is unknown ({Failure})", verb, ex.GetType().Name);
+            BackendControlOutcome lost = BackendControlOutcome.Unknown(
+                "Prusa Connect Local did not answer; check the printer before retrying.");
+            return new(lost, null, false);
+        }
+
+        return MapCommandResponse(response);
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalCommandCompletion> GetCommandCompletionAsync(
+        string baseUrl,
+        string commandId,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(commandId) ||
+            !PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out _))
+        {
+            return PrusaConnectLocalCommandCompletion.Unknown;
+        }
+
+        PclHistoryCommand record;
+        try
+        {
+            record = await _api.GetJsonAsync<PclHistoryCommand>(
+                PrusaConnectLocalApi.CommandUri(origin, commandId), Bearer(credential), ct).ConfigureAwait(false);
+        }
+        catch (PrusaConnectLocalApiException ex)
+        {
+            _logger.LogDebug("Prusa Connect Local command record read failed ({Kind})", ex.Kind);
+            return PrusaConnectLocalCommandCompletion.Unknown;
+        }
+
+        return MapCompletion(record);
+    }
+
+    internal static PrusaConnectLocalCommandSubmission MapCommandResponse(PclCommandResponse response)
+    {
+        if (response.StatusCode == HttpStatusCode.OK)
+        {
+            PclPrinterResult? result = response.Result;
+            if (result?.Ok == true)
+            {
+                return new(BackendControlOutcome.Accepted(), Bound(result.CommandId), result.Pending == true);
+            }
+
+            if (result?.Ok == false && result.Pending != true && result.Duplicate != true)
+            {
+                BackendControlOutcome refused = BackendControlOutcome.Rejected(
+                    Bound(result.FaultCode) ?? "core.printer/COMMAND_REFUSED_WITHOUT_REASON",
+                    Bound(result.MachineReason) ?? "The printer refused the command.");
+                return new(refused, Bound(result.CommandId), false);
+            }
+
+            BackendControlOutcome unreadable = BackendControlOutcome.Unknown(
+                "Prusa Connect Local returned an unreadable command result; check the printer before retrying.");
+            return new(unreadable, null, false);
+        }
+
+        // The server validates the command before it reaches the printer, so these statuses prove it was not sent.
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+            or HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity)
+        {
+            PclProblem? problem = response.Problem;
+            BackendControlOutcome notSent = BackendControlOutcome.Rejected(
+                Bound(problem?.Code) ?? $"pcl_http_{(int)response.StatusCode}",
+                Bound(problem?.Detail) ?? Bound(problem?.Title) ?? "Prusa Connect Local refused the command before sending it.");
+            return new(notSent, null, false);
+        }
+
+        BackendControlOutcome unknown = BackendControlOutcome.Unknown(
+            $"Prusa Connect Local returned HTTP {(int)response.StatusCode}; check the printer before retrying.");
+        return new(unknown, null, false);
+    }
+
+    internal static PrusaConnectLocalCommandCompletion MapCompletion(PclHistoryCommand record)
+    {
+        if (record.OutcomeUnknown == true)
+        {
+            return PrusaConnectLocalCommandCompletion.Unknown;
+        }
+
+        return record.Status?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => PrusaConnectLocalCommandCompletion.Open,
+            "succeeded" => PrusaConnectLocalCommandCompletion.Succeeded,
+            "failed" or "refused" or "unauthorized" => PrusaConnectLocalCommandCompletion.Failed,
+            _ => PrusaConnectLocalCommandCompletion.Unknown,
+        };
+    }
+
+    private static string? Bound(string? value)
+    {
+        const int MaxLength = 200;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string trimmed = value.Trim();
+        return trimmed.Length <= MaxLength ? trimmed : trimmed[..MaxLength];
     }
 
     /// <inheritdoc />
