@@ -222,11 +222,22 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     private static func scrollToSelection(
         _ selected: PrinterDetailPanel, animated: Bool = false, proxy: ScrollViewProxy
     ) {
-        let transaction = Transaction(animation: animated ? .default : nil)
+        func reveal() {
+            proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
+            proxy.scrollTo(selected, anchor: .bottom)
+        }
         DispatchQueue.main.async {
-            withTransaction(transaction) {
-                proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
-                proxy.scrollTo(selected, anchor: .bottom)
+            guard animated else {
+                withTransaction(Transaction(animation: nil)) { reveal() }
+                return
+            }
+            // Selecting Control adds the Emergency Stop inset in the same update,
+            // and on iOS 27.2 that resize drops the animated scroll (#4162). Settle
+            // on the selection once the animation ends, without moving it again.
+            withAnimation(.default, completionCriteria: .logicallyComplete) {
+                reveal()
+            } completion: {
+                withTransaction(Transaction(animation: nil)) { reveal() }
             }
         }
     }
