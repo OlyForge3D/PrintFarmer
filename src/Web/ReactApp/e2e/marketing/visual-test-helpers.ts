@@ -85,6 +85,7 @@ export async function prepareVisualScene(context: BrowserContext, page: Page, sc
       printQueue: scene.printQueue,
       printerMaintenance: scene.printerMaintenance,
       printerGroupsPopulated: scene.printerGroupsPopulated,
+      prusaConnectLocal: scene.prusaConnectLocal,
       filesLibrary: scene.filesLibrary,
       filesLibraryPopulated: scene.filesLibraryPopulated,
       setupWizard: scene.setupWizard,

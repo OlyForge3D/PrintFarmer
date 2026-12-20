@@ -33,6 +33,7 @@ export type VisualScene = {
   printQueue?: boolean;
   printerMaintenance?: boolean;
   printerGroupsPopulated?: boolean;
+  prusaConnectLocal?: boolean;
   filesLibrary?: boolean;
   filesLibraryPopulated?: boolean;
   filesLibraryGcode?: boolean;
@@ -195,6 +196,25 @@ const toolbarAdminScenes: VisualScene[] = toolbarAdminStates.map(state => ({
     ? state.name.startsWith('analytics-') ? new RegExp(`${state.tab}$`) : state.tab
     : undefined,
 }));
+
+const prusaConnectLocalScenes: VisualScene[] = (['dark', 'light'] as const).flatMap(scheme =>
+  ([
+    ['desktop', { width: 1440, height: 1000 }],
+    ['mobile', { width: 390, height: 844 }],
+  ] as const).map(([form, viewport]) => ({
+    id: `web.admin.settings.prusa-connect-local.populated.${scheme}.${form}`,
+    surface: 'app' as const,
+    path: '/admin/settings?tab=integrations&sub=prusa-connect-local',
+    theme: scheme,
+    colorScheme: scheme,
+    viewport,
+    heading: 'Integrations',
+    headingLevel: 1 as const,
+    marker: 'Added via another PCL server',
+    contentMarkers: ['Failed', 'Identity unverified', 'Missing', 'Already in PrintFarmer via PrusaLink'],
+    prusaConnectLocal: true,
+  })),
+);
 
 const responsiveScenes: VisualScene[] = (
   [
@@ -1429,5 +1449,6 @@ export const visualScenes: VisualScene[] = [
   },
   ...inventoryScenes,
   ...toolbarAdminScenes,
+  ...prusaConnectLocalScenes,
   ...responsiveScenes,
 ];
