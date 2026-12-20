@@ -183,6 +183,11 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .onChange(of: selectorRowHeight) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
                 }
+                // Selecting Control adds the Emergency Stop inset after the
+                // selection scroll, shrinking this viewport (#4162).
+                .onChange(of: height) { _, _ in
+                    Self.scrollToSelection(selection, proxy: proxy)
+                }
             }
             .frame(height: height, alignment: .top)
             .background(Color.pfBackground)

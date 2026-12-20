@@ -1668,6 +1668,73 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         }
     }
 
+    /// #4162: returning to Control from another page adds the Emergency Stop
+    /// inset after the selector has scrolled, so the header viewport shrinks.
+    /// The selected Control button must still end fully inside it.
+    func test_returningToControlKeepsSelectedPanelVisibleAfterEmergencyStopInset() async throws {
+        let printer = try makePrinter(backend: .moonraker, name: "North Farm Printer Station Distinct Unit 02")
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
+            for textSize in [DynamicTypeSize.accessibility3, .accessibility5] {
+                for showsWebLink in [false, true] {
+                    let probe = PrinterDetailShellProbe()
+                    let content = PrinterDetailShellHarness(
+                        selection: .control, printer: printer, showsWebLink: showsWebLink, probe: probe
+                    )
+                    .environment(\.dynamicTypeSize, textSize)
+                    .frame(width: size.width, height: size.height)
+                    let (window, controller) = install(content)
+                    defer { window.isHidden = true }
+                    controller.safeAreaRegions = []
+                    window.frame.size = size
+                    controller.view.frame = window.bounds
+                    try await settle(controller)
+                    try await settle(controller)
+
+                    /// Scrolls the header like a user would, then taps the destination.
+                    func choose(_ panel: PrinterDetailPanel) async throws {
+                        let button = try panelControl("printer.detail.panel.select.\(panel.rawValue)", in: controller)
+                        if let header = enclosingScrollView(of: button) {
+                            header.scrollRectToVisible(button.convert(button.bounds, to: header), animated: false)
+                            try await settle(controller)
+                        }
+                        button.sendActions(for: .touchUpInside)
+                        try await settle(controller)
+                        try await settle(controller)
+                    }
+
+                    for away in [PrinterDetailPanel.status, .filament, .queue] {
+                        let context = "\(Int(size.width))x\(Int(size.height)) \(textSize) web=\(showsWebLink) via \(away.title)"
+                        try await choose(away)
+                        XCTAssertNil(probe.emergencyStopBarFrame, "Emergency Stop must leave with Control at \(context)")
+                        try await choose(.control)
+                        XCTAssertNotNil(probe.emergencyStopBarFrame, "Emergency Stop must return with Control at \(context)")
+
+                        let control = try panelControl("printer.detail.panel.select.control", in: controller)
+                        XCTAssertTrue(control.isSelected, context)
+                        let frame = control.convert(control.bounds, to: window)
+                        // Below the simulated status bar.
+                        var viewport = window.bounds.inset(by: UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0))
+                        if let header = enclosingScrollView(of: control) {
+                            viewport = viewport.intersection(header.convert(header.bounds, to: window))
+                        }
+                        XCTAssertTrue(
+                            Self.containsAtPixelPrecision(viewport, frame, scale: window.screen.scale),
+                            "Control \(frame) is not fully visible in \(viewport) at \(context)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /// Frame arithmetic leaves sub-pixel noise (125.33333333333333 vs
+    /// 125.33333333333331); compare whole device pixels, never whole points.
+    private static func containsAtPixelPrecision(_ outer: CGRect, _ inner: CGRect, scale: CGFloat) -> Bool {
+        func pixels(_ value: CGFloat) -> CGFloat { (value * scale).rounded() }
+        return pixels(inner.minX) >= pixels(outer.minX) && pixels(inner.maxX) <= pixels(outer.maxX)
+            && pixels(inner.minY) >= pixels(outer.minY) && pixels(inner.maxY) <= pixels(outer.maxY)
+    }
+
     func test_shortAccessibilityHostKeepsPrinterIdentityAndSelectedPanelVisible() async throws {
         let printerName = "North Farm Printer Station Distinct Unit 02"
         let printer = try makePrinter(backend: .moonraker, name: printerName)
