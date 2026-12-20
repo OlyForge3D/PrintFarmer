@@ -48,12 +48,12 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
 
     // MARK: - iOS 27 Contrast
 
-    private func relaunchCatalogRoot(_ state: String, appearance: String) {
+    private func relaunchCatalogRoot(_ state: String, appearance: String, contentSize: String = "L") {
         app.launchArguments = [
             "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-\(state)",
         ] + additionalLaunchArguments + [
             "-pf_theme_mode", appearance,
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(contentSize)",
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         relaunchAppForTest(additionalArguments: [])
@@ -95,6 +95,28 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
         }
     }
 
+    /// #4218, #4224: at AX3 and AX5 the Review & Retry actions and the inline
+    /// Certificate Trust title fit their bars.
+    func testRootSheetBarsFitAtAccessibilitySizes() throws {
+        continueAfterFailure = true
+        for size in ["AccessibilityXL", "AccessibilityXXXL"] {
+            relaunchCatalogRoot("offline-review", appearance: "light", contentSize: size)
+            let review = app.navigationBars["Review & Retry"]
+            XCTAssertTrue(review.waitForExistence(timeout: 15))
+            assertNavigationBarFits(
+                review, title: "Review & Retry", buttons: ["Cancel", "Retry as New"], in: app,
+                name: "offline-review-\(size)"
+            )
+            relaunchCatalogRoot("certificate", appearance: "light", contentSize: size)
+            let certificate = app.navigationBars["Verify Server"]
+            XCTAssertTrue(certificate.waitForExistence(timeout: 15))
+            assertNavigationBarFits(
+                certificate, title: "Verify Server", buttons: ["certificateTrustCancelToolbarButton"], in: app,
+                name: "certificate-\(size)"
+            )
+        }
+    }
+
     /// #4224: the native audit's live text-size round trip must not move the
     /// Certificate Trust content, or the audit measures text over the wrong fill.
     func testCertificateTrustRestoresContentAfterLiveTextSizeChanges() throws {
@@ -103,8 +125,10 @@ final class LoginFlowUITests: PrintFarmerUITestCase {
         XCTAssertTrue(endpoint.waitForExistence(timeout: 15))
         let before = endpoint.frame
         try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
-        XCTAssertTrue(endpoint.waitForExistence(timeout: 5))
-        XCTAssertEqual(endpoint.frame, before)
+        XCTAssertTrue(
+            endpoint.wait(for: \.frame, toEqual: before, timeout: 5),
+            "Endpoint moved from \(before) to \(endpoint.frame)"
+        )
     }
 
     // MARK: - Login Screen Presence

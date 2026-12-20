@@ -91,6 +91,7 @@ final class ThemeColorsTests: XCTestCase {
                 "Cancel", style: style,
                 NavigationStack { ServerEditorView(viewModel: editor, mode: .add) }
             )
+            #if DEBUG
             // #4218: a confirming action shares the opaque fill beside its dismiss.
             let review = try XCTUnwrap(UITestBootstrap.catalogOfflineWriteReview(in: [
                 "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-offline-review",
@@ -100,6 +101,41 @@ final class ThemeColorsTests: XCTestCase {
                     label, style: style,
                     OfflineWriteReviewSheet(review: review, onCancel: {}, onRetryAsNew: {})
                 )
+            }
+            #endif
+        }
+    }
+
+    /// #4218: the opaque control owns its disabled state. A disabled dismiss or
+    /// confirm action draws legible pfTextSecondary ink on its own fill, is
+    /// exposed as not enabled and ignores activation; once enabled it acts.
+    func test_opaqueToolbarActionsHonourEnabledState() async throws {
+        final class Taps { var labels: [String] = [] }
+        for isEnabled in [false, true] {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let taps = Taps()
+                let probe = NavigationStack {
+                    List { Text("Probe") }
+                        .navigationTitle("Probe")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .opaqueDismissToolbarItem("Skip", isEnabled: isEnabled) { taps.labels.append("Skip") }
+                        .opaqueConfirmToolbarItem("Create spool", placement: .primaryAction, isEnabled: isEnabled) {
+                            taps.labels.append("Create spool")
+                        }
+                }
+                for label in ["Skip", "Create spool"] {
+                    try await assertToolbarLabelContrast(
+                        label, style: style, probe, ink: isEnabled ? .pfTextPrimary : .pfTextSecondary
+                    ) { window in
+                        let button = try XCTUnwrap(VisibleText.elements(in: window).first {
+                            $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button)
+                        }, label)
+                        XCTAssertEqual(button.accessibilityTraits.contains(.notEnabled), !isEnabled, label)
+                        _ = button.accessibilityActivate()
+                    }
+                    XCTAssertEqual(taps.labels, isEnabled ? [label] : [], "\(label) enabled: \(isEnabled)")
+                    taps.labels.removeAll()
+                }
             }
         }
     }
@@ -134,6 +170,8 @@ final class ThemeColorsTests: XCTestCase {
         _ label: String,
         style: UIUserInterfaceStyle,
         _ content: Content,
+        ink: Color = .pfTextPrimary,
+        whileRendered: ((UIWindow) throws -> Void)? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
@@ -179,7 +217,8 @@ final class ThemeColorsTests: XCTestCase {
         let render = try XCTUnwrap(
             stable, "\(label) never rendered stably in the \(mode) navigation bar", file: file, line: line
         )
-        let reading = labelReading(render, expected: rgb8(Color.pfTextPrimary, style: style))
+        let reading = labelReading(render, expected: rgb8(ink, style: style))
+        try whileRendered?(window)
         try attach(render, reading, label: label, mode: mode, window: window)
 
         XCTAssertGreaterThanOrEqual(
@@ -200,7 +239,8 @@ final class ThemeColorsTests: XCTestCase {
         )
         // The measured frame must be the drawn capsule, not a wrapper, smaller
         // element or matching background: fill and edge end where it places them.
-        let onePixel = 1 / Double(render.scale)
+        // Pixel-to-point conversion carries floating-point noise at exactly one pixel.
+        let onePixel = 1 / Double(render.scale) + 1e-9
         for edge in render.edges {
             let fillEnd = edge.fill.map { "\($0) pt" } ?? "nowhere within \(edgeSearch) pt"
             let edgeEnd = edge.edge.map { "\($0) pt" } ?? "not found"
@@ -215,7 +255,7 @@ final class ThemeColorsTests: XCTestCase {
         let supported = reading.population >= reading.minimumPopulation && reading.spanPoints >= minimumLabelSpan
         XCTAssertTrue(
             supported,
-            "\(label) is not drawn in pfTextPrimary in \(mode) mode: \(reading.population) solid "
+            "\(label) is not drawn in its expected ink in \(mode) mode: \(reading.population) solid "
                 + "\(hex(reading.expected)) pixels over \(reading.spanPoints) pt on \(hex(reading.fill)); "
                 + "the most common other colour is \(other)",
             file: file,

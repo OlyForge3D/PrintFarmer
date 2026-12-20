@@ -24,13 +24,16 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 - **Certificate Trust (#4224)** — The warning heading uses higher-contrast
   text on iOS 27 and keeps its amber warning icon.
 
-- **iOS 27 contrast (#4224, #4251, #4218)** — Barcode Intake, Offline Queue
-  and Certificate Trust keep an inline title when text size changes, so their
+- **iOS 27 contrast (#4224, #4251, #4218)** — Scan, Barcode Intake, Offline
+  Queue and Certificate Trust keep an inline title when text size changes, so their
   content no longer shifts under the navigation bar. Certificate Trust's
   optional warning text uses higher-contrast text on iOS 27. Done, Skip,
   Cancel, Retry as New and Create spool in the scan result, barcode mapping,
   NFC link and Review & Retry sheets sit on the same opaque, outlined
-  background as Scan Done, in light and dark mode.
+  background as Scan Done, in light and dark mode; their labels stop growing
+  at accessibility sizes and show in the Large Content Viewer. Disabled
+  labels are dimmed. Retry as New can no longer queue a reviewed write twice
+  on a double tap.
 
 - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
   without a second full-width Abort below the row.

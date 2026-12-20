@@ -394,12 +394,12 @@ final class OperatorShellUITests: QueueUITestBase {
         XCTAssertTrue(firstRow.isHittable)
     }
 
-    /// #4224: the same live text-size round trip must leave Offline Queue and
-    /// Barcode Intake content in place for the native contrast audit.
-    func testOfflineQueueAndBarcodeIntakeRestoreContentAfterLiveTextSizeChanges() throws {
+    /// #4224: the same live text-size round trip must leave Offline Queue,
+    /// Barcode Intake and Scan content in place for the native contrast audit.
+    func testShellSheetsRestoreContentAfterLiveTextSizeChanges() throws {
         continueAfterFailure = true
         let base = app.launchArguments
-        for screen in ["offlineQueue", "barcodeIntake"] {
+        for screen in ["offlineQueue", "barcodeIntake", "scan"] {
             app.launchArguments = base
             relaunchAppForTest(additionalArguments: [
                 "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
@@ -411,6 +411,9 @@ final class OperatorShellUITests: QueueUITestBase {
                 app.buttons["navigation.account"].tap()
                 app.buttons["account.destination.offlineQueue"].tap()
                 content = app.descendants(matching: .any)["offlineQueue.empty"]
+            } else if screen == "scan" {
+                app.buttons["navigation.scan"].tap()
+                content = app.buttons["scan.nfc"]
             } else {
                 shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8).tap()
                 app.buttons["inventory.actions"].tap()

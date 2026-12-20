@@ -208,6 +208,17 @@ final class UITestBootstrapTests: XCTestCase {
         }
     }
 
+    func test_catalogOfflineReview_isSyntheticAndRequiresRootGates() throws {
+        XCTAssertNil(UITestBootstrap.catalogOfflineWriteReview(in: ["--uitesting-catalog-root-offline-review"]))
+        XCTAssertNil(UITestBootstrap.catalogOfflineWriteReview(in: [
+            "--uitesting-catalog-root", "--uitesting-catalog-root-offline-review"
+        ]))
+        let review = try XCTUnwrap(UITestBootstrap.catalogOfflineWriteReview(in: [
+            "--uitesting", "--uitesting-catalog-root", "--uitesting-catalog-root-offline-review"
+        ]))
+        XCTAssertEqual(review.currentOnHandBySku, ["BRACKET-01": 12])
+    }
+
     func test_catalogCertificate_isSyntheticAndRequiresRootGates() throws {
         XCTAssertNil(UITestBootstrap.catalogCertificateRequest(in: ["--uitesting-catalog-root-certificate"]))
         let request = try XCTUnwrap(UITestBootstrap.catalogCertificateRequest(in: [

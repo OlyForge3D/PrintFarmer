@@ -104,6 +104,10 @@ struct OpaqueDismissToolbarItem: ViewModifier {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(OpaqueDismissButtonStyle())
+        // Like system bar buttons, the label stops growing at accessibility
+        // sizes and is shown enlarged by the Large Content Viewer instead (#4218).
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityShowsLargeContentViewer()
         .disabled(!isEnabled)
         .hoverEffect(.highlight)
         // iOS 27 otherwise proposes a 44 × 44 bar-item square, clipping the capsule.

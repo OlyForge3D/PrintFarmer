@@ -75,9 +75,10 @@ struct CertificateTrustView: View {
         if let warning = request.warning {
           Section {
             HStack(alignment: .top) {
+              // Now that the text is neutral, the icon names the warning for VoiceOver.
               Image(systemName: "exclamationmark.shield.fill")
                 .foregroundStyle(Color.pfWarning)
-                .accessibilityHidden(true)
+                .accessibilityLabel("Warning")
               DynamicTypeText(text: warning, textColor: UIColor(warningTextColor))
             }
             .accessibilityIdentifier("certificateTrustWarningText")

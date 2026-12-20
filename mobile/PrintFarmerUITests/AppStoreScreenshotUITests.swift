@@ -203,6 +203,45 @@ struct ScreenshotPixelBuffer {
     }
 }
 
+extension XCTestCase {
+    /// #4218: at accessibility sizes a navigation bar's text actions and title
+    /// must stay inside the window and never overlap. Keeps the capture.
+    @MainActor
+    func assertNavigationBarFits(
+        _ bar: XCUIElement, title: String, buttons: [String], in app: XCUIApplication, name: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let window = app.windows.firstMatch.frame
+        var frames: [(String, CGRect)] = []
+        for label in buttons {
+            let button = bar.buttons[label]
+            XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name): \(label) missing", file: file, line: line)
+            XCTAssertTrue(button.isHittable, "\(name): \(label) not hittable", file: file, line: line)
+            frames.append((label, button.frame))
+        }
+        let titleText = bar.staticTexts[title]
+        if titleText.exists, !titleText.frame.isEmpty {
+            frames.append((title, titleText.frame))
+        }
+        for (label, frame) in frames {
+            XCTAssertTrue(
+                window.contains(frame), "\(name): \(label) \(frame) leaves the window \(window)", file: file, line: line
+            )
+        }
+        for (i, a) in frames.enumerated() {
+            for b in frames[(i + 1)...] {
+                XCTAssertFalse(
+                    a.1.intersects(b.1), "\(name): \(a.0) \(a.1) overlaps \(b.0) \(b.1)", file: file, line: line
+                )
+            }
+        }
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "bar-fit-\(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
 struct RenderedTextContrast {
     let ratio: Double
     let auditIssues: [String]
