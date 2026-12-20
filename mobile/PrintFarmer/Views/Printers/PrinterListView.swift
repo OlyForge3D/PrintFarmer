@@ -48,21 +48,6 @@ struct PrinterListView: View {
     @State private var attentionViewModel = AttentionFeedViewModel()
     @State private var retryTask: Task<Void, Never>?
     @State private var isSearchPresented = false
-    @FocusState private var isInlineSearchFocused: Bool
-    /// Set only by the Search button so the field does not refocus whenever Farm reappears.
-    @State private var focusesInlineSearchOnAppear = false
-
-    private var usesInlineSearch: Bool {
-        // From iOS 27.2 the floating search bar can keep its keyboard-up hit region over Farm
-        // after Return (#4240). Keep this until a fixed iOS release is verified.
-        guard #available(iOS 27.2, *) else { return false }
-        return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
-    }
-
-    /// An active query keeps the field visible, so Farm is never filtered without it.
-    private var showsInlineSearch: Bool {
-        usesInlineSearch && (isSearchPresented || !viewModel.searchText.isEmpty)
-    }
 
     private var iPadColumns: [GridItem] {
         sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
@@ -181,17 +166,6 @@ struct PrinterListView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if showsInlineSearch {
-                    inlineSearch
-                }
-            }
-            .onChange(of: usesInlineSearch) {
-                // A pending focus request belongs to the Search tap that preceded the mode switch.
-                focusesInlineSearchOnAppear = false
-                // Keep native search presented for a query that started inline.
-                if !viewModel.searchText.isEmpty { isSearchPresented = true }
-            }
             .navigationTitle(navigationContext.navigationTitle)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -203,19 +177,11 @@ struct PrinterListView: View {
             .modifier(
                 PresentedFarmSearch(
                     text: $viewModel.searchText,
-                    isPresented: $isSearchPresented,
-                    isEnabled: !usesInlineSearch
+                    isPresented: $isSearchPresented
                 )
             )
             .rootNavigationChrome(for: navigationContext.appTab) {
                 Button {
-                    if usesInlineSearch {
-                        if showsInlineSearch {
-                            isInlineSearchFocused = true
-                        } else {
-                            focusesInlineSearchOnAppear = true
-                        }
-                    }
                     isSearchPresented = true
                 } label: {
                     Image(systemName: "magnifyingglass")
@@ -234,63 +200,6 @@ struct PrinterListView: View {
                 destinationView(for: destination)
             }
         }
-    }
-
-    private var inlineSearch: some View {
-        HStack(spacing: 4) {
-            TextField("Search printers", text: Bindable(viewModel).searchText)
-                .textFieldStyle(.roundedBorder)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($isInlineSearchFocused)
-                .onAppear {
-                    guard focusesInlineSearchOnAppear else { return }
-                    focusesInlineSearchOnAppear = false
-                    isInlineSearchFocused = true
-                }
-                .onSubmit { isInlineSearchFocused = false }
-                .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
-                .accessibilityIdentifier("farm.search.field")
-
-            if !viewModel.searchText.isEmpty {
-                inlineSearchButton("Clear text", icon: "xmark.circle.fill") {
-                    viewModel.searchText = ""
-                }
-                .foregroundStyle(Color.pfTextSecondary)
-                .accessibilityIdentifier("farm.search.clear")
-            }
-
-            inlineSearchButton("Cancel search", icon: "xmark", action: cancelInlineSearch)
-                .accessibilityIdentifier("farm.search.cancel")
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 4)
-        .background(Color.pfBackground)
-        .accessibilityAction(.escape, cancelInlineSearch)
-    }
-
-    private func cancelInlineSearch() {
-        isInlineSearchFocused = false
-        isSearchPresented = false
-        viewModel.searchText = ""
-    }
-
-    private func inlineSearchButton(
-        _ title: LocalizedStringKey,
-        icon: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .labelStyle(.iconOnly)
-                .frame(
-                    minWidth: RootNavigationChrome.minimumTouchTarget,
-                    minHeight: RootNavigationChrome.minimumTouchTarget
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var activeNavigationPathCount: Int {
@@ -435,11 +344,16 @@ struct PrinterListView: View {
 private struct PresentedFarmSearch: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
-    let isEnabled: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func body(content: Content) -> some View {
+        let usesInlineSearch = FarmInlineSearchWorkaround.isNeeded(
+            sizeClass: sizeClass,
+            dynamicTypeSize: dynamicTypeSize
+        )
         Group {
-            if isEnabled && isPresented {
+            if isPresented && !usesInlineSearch {
                 content.searchable(
                     text: $text,
                     isPresented: $isPresented,
@@ -449,6 +363,116 @@ private struct PresentedFarmSearch: ViewModifier {
                 content
             }
         }
+        .modifier(FarmInlineSearchWorkaround(text: $text, isPresented: $isPresented, isActive: usesInlineSearch))
+    }
+}
+
+// MARK: - #4240 workaround (remove with #4255)
+
+/// From iOS 27.2 the floating search bar can keep its keyboard-up hit region over Farm after
+/// Return (#4240). In the affected configuration Farm uses this app-owned field instead.
+/// `isNeeded` is the only guard. To remove the workaround, delete this type and its use in
+/// `PresentedFarmSearch`, the UI-test launch argument, and FarmSearchTapUITests' canary.
+private struct FarmInlineSearchWorkaround: ViewModifier {
+    @Binding var text: String
+    @Binding var isPresented: Bool
+    let isActive: Bool
+    @FocusState private var isFocused: Bool
+    /// Set only by a Search request, so the field does not refocus whenever Farm reappears.
+    @State private var focusesOnAppear = false
+
+    static func isNeeded(sizeClass: UserInterfaceSizeClass?, dynamicTypeSize: DynamicTypeSize) -> Bool {
+        guard #available(iOS 27.2, *) else { return false }
+        #if DEBUG
+        // Lets the #4255 canary observe the native bar on the current OS.
+        if UITestBootstrap.isEnabled,
+           CommandLine.arguments.contains(UITestBootstrap.nativeFarmSearchLaunchArgument) {
+            return false
+        }
+        #endif
+        return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+    }
+
+    /// An active query keeps the field visible, so Farm is never filtered without it.
+    private var isShown: Bool {
+        isActive && (isPresented || !text.isEmpty)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isShown { field }
+            }
+            .onChange(of: isPresented) {
+                guard isActive, isPresented else { return }
+                // A query already shows the field; otherwise it appears in this update.
+                if text.isEmpty { focusesOnAppear = true } else { isFocused = true }
+            }
+            .onChange(of: isFocused) {
+                // Return or any other dismissal ends presentation; the query keeps the field shown.
+                if isActive && !isFocused { isPresented = false }
+            }
+            .onChange(of: isActive) {
+                focusesOnAppear = false
+                // Native search must stay presented for a query that started inline; the inline
+                // field is presented only while focused, and a query keeps it shown.
+                isPresented = !isActive && !text.isEmpty
+            }
+    }
+
+    private var field: some View {
+        HStack(spacing: 4) {
+            TextField("Search printers", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isFocused)
+                .onAppear {
+                    guard focusesOnAppear else { return }
+                    focusesOnAppear = false
+                    isFocused = true
+                }
+                .onSubmit { isFocused = false }
+                .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
+                .accessibilityIdentifier("farm.search.field")
+
+            if !text.isEmpty {
+                button("Clear text", icon: "xmark.circle.fill") { text = "" }
+                    .foregroundStyle(Color.pfTextSecondary)
+                    .accessibilityIdentifier("farm.search.clear")
+            }
+
+            button("Cancel search", icon: "xmark", action: cancel)
+                .accessibilityIdentifier("farm.search.cancel")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+        .background(Color.pfBackground)
+        .accessibilityAction(.escape, cancel)
+    }
+
+    private func cancel() {
+        isFocused = false
+        isPresented = false
+        text = ""
+    }
+
+    private func button(
+        _ title: LocalizedStringKey,
+        icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .frame(
+                    minWidth: RootNavigationChrome.minimumTouchTarget,
+                    minHeight: RootNavigationChrome.minimumTouchTarget
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
