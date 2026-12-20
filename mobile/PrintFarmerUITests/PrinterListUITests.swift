@@ -102,21 +102,17 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         )
         attachMoreMenuScreenshot("No NFC selected")
 
-        // ABS is a More menu material on both device families. iOS 27.2 may
-        // omit identifiers inside the menu's Section, so fall back to the label.
-        let abs = app.buttons.matching(
-            NSPredicate(format: "identifier == %@ OR (identifier == '' AND label == %@)",
-                        "inventory.filter.material.ABS", "ABS")
-        ).firstMatch
+        // ABS is a More menu material on both device families. #4165 keeps its
+        // identifier on iOS 27.2, so query it strictly on both sides of selection.
+        let abs = app.buttons["inventory.filter.material.ABS"]
         XCTAssertTrue(abs.waitForExistence(timeout: 5), "Overflow materials must remain available")
+        XCTAssertEqual(abs.label, "ABS")
         abs.tap()
 
         more.tap()
-        let selectedABS = app.buttons.matching(
-            NSPredicate(format: "(identifier == %@ OR identifier == '') AND label == %@",
-                        "inventory.filter.material.ABS", "Selected: ABS")
-        ).firstMatch
-        XCTAssertTrue(selectedABS.waitForExistence(timeout: 5), "The active material must be marked in text")
+        XCTAssertTrue(abs.waitForExistence(timeout: 5), "The active material must keep its identifier")
+        XCTAssertEqual(abs.label, "Selected: ABS", "The active material must be marked in text")
+        XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.ABS").count, 1)
         XCTAssertEqual(noNFC.label, "Selected: No NFC")
         attachMoreMenuScreenshot("ABS and No NFC selected")
     }
@@ -254,18 +250,20 @@ final class PrinterListUITests: PrintFarmerUITestCase {
     /// #4165: at XXXL, the first size that moves PETG behind More on compact
     /// width, every More choice keeps its identifier across selection.
     func testInventoryMoreChoicesKeepIdentifiersAtExtraLargeText() {
-        verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large")
+        verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large", selectedPrefix: "")
     }
 
     /// #4165: at the largest text size every More choice stays reachable by its
-    /// identifier by scrolling the menu.
+    /// identifier by scrolling the menu. #4199 marks the selected choice in its title there.
     func testInventoryMoreChoicesReachableAtLargestText() {
-        verifyMoreChoices(contentSize: "UICTContentSizeCategoryAccessibilityXXXL", capture: "largest")
+        verifyMoreChoices(
+            contentSize: "UICTContentSizeCategoryAccessibilityXXXL", capture: "largest", selectedPrefix: "Selected: "
+        )
     }
 
     /// Reaches every More choice by its identifier without choosing No NFC, then
     /// filters the real inventory by one overflow material and clears it again.
-    private func verifyMoreChoices(contentSize: String, capture: String) {
+    private func verifyMoreChoices(contentSize: String, capture: String, selectedPrefix: String) {
         relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", contentSize])
         let more = openInventoryFilters()
         let filters = app.descendants(matching: .any)["inventory.filters"]
@@ -336,7 +334,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertEqual(
             app.buttons.matching(identifier: "inventory.filter.material.\(target.material)").count, 1
         )
-        XCTAssertEqual(targetRow.label, target.material)
+        XCTAssertEqual(targetRow.label, selectedPrefix + target.material)
         attachInventoryScreen("4165-more-\(capture)-selected")
         targetRow.tap()
         XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Deselecting must close More")
