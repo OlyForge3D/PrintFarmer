@@ -266,8 +266,6 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
 
 @MainActor
 final class ScanStationUITests: ScanInteractionTestCase {
-    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
-    /// clear 4.5:1 against their rendered background, with no native finding.
     /// Catalog 05-scan: the full native audit (as the catalog runs it) changes
     /// text size live; Scan's rows must not be left over the wrong fill.
     func testScanSheetPassesNativeContrastAuditAcrossTextSizeRoundTrip() throws {
@@ -334,6 +332,8 @@ final class ScanStationUITests: ScanInteractionTestCase {
         }
     }
 
+    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
+    /// clear 4.5:1 against their rendered background, with no native finding.
     func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {
         // Report every site and appearance, not only the first failure.
         continueAfterFailure = true
