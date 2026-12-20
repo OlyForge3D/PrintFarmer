@@ -2107,9 +2107,16 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             try VNImageRequestHandler(cgImage: image).perform([request])
-            let text = try XCTUnwrap(request.results?.compactMap { $0.topCandidates(1).first }
-                .first { $0.string == title })
-            let words = try text.string.split(separator: " ").map { word in
+            // Vision can read the warning triangle as a letter before the heading.
+            let match = request.results?.compactMap { observation -> (VNRecognizedText, Range<String.Index>)? in
+                guard let text = observation.topCandidates(1).first,
+                      let range = text.string.range(of: title, options: [.anchored, .backwards]),
+                      range.lowerBound == text.string.startIndex
+                        || text.string[..<range.lowerBound].last?.isWhitespace == true else { return nil }
+                return (text, range)
+            }.first
+            let (text, titleRange) = try XCTUnwrap(match, "Heading not recognized in \(appearance) mode")
+            let words = try text.string[titleRange].split(separator: " ").map { word in
                 let box = try XCTUnwrap(text.boundingBox(for: word.startIndex..<word.endIndex)).boundingBox
                 let rect = try XCTUnwrap(ScreenshotPixelRect(
                     points: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
