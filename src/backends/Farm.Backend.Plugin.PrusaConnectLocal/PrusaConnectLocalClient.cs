@@ -87,6 +87,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         List<PrusaConnectLocalDeviceSummary> devices = [];
         HashSet<Guid> seen = [];
         bool duplicateSeen = false;
+        bool unreadablePrinterSeen = false;
         int? expectedTotal = null;
         int offset = 0;
 
@@ -100,10 +101,15 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             List<PclDevice> items = list.Items ?? [];
             foreach (PclDevice device in items)
             {
-                if (!string.Equals(device.Kind ?? "printer", "printer", StringComparison.OrdinalIgnoreCase) ||
-                    !Guid.TryParseExact(device.Id, "D", out Guid id) ||
-                    id == Guid.Empty)
+                if (!string.Equals(device.Kind ?? "printer", "printer", StringComparison.OrdinalIgnoreCase))
                 {
+                    continue;
+                }
+
+                if (!Guid.TryParseExact(device.Id, "D", out Guid id) || id == Guid.Empty)
+                {
+                    // A printer whose identity cannot be read may be a known device, so coverage is unproven.
+                    unreadablePrinterSeen = true;
                     continue;
                 }
 
@@ -130,7 +136,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
                 break;
             }
 
-            if (total < 0 || (expectedTotal is int previous && previous != total))
+            if (total < 0 || offset > total || (expectedTotal is int previous && previous != total))
             {
                 completeness = PrusaConnectLocalListingCompleteness.Inconsistent;
                 break;
@@ -139,7 +145,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             expectedTotal = total;
             if (offset >= total)
             {
-                completeness = duplicateSeen
+                completeness = duplicateSeen || unreadablePrinterSeen
                     ? PrusaConnectLocalListingCompleteness.Inconsistent
                     : PrusaConnectLocalListingCompleteness.Complete;
                 break;

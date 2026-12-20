@@ -277,7 +277,7 @@ public sealed class PrusaConnectLocalClientTests
         using var handler = new RecordingHandler(request =>
             request.RequestUri!.Query.Contains("offset=0", StringComparison.Ordinal)
                 ? Json($$"""{"items":[{"kind":"printer","id":"{{DeviceId}}","name":"A","model":"MK4","serial":"SYNTHETIC0001","connected":true}],"total":2,"limit":1,"offset":0}""")
-                : Json($$"""{"items":[{"kind":"printer","id":"{{OtherDeviceId}}","name":"B","connected":false},{"kind":"printer","id":"not-a-uuid"}],"total":2,"limit":1,"offset":1}"""));
+                : Json($$"""{"items":[{"kind":"printer","id":"{{OtherDeviceId}}","name":"B","connected":false}],"total":2,"limit":1,"offset":1}"""));
         using var client = CreateClient(handler);
 
         PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
@@ -289,6 +289,35 @@ public sealed class PrusaConnectLocalClientTests
         devices[0].DeviceUrl.Should().Be(DeviceUrl);
         devices[0].Serial.Should().Be("SYNTHETIC0001");
         devices[1].Connected.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ListDevicesAsync_NonPrinterItems_AreSkippedWithoutBreakingCompleteness()
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"camera","id":"not-a-uuid"}],"total":2}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Complete);
+        list.Devices.Should().ContainSingle().Which.DeviceId.Should().Be(Guid.Parse(DeviceId));
+    }
+
+    [Theory]
+    [InlineData("\"not-a-uuid\"")]
+    [InlineData("\"00000000-0000-0000-0000-000000000000\"")]
+    [InlineData("null")]
+    public async Task ListDevicesAsync_PrinterWithUnreadableId_IsInconsistent(string idJson)
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"printer","id":{{idJson}}}],"total":2}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+        list.Devices.Should().ContainSingle();
     }
 
     [Fact]
@@ -365,6 +394,21 @@ public sealed class PrusaConnectLocalClientTests
         PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
 
         list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ListDevicesAsync_MoreItemsThanReportedTotal_IsInconsistent(int total)
+    {
+        using var handler = new RecordingHandler(_ => Json(
+            $$"""{"items":[{"kind":"printer","id":"{{DeviceId}}"},{"kind":"printer","id":"{{OtherDeviceId}}"}],"total":{{total}}}"""));
+        using var client = CreateClient(handler);
+
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(new Uri(Origin));
+
+        list.Completeness.Should().Be(PrusaConnectLocalListingCompleteness.Inconsistent);
+        list.Devices.Should().HaveCount(2);
     }
 
     [Fact]
