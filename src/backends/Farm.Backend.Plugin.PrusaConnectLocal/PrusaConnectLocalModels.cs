@@ -89,6 +89,9 @@ internal sealed class PclJobHistoryPage
 internal sealed class PclStorageList
 {
     public List<PclStorage>? Items { get; set; }
+
+    /// <summary>False when the items predate the server's current printer connection.</summary>
+    public bool? Reported { get; set; }
 }
 
 /// <summary>A storage mount on a device.</summary>
@@ -101,6 +104,9 @@ internal sealed class PclStorage
     public string? Type { get; set; }
 
     public bool? ReadOnly { get; set; }
+
+    /// <summary>Bytes left; null when the printer reported no figure.</summary>
+    public long? FreeSpace { get; set; }
 }
 
 /// <summary>A directory listing.</summary>
@@ -175,6 +181,37 @@ internal sealed class PclPrinterCommand
 
     /// <summary>Idempotency key; deduplicates only while a command under it is still running.</summary>
     public string? Key { get; set; }
+
+    /// <summary>Argument values as text; omitted for verbs that take none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Args { get; set; }
+}
+
+/// <summary>The answer to a file upload (<c>PUT /api/v1/devices/{id}/files/content</c>).</summary>
+internal sealed class PclSendFileResult
+{
+    /// <summary>Where the file landed on the printer, storage-prefixed.</summary>
+    public string? Path { get; set; }
+
+    public PclTransfer? Transfer { get; set; }
+}
+
+/// <summary>A file transfer to a printer, as it ended.</summary>
+internal sealed class PclTransfer
+{
+    public string? TransferId { get; set; }
+
+    /// <summary>One of queued, sending, done, failed, cancelled or interrupted.</summary>
+    public string? State { get; set; }
+
+    public long? BytesTotal { get; set; }
+
+    public long? BytesSent { get; set; }
+
+    public string? Reason { get; set; }
+
+    /// <summary>What the server could not establish about a finished transfer; never a failure.</summary>
+    public string? Warning { get; set; }
 }
 
 /// <summary>The printer's answer to a command.</summary>

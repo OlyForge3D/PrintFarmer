@@ -54,10 +54,12 @@ public sealed record PrusaConnectLocalDeviceList(
 /// Client for printers exposed through a Prusa Connect Local server.
 /// </summary>
 /// <remarks>
-/// Reads are GET-only. The only writes are the pause, resume and stop lifecycle verbs, submitted
-/// once each with no retry. It implements no upload, start, G-code, temperature, movement or delete
-/// capability, and all motion/temperature control capabilities are reported as unsupported. Camera
-/// access is limited to listing the device's associated cameras and reading their snapshots.
+/// Reads are GET-only. The writes are the pause, resume and stop lifecycle verbs and dispatch
+/// (<see cref="ISupportsUploadAndPrint"/>: an upload to printer storage then one start command),
+/// each submitted once with no retry. It implements no standalone upload, G-code, temperature,
+/// movement or delete capability, and all motion/temperature control capabilities are reported as
+/// unsupported. Camera access is limited to listing the device's associated cameras and reading
+/// their snapshots.
 /// </remarks>
 public interface IPrusaConnectLocalClient :
     IBackendClient,
@@ -74,6 +76,7 @@ public interface IPrusaConnectLocalClient :
     ISupportsControlOutcomes,
     ISupportsPrinterCameraProfile,
     ISupportsTriggeredCameraSnapshot,
+    ISupportsUploadAndPrint,
     IDisposable
 {
     /// <summary>Submits one lifecycle command exactly once and reports its typed delivery outcome.</summary>

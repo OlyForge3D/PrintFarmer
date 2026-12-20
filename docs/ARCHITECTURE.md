@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands only)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; upload-and-start dispatch)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -656,7 +656,7 @@ App
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
 
-4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–2: monitoring plus pause, resume and stop)
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch)
    - One PrintFarmer printer per PCL device. The printer URL includes the device path:
      `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
@@ -684,6 +684,45 @@ App
      `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
      does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
      Cancel confirmation and Out of Service eligibility are unchanged.
+   - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
+     never uses the server's queue, slicer or `/print` route. The existing dispatch readiness
+     gates (online, idle, bed clear, fresh telemetry) run unchanged; the plugin advertises a
+     30-second telemetry cadence with a 60-second freshness limit so those gates can pass. One
+     dispatch is:
+     1. `GET .../storages` picks the printer's writable `usb` storage, else the first other
+        writable storage. No writable storage, too little reported free space or a failed read
+        fails before start.
+     2. `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code with an
+        exact `Content-Length` (non-seekable content is buffered first). `replace` matches the
+        same-name overwrite of the other backends, so the landed path equals the name the
+        dispatch attempt persisted. The upload cannot start a print, so any refusal, timeout or
+        transport loss here is **FailedBeforeStart**, and so is a transfer that did not end
+        `done` with every byte relayed at the requested path. A `warning` is logged, not failed.
+     3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
+        and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
+        **Accepted** and reports the landed path as the backend file identity (the command id is
+        not a job id). Only a proven refusal is **Rejected** and releases the claim: HTTP
+        400/401/403/404/409/422 (even when the problem body cannot be read in time), or HTTP 200
+        `ok: false` whose `fault_code` is present and is `core.printer/COMMAND_REFUSED`,
+        `core.printer/COMMAND_REFUSED_WITHOUT_REASON` or `core.printer/CAPABILITY_NOT_SUPPORTED`
+        and is not contradicted by `pending` or `duplicate`. Everything else after the request
+        may have left (any other status including 504, a timeout, transport loss, cancellation,
+        an unreadable or contradictory answer, or any other fault code, since the registry is
+        open) is **Unknown**: the claim is kept and queue reconciliation decides from printer
+        telemetry. Nothing re-dispatches automatically.
+
+     File names are sanitized for PCL path rules (no leading or trailing white space, no
+     trailing dot, no control characters, and `_` for the characters PrusaLink names avoid)
+     when the attempt is claimed; the client refuses an invalid name before sending anything.
+     Because the upload uses `replace=true`, a file already on the printer storage under the
+     same name is overwritten, as with the other backends.
+
+     Reconciliation compares a job's file name with the persisted identity but never adopts on
+     a name match alone; it also needs telemetry proving the job started after the claim.
+     Buddy firmware reports a long name as an 8.3 alias in the job path, so a `display_name`
+     that is itself a print file name is used, otherwise the last path segment; a title-only
+     `display_name` is never the identity. Freshness uses the time the device read was issued,
+     and SSE deltas do not advance it.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
@@ -713,8 +752,8 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - Motion and temperature control capabilities report `false`. Upload, dispatch, G-code and
-     live camera view are deferred to later phases. Printers are added by registering their
+   - Motion and temperature control capabilities report `false`. G-code and live camera view
+     are deferred to later phases. Printers are added by registering their
      server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with
      `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL

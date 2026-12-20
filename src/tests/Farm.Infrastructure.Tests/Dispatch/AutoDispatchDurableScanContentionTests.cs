@@ -94,7 +94,11 @@ public sealed class AutoDispatchDurableScanContentionTests : IAsyncLifetime, IDi
     public Task DisposeAsync()
     {
         Dispose();
-        SqliteConnection.ClearAllPools();
+        using (SqliteConnection pooledConnection = new(_connectionString))
+        {
+            SqliteConnection.ClearPool(pooledConnection);
+        }
+
         File.Delete(_databasePath);
         File.Delete(_databasePath + "-journal");
         return Task.CompletedTask;
