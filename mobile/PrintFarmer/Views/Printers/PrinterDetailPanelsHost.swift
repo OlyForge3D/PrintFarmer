@@ -194,8 +194,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
-                    // Settles on the current selection, not `selected`, so a quick
-                    // re-selection never snaps back to the panel left behind.
+                    // A superseded reveal leaves settling to the newer selection, so a
+                    // quick re-selection neither snaps back nor cuts its scroll short.
                     let current = $selection
                     Self.scrollToSelection(
                         selected, animated: previous != selected && !reduceMotion, proxy: proxy
@@ -246,7 +246,8 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             withAnimation(.default, completionCriteria: .logicallyComplete) {
                 reveal(selected)
             } completion: {
-                withTransaction(Transaction(animation: nil)) { reveal(settledSelection?() ?? selected) }
+                guard (settledSelection?() ?? selected) == selected else { return }
+                withTransaction(Transaction(animation: nil)) { reveal(selected) }
             }
         }
     }
