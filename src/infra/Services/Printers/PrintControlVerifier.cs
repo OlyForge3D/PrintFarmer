@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // </copyright>
 
+using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.SignalR;
 using Microsoft.AspNetCore.SignalR;
@@ -92,22 +93,31 @@ public sealed record PrintControlVerification(
         UpdatedAt);
 }
 
+/// <summary>Evidence position and printer activity captured immediately before a command is sent.</summary>
+/// <param name="Sequence">Only evidence after this position counts.</param>
+/// <param name="Activity">The printer's last reported activity from the same endpoint, when known.</param>
+public readonly record struct PrintControlEvidenceBaseline(long Sequence, ObservedPrintActivity? Activity);
+
 /// <summary>Receives provider evidence about printers and the commands sent to them.</summary>
+/// <remarks>
+/// Evidence names the printer as the reporting worker knows it, so evidence from a worker still bound to a
+/// printer's previous endpoint never applies to a command sent to its new one.
+/// </remarks>
 public interface IPrintControlEvidenceSink
 {
     /// <summary>Records the print activity a provider just published for a printer.</summary>
-    /// <param name="printerId">The printer.</param>
+    /// <param name="printer">The printer, with the endpoint the evidence came from.</param>
     /// <param name="activity">The activity it reported.</param>
-    void ObservePrinterActivity(Guid printerId, ObservedPrintActivity activity);
+    void ObservePrinterActivity(Printer printer, ObservedPrintActivity activity);
 
     /// <summary>Records how the provider settled one command.</summary>
-    /// <param name="printerId">The printer the command was sent to.</param>
+    /// <param name="printer">The printer the command was sent to, with the endpoint the evidence came from.</param>
     /// <param name="providerCommandId">The provider command id.</param>
     /// <param name="settled">
     /// <see cref="BackendControlCompletion.Completed"/> when the printer accepted the command,
     /// <see cref="BackendControlCompletion.Failed"/> when it failed or was refused, otherwise Unknown.
     /// </param>
-    void ObserveCommandSettled(Guid printerId, string providerCommandId, BackendControlCompletion settled);
+    void ObserveCommandSettled(Printer printer, string providerCommandId, BackendControlCompletion settled);
 }
 
 /// <summary>
@@ -123,8 +133,10 @@ public interface IPrintControlEvidenceSink
 /// </para>
 /// <para>
 /// Only physical state completes a command: a printer acknowledging a command is recorded but is not proof
-/// that the print paused, resumed or stopped. Only an explicit failure or refusal fails it. Verifications live
-/// in memory; after a restart they are reported as not tracked, never as failed.
+/// that the print paused, resumed or stopped. Completion requires a transition: the printer must be seen
+/// outside the requested state at or after the send, then in it, both from the endpoint the command was sent
+/// to. Only an explicit failure or refusal fails it, and that failure overrides any earlier verdict.
+/// Verifications live in memory; after a restart they are reported as not tracked, never as failed.
 /// </para>
 /// </remarks>
 public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposable
@@ -151,8 +163,8 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, List<Entry>> _byPrinter = [];
-    private readonly Dictionary<Guid, (ObservedPrintActivity Activity, long Sequence)> _latestActivity = [];
-    private readonly Dictionary<(Guid PrinterId, string CommandId), (BackendControlCompletion Settled, DateTimeOffset At)> _earlySettled = [];
+    private readonly Dictionary<Guid, ActivityLog> _activity = [];
+    private readonly Dictionary<(Guid PrinterId, string Endpoint, string CommandId), (BackendControlCompletion Settled, DateTimeOffset At)> _earlySettled = [];
     private long _sequence;
     private bool _disposed;
 
@@ -173,19 +185,13 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
         _clock = timeProvider ?? TimeProvider.System;
     }
 
-    /// <summary>
-    /// Position of the latest observed printer activity. Capture it before sending a command and pass it to
-    /// <see cref="Begin"/>, so only activity published after the send counts as evidence.
-    /// </summary>
-    public long EvidenceSequence
+    /// <summary>The endpoint fingerprint the verifier binds commands and evidence to.</summary>
+    /// <param name="printer">The printer as known to the caller.</param>
+    /// <returns>The fingerprint of its backend endpoint.</returns>
+    public static string EndpointFingerprint(Printer printer)
     {
-        get
-        {
-            lock (_gate)
-            {
-                return _sequence;
-            }
-        }
+        ArgumentNullException.ThrowIfNull(printer);
+        return Queue.ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
     }
 
     /// <summary>Whether the operation is one this verifier can confirm from printer activity.</summary>
@@ -196,17 +202,43 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
             or BackendControlOperation.Cancel or BackendControlOperation.Abort;
 
     /// <summary>
+    /// Captures the evidence position and the printer's last reported activity. Call it immediately before the
+    /// provider send starts and pass the result to <see cref="Begin"/>.
+    /// </summary>
+    /// <param name="printerId">The printer.</param>
+    /// <param name="endpointFingerprint">Fingerprint of the endpoint the command is about to be sent to.</param>
+    /// <returns>The baseline; its activity is null when none was reported for that endpoint.</returns>
+    public PrintControlEvidenceBaseline CaptureBaseline(Guid printerId, string endpointFingerprint)
+    {
+        lock (_gate)
+        {
+            return new(
+                _sequence,
+                _activity.TryGetValue(printerId, out ActivityLog? log) && log.Endpoint == endpointFingerprint ? log.Latest : null);
+        }
+    }
+
+    /// <summary>
     /// Starts verifying a command the provider accepted, or whose delivery is unknown but which it recorded.
     /// Any earlier unconfirmed command on the same printer becomes Unknown (superseded).
     /// </summary>
+    /// <remarks>
+    /// Only a transition counts: the requested state completes the command once the printer has been seen in
+    /// another state after the send, or was already in another state when it was sent. A printer that merely
+    /// keeps reporting the state it was already in never completes it.
+    /// </remarks>
     /// <param name="printerId">The printer.</param>
     /// <param name="endpointFingerprint">Fingerprint of the endpoint the command was sent to.</param>
     /// <param name="operation">The lifecycle command.</param>
     /// <param name="providerCommandId">The provider command id.</param>
-    /// <param name="sinceSequence"><see cref="EvidenceSequence"/> captured before the command was sent.</param>
+    /// <param name="baseline"><see cref="CaptureBaseline"/> taken immediately before the send.</param>
     /// <returns>The verification, or null when the command cannot be verified.</returns>
     public PrintControlVerification? Begin(
-        Guid printerId, string endpointFingerprint, BackendControlOperation operation, string providerCommandId, long sinceSequence)
+        Guid printerId,
+        string endpointFingerprint,
+        BackendControlOperation operation,
+        string providerCommandId,
+        PrintControlEvidenceBaseline baseline)
     {
         if (!CanVerify(operation) || string.IsNullOrWhiteSpace(providerCommandId) || string.IsNullOrWhiteSpace(endpointFingerprint))
         {
@@ -228,7 +260,10 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
                 Settle(earlier, PrintControlVerificationStatus.Unknown, PrintControlVerificationReasons.Superseded, changed);
             }
 
-            Entry entry = new(Guid.NewGuid(), printerId, endpointFingerprint, operation, providerCommandId, _clock.GetUtcNow());
+            Entry entry = new(Guid.NewGuid(), printerId, endpointFingerprint, operation, providerCommandId, _clock.GetUtcNow())
+            {
+                LeftTarget = baseline.Activity is { } before && !Confirms(operation, before),
+            };
             entries.Add(entry);
             while (entries.Count > MaxPerPrinter)
             {
@@ -237,17 +272,14 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
             }
 
             // Activity and settled events can be published before the provider's reply reaches us.
-            if (_earlySettled.Remove((printerId, providerCommandId), out var early))
+            if (_activity.TryGetValue(printerId, out ActivityLog? log) && log.Endpoint == endpointFingerprint)
             {
-                ApplySettled(entry, early.Settled, changed);
+                ReplayActivity(entry, log, baseline.Sequence, changed);
             }
 
-            if (entry.Status == PrintControlVerificationStatus.Pending &&
-                _latestActivity.TryGetValue(printerId, out var latest) &&
-                latest.Sequence > sinceSequence &&
-                Confirms(operation, latest.Activity))
+            if (_earlySettled.Remove((printerId, endpointFingerprint, providerCommandId), out var early))
             {
-                Settle(entry, PrintControlVerificationStatus.Completed, PrintControlVerificationReasons.PrinterStateObserved, changed);
+                ApplySettled(entry, early.Settled, changed);
             }
 
             if (entry.Status == PrintControlVerificationStatus.Pending)
@@ -272,27 +304,31 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
     {
         lock (_gate)
         {
-            return _byPrinter.TryGetValue(printerId, out List<Entry>? entries)
-                ? entries.LastOrDefault(e =>
-                    string.Equals(e.CommandId, providerCommandId, StringComparison.Ordinal) &&
-                    string.Equals(e.EndpointFingerprint, endpointFingerprint, StringComparison.Ordinal))?.Snapshot()
-                : null;
+            return FindEntry(printerId, endpointFingerprint, providerCommandId)?.Snapshot();
         }
     }
 
     /// <inheritdoc />
-    public void ObservePrinterActivity(Guid printerId, ObservedPrintActivity activity)
+    public void ObservePrinterActivity(Printer printer, ObservedPrintActivity activity)
     {
+        string endpoint = EndpointFingerprint(printer);
         List<PrintControlVerification> changed = [];
         lock (_gate)
         {
-            _latestActivity[printerId] = (activity, ++_sequence);
-            if (_byPrinter.TryGetValue(printerId, out List<Entry>? entries))
+            if (!_activity.TryGetValue(printer.Id, out ActivityLog? log) || log.Endpoint != endpoint)
+            {
+                // A different endpoint's history says nothing about this one.
+                log = new ActivityLog(endpoint);
+                _activity[printer.Id] = log;
+            }
+
+            log.Record(activity, ++_sequence);
+            if (_byPrinter.TryGetValue(printer.Id, out List<Entry>? entries))
             {
                 foreach (Entry entry in entries.Where(e =>
-                    e.Status == PrintControlVerificationStatus.Pending && Confirms(e.Operation, activity)))
+                    e.Status == PrintControlVerificationStatus.Pending && e.Endpoint == endpoint))
                 {
-                    Settle(entry, PrintControlVerificationStatus.Completed, PrintControlVerificationReasons.PrinterStateObserved, changed);
+                    ApplyActivity(entry, activity, changed);
                 }
             }
         }
@@ -301,26 +337,25 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
     }
 
     /// <inheritdoc />
-    public void ObserveCommandSettled(Guid printerId, string providerCommandId, BackendControlCompletion settled)
+    public void ObserveCommandSettled(Printer printer, string providerCommandId, BackendControlCompletion settled)
     {
         if (string.IsNullOrWhiteSpace(providerCommandId))
         {
             return;
         }
 
+        string endpoint = EndpointFingerprint(printer);
         List<PrintControlVerification> changed = [];
         lock (_gate)
         {
-            Entry? entry = _byPrinter.TryGetValue(printerId, out List<Entry>? entries)
-                ? entries.LastOrDefault(e => string.Equals(e.CommandId, providerCommandId, StringComparison.Ordinal))
-                : null;
+            Entry? entry = FindEntry(printer.Id, endpoint, providerCommandId);
             if (entry is not null)
             {
                 ApplySettled(entry, settled, changed);
             }
             else
             {
-                RememberEarly(printerId, providerCommandId, settled);
+                RememberEarly(printer.Id, endpoint, providerCommandId, settled);
             }
         }
 
@@ -368,7 +403,7 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
             using IServiceScope scope = _scopes.CreateScope();
             IPrintersService printers = scope.ServiceProvider.GetRequiredService<IPrintersService>();
             record = await printers
-                .ReadControlCompletionAsync(entry.PrinterId, entry.CommandId, entry.EndpointFingerprint, ct)
+                .ReadControlCompletionAsync(entry.PrinterId, entry.CommandId, entry.Endpoint, ct)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -436,24 +471,56 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
 
     private void ApplySettled(Entry entry, BackendControlCompletion settled, List<PrintControlVerification> changed)
     {
-        if (entry.Status != PrintControlVerificationStatus.Pending)
-        {
-            return;
-        }
-
         switch (settled)
         {
-            case BackendControlCompletion.Failed:
+            case BackendControlCompletion.Failed when entry.Status != PrintControlVerificationStatus.Failed:
+                // An explicit, command-specific failure outranks a coincidental state or an inconclusive end.
                 Settle(entry, PrintControlVerificationStatus.Failed, PrintControlVerificationReasons.CommandFailed, changed);
                 break;
-            case BackendControlCompletion.Completed when !entry.PrinterAccepted:
-                // The printer acknowledged the command; its state still has to show the effect.
+            case BackendControlCompletion.Completed when !entry.PrinterAccepted && entry.Status != PrintControlVerificationStatus.Failed:
+                // The printer acknowledged the command; only its state can show the effect.
                 entry.PrinterAccepted = true;
                 entry.UpdatedAt = _clock.GetUtcNow();
                 changed.Add(entry.Snapshot());
                 break;
         }
     }
+
+    private void ApplyActivity(Entry entry, ObservedPrintActivity activity, List<PrintControlVerification> changed)
+    {
+        if (!Confirms(entry.Operation, activity))
+        {
+            entry.LeftTarget = true;
+        }
+        else if (entry.LeftTarget)
+        {
+            Settle(entry, PrintControlVerificationStatus.Completed, PrintControlVerificationReasons.PrinterStateObserved, changed);
+        }
+    }
+
+    /// <summary>Applies activity published after the send but before <see cref="Begin"/>, in the order observed.</summary>
+    private void ReplayActivity(Entry entry, ActivityLog log, long sinceSequence, List<PrintControlVerification> changed)
+    {
+        long target = log.LastSeen.Where(a => Confirms(entry.Operation, a.Key)).Select(a => a.Value).DefaultIfEmpty(0).Max();
+        long other = log.LastSeen.Where(a => !Confirms(entry.Operation, a.Key)).Select(a => a.Value).DefaultIfEmpty(0).Max();
+        if (other > sinceSequence)
+        {
+            // Only the last sequence per state is kept, so an earlier other-then-target pair may be missed: conservative.
+            entry.LeftTarget = true;
+        }
+
+        if (entry.LeftTarget && target > sinceSequence && target > other)
+        {
+            Settle(entry, PrintControlVerificationStatus.Completed, PrintControlVerificationReasons.PrinterStateObserved, changed);
+        }
+    }
+
+    private Entry? FindEntry(Guid printerId, string endpointFingerprint, string providerCommandId) =>
+        _byPrinter.TryGetValue(printerId, out List<Entry>? entries)
+            ? entries.LastOrDefault(e =>
+                string.Equals(e.CommandId, providerCommandId, StringComparison.Ordinal) &&
+                string.Equals(e.Endpoint, endpointFingerprint, StringComparison.Ordinal))
+            : null;
 
     private void Settle(Entry entry, PrintControlVerificationStatus status, string reason, List<PrintControlVerification> changed)
     {
@@ -464,7 +531,7 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
         changed.Add(entry.Snapshot());
     }
 
-    private void RememberEarly(Guid printerId, string providerCommandId, BackendControlCompletion settled)
+    private void RememberEarly(Guid printerId, string endpointFingerprint, string providerCommandId, BackendControlCompletion settled)
     {
         DateTimeOffset now = _clock.GetUtcNow();
         foreach (var stale in _earlySettled.Where(e => now - e.Value.At > EarlySettledLifetime).Select(e => e.Key).ToList())
@@ -477,7 +544,7 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
             _earlySettled.Remove(_earlySettled.MinBy(e => e.Value.At).Key);
         }
 
-        _earlySettled[(printerId, providerCommandId)] = (settled, now);
+        _earlySettled[(printerId, endpointFingerprint, providerCommandId)] = (settled, now);
     }
 
     private void Broadcast(IEnumerable<PrintControlVerification> changed)
@@ -515,7 +582,7 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
 
         public Guid PrinterId { get; } = printerId;
 
-        public string EndpointFingerprint { get; } = endpointFingerprint;
+        public string Endpoint { get; } = endpointFingerprint;
 
         public BackendControlOperation Operation { get; } = operation;
 
@@ -526,6 +593,9 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
         public string Reason { get; set; } = PrintControlVerificationReasons.AwaitingEvidence;
 
         public bool PrinterAccepted { get; set; }
+
+        /// <summary>Whether the printer was seen outside the requested state at or after the send.</summary>
+        public bool LeftTarget { get; set; }
 
         public DateTimeOffset UpdatedAt { get; set; } = startedAt;
 
@@ -542,6 +612,23 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
             Deadline?.Dispose();
             RecordCheck = null;
             Deadline = null;
+        }
+    }
+
+    /// <summary>Activity reported for one printer from one endpoint; guarded by the verifier lock.</summary>
+    private sealed class ActivityLog(string endpoint)
+    {
+        public string Endpoint { get; } = endpoint;
+
+        public ObservedPrintActivity? Latest { get; private set; }
+
+        /// <summary>The last evidence sequence at which each activity was reported.</summary>
+        public Dictionary<ObservedPrintActivity, long> LastSeen { get; } = [];
+
+        public void Record(ObservedPrintActivity activity, long sequence)
+        {
+            Latest = activity;
+            LastSeen[activity] = sequence;
         }
     }
 }

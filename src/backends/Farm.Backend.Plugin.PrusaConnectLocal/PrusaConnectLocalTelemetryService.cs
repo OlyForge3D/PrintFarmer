@@ -471,8 +471,8 @@ public sealed class PrusaConnectLocalTelemetryService(
         _ => ObservedPrintActivity.Other,
     };
 
-    private void ObserveCommandSettled(Guid printerId, string commandId, BackendControlCompletion settled) =>
-        ObserveEvidence(sink => sink.ObserveCommandSettled(printerId, commandId, settled));
+    private void ObserveCommandSettled(Printer printer, string commandId, BackendControlCompletion settled) =>
+        ObserveEvidence(sink => sink.ObserveCommandSettled(printer, commandId, settled));
 
     /// <summary>Evidence is advisory: a failing sink must never disturb telemetry.</summary>
     private void ObserveEvidence(Action<IPrintControlEvidenceSink> observe)
@@ -649,7 +649,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                 .ConfigureAwait(false);
             if (status.IsOnline)
             {
-                ObserveEvidence(sink => sink.ObservePrinterActivity(printerId, MapActivity(status.State)));
+                ObserveEvidence(sink => sink.ObservePrinterActivity(printer, MapActivity(status.State)));
             }
         }
         finally
@@ -977,7 +977,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         if (TryParseCommandSettled(sseEvent.Data, out Guid settledDevice, out string commandId, out BackendControlCompletion settled) &&
                             _devices.TryGetValue(settledDevice, out Printer? settledPrinter))
                         {
-                            _owner.ObserveCommandSettled(settledPrinter.Id, commandId, settled);
+                            _owner.ObserveCommandSettled(settledPrinter, commandId, settled);
                         }
 
                         continue;

@@ -697,9 +697,11 @@ App
      `PrintControlVerifier` (infra singleton) verifies each handled command on the server. The
      telemetry service feeds it every published device state and every
      `com.prusa.connect.device.command.settled` event; both can arrive before the HTTP reply, so
-     it buffers them and counts only state published after the send. A matching state (paused,
-     printing, or stopped/idle/ready) completes the command; an explicit failure or refusal fails
-     it. One bounded command-record read runs 5 seconds after the send; it is a starting point,
+     it buffers them and counts only state published after the send, from the endpoint the
+     command was sent to. A transition into the matching state (paused, printing, or
+     stopped/idle/ready) completes the command; the printer must first be seen outside that
+     state at or after the send, so a printer already there does not confirm it. An explicit
+     failure or refusal fails it and overrides any earlier verdict. One bounded command-record read runs 5 seconds after the send; it is a starting point,
      and later evidence still settles the command. Anything unconfirmed after 90 seconds (the
      PCL 60 second command deadline plus following telemetry) becomes unknown, as does an
      unconfirmed command superseded by a newer one on the same printer. Verifications are held

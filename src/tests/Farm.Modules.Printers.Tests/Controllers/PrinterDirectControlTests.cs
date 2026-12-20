@@ -27,6 +27,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     private readonly PrintControlVerifier verifier = new(Mock.Of<IServiceScopeFactory>(), NullLogger<PrintControlVerifier>.Instance);
     private SqliteConnection keepAlive = null!;
 
+    /// <summary>The seeded printer as a telemetry worker would report it: same endpoint as the database row.</summary>
+    private Printer SeededPrinter => new() { Id = printerId, Name = "Direct motion", Backend = (int)PrinterBackend.Moonraker };
+
     public async Task InitializeAsync()
     {
         keepAlive = new SqliteConnection(connectionString);
@@ -419,6 +422,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: true));
         PrintersController controller = CreateCompletionController(db);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Printing);
 
         ActionResult<CommandResult> response = await controller.PauseAsync(printerId, default);
 
@@ -433,7 +437,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             (await controller.GetControlCompletionAsync(printerId, handle.Ref, default)).Value);
         Assert.Equal(("pending", "pause", handle.Id), (pending.Status, pending.Operation, pending.Id));
 
-        verifier.ObservePrinterActivity(printerId, ObservedPrintActivity.Paused);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused);
 
         ControlCompletionDto completed = Assert.IsType<ControlCompletionDto>(
             (await controller.GetControlCompletionAsync(printerId, handle.Ref, default)).Value);
@@ -443,6 +447,38 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         printers.Verify(p => p.ReadControlCompletionAsync(
             It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task PauseAsync_StateReachedBeforeTheSendStarts_IsNotEvidence_StateReachedDuringItIs()
+    {
+        await using AppDbContext db = CreateContext();
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Printing);
+
+        // Pre-send: the printer reports paused while access is still being checked.
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+            It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .Callback(() => verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused))
+            .ReturnsAsync(true);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted("already-paused", completionPending: false));
+        PrintersController controller = CreateCompletionController(db);
+
+        CommandResult early = Assert.IsType<CommandResult>((await controller.PauseAsync(printerId, default)).Value);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused);
+        Assert.Equal("pending", (await controller.GetControlCompletionAsync(printerId, early.Completion!.Ref, default)).Value!.Status);
+
+        // During the send: the printer leaves paused and pauses again, a real transition.
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Printing);
+                verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused);
+            })
+            .ReturnsAsync(BackendControlOutcome.Accepted("transition", completionPending: false));
+
+        CommandResult during = Assert.IsType<CommandResult>((await controller.PauseAsync(printerId, default)).Value);
+        Assert.Equal("completed", (await controller.GetControlCompletionAsync(printerId, during.Completion!.Ref, default)).Value!.Status);
     }
 
     [Fact]
@@ -539,7 +575,8 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         PrintersController controller = CreateCompletionController(db, exchange);
 
         CommandResult accepted = Assert.IsType<CommandResult>((await controller.PauseAsync(printerId, default)).Value);
-        verifier.ObservePrinterActivity(printerId, ObservedPrintActivity.Paused);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Printing);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused);
         ActionResult<ControlCompletionDto> read = await controller.GetControlCompletionAsync(printerId, accepted.Completion!.Ref, default);
 
         Assert.Equal("completed", Assert.IsType<ControlCompletionDto>(read.Value).Status);

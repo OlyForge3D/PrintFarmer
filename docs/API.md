@@ -181,11 +181,15 @@ controls under `/api/job-queue` include the same `completion` field.
 The server verifies the command itself; no browser or operator action is
 needed. It treats the command as `pending` (accepted, not yet confirmed) until:
 
-- `completed`: the printer reported the requested state after the command was
+- `completed`: the printer moved into the requested state after the command was
   sent (paused for Pause, printing for Resume, stopped/idle/ready for Cancel).
+  It must be seen outside that state first, at or after the send, so a printer
+  already in the requested state does not confirm a new command. Only state
+  from the endpoint the command was sent to counts.
   The printer acknowledging the command is reported as `printerAccepted: true`
   but is not proof of its effect.
 - `failed`: the printer or its host explicitly failed or refused the command.
+  An explicit failure overrides any earlier verdict, including `completed`.
 - `unknown`: no conclusive evidence within 90 seconds, a newer command was sent
   to the same printer first (`superseded`), or the server no longer holds the
   command, for example after a restart (`not_tracked`). The command may still

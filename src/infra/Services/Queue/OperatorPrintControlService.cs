@@ -163,20 +163,25 @@ public sealed class OperatorPrintControlService(
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
-        // Only printer activity published after this point can confirm the command.
-        long evidenceSince = verifier?.EvidenceSequence ?? 0;
+        // Only printer activity published after the send starts can confirm the command.
+        PrintControlEvidenceBaseline baseline = default;
+        async Task<BackendControlOutcome> SendWithBaselineAsync()
+        {
+            baseline = verifier?.CaptureBaseline(printerId, printer.EndpointHash) ?? default;
+            return await SendAsync(printerId, operation, ct);
+        }
 
         // An emergency stop must not queue behind the observation writer.
-        Task<BackendControlOutcome>? stop = operation == BackendControlOperation.EmergencyStop ? SendAsync(printerId, operation, ct) : null;
+        Task<BackendControlOutcome>? stop = operation == BackendControlOperation.EmergencyStop ? SendWithBaselineAsync() : null;
         Guid? receiptId = target is { AttemptId: not null }
             ? await RegisterSenderAsync(db, printerId, printer, target, operation, actor, requestedJobId, ct)
             : null;
-        BackendControlOutcome outcome = await (stop ?? SendAsync(printerId, operation, ct));
+        BackendControlOutcome outcome = await (stop ?? SendWithBaselineAsync());
 
         // The printer recorded this id even if bookkeeping below downgrades the result to unknown.
         // The server verifies it from provider evidence; the handle lets callers read that verdict.
         ControlCompletionHandle? completion = outcome.Status is BackendControlStatus.Accepted or BackendControlStatus.Unknown
-            ? TryIssueCompletion(printerId, printer.EndpointHash, operation, outcome.ProviderCommandId, evidenceSince)
+            ? TryIssueCompletion(printerId, printer.EndpointHash, operation, outcome.ProviderCommandId, baseline)
             : null;
 
         try
@@ -248,7 +253,7 @@ public sealed class OperatorPrintControlService(
 
     /// <summary>A sent command must still report its delivery result if a reference cannot be issued.</summary>
     private ControlCompletionHandle? TryIssueCompletion(
-        Guid printerId, string endpointFingerprint, BackendControlOperation operation, string? providerCommandId, long evidenceSince)
+        Guid printerId, string endpointFingerprint, BackendControlOperation operation, string? providerCommandId, PrintControlEvidenceBaseline baseline)
     {
         if (completionReferences is null || string.IsNullOrWhiteSpace(providerCommandId))
         {
@@ -256,7 +261,7 @@ public sealed class OperatorPrintControlService(
         }
 
         PrintControlVerification? verification =
-            verifier?.Begin(printerId, endpointFingerprint, operation, providerCommandId, evidenceSince);
+            verifier?.Begin(printerId, endpointFingerprint, operation, providerCommandId, baseline);
 
         try
         {

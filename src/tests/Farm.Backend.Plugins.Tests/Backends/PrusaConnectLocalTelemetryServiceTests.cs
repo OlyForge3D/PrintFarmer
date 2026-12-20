@@ -272,9 +272,9 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         await WaitUntilAsync(() => sink.Invocations.Any(i => i.Method.Name == nameof(IPrintControlEvidenceSink.ObserveCommandSettled)) &&
             sink.Invocations.Any(i => i.Method.Name == nameof(IPrintControlEvidenceSink.ObservePrinterActivity)));
-        sink.Verify(s => s.ObserveCommandSettled(printer.Id, "01J0CMD", BackendControlCompletion.Failed), Times.AtLeastOnce);
-        sink.Verify(s => s.ObservePrinterActivity(printer.Id, ObservedPrintActivity.Paused), Times.AtLeastOnce);
-        sink.Verify(s => s.ObservePrinterActivity(It.IsAny<Guid>(), It.Is<ObservedPrintActivity>(a => a != ObservedPrintActivity.Paused)), Times.Never);
+        sink.Verify(s => s.ObserveCommandSettled(It.Is<Printer>(p => p.Id == printer.Id && p.ServerUrl == printer.ServerUrl), "01J0CMD", BackendControlCompletion.Failed), Times.AtLeastOnce);
+        sink.Verify(s => s.ObservePrinterActivity(It.Is<Printer>(p => p.Id == printer.Id && p.ServerUrl == printer.ServerUrl), ObservedPrintActivity.Paused), Times.AtLeastOnce);
+        sink.Verify(s => s.ObservePrinterActivity(It.IsAny<Printer>(), It.Is<ObservedPrintActivity>(a => a != ObservedPrintActivity.Paused)), Times.Never);
     }
 
     private static Printer CreatePrinter(int ordinal, string deviceId) => new()
