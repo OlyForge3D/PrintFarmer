@@ -203,6 +203,74 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ListDevices_ReturnsLinkedPrinterAndOtherServerNames()
+    {
+        PrusaConnectLocalServer first = await AddServerAsync(null);
+        PrusaConnectLocalServer second = await AddServerAsync(null, "http://192.0.2.20:8080");
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(first.Id, default);
+        _directory.Devices = [Device(DeviceB, "SN-A")];
+        _ = await CreateSync().SyncAsync(second.Id, default);
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        PrusaConnectLocalDeviceDto enrolled = (await service.ListDevicesAsync(first.Id, default))!.Single();
+        PrusaConnectLocalDeviceDto conflict = (await service.ListDevicesAsync(second.Id, default))!.Single();
+
+        enrolled.PrinterName.Should().Be("Printer SN-A");
+        enrolled.ConflictServerName.Should().BeNull();
+        conflict.State.Should().Be(PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere);
+        conflict.ConflictPrinterName.Should().Be("Printer SN-A");
+        conflict.ConflictServerName.Should().Be(first.Name, "the other server is named, not this one");
+    }
+
+    [Fact]
+    public async Task TestConnection_UsesStoredKeyOnlyForTheSavedOriginAndSavesNothing()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync("secret");
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+
+        PrusaConnectLocalConnectionTestResult? same = await CreateSync().TestConnectionAsync(
+            new PrusaConnectLocalConnectionTestRequest { ServerId = server.Id, BaseUrl = "HTTP://192.0.2.10:8080/" }, default);
+        PrusaConnectLocalConnectionTestResult? moved = await CreateSync().TestConnectionAsync(
+            new PrusaConnectLocalConnectionTestRequest { ServerId = server.Id, BaseUrl = "http://198.51.100.7:8080" }, default);
+
+        same.Should().Be(new PrusaConnectLocalConnectionTestResult(true, null, 2));
+        moved.Should().Be(new PrusaConnectLocalConnectionTestResult(false, PrusaConnectLocalServerSyncService.KeyRequiredForNewUrl, 0));
+        _directory.ApiKeys.Should().Equal("secret");
+        _directory.Origins.Should().Equal(new Uri(Origin));
+        PrusaConnectLocalServer stored = await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync();
+        stored.LastSyncAttemptAtUtc.Should().BeNull();
+        (await _db.PrusaConnectLocalDevices.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TestConnection_EnteredKeyIsSentToTheEnteredOriginAndFailuresAreSanitized()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync("secret");
+        _directory.Failure = new HttpRequestException("denied: Bearer typed", null, System.Net.HttpStatusCode.Unauthorized);
+
+        PrusaConnectLocalConnectionTestResult? result = await CreateSync().TestConnectionAsync(
+            new PrusaConnectLocalConnectionTestRequest { ServerId = server.Id, BaseUrl = "http://198.51.100.7:8080", ApiKey = " typed " }, default);
+
+        result.Should().Be(new PrusaConnectLocalConnectionTestResult(false, "Authentication failed. Check the API key.", 0));
+        _directory.ApiKeys.Should().Equal("typed");
+        _directory.Origins.Should().Equal(new Uri("http://198.51.100.7:8080"));
+    }
+
+    [Fact]
+    public async Task TestConnection_RejectsUnknownServersAndInvalidUrls()
+    {
+        PrusaConnectLocalConnectionTestResult? unknown = await CreateSync().TestConnectionAsync(
+            new PrusaConnectLocalConnectionTestRequest { ServerId = Guid.NewGuid(), BaseUrl = Origin, ApiKey = "typed" }, default);
+        Func<Task> invalid = () => CreateSync().TestConnectionAsync(
+            new PrusaConnectLocalConnectionTestRequest { BaseUrl = "http://192.0.2.10/api/v1/devices" }, default);
+
+        unknown.Should().BeNull();
+        await invalid.Should().ThrowAsync<ArgumentException>();
+        _directory.ApiKeys.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Sync_DeletedEnrolledPrinter_IsNotReAddedUntilRetried()
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);
@@ -503,9 +571,12 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
 
         public List<string?> ApiKeys { get; } = [];
 
+        public List<Uri> Origins { get; } = [];
+
         public Task<IReadOnlyList<PrusaConnectLocalDeviceInfo>> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct)
         {
             ApiKeys.Add(apiKey);
+            Origins.Add(origin);
             return Failure is null ? Task.FromResult(Devices) : Task.FromException<IReadOnlyList<PrusaConnectLocalDeviceInfo>>(Failure);
         }
     }

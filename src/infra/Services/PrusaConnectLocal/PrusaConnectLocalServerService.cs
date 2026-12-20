@@ -23,7 +23,11 @@ public sealed record PrusaConnectLocalServerDto(
     int AttentionCount,
     int MissingCount);
 
-/// <summary>A device in a server's enrolment ledger.</summary>
+/// <summary>
+/// A device in a server's enrolment ledger. <c>PrinterName</c> and <c>ConflictPrinterName</c> name the linked and
+/// blocking printers when they still exist; <c>ConflictServerName</c> names another Prusa Connect Local server
+/// through which the blocking printer is enrolled, if any.
+/// </summary>
 public sealed record PrusaConnectLocalDeviceDto(
     Guid Id,
     Guid DeviceId,
@@ -38,7 +42,10 @@ public sealed record PrusaConnectLocalDeviceDto(
     PrusaConnectLocalDeviceState State,
     string? StateDetail,
     Guid? PrinterId,
-    Guid? ConflictPrinterId);
+    Guid? ConflictPrinterId,
+    string? PrinterName = null,
+    string? ConflictPrinterName = null,
+    string? ConflictServerName = null);
 
 /// <summary>Request to register a server.</summary>
 public sealed class CreatePrusaConnectLocalServerRequest
@@ -247,7 +254,7 @@ public sealed class PrusaConnectLocalServerService(
             .ThenBy(d => d.DeviceId)
             .ToListAsync(ct)
             .ConfigureAwait(false);
-        return devices.Select(ToDto).ToList();
+        return await ToDtosAsync(serverId, devices, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -273,7 +280,7 @@ public sealed class PrusaConnectLocalServerService(
                 _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
 
-            return ToDto(device);
+            return (await ToDtosAsync(serverId, [device], ct).ConfigureAwait(false))[0];
         }
         finally
         {
@@ -320,6 +327,14 @@ public sealed class PrusaConnectLocalServerService(
 
     private string? ProtectKey(string? apiKey)
     {
+        string? normalized = NormalizeApiKey(apiKey);
+        return normalized is null ? null : protector.Protect(normalized);
+    }
+
+    /// <summary>Trims an entered API key, treating blank as no key.</summary>
+    /// <exception cref="ArgumentException">The key is too long or contains control characters.</exception>
+    internal static string? NormalizeApiKey(string? apiKey)
+    {
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             return null;
@@ -331,7 +346,52 @@ public sealed class PrusaConnectLocalServerService(
             throw new ArgumentException("API key is invalid.");
         }
 
-        return protector.Protect(trimmed);
+        return trimmed;
+    }
+
+    private async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>> ToDtosAsync(
+        Guid serverId,
+        IReadOnlyList<PrusaConnectLocalDevice> devices,
+        CancellationToken ct)
+    {
+        List<Guid> printerIds = devices
+            .SelectMany(d => new[] { d.PrinterId, d.ConflictPrinterId })
+            .OfType<Guid>()
+            .Distinct()
+            .ToList();
+        List<Guid> conflictIds = devices.Select(d => d.ConflictPrinterId).OfType<Guid>().Distinct().ToList();
+
+        Dictionary<Guid, string> printerNames = printerIds.Count == 0
+            ? []
+            : await db.Printers
+                .AsNoTracking()
+                .Where(p => printerIds.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, p => p.Name, ct)
+                .ConfigureAwait(false);
+
+        // The other server through which a conflicting printer is enrolled.
+        Dictionary<Guid, string> conflictServers = [];
+        if (conflictIds.Count > 0)
+        {
+            var links = await db.PrusaConnectLocalDevices
+                .AsNoTracking()
+                .Where(d => d.PrinterId != null && conflictIds.Contains(d.PrinterId.Value) && d.ServerId != serverId)
+                .OrderBy(d => d.Server!.Name)
+                .Select(d => new { PrinterId = d.PrinterId!.Value, ServerName = d.Server!.Name })
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+            foreach (var link in links)
+            {
+                _ = conflictServers.TryAdd(link.PrinterId, link.ServerName);
+            }
+        }
+
+        return devices.Select(d => ToDto(d) with
+        {
+            PrinterName = d.PrinterId is Guid p ? printerNames.GetValueOrDefault(p) : null,
+            ConflictPrinterName = d.ConflictPrinterId is Guid c ? printerNames.GetValueOrDefault(c) : null,
+            ConflictServerName = d.ConflictPrinterId is Guid s ? conflictServers.GetValueOrDefault(s) : null,
+        }).ToList();
     }
 
     private async Task EnsureUniqueAsync(string baseUrl, Guid? excludeId, CancellationToken ct)

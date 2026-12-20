@@ -38,7 +38,32 @@ public interface IPrusaConnectLocalServerSyncService
     /// <param name="ct">Cancellation token.</param>
     /// <returns>One result per enabled server.</returns>
     Task<IReadOnlyList<PrusaConnectLocalSyncResult>> SyncAllEnabledAsync(CancellationToken ct);
+
+    /// <summary>Checks that a server can be enumerated with the given settings, without saving anything.</summary>
+    /// <param name="request">The URL, optional key and optional existing server to test.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The result, or null when <see cref="PrusaConnectLocalConnectionTestRequest.ServerId"/> does not exist.</returns>
+    /// <exception cref="ArgumentException">The URL or key is invalid.</exception>
+    Task<PrusaConnectLocalConnectionTestResult?> TestConnectionAsync(PrusaConnectLocalConnectionTestRequest request, CancellationToken ct);
 }
+
+/// <summary>Request to test a Prusa Connect Local server connection.</summary>
+public sealed class PrusaConnectLocalConnectionTestRequest
+{
+    /// <summary>An existing server whose stored key may be used when <see cref="ApiKey"/> is blank.</summary>
+    public Guid? ServerId { get; set; }
+
+    public string BaseUrl { get; set; } = string.Empty;
+
+    /// <summary>The key to test. When blank, an existing server's stored key is used for its saved URL only.</summary>
+    public string? ApiKey { get; set; }
+}
+
+/// <summary>Outcome of a connection test.</summary>
+/// <param name="Succeeded">Whether the server could be enumerated.</param>
+/// <param name="Error">The sanitized failure, when not succeeded.</param>
+/// <param name="DevicesFound">Devices listed by the server.</param>
+public sealed record PrusaConnectLocalConnectionTestResult(bool Succeeded, string? Error, int DevicesFound);
 
 /// <summary>
 /// Read-only enumeration of Prusa Connect Local servers that enrols each physical printer once.
@@ -73,7 +98,72 @@ public sealed class PrusaConnectLocalServerSyncService(
 
     internal const string KeyUnreadable = "The stored API key could not be decrypted. Re-enter the key.";
 
+    internal const string KeyRequiredForNewUrl = "Enter the API key to test a different URL.";
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalConnectionTestResult?> TestConnectionAsync(
+        PrusaConnectLocalConnectionTestRequest request,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string baseUrl = PrusaConnectLocalServerService.NormalizeBaseUrl(request.BaseUrl);
+        string? apiKey = PrusaConnectLocalServerService.NormalizeApiKey(request.ApiKey);
+
+        if (apiKey is null && request.ServerId is Guid serverId)
+        {
+            PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.Id == serverId, ct)
+                .ConfigureAwait(false);
+            if (server is null)
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrEmpty(server.EncryptedApiKey))
+            {
+                // Never send a stored key to an origin it was not saved for.
+                if (!string.Equals(server.BaseUrl, baseUrl, StringComparison.Ordinal))
+                {
+                    return new PrusaConnectLocalConnectionTestResult(false, KeyRequiredForNewUrl, 0);
+                }
+
+                if (!TryDecryptKey(server.EncryptedApiKey, out apiKey))
+                {
+                    return new PrusaConnectLocalConnectionTestResult(false, KeyUnreadable, 0);
+                }
+            }
+        }
+        else if (request.ServerId is Guid existingId &&
+            !await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == existingId, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (directory is null)
+        {
+            return new PrusaConnectLocalConnectionTestResult(false, "The Prusa Connect Local backend is not available.", 0);
+        }
+
+        try
+        {
+            IReadOnlyList<PrusaConnectLocalDeviceInfo> listed = await directory
+                .ListDevicesAsync(new Uri(baseUrl), apiKey, ct)
+                .ConfigureAwait(false);
+            return new PrusaConnectLocalConnectionTestResult(true, null, listed.Count);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Prusa Connect Local connection test failed");
+            return new PrusaConnectLocalConnectionTestResult(false, DescribeFailure(ex), 0);
+        }
+    }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrusaConnectLocalSyncResult>> SyncAllEnabledAsync(CancellationToken ct)
