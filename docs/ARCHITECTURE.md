@@ -706,8 +706,8 @@ App
      - `Enrolled`: a printer was created (In Service, auto-dispatch off, detached from model
        dispatch defaults) or an existing printer for the same device UUID and server origin was
        linked. The server's address and key are copied to linked printers on each sync.
-     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
-       in-place backend switch is a follow-up.
+     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added until an
+       administrator resolves the device (below).
      - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
        server, another PCL address, or (same serial) another device identifier on the same
        server. Serials are compared trimmed and upper-cased.
@@ -715,6 +715,12 @@ App
        enrolled printer whose ledger row has no serial) could not be read, or the device has no
        serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
        blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
+       PrusaLink and PCL report serials in different formats, so a serial mismatch never rules
+       out a PrusaLink printer (issue #4272): a device is also held here while any unlinked
+       PrusaLink printer of the same model exists (PCL model codes such as `COREONEL` are mapped
+       to catalog models), or while any unlinked PrusaLink printer exists when either model is
+       unknown. Disabled printers count as possible matches but never block because their
+       serial cannot be read.
      - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
        printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
      A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
@@ -736,6 +742,20 @@ App
      a different URL requires the key to be re-entered, so a stored key is never sent to a new
      origin. `PUT .../servers/{id}` enforces the same rule: changing the URL of a server with a
      stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
+   - **Manual resolution (issue #4272).** For `IdentityUnverified`, `MigrationCandidate` and
+     `AlreadyEnrolledElsewhere` rows, `GET .../devices/{rowId}/resolution-candidates` lists
+     same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
+     (busy, or already linked to another device). `POST .../devices/{rowId}/resolve` with
+     `{ printerId }` switches that printer to the device in place, keeping its ID, history,
+     stats and settings, or with `{ addAsNew: true }` creates a new printer. A printer with an
+     active or assigned job, a cached active print or an unresolved dispatch attempt is refused
+     by name. The switch advances the printer's configuration revision and invalidates the
+     printer cache; its earlier backend, address and credentials are kept as a protected
+     `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve` restores that
+     connection when `canUndoResolution` is true, and the device needs resolving again. Both
+     actions are audit-logged with `ResolvedAtUtc` and `ResolvedBy`. The admin page shows
+     *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
+     "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.
 
 ### Catalog Integration
 
