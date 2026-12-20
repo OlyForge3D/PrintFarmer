@@ -758,6 +758,13 @@ public static class ServiceCollectionExtensions
         // Register PrintersService from Infrastructure layer - core business logic for any UI implementation
         _ = services.AddScoped<Farm.Infrastructure.Services.Printers.IPrintersService, Farm.Infrastructure.Services.Printers.PrintersService>();
 
+        // Prusa Connect Local server registry, enrolment ledger and sync (issue #4242). The device
+        // directory and periodic discovery are registered by the Prusa Connect Local plugin.
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerService>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerSyncService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerSyncService>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrinterSerialReader, Farm.Infrastructure.Services.PrusaConnectLocal.BackendPrinterSerialReader>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalPrinterEnroller, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalPrinterEnroller>();
+
         // Guided filament swap validation (per-tool material requirement check against a scanned spool).
         _ = services.AddScoped<
             Farm.Infrastructure.Services.Printers.IPrinterToolheadSwapValidator,

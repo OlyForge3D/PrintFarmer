@@ -693,9 +693,38 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - All printer control capabilities report `false`. Upload, dispatch, controls, G-code,
-     live camera view and network discovery are deferred to later phases. Discover device URLs with
-     the server's device list, then add each printer manually.
+   - All printer control capabilities report `false`. Upload, dispatch, controls, G-code and
+     live camera view are deferred to later phases. Printers are added by registering their
+     server (below) or manually with a device URL.
+   - **Server-level discovery (issue #4242).** Register each PCL server once with
+     `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL
+     (`http(s)://host[:port]`, no path) and an optional bearer key. The key is stored protected
+     and is write-only (responses expose only `hasApiKey`). `PrusaConnectLocalServerDiscoveryService`
+     enumerates every enabled server with a read-only `GET /api/v1/devices` one minute after
+     start-up and then every five minutes; `POST .../{id}/sync` runs one pass immediately.
+     Each listed device gets a ledger row (`GET .../{id}/devices`) with one of these states:
+     - `Enrolled`: a printer was created (In Service, auto-dispatch off, detached from model
+       dispatch defaults) or an existing printer for the same device UUID and server origin was
+       linked. The server's address and key are copied to linked printers on each sync.
+     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
+       in-place backend switch is a follow-up.
+     - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
+       server, another PCL address, or (same serial) another device identifier on the same
+       server. Serials are compared trimmed and upper-cased.
+     - `IdentityUnverified`: an existing PrusaLink or unlinked PCL printer's serial (or an
+       enrolled printer whose ledger row has no serial) could not be read, or the device has no
+       serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
+       blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
+     - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
+       printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
+     A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
+     are untouched. An unexpected failure during a pass (for example a database error) also
+     records `lastSyncError`. A stored key that cannot be decrypted fails the sync and must be
+     re-entered. Server origins are limited to 200 characters so device URLs fit the printer
+     URL column. Devices missing from a successful enumeration are flagged
+     `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
+     retries are serialized per API process; running several API instances against one
+     database can race on enrolment.
 
 ### Catalog Integration
 
