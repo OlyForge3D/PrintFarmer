@@ -455,15 +455,8 @@ struct ServerEditorView: View {
         }
         .navigationTitle(showsNavigationTitle ? title : "")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
-        .toolbar {
-            if showsCancel && !dynamicTypeSize.isAccessibilitySize {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Text("Cancel")
-                            .font(.body)
-                    }
-                }
-            }
+        .opaqueDismissToolbarItem("Cancel", isPresented: showsCancel && !dynamicTypeSize.isAccessibilitySize) {
+            dismiss()
         }
         .onAppear(perform: prepare)
         .onDisappear {
