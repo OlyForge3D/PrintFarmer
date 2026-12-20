@@ -129,7 +129,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => goToStep(false)} disabled={resolveMutation.isPending}>Back</Button>
             <Button variant="primary" onClick={handleConfirm} loading={resolveMutation.isPending}>
-              {chosen ? 'Switch printer' : 'Add printer'}
+              {!chosen ? 'Add printer' : chosen.backend === 'PrusaConnectLocal' ? 'Move printer' : 'Switch printer'}
             </Button>
           </div>
         )}

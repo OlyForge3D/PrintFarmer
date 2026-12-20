@@ -367,7 +367,8 @@ describe('PrusaConnectLocalServersPage', () => {
     await user.click(within(dialog).getByRole('radio', { name: /Remote 05/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
     const confirm = await screen.findByRole('dialog', { name: 'Move Remote 05 to North lab?' });
-    await user.click(within(confirm).getByRole('button', { name: 'Switch printer' }));
+    expect(within(confirm).queryByRole('button', { name: 'Switch printer' })).not.toBeInTheDocument();
+    await user.click(within(confirm).getByRole('button', { name: 'Move printer' }));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Remote 05 now connects through North lab.'));
   });
