@@ -436,6 +436,8 @@ private struct FarmInlineSearchWorkaround: ViewModifier {
 
             if !text.isEmpty {
                 button("Clear text", icon: "xmark.circle.fill") {
+                    // Presenting keeps the field shown while the emptied query hands focus back.
+                    isPresented = true
                     text = ""
                     isFocused = true
                 }

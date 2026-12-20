@@ -184,7 +184,10 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 clear.tap()
                 if clearsInline {
                     // Clear must keep the inline field editing, not close search (#4240).
-                    XCTAssertTrue(inline.exists && app.keyboards.element.exists, "Clear must keep the search field and keyboard")
+                    XCTAssertTrue(
+                        inline.waitForExistence(timeout: 2) && app.keyboards.element.waitForExistence(timeout: 8),
+                        "Clear must keep the search field and keyboard"
+                    )
                 } else {
                     field = presentField()
                 }
@@ -1727,6 +1730,13 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         app.buttons["farm.search.clear"].tap()
         XCTAssertTrue(field.exists, "Clearing a directly edited query must keep the search field")
         XCTAssertTrue(app.keyboards.element.exists, "Clearing a directly edited query must keep the keyboard")
+
+        // Clear on a kept query that is not being edited must start a new search, not cancel.
+        field.typeText("Prusa MK4 #1\n")
+        XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Clear on a submitted query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Clear on a submitted query must keep editing")
     }
 
     /// Canary for #4255: with the workaround disabled, the native bar must still swallow the tap.
