@@ -325,6 +325,22 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         (await _db.Printers.AsNoTracking().SingleAsync()).Backend.Should().Be((int)PrinterBackend.PrusaLink);
     }
 
+    [Fact]
+    public async Task UpgradeFamilyPrinter_IsNotACandidate_AndCannotBeSwitched()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("MK4S");
+        Printer mk4 = await AddPrinterAsync("mk4-01", PrusaLinkBackend, "Prusa MK4");
+        Printer mk4s = await AddPrinterAsync("mk4s-01", PrusaLinkBackend, "Prusa MK4S");
+
+        IReadOnlyList<PrusaConnectLocalResolutionCandidateDto> candidates = (await CreateService().ListCandidatesAsync(server.Id, device.Id, default))!;
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = mk4.Id }, Actor, default);
+
+        candidates.Select(c => c.PrinterId).Should().Equal(mk4s.Id);
+        result.Error.Should().NotBeNull("a switch would keep the MK4's model and build envelope");
+        (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == mk4.Id)).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+    }
+
     private const PrinterBackend PrusaLinkBackend = PrinterBackend.PrusaLink;
 
     private PrusaConnectLocalDeviceResolutionService CreateService()
@@ -394,7 +410,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             _ = _db.PrinterModels.Add(model);
         }
 
-        string host = name switch { "col1" => "192.0.2.36", "col2" => "192.0.2.38", "col3" => "192.0.2.37", "col-1" => "192.0.2.39", _ => "192.0.2.86" };
+        string host = name switch { "col1" => "192.0.2.36", "col2" => "192.0.2.38", "col3" => "192.0.2.37", "col-1" => "192.0.2.39", "mk4-01" => "192.0.2.41", "mk4s-01" => "192.0.2.42", _ => "192.0.2.86" };
         Printer printer = new()
         {
             Id = Guid.NewGuid(),

@@ -473,7 +473,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         // PrusaLink and Prusa Connect Local report serials in different formats, so a mismatch never rules a
         // PrusaLink printer out. Any same-model PrusaLink printer may be this device and needs an operator.
         List<Printer> possiblySame = candidates
-            .Where(p => p.Backend == (int)PrinterBackend.PrusaLink && MayBeSameModel(device.Model, p))
+            .Where(p => p.Backend == (int)PrinterBackend.PrusaLink && MayBeSameModel(device.Model, p, includeUpgrades: true))
             .OrderByDescending(p => p.IsEnabled)
             .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -658,10 +658,13 @@ public sealed class PrusaConnectLocalServerSyncService(
         UpgradeFamilyByCatalogModel.TryGetValue(catalogModel, out string? family) ? family : catalogModel;
 
     /// <summary>
-    /// Whether a printer could be the same physical model as a device, including in-place upgrades. Unknown device
-    /// models, and printers whose catalog model is not one the table maps to, are never ruled out.
+    /// Whether a printer could be the same physical model as a device. Unknown device models, and printers whose
+    /// catalog model is not one the table maps to, are never ruled out. With <paramref name="includeUpgrades"/>,
+    /// models a printer can be upgraded between in place also match: sync uses this so an upgraded PrusaLink printer
+    /// still holds its device, while resolution candidates stay exact so a switch never keeps another model's
+    /// build envelope.
     /// </summary>
-    internal static bool MayBeSameModel(string? deviceModel, Printer printer)
+    internal static bool MayBeSameModel(string? deviceModel, Printer printer, bool includeUpgrades = false)
     {
         string? printerModel = printer.Model?.Name?.Trim();
         if (string.IsNullOrWhiteSpace(deviceModel) ||
@@ -672,7 +675,9 @@ public sealed class PrusaConnectLocalServerSyncService(
             return true;
         }
 
-        return string.Equals(UpgradeFamily(catalogModel), UpgradeFamily(printerModel), StringComparison.OrdinalIgnoreCase);
+        return includeUpgrades
+            ? string.Equals(UpgradeFamily(catalogModel), UpgradeFamily(printerModel), StringComparison.OrdinalIgnoreCase)
+            : string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string DescribeBlockers(List<Printer> printers)

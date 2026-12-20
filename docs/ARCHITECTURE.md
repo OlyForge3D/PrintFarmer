@@ -718,8 +718,9 @@ App
        PrusaLink and PCL report serials in different formats, so a serial mismatch never rules
        out a PrusaLink printer (issue #4272): a device is also held here while any unlinked
        PrusaLink printer of the same model exists (PCL model codes such as `COREONEL` are mapped
-       to catalog models; MK4, MK4S and CORE One count as one family because they can be upgraded
-       in place), or while any unlinked PrusaLink printer exists when either model is unknown.
+       to catalog models; MK4, MK4S and CORE One count as one family here because they can be
+       upgraded in place, so an upgraded PrusaLink printer still holds its device), or while any
+       unlinked PrusaLink printer exists when either model is unknown.
        Disabled printers count as possible matches but never block because their serial cannot
        be read. Even a disabled or retired PrusaLink printer therefore holds every device of its
        model until each device is resolved by hand (below) or the printer is deleted.
@@ -746,7 +747,8 @@ App
      stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
    - **Manual resolution (issue #4272).** For `IdentityUnverified`, `MigrationCandidate` and
      `AlreadyEnrolledElsewhere` rows, `GET .../devices/{rowId}/resolution-candidates` lists
-     same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
+     exactly same-model PrusaLink and PCL printers (no upgrade family, so a switch never keeps
+     another model's build envelope) with an `unavailableReason` when one cannot be picked
      (busy, or already linked to another device). `POST .../devices/{rowId}/resolve` with
      `{ printerId }` switches that printer to the device in place, keeping its ID, history,
      stats and settings, or with `{ addAsNew: true }` creates a new printer. Adding as new is
