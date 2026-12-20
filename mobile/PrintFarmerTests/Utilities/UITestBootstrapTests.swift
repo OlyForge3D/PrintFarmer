@@ -123,7 +123,7 @@ final class UITestBootstrapTests: XCTestCase {
         func tick(_ beat: UInt64, _ second: TimeInterval, cpu: TimeInterval?) -> String? {
             probe.tick(
                 beat: beat, at: second, mainThreadCPU: cpu,
-                loadAverage: { loadReads += 1; return [8, 4, 2] }, processorCount: 4
+                loadAverage: { loadReads += 1; return [7.99, 4, 2] }, processorCount: 4
             )
         }
         XCTAssertNil(tick(1, 0, cpu: 1.0))
@@ -136,10 +136,75 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(
             tick(2, 5, cpu: 5.75),
             "UI-test main run loop stalled for 3s; main-thread CPU 0.75s (25% of stall); "
-                + "host load 8.00/4.00/2.00 on 4 CPUs; "
+                + "host load 7.99/4.00/2.00 on 4 CPUs; "
                 + "aborting to retain the main-thread backtrace (#3013)"
         )
         XCTAssertEqual(loadReads, 1)
+    }
+
+    /// Ticks one stall from second 0 with a constant main-thread CPU share and
+    /// host load, returning the second the watchdog fired and its message.
+    private func firstAbort(
+        limit: TimeInterval = 20,
+        starvedLimit: TimeInterval = 45,
+        cpuShare: Double,
+        load1: Double,
+        processorCount: Int = 3
+    ) -> (second: Int, message: String)? {
+        var probe = UITestMainThreadStallProbe(limit: limit, starvedLimit: starvedLimit)
+        for second in 0...120 {
+            if let message = probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: 10 + cpuShare * Double(second),
+                loadAverage: { [load1, load1, load1] }, processorCount: processorCount
+            ) {
+                return (second, message)
+            }
+        }
+        return nil
+    }
+
+    func test_stallProbe_defersAProgressingMainThreadStarvedByTheHostUntilTheStarvedLimit() throws {
+        // #4248: XCTest's AX traversal on the main thread ran 100-800x slower
+        // at host load in the hundreds on 3 CPUs and tripped the 20s limit.
+        let abort = try XCTUnwrap(firstAbort(cpuShare: 0.1, load1: 6))
+        XCTAssertEqual(abort.second, 45)
+        XCTAssertEqual(
+            abort.message,
+            "UI-test main run loop stalled for 45s; main-thread CPU 4.50s (10% of stall); "
+                + "host load 6.00/6.00/6.00 on 3 CPUs; "
+                + "deferred past the stall limit for host starvation; "
+                + "aborting to retain the main-thread backtrace (#3013)"
+        )
+        XCTAssertLessThan(UITestMainThreadStallProbe.starvedLimit, 60, "Must abort before XCTest's 60s snapshot timeout")
+    }
+
+    func test_stallProbe_stillAbortsBlockedBusyOrUnloadedStallsAtTheLimit() {
+        // Blocked (deadlock or wait): no main-thread progress even under load.
+        XCTAssertEqual(firstAbort(cpuShare: 0, load1: 600)?.second, 20)
+        XCTAssertEqual(firstAbort(cpuShare: 0.01, load1: 600)?.second, 20)
+        // Busy: the main thread holds a CPU, so load does not explain the stall.
+        XCTAssertEqual(firstAbort(cpuShare: 0.5, load1: 600)?.second, 20)
+        XCTAssertEqual(firstAbort(cpuShare: 1, load1: 600)?.second, 20)
+        // Unloaded: load below twice the CPU count is not starvation.
+        XCTAssertEqual(firstAbort(cpuShare: 0.1, load1: 5.99)?.second, 20)
+        XCTAssertFalse(firstAbort(cpuShare: 0.1, load1: 5.99)?.message.contains("deferred") ?? true)
+    }
+
+    func test_stallProbe_abortsADeferredStallOnceTheHostRecovers() {
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        var load1 = 600.0
+        var fired: (Int, String)?
+        for second in 0...60 where fired == nil {
+            if second == 30 { load1 = 1 }
+            if let message = probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: 0.1 * Double(second),
+                loadAverage: { [load1, load1, load1] }, processorCount: 3
+            ) {
+                fired = (second, message)
+            }
+        }
+        XCTAssertEqual(fired?.0, 30)
+        XCTAssertTrue(fired?.1.contains("deferred past the stall limit for host starvation") ?? false)
     }
 
     func test_stallReport_readsCPUTimeOfTheCallingThread() throws {

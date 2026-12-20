@@ -3216,14 +3216,14 @@ struct UITestMainThreadStallMeter {
 /// (#4248). Over the stalled window, main-thread CPU near 0% means it was
 /// blocked (deadlock or wait). Near 100% means it was busy (app or XCTest
 /// work). A low but nonzero share with host load above the CPU count means
-/// the thread was runnable but starved by the host. The 20s limit is
-/// deliberately unchanged until recurrences are classified with this data.
+/// the thread was runnable but starved by the host.
 enum UITestMainThreadStallReport {
     static func message(
         stalled: TimeInterval,
         mainThreadCPU: TimeInterval?,
         loadAverage: [Double]?,
-        processorCount: Int
+        processorCount: Int,
+        deferredForStarvation: Bool = false
     ) -> String {
         let cpu: String
         if let mainThreadCPU, stalled > 0 {
@@ -3240,7 +3240,8 @@ enum UITestMainThreadStallReport {
         } else {
             load = "host load unavailable"
         }
-        return "UI-test main run loop stalled for \(Int(stalled))s; \(cpu); \(load); "
+        let deferral = deferredForStarvation ? "deferred past the stall limit for host starvation; " : ""
+        return "UI-test main run loop stalled for \(Int(stalled))s; \(cpu); \(load); \(deferral)"
             + "aborting to retain the main-thread backtrace (#3013)"
     }
 
@@ -3268,12 +3269,44 @@ enum UITestMainThreadStallReport {
 
 /// Pairs the stall meter with a main-thread CPU baseline covering the same
 /// window, and produces the abort text once the stall reaches its limit.
+///
+/// A stall explained by host starvation is deferred up to `starvedLimit`
+/// (#4248): host load at least `starvedLoadPerCPU` times the CPU count, and
+/// a main thread that is still progressing (CPU share at least
+/// `minimumProgressShare`, so not blocked) without holding a CPU (share below
+/// `maximumStarvedShare`, so not busy). On hosted runners XCTest's own
+/// accessibility traversal on the app's main thread ran 100-800x slower under
+/// load and tripped the limit. A deadlock or busy loop still aborts at
+/// `limit`, and every stall aborts at `starvedLimit`, before XCTest's 60s
+/// snapshot timeout.
 struct UITestMainThreadStallProbe {
+    static let starvedLimit: TimeInterval = 45
+    static let starvedLoadPerCPU = 2.0
+    static let minimumProgressShare = 0.02
+    static let maximumStarvedShare = 0.5
+
     private var meter: UITestMainThreadStallMeter
     private var cpuAtStallStart: TimeInterval?
+    private var deferredForStarvation = false
+    private let starvedLimit: TimeInterval
 
-    init(limit: TimeInterval) {
+    init(limit: TimeInterval, starvedLimit: TimeInterval = UITestMainThreadStallProbe.starvedLimit) {
         meter = UITestMainThreadStallMeter(limit: limit)
+        self.starvedLimit = max(limit, starvedLimit)
+    }
+
+    static func isStarved(
+        stalled: TimeInterval,
+        mainThreadCPU: TimeInterval?,
+        loadAverage: [Double]?,
+        processorCount: Int
+    ) -> Bool {
+        guard stalled > 0, let mainThreadCPU, let load1 = loadAverage?.first,
+              processorCount > 0 else { return false }
+        let share = max(0, mainThreadCPU) / stalled
+        return load1 >= starvedLoadPerCPU * Double(processorCount)
+            && share >= minimumProgressShare
+            && share < maximumStarvedShare
     }
 
     /// Returns the abort message when the stall reaches the limit, else nil.
@@ -3287,14 +3320,28 @@ struct UITestMainThreadStallProbe {
         let fired = meter.tick(beat: beat, at: now)
         // The meter restarts its window whenever it reports zero stall, so the
         // CPU baseline restarts with it and both cover the same interval.
-        if meter.stalled == 0 { cpuAtStallStart = cpu }
+        if meter.stalled == 0 {
+            cpuAtStallStart = cpu
+            deferredForStarvation = false
+        }
         guard fired else { return nil }
         let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
+        let load = loadAverage()
+        if meter.stalled < starvedLimit, Self.isStarved(
+            stalled: meter.stalled,
+            mainThreadCPU: consumed,
+            loadAverage: load,
+            processorCount: processorCount
+        ) {
+            deferredForStarvation = true
+            return nil
+        }
         return UITestMainThreadStallReport.message(
             stalled: meter.stalled,
             mainThreadCPU: consumed,
-            loadAverage: loadAverage(),
-            processorCount: processorCount
+            loadAverage: load,
+            processorCount: processorCount,
+            deferredForStarvation: deferredForStarvation
         )
     }
 }

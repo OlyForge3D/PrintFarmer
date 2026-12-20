@@ -434,7 +434,7 @@ jobs:
         working-directory: mobile
         run: |
           set -euo pipefail
-          for suite in test_run_tests.py test_collect_ios_diagnostics.py test_ui_coverage.py; do
+          for suite in test_run_tests.py test_collect_ios_diagnostics.py test_wait_for_host_quiescence.py test_ui_coverage.py; do
             python3 -m unittest discover -s scripts/tests -p "$suite" -v
           done
 

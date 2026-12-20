@@ -936,13 +936,47 @@ the CPU count. XCUI shards and the catalog job also run
 `~/Library/Logs/DiagnosticReports`. Collection runs even when the job passes,
 because a watchdog abort can pass on retry. It never fails the step.
 
-The watchdog's abort message now reports main-thread CPU time over the
-stalled window and host load. Near 0% CPU means the main thread was blocked;
-near 100% means it was busy. A low share with load above the CPU count means
-it was runnable but starved, as suspected in #4248. The 20s limit and its
-trigger are unchanged: relaxing either for a busy main thread under load
-would also hide a genuine app hang on a loaded host. Revisit the limit only
-after recurrences have been classified with this evidence.
+The watchdog's abort message reports main-thread CPU time over the stalled
+window and host load. Near 0% CPU means the main thread was blocked; near
+100% means it was busy. A low share with load above the CPU count means it was
+runnable but starved.
+
+#### Post-boot host starvation (#4248, #4268)
+
+The diagnostics above identified the cause of both the watchdog aborts
+(#4248) and XCTest losing a relaunched app's process ID while its heartbeat
+was alive (#4268). Hosted xcode-27 VMs start XCUI about 10 minutes after
+boot. In run 50544686632 the first XCUI step began at load 327 (iPhone) and
+512 (iPad) on 3 CPUs, with 0% idle, Spotlight (`mds`, `mds_stores`) stuck in
+I/O, 97 GB read since boot, swap-outs, and the new simulator's first-boot
+daemons running. Load peaked at 619 and decayed to about 12 within 15
+minutes. Both failures fell in that window: in #4248 the aborts came 4 and 8
+minutes into the first test step, and in #4268 the app's first heartbeat
+arrived 185s into the launch.
+
+Two harness changes remove the storm:
+
+- `scripts/wait-for-host-quiescence.py --spotlight-only` turns off Spotlight
+  indexing (`sudo -n mdutil -a -i off`) right after checkout, before the
+  build writes DerivedData.
+- `scripts/wait-for-host-quiescence.py --no-spotlight` runs after the build.
+  It holds the first XCUI or catalog test until the one-minute load stays at
+  or below 4 per CPU for two 15s samples, or 15 minutes pass. It never fails
+  the job; on timeout it warns and the tests run. `diagnostics/quiescence.json`
+  records every sample and the wait.
+
+Job ceilings grew by the gate's budget (XCUI 120 to 136 minutes, catalog 151
+to 167 minutes), so existing per-step slack is unchanged.
+
+The watchdog keeps its 20s limit for blocked and busy main threads. A stall
+that host load explains is deferred to 45s: load1 at least twice the CPU
+count, and a main thread that is progressing (CPU share at least 2%, so not
+blocked) without holding a CPU (below 50%, so not busy). #4248 measured
+XCTest's own accessibility traversal on the app's main thread running
+100-800x slower than elsewhere in the shard, which is that signature. A
+deadlock or busy loop still aborts at 20s, and every stall still aborts at
+45s, before XCTest's 60s snapshot timeout, with a backtrace. The abort text
+says when a stall was deferred.
 
 #### Runner self-test shutdown scheduling
 
