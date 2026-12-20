@@ -364,7 +364,7 @@ jobs:
   xcui-shards:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
     runs-on: xcode-27
-    timeout-minutes: 136
+    timeout-minutes: 138
     needs: [select, test]
     # Avoid allocating eight macOS runners until unit coverage passes; retain
     # the selector's fail-safe behavior by skipping only explicit false.

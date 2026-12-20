@@ -34,7 +34,7 @@ jobs:
     name: iOS capture and accessibility (${{ matrix.family }})
     needs: contract
     runs-on: xcode-27
-    timeout-minutes: 167
+    timeout-minutes: 169
     strategy:
       fail-fast: false
       max-parallel: 1

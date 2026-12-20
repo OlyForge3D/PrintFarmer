@@ -6,13 +6,14 @@ point host load is 300-600 on 3 CPUs: Spotlight indexes the new volume and
 build output, and the just-booted simulator runs its first-boot work. XCTest's
 launch handshake and accessibility queries then run 100-800x slower, so the
 app watchdog fires or XCTest loses the launched process. Load decays to about
-4 per CPU within roughly 15 minutes.
+4 per CPU within roughly 15 minutes, and later steps ran at about 4-33 per CPU.
 
 This step turns off Spotlight indexing (best effort) and polls the one-minute
 load average until it stays at or below the per-CPU threshold for
 --settle-samples consecutive samples, or until --timeout passes. It never
-fails the job: on timeout it warns and lets the tests run, and the JSON it
-writes records the wait so later budgets can be tuned from evidence.
+fails the job: on timeout, or if load cannot be read, it warns and lets the
+tests run. The JSON it writes records the wait. The 6-per-CPU threshold is
+provisional; retune it from those records.
 """
 
 from __future__ import annotations
@@ -56,10 +57,13 @@ def wait_for_quiescence(
     settle_samples: int,
     interval: float,
     timeout: float,
-    load: Callable[[], Sequence[float]] = os.getloadavg,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
+    load: Callable[[], Sequence[float]] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> dict:
+    load = load or os.getloadavg
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
     threshold = max_load_per_cpu * max(1, cpu_count)
     start = clock()
     samples: list[dict] = []
@@ -72,7 +76,7 @@ def wait_for_quiescence(
         if calm >= settle_samples:
             outcome = "quiescent"
             break
-        if elapsed + interval > timeout:
+        if elapsed + interval >= timeout:
             outcome = "timeout"
             break
         sleep(interval)
@@ -85,10 +89,20 @@ def wait_for_quiescence(
     }
 
 
+def write_result(output: Path | None, result: dict) -> None:
+    if not output:
+        return
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(result, indent=2) + "\n")
+    except OSError as error:
+        print(f"::warning::Could not write {output}: {error}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, help="Write the result JSON here.")
-    parser.add_argument("--max-load-per-cpu", type=float, default=4.0)
+    parser.add_argument("--max-load-per-cpu", type=float, default=6.0)
     parser.add_argument("--settle-samples", type=int, default=2)
     parser.add_argument("--interval", type=float, default=15.0)
     parser.add_argument("--timeout", type=float, default=900.0)
@@ -107,33 +121,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) + ")"
         print(f"IOS_HOST: Spotlight indexing {state}")
     if args.spotlight_only:
-        if args.output:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json.dumps(result, indent=2) + "\n")
+        write_result(args.output, result)
         return 0
-    result.update(
-        wait_for_quiescence(
-            cpu_count=os.cpu_count() or 1,
-            max_load_per_cpu=args.max_load_per_cpu,
-            settle_samples=args.settle_samples,
-            interval=args.interval,
-            timeout=args.timeout,
+    try:
+        result.update(
+            wait_for_quiescence(
+                cpu_count=os.cpu_count() or 1,
+                max_load_per_cpu=args.max_load_per_cpu,
+                settle_samples=args.settle_samples,
+                interval=args.interval,
+                timeout=args.timeout,
+            )
         )
-    )
-    first = result["samples"][0]["load1"]
-    last = result["samples"][-1]["load1"]
-    print(
-        f"IOS_HOST: {result['outcome']} after {result['waited_seconds']}s; load1 {first} -> {last}; "
-        f"threshold {result['threshold_load1']} on {result['cpu_count']} CPUs"
-    )
-    if result["outcome"] == "timeout":
+    except Exception as error:  # never block the tests on the gate itself
+        result.update({"outcome": "unavailable", "error": f"{type(error).__name__}: {error}"})
+        print(f"::warning::Host load could not be sampled ({result['error']}); running UI tests without waiting.")
+    else:
+        first = result["samples"][0]["load1"]
+        last = result["samples"][-1]["load1"]
         print(
-            "::warning::Host load stayed above "
-            f"{result['threshold_load1']} for {result['waited_seconds']}s; running UI tests on a starved host."
+            f"IOS_HOST: {result['outcome']} after {result['waited_seconds']}s; load1 {first} -> {last}; "
+            f"threshold {result['threshold_load1']} on {result['cpu_count']} CPUs"
         )
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result, indent=2) + "\n")
+        if result["outcome"] == "timeout":
+            print(
+                "::warning::Host load stayed above "
+                f"{result['threshold_load1']} for {result['waited_seconds']}s; running UI tests on a starved host."
+            )
+    write_result(args.output, result)
     return 0
 
 

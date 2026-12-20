@@ -591,8 +591,9 @@ final class LifecycleStateObserver: @unchecked Sendable {
     private var waiters: [(SignalRConnectionState, CheckedContinuation<Void, Never>)] = []
     private let onWaiterParked: (@Sendable () -> Void)?
 
-    /// `onWaiterParked` fires after a wait has suspended, letting tests
-    /// prove a wait did not return early without sleeping.
+    /// `onWaiterParked` fires once a wait's waiter is enqueued (after the
+    /// lock is released), letting tests prove a wait did not return early
+    /// without sleeping.
     init(onWaiterParked: (@Sendable () -> Void)? = nil) {
         self.onWaiterParked = onWaiterParked
     }
@@ -1348,6 +1349,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
             .disconnected,
             "an intentionally disconnected service must stay disconnected"
         )
+        XCTAssertEqual(recorder.snapshot(), [.disconnected])
     }
 
     /// Test A — negotiate always fails; the reconnect loop is proved
@@ -5770,8 +5772,6 @@ private final class FinalDeferGate: @unchecked Sendable {
     }
 }
 
-/// r15 helper: deterministic one-shot signal for pre-enroll barrier
-/// tests. `signal()` unblocks any current or future `wait()`.
 final class LifecycleStateObserverWatermarkTests: XCTestCase {
     func testWaitAfterCount_ignoresSeededStateAndReturnsOnPostWatermarkAppend() async {
         let settled = LifecycleSignal()
@@ -5809,6 +5809,8 @@ final class LifecycleStateObserverWatermarkTests: XCTestCase {
     }
 }
 
+/// r15 helper: deterministic one-shot signal for pre-enroll barrier
+/// tests. `signal()` unblocks any current or future `wait()`.
 final class LifecycleSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var fired = false

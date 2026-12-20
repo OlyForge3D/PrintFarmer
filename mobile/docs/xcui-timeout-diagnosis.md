@@ -961,22 +961,28 @@ Two harness changes remove the storm:
   build writes DerivedData.
 - `scripts/wait-for-host-quiescence.py --no-spotlight` runs after the build.
   It holds the first XCUI or catalog test until the one-minute load stays at
-  or below 4 per CPU for two 15s samples, or 15 minutes pass. It never fails
-  the job; on timeout it warns and the tests run. `diagnostics/quiescence.json`
-  records every sample and the wait.
+  or below 6 per CPU for two 15s samples, or 15 minutes pass. That leaves
+  margin above the roughly 4 per CPU a settled host reaches, well below the
+  100+ per CPU of the storm. The threshold is provisional: retune it from
+  `diagnostics/quiescence.json`, which records every sample and the wait. The
+  gate never fails the job. On timeout, or if load cannot be read, it warns
+  and the tests run.
 
-Job ceilings grew by the gate's budget (XCUI 120 to 136 minutes, catalog 151
-to 167 minutes), so existing per-step slack is unchanged.
+Job ceilings grew by the full 18 minutes of the two new steps (XCUI 120 to
+138 minutes, catalog 151 to 169 minutes), so existing slack is unchanged.
 
-The watchdog keeps its 20s limit for blocked and busy main threads. A stall
-that host load explains is deferred to 45s: load1 at least twice the CPU
-count, and a main thread that is progressing (CPU share at least 2%, so not
-blocked) without holding a CPU (below 50%, so not busy). #4248 measured
-XCTest's own accessibility traversal on the app's main thread running
-100-800x slower than elsewhere in the shard, which is that signature. A
-deadlock or busy loop still aborts at 20s, and every stall still aborts at
-45s, before XCTest's 60s snapshot timeout, with a backtrace. The abort text
-says when a stall was deferred.
+The watchdog keeps its 20s limit and defers a stall to 45s only when host
+load explains it: load1 at least twice the CPU count, and a main thread that
+kept at least a quarter of its fair share of the CPUs (CPUs / load1) but less
+than half a CPU. #4248 measured XCTest's own accessibility traversal on the
+app's main thread running 100-800x slower than elsewhere in the shard. At
+load 300-600 on 3 CPUs that is about 0.5-1% of a CPU, its fair share. A
+blocked thread (deadlock or wait) accumulates almost no CPU and still aborts
+at 20s, as does a thread holding half a CPU or more, or any stall on a host
+below twice its CPU count. Under heavy load a busy main thread cannot be told
+apart from a starved one, so it is deferred too. Every stall still aborts by
+45s, before XCTest's 60s snapshot timeout, with a backtrace, and the abort
+text says when a stall was deferred.
 
 #### Runner self-test shutdown scheduling
 

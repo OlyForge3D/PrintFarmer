@@ -3271,18 +3271,21 @@ enum UITestMainThreadStallReport {
 /// window, and produces the abort text once the stall reaches its limit.
 ///
 /// A stall explained by host starvation is deferred up to `starvedLimit`
-/// (#4248): host load at least `starvedLoadPerCPU` times the CPU count, and
-/// a main thread that is still progressing (CPU share at least
-/// `minimumProgressShare`, so not blocked) without holding a CPU (share below
-/// `maximumStarvedShare`, so not busy). On hosted runners XCTest's own
-/// accessibility traversal on the app's main thread ran 100-800x slower under
-/// load and tripped the limit. A deadlock or busy loop still aborts at
-/// `limit`, and every stall aborts at `starvedLimit`, before XCTest's 60s
-/// snapshot timeout.
+/// (#4248). It qualifies when host load is at least `starvedLoadPerCPU` times
+/// the CPU count, and the main thread kept running at no less than
+/// `minimumFairShareFraction` of its fair share of the CPUs (CPUs / load1) but
+/// below `maximumStarvedShare` of one CPU. A blocked thread (deadlock or wait)
+/// accumulates almost no CPU and still aborts at `limit`; so does a busy
+/// thread on a host whose load does not explain the stall. Under load a busy
+/// thread cannot be told apart from a starved one, so it too is deferred, but
+/// every stall aborts at `starvedLimit`, before XCTest's 60s snapshot timeout.
+/// On hosted runners XCTest's own accessibility traversal on the app's main
+/// thread ran 100-800x slower at load 300-600 on 3 CPUs (about 0.5-1% of a
+/// CPU) and tripped the limit.
 struct UITestMainThreadStallProbe {
     static let starvedLimit: TimeInterval = 45
     static let starvedLoadPerCPU = 2.0
-    static let minimumProgressShare = 0.02
+    static let minimumFairShareFraction = 0.25
     static let maximumStarvedShare = 0.5
 
     private var meter: UITestMainThreadStallMeter
@@ -3302,11 +3305,10 @@ struct UITestMainThreadStallProbe {
         processorCount: Int
     ) -> Bool {
         guard stalled > 0, let mainThreadCPU, let load1 = loadAverage?.first,
-              processorCount > 0 else { return false }
+              processorCount > 0, load1 >= starvedLoadPerCPU * Double(processorCount) else { return false }
         let share = max(0, mainThreadCPU) / stalled
-        return load1 >= starvedLoadPerCPU * Double(processorCount)
-            && share >= minimumProgressShare
-            && share < maximumStarvedShare
+        let fairShare = Double(processorCount) / load1
+        return share >= minimumFairShareFraction * fairShare && share < maximumStarvedShare
     }
 
     /// Returns the abort message when the stall reaches the limit, else nil.

@@ -164,30 +164,39 @@ final class UITestBootstrapTests: XCTestCase {
     }
 
     func test_stallProbe_defersAProgressingMainThreadStarvedByTheHostUntilTheStarvedLimit() throws {
-        // #4248: XCTest's AX traversal on the main thread ran 100-800x slower
-        // at host load in the hundreds on 3 CPUs and tripped the 20s limit.
-        let abort = try XCTUnwrap(firstAbort(cpuShare: 0.1, load1: 6))
+        // #4248: at load 300-600 on 3 CPUs, XCTest's AX traversal on the main
+        // thread ran 100-800x slower, about its fair share of 0.5-1% of a CPU.
+        let abort = try XCTUnwrap(firstAbort(cpuShare: 0.006, load1: 600))
         XCTAssertEqual(abort.second, 45)
         XCTAssertEqual(
             abort.message,
-            "UI-test main run loop stalled for 45s; main-thread CPU 4.50s (10% of stall); "
-                + "host load 6.00/6.00/6.00 on 3 CPUs; "
+            "UI-test main run loop stalled for 45s; main-thread CPU 0.27s (1% of stall); "
+                + "host load 600.00/600.00/600.00 on 3 CPUs; "
                 + "deferred past the stall limit for host starvation; "
                 + "aborting to retain the main-thread backtrace (#3013)"
         )
+        XCTAssertEqual(firstAbort(cpuShare: 0.01, load1: 327)?.second, 45)
+        XCTAssertEqual(firstAbort(cpuShare: 0.2, load1: 6)?.second, 45)
         XCTAssertLessThan(UITestMainThreadStallProbe.starvedLimit, 60, "Must abort before XCTest's 60s snapshot timeout")
     }
 
     func test_stallProbe_stillAbortsBlockedBusyOrUnloadedStallsAtTheLimit() {
-        // Blocked (deadlock or wait): no main-thread progress even under load.
+        // Blocked (deadlock or wait): almost no main-thread CPU, even under load.
         XCTAssertEqual(firstAbort(cpuShare: 0, load1: 600)?.second, 20)
-        XCTAssertEqual(firstAbort(cpuShare: 0.01, load1: 600)?.second, 20)
-        // Busy: the main thread holds a CPU, so load does not explain the stall.
+        XCTAssertEqual(firstAbort(cpuShare: 0.001, load1: 600)?.second, 20)
+        // Busy: the main thread holds half a CPU or more, which load does not explain.
         XCTAssertEqual(firstAbort(cpuShare: 0.5, load1: 600)?.second, 20)
         XCTAssertEqual(firstAbort(cpuShare: 1, load1: 600)?.second, 20)
         // Unloaded: load below twice the CPU count is not starvation.
         XCTAssertEqual(firstAbort(cpuShare: 0.1, load1: 5.99)?.second, 20)
         XCTAssertFalse(firstAbort(cpuShare: 0.1, load1: 5.99)?.message.contains("deferred") ?? true)
+    }
+
+    func test_stallProbe_progressFloorIsAQuarterOfTheFairShare() {
+        // Load 12 on 3 CPUs gives a fair share of 25% of a CPU; the floor is 6.25%.
+        XCTAssertEqual(firstAbort(cpuShare: 0.0625, load1: 12)?.second, 45)
+        XCTAssertEqual(firstAbort(cpuShare: 0.06, load1: 12)?.second, 20)
+        XCTAssertEqual(firstAbort(cpuShare: 0.49, load1: 12)?.second, 45)
     }
 
     func test_stallProbe_abortsADeferredStallOnceTheHostRecovers() {

@@ -60,7 +60,8 @@ class WaitForQuiescenceTests(unittest.TestCase):
         result = wait(host, timeout=60.0)
         self.assertEqual(result["outcome"], "timeout")
         self.assertLessEqual(result["waited_seconds"], 60.0)
-        self.assertEqual(len(result["samples"]), 5)
+        self.assertEqual(len(result["samples"]), 4)
+        self.assertEqual(host.sleeps, [15.0, 15.0, 15.0])
 
     def test_spotlight_failure_is_recorded_not_raised(self):
         def refuse(*_args, **_kwargs):
@@ -88,6 +89,29 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("::warning::Host load stayed above", printed)
         self.assertEqual(json.loads(output.read_text())["outcome"], "timeout")
+
+    def test_workflows_rely_on_the_documented_defaults(self):
+        with patch.object(gate, "wait_for_quiescence",
+                          return_value={"outcome": "quiescent", "samples": [{"load1": 1.0}],
+                                        "waited_seconds": 15.0, "threshold_load1": 18.0, "cpu_count": 3}) as waiting, \
+                patch("sys.stdout"):
+            self.assertEqual(gate.main(["--no-spotlight"]), 0)
+        kwargs = waiting.call_args.kwargs
+        self.assertEqual(
+            (kwargs["max_load_per_cpu"], kwargs["settle_samples"], kwargs["interval"], kwargs["timeout"]),
+            (6.0, 2, 15.0, 900.0),
+        )
+
+    def test_unreadable_load_or_output_warns_and_still_succeeds(self):
+        output = self.root / "file-not-dir"
+        output.write_text("")
+        with patch.object(gate.os, "getloadavg", side_effect=OSError("Load averages are unobtainable")), \
+                patch("sys.stdout") as stdout:
+            code = gate.main(["--no-spotlight", "--output", str(output / "quiescence.json")])
+        printed = "".join(call.args[0] for call in stdout.write.call_args_list)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Host load could not be sampled (OSError: Load averages are unobtainable)", printed)
+        self.assertIn("::warning::Could not write", printed)
 
     def test_spotlight_only_does_not_wait(self):
         with patch.object(gate, "disable_spotlight", return_value={"ok": True}) as spotlight, \
