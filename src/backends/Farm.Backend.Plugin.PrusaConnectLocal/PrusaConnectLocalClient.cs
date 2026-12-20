@@ -5,6 +5,7 @@ using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.PrusaConnectLocal;
+using Farm.Infrastructure.Settings;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Backend.Plugin.PrusaConnectLocal;
@@ -16,9 +17,11 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// <para>
 /// The printer's backend URL identifies the device (<c>/api/v1/devices/{uuid}</c>); see
 /// <see cref="PrusaConnectLocalDeviceUrl"/>. Reads are HTTP GETs issued through
-/// <see cref="PrusaConnectLocalApi"/>; the only writes are the pause, resume and stop lifecycle
-/// commands, each submitted once and never replayed. The API key, when configured, is sent as a
-/// bearer token.
+/// <see cref="PrusaConnectLocalApi"/>. The writes are the pause, resume and stop lifecycle
+/// commands and the dispatch pair of <see cref="UploadAndStartPrintAsync"/> (a G-code upload to
+/// printer storage followed by one <c>core.command.start_print</c>); each is submitted once and
+/// never replayed. PrintFarmer stays the queue owner: the server's own queue and slicer are never
+/// used. The API key, when configured, is sent as a bearer token.
 /// </para>
 /// <para>
 /// History from Prusa Connect Local is observational only. It never supplies
@@ -51,6 +54,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     private readonly HttpClient _httpClient;
     private readonly PrusaConnectLocalApi _api;
     private readonly ILogger<PrusaConnectLocalClient> _logger;
+    private readonly BackendTimeoutSettings _timeouts;
     private readonly bool _ownsHttpClient;
     private int _disposed;
 
@@ -58,13 +62,19 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     /// <param name="httpClient">The vetted egress HTTP client.</param>
     /// <param name="logger">Logger.</param>
     /// <param name="ownsHttpClient">Whether this client disposes <paramref name="httpClient"/>.</param>
-    public PrusaConnectLocalClient(HttpClient httpClient, ILogger<PrusaConnectLocalClient> logger, bool ownsHttpClient = false)
+    /// <param name="timeouts">Per-operation deadlines for dispatch; defaults when omitted.</param>
+    public PrusaConnectLocalClient(
+        HttpClient httpClient,
+        ILogger<PrusaConnectLocalClient> logger,
+        bool ownsHttpClient = false,
+        BackendTimeoutSettings? timeouts = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentNullException.ThrowIfNull(logger);
         _httpClient = httpClient;
         _api = new PrusaConnectLocalApi(httpClient);
         _logger = logger;
+        _timeouts = timeouts ?? new BackendTimeoutSettings();
         _ownsHttpClient = ownsHttpClient;
     }
 
@@ -596,6 +606,259 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         }
 
         return MapCompletion(record);
+    }
+
+    /// <summary>
+    /// Uploads G-code to printer storage and starts it with one <c>core.command.start_print</c>.
+    /// </summary>
+    /// <remarks>
+    /// The upload cannot start a print, so every failure up to and including a transfer that did
+    /// not verifiably finish (state <c>done</c>, every byte relayed, landed at the requested path)
+    /// is <see cref="UploadAndPrintOutcome.FailedBeforeStart"/>. The start command is sent once
+    /// with a fresh idempotency key. A refusal the server or printer proves is
+    /// <see cref="UploadAndPrintOutcome.Rejected"/>; anything else after the start request may have
+    /// left (timeouts, 5xx, 504, transport loss, an unreadable answer, a timed-out or
+    /// outcome-unknown fault) is <see cref="UploadAndPrintOutcome.Unknown"/> and is never retried,
+    /// so queue reconciliation decides from printer telemetry.
+    /// </remarks>
+    public async Task<UploadAndPrintResult> UploadAndStartPrintAsync(
+        string baseUrl,
+        string fileName,
+        Stream fileContent,
+        PrinterCredential? credential = null,
+        IProgress<UploadAndPrintStage>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(fileContent);
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            progress?.Report(UploadAndPrintStage.Failed);
+            return UploadAndPrintResult.FailedBeforeStart(
+                UploadAndPrintStage.Uploading,
+                "The printer URL is not a Prusa Connect Local device URL; the print was not started.");
+        }
+
+        if (!IsValidUploadName(fileName))
+        {
+            progress?.Report(UploadAndPrintStage.Failed);
+            return UploadAndPrintResult.FailedBeforeStart(
+                UploadAndPrintStage.Uploading,
+                "The file name is not valid for Prusa Connect Local; the print was not started.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        string? bearer = Bearer(credential);
+        progress?.Report(UploadAndPrintStage.Uploading);
+        string landedPath;
+        try
+        {
+            (UploadAndPrintStage Stage, string Message)? failure;
+            (failure, landedPath) = await UploadForStartAsync(origin, deviceId, fileName, fileContent, bearer, ct)
+                .ConfigureAwait(false);
+            if (failure is { } known)
+            {
+                progress?.Report(UploadAndPrintStage.Failed);
+                return UploadAndPrintResult.FailedBeforeStart(known.Stage, known.Message);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Nothing that could start a print has been sent yet.
+            bool timedOut = ex is PrusaConnectLocalApiException { InnerException: OperationCanceledException } or OperationCanceledException;
+            _logger.LogWarning("Prusa Connect Local upload failed before the print was started ({Failure})", ex.GetType().Name);
+            progress?.Report(UploadAndPrintStage.Failed);
+            string detail = timedOut
+                ? "Prusa Connect Local upload timed out; the print was not started."
+                : "Prusa Connect Local upload did not complete; the print was not started.";
+            return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Uploading, detail);
+        }
+
+        progress?.Report(UploadAndPrintStage.StartingPrint);
+        PclCommandResponse response;
+        try
+        {
+            response = await _api.SendStartPrintCommandAsync(
+                PrusaConnectLocalApi.CommandsUri(origin, deviceId),
+                landedPath,
+                Guid.NewGuid().ToString("N"),
+                bearer,
+                _timeouts.PrintControlTimeout,
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
+        {
+            _logger.LogWarning("Prusa Connect Local print start delivery is unknown ({Failure})", ex.GetType().Name);
+            progress?.Report(UploadAndPrintStage.Failed);
+            return UploadAndPrintResult.Unknown(
+                UploadAndPrintStage.StartingPrint,
+                "Prusa Connect Local did not answer the print start; it may have started.");
+        }
+
+        UploadAndPrintResult result = MapStartResponse(response, landedPath);
+        progress?.Report(result.Success ? UploadAndPrintStage.Completed : UploadAndPrintStage.Failed);
+        if (!result.Success)
+        {
+            _logger.LogWarning(
+                "Prusa Connect Local print start was not confirmed ({Outcome}): {Detail}",
+                result.Outcome,
+                result.ErrorMessage);
+        }
+
+        return result;
+    }
+
+    /// <summary>Maps the start command answer; refusals with an uncertain fault stay Unknown.</summary>
+    internal static UploadAndPrintResult MapStartResponse(PclCommandResponse response, string landedPath)
+    {
+        PrusaConnectLocalCommandSubmission submission = MapCommandResponse(response);
+        switch (submission.Outcome.Status)
+        {
+            case BackendControlStatus.Accepted:
+                // The command id is not a print job id, so only the file identity is reported.
+                return UploadAndPrintResult.Ok(backendFileIdentity: landedPath);
+            case BackendControlStatus.Rejected when !IsUncertainFault(submission.Outcome.ErrorCode):
+                return UploadAndPrintResult.Fail(
+                    UploadAndPrintStage.StartingPrint,
+                    $"Prusa Connect Local refused the print start ({submission.Outcome.ErrorCode}): {submission.Outcome.ErrorDetail}");
+            case BackendControlStatus.Rejected:
+                return UploadAndPrintResult.Unknown(
+                    UploadAndPrintStage.StartingPrint,
+                    $"Prusa Connect Local could not confirm the print start ({submission.Outcome.ErrorCode}); it may have started.");
+            default:
+                return UploadAndPrintResult.Unknown(
+                    UploadAndPrintStage.StartingPrint,
+                    submission.Outcome.ErrorDetail ?? "Prusa Connect Local print start outcome is unknown.");
+        }
+    }
+
+    /// <summary>Checks an upload answer; returns null when the file verifiably landed at <paramref name="requestedPath"/>.</summary>
+    internal static (UploadAndPrintStage Stage, string Message)? CheckUpload(
+        PclUploadResponse upload,
+        string requestedPath,
+        long length)
+    {
+        if (upload.StatusCode != HttpStatusCode.OK)
+        {
+            string code = Bound(upload.Problem?.Code) ?? $"pcl_http_{(int)upload.StatusCode}";
+            return (UploadAndPrintStage.Uploading, $"Prusa Connect Local refused the upload ({code}); the print was not started.");
+        }
+
+        PclTransfer? transfer = upload.Result?.Transfer;
+        if (transfer is null || string.IsNullOrWhiteSpace(upload.Result!.Path))
+        {
+            return (UploadAndPrintStage.Processing, "Prusa Connect Local returned an unreadable upload answer; the print was not started.");
+        }
+
+        if (!string.Equals(transfer.State?.Trim(), "done", StringComparison.OrdinalIgnoreCase))
+        {
+            string state = Bound(transfer.State) ?? "unknown";
+            return (UploadAndPrintStage.Processing, $"Prusa Connect Local transfer ended {state}; the print was not started.");
+        }
+
+        if (transfer.BytesTotal != length || transfer.BytesSent != length)
+        {
+            return (UploadAndPrintStage.Processing, "Prusa Connect Local relayed a different number of bytes than were uploaded; the print was not started.");
+        }
+
+        if (!string.Equals(upload.Result.Path.Trim().TrimStart('/'), requestedPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return (UploadAndPrintStage.Processing, "Prusa Connect Local stored the file under a different name; the print was not started.");
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether a name is a single path segment Prusa Connect Local accepts unchanged.</summary>
+    internal static bool IsValidUploadName(string? fileName) =>
+        !string.IsNullOrEmpty(fileName) &&
+        fileName.Length <= 255 &&
+        fileName.Trim() == fileName &&
+        !fileName.EndsWith('.') &&
+        fileName is not ("." or "..") &&
+        fileName.IndexOfAny(['/', '\\']) < 0 &&
+        !fileName.Any(char.IsControl);
+
+    private static bool IsUncertainFault(string? code) =>
+        code is not null &&
+        (code.Contains("TIMED_OUT", StringComparison.OrdinalIgnoreCase) ||
+         code.Contains("TIMEOUT", StringComparison.OrdinalIgnoreCase) ||
+         code.Contains("OUTCOME_UNKNOWN", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<((UploadAndPrintStage Stage, string Message)? Failure, string LandedPath)> UploadForStartAsync(
+        Uri origin,
+        Guid deviceId,
+        string fileName,
+        Stream fileContent,
+        string? bearer,
+        CancellationToken ct)
+    {
+        PclStorageList storages = await _api.GetJsonAsync<PclStorageList>(
+            PrusaConnectLocalApi.StoragesUri(origin, deviceId), bearer, _timeouts.CommandTimeout, ct).ConfigureAwait(false);
+        PclStorage? storage = ChooseUploadStorage(storages);
+        if (storage is null)
+        {
+            return ((UploadAndPrintStage.Uploading, "The printer reports no writable storage; the print was not started."), string.Empty);
+        }
+
+        MemoryStream? buffered = null;
+        try
+        {
+            Stream body = fileContent;
+            if (!fileContent.CanSeek)
+            {
+                // Prusa Connect Local requires Content-Length before it reads the body.
+                buffered = new MemoryStream();
+                await fileContent.CopyToAsync(buffered, ct).ConfigureAwait(false);
+                buffered.Position = 0;
+                body = buffered;
+            }
+
+            long length = body.Length - body.Position;
+            if (storage.FreeSpace is long free && free < length)
+            {
+                return ((UploadAndPrintStage.Uploading, "The printer storage does not have room for the file; the print was not started."), string.Empty);
+            }
+
+            string requestedPath = storage.Name!.Trim().Trim('/') + "/" + fileName;
+            PclUploadResponse upload = await _api.UploadFileContentAsync(
+                PrusaConnectLocalApi.FileContentUri(origin, deviceId, requestedPath),
+                body,
+                length,
+                bearer,
+                _timeouts.FileUploadTimeout,
+                ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(upload.Result?.Transfer?.Warning))
+            {
+                _logger.LogInformation("Prusa Connect Local could not confirm the stored file after transfer; relying on the transfer record");
+            }
+
+            return (CheckUpload(upload, requestedPath, length), requestedPath);
+        }
+        finally
+        {
+            if (buffered is not null)
+            {
+                await buffered.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Prefers USB storage, then the first other storage the printer reports writable.</summary>
+    internal static PclStorage? ChooseUploadStorage(PclStorageList storages)
+    {
+        List<PclStorage> writable = (storages.Items ?? [])
+            .Where(s => s.ReadOnly == false && !string.IsNullOrWhiteSpace(s.Name?.Trim().Trim('/')))
+            .ToList();
+        return writable.FirstOrDefault(s => string.Equals(s.Name!.Trim().Trim('/'), "usb", StringComparison.OrdinalIgnoreCase))
+            ?? writable.FirstOrDefault();
     }
 
     internal static PrusaConnectLocalCommandSubmission MapCommandResponse(PclCommandResponse response)

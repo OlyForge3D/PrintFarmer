@@ -79,16 +79,24 @@ public enum PrusaConnectLocalLifecycleVerb
 /// <param name="Problem">The problem document for an error status, when supplied.</param>
 internal sealed record PclCommandResponse(HttpStatusCode StatusCode, PclPrinterResult? Result, PclProblem? Problem);
 
+/// <summary>The status and parsed body of a file upload.</summary>
+/// <param name="StatusCode">The HTTP status returned by the server.</param>
+/// <param name="Result">The upload answer for HTTP 200; null when absent or malformed.</param>
+/// <param name="Problem">The problem document for an error status, when supplied.</param>
+internal sealed record PclUploadResponse(HttpStatusCode StatusCode, PclSendFileResult? Result, PclProblem? Problem);
+
 /// <summary>
 /// Low-level transport for the Prusa Connect Local HTTP API.
 /// </summary>
 /// <remarks>
 /// Reads are created by <see cref="SendGetAsync"/>, which only constructs
-/// <see cref="HttpMethod.Get"/> messages. The single write path is
-/// <see cref="SendLifecycleCommandAsync"/>, which can only POST one of the
-/// <see cref="PrusaConnectLocalLifecycleVerb"/> values to the device command endpoint; it never
-/// retries. The bearer token is attached only when supplied and is never logged.
-/// The transport borrows the injected (vetted egress) client and owns no disposable state.
+/// <see cref="HttpMethod.Get"/> messages. There are exactly three write paths, none of which
+/// retries: <see cref="SendLifecycleCommandAsync"/> POSTs one of the
+/// <see cref="PrusaConnectLocalLifecycleVerb"/> values, <see cref="SendStartPrintCommandAsync"/>
+/// POSTs <c>core.command.start_print</c> for one file path, and <see cref="UploadFileContentAsync"/>
+/// PUTs G-code bytes to printer storage (which cannot itself start a print). The bearer token is
+/// attached only when supplied and is never logged. The transport borrows the injected (vetted
+/// egress) client and owns no disposable state.
 /// </remarks>
 internal sealed class PrusaConnectLocalApi
 {
@@ -175,6 +183,17 @@ internal sealed class PrusaConnectLocalApi
     public static Uri CommandUri(Uri origin, string commandId) =>
         new(origin, $"api/v1/commands/{Uri.EscapeDataString(commandId)}");
 
+    /// <summary>
+    /// Upload target for a storage-prefixed relative path (for example <c>usb/part.bgcode</c>).
+    /// <c>replace=true</c> matches the same-name overwrite every other backend uses, so the
+    /// landed path stays the deterministic name the dispatch attempt persisted.
+    /// </summary>
+    public static Uri FileContentUri(Uri origin, Guid deviceId, string path) =>
+        new(origin, $"api/v1/devices/{deviceId:D}/files/content?path={Uri.EscapeDataString(path)}&replace=true");
+
+    /// <summary>The wire verb that starts a print of a file the printer holds.</summary>
+    public const string StartPrintVerb = "core.command.start_print";
+
     /// <summary>The wire verb for a lifecycle command (PCL v0.1.0-beta.4 command registry).</summary>
     public static string VerbName(PrusaConnectLocalLifecycleVerb verb) => verb switch
     {
@@ -200,10 +219,97 @@ internal sealed class PrusaConnectLocalApi
         ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
         string body = JsonSerializer.Serialize(
             new PclPrinterCommand { Verb = VerbName(verb), Key = idempotencyKey }, PclJson.Options);
-        return WithRequestTimeoutAsync(token => SendLifecycleCommandCoreAsync(commandsUri, body, bearerToken, token), ct);
+        return WithRequestTimeoutAsync(token => SendCommandCoreAsync(commandsUri, body, bearerToken, token), ct);
     }
 
-    private async Task<PclCommandResponse> SendLifecycleCommandCoreAsync(
+    /// <summary>
+    /// Submits <c>core.command.start_print</c> for one printer path exactly once, under
+    /// <paramref name="timeout"/>. Timeouts and transport failures surface as
+    /// <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are returned to the
+    /// caller for classification. Never retries.
+    /// </summary>
+    public Task<PclCommandResponse> SendStartPrintCommandAsync(
+        Uri commandsUri,
+        string path,
+        string idempotencyKey,
+        string? bearerToken,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(commandsUri);
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
+        string body = JsonSerializer.Serialize(
+            new PclPrinterCommand
+            {
+                Verb = StartPrintVerb,
+                Key = idempotencyKey,
+                Args = new Dictionary<string, string>(StringComparer.Ordinal) { ["path"] = path },
+            },
+            PclJson.Options);
+        return WithTimeoutAsync(token => SendCommandCoreAsync(commandsUri, body, bearerToken, token), timeout, ct);
+    }
+
+    /// <summary>
+    /// Streams <paramref name="length"/> bytes of <paramref name="content"/> to printer storage once,
+    /// under <paramref name="timeout"/>. The upload cannot start a print. Timeouts and transport
+    /// failures surface as <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are
+    /// returned to the caller for classification. The request disposes <paramref name="content"/>.
+    /// </summary>
+    public Task<PclUploadResponse> UploadFileContentAsync(
+        Uri fileContentUri,
+        Stream content,
+        long length,
+        string? bearerToken,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(fileContentUri);
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        return WithTimeoutAsync(token => UploadFileContentCoreAsync(fileContentUri, content, length, bearerToken, token), timeout, ct);
+    }
+
+    private async Task<PclUploadResponse> UploadFileContentCoreAsync(
+        Uri fileContentUri,
+        Stream content,
+        long length,
+        string? bearerToken,
+        CancellationToken ct)
+    {
+        using HttpRequestMessage request = new(HttpMethod.Put, fileContentUri);
+        request.Headers.Accept.ParseAdd("application/json");
+        if (!string.IsNullOrEmpty(bearerToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        request.Content = new StreamContent(content);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        request.Content.Headers.ContentLength = length;
+        using HttpResponseMessage response = await _httpClient
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
+            return new PclUploadResponse(response.StatusCode, null, problem);
+        }
+
+        byte[] body = await ReadBoundedAsync(response.Content, MaxJsonBytes, ct).ConfigureAwait(false);
+        PclSendFileResult? result;
+        try
+        {
+            result = JsonSerializer.Deserialize<PclSendFileResult>(body, PclJson.Options);
+        }
+        catch (JsonException)
+        {
+            result = null;
+        }
+
+        return new PclUploadResponse(response.StatusCode, result, null);
+    }
+
+    private async Task<PclCommandResponse> SendCommandCoreAsync(
         Uri commandsUri,
         string body,
         string? bearerToken,
@@ -244,19 +350,31 @@ internal sealed class PrusaConnectLocalApi
         where T : class =>
         WithRequestTimeoutAsync(token => GetJsonCoreAsync<T>(uri, bearerToken, token), ct);
 
+    /// <summary>Fetches and deserializes a JSON document with bounded size under an explicit deadline.</summary>
+    public Task<T> GetJsonAsync<T>(Uri uri, string? bearerToken, TimeSpan timeout, CancellationToken ct)
+        where T : class =>
+        WithTimeoutAsync(token => GetJsonCoreAsync<T>(uri, bearerToken, token), timeout, ct);
+
     /// <summary>
     /// Runs a non-streaming request (send and body read) under one deadline. Expiry of the
     /// deadline is reported as an <see cref="PrusaConnectLocalFailureKind.Unreachable"/> failure;
     /// cancellation of <paramref name="ct"/> propagates unchanged.
     /// </summary>
-    public async Task<T> WithRequestTimeoutAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    public Task<T> WithRequestTimeoutAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct) =>
+        WithTimeoutAsync(operation, RequestTimeout, ct);
+
+    /// <summary>
+    /// Runs a request under an explicit deadline, with the same failure mapping as
+    /// <see cref="WithRequestTimeoutAsync{T}"/>.
+    /// </summary>
+    public async Task<T> WithTimeoutAsync<T>(Func<CancellationToken, Task<T>> operation, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(operation);
-        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(RequestTimeout);
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
         try
         {
-            return await operation(timeout.Token).ConfigureAwait(false);
+            return await operation(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
