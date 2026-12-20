@@ -177,4 +177,20 @@ public sealed class BackendFileNameBuilderTests
 
         name.Should().Be(requested[..BackendFileNameBuilder.DefaultMaxLength]);
     }
+
+    [Theory]
+    [InlineData("  part.bgcode  ", "part.bgcode")]
+    [InlineData("part.", "part")]
+    [InlineData("bad\tname\u0001.gcode", "bad_name_.gcode")]
+    [InlineData("b*c?d|e<f>.gcode", "b_c_d_e_f_.gcode")]
+    [InlineData(" .gcode", "print.gcode")]
+    [InlineData("plain.gcode", "plain.gcode")]
+    public void Build_PrusaConnectLocal_ProducesAPathTheServerAcceptsUnchanged(string requested, string expected)
+    {
+        string name = BackendFileNameBuilder.Build(requested, PrinterBackend.PrusaConnectLocal);
+
+        name.Should().Be(expected);
+        name.Should().Be(name.Trim()).And.NotEndWith(".");
+        name.Any(char.IsControl).Should().BeFalse();
+    }
 }

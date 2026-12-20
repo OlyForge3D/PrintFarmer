@@ -428,6 +428,19 @@ jobs:
       - name: iOS PR CI routing tests
         run: node --test scripts/ci/tests/test-ios-pr-ci-routing.mjs
 
+      # These read the iOS workflows and need only Python, so run them in this
+      # required job; the macOS jobs that also run them are not required (#4232).
+      - name: iOS runner and diagnostics self-tests
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          for suite in test_run_tests.py test_collect_ios_diagnostics.py test_ui_coverage.py; do
+            python3 -m unittest discover -s scripts/tests -p "$suite" -v
+          done
+
+      - name: iOS simulator workflow policy
+        run: bash scripts/ci/test-resolve-ios-simulator.sh --workflow-policy-only
+
       - name: CodeQL solution filter tests
         run: bash scripts/ci/tests/test-generate-codeql-slnf.sh
 

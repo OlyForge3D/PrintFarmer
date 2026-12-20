@@ -247,6 +247,41 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         OnlineSequence(printer.Id).Last().Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ObservationTime_IsCapturedBeforeTheDeviceRead_AndNotAdvancedByDeltas()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        ConcurrentQueue<DateTime> arrivals = new();
+        _handler.Device = (id, _) =>
+        {
+            arrivals.Enqueue(DateTime.UtcNow);
+            Thread.Sleep(150);
+            return Json(DeviceJson(id, connected: true, "IDLE"));
+        };
+        string sample = $$$"""{"type":"{{{PrusaConnectLocalApi.TelemetryEventType}}}","subject":"device:{{{DeviceA}}}","data":{"path":"/temperature/bed","value":30.0}}""";
+        _handler.Events = _ =>
+        {
+            // Deltas only apply to a seeded snapshot, so connect after the first device read.
+            Thread.Sleep(500);
+            byte[] events = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(1, 20).Select(
+                i => $"id: {i}\nevent: {PrusaConnectLocalApi.TelemetryEventType}\ndata: {sample}\n\n")));
+            HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(new StallingEventStream(events)) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+
+        await StartAsync(FastTimings with { DeviceRefreshInterval = TimeSpan.FromHours(1), ActiveJobRefreshInterval = TimeSpan.FromHours(1) });
+
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.BedTemp == 30.0));
+        List<PrinterStatusDto> online = _published.Where(s => s.Id == printer.Id && s.IsOnline).ToList();
+        DateTime firstArrival = arrivals.First();
+        online[0].ObservationStartedAtUtc.Should().NotBeNull().And.BeOnOrBefore(firstArrival, "the stamp precedes the device read");
+        arrivals.Should().ContainSingle("the device is not refreshed again within the test");
+        online.Select(s => s.ObservationStartedAtUtc).Distinct().Should().ContainSingle(
+            "event-stream deltas republish the cached state without making it look newer");
+    }
+
     private static Printer CreatePrinter(int ordinal, string deviceId) => new()
     {
         Id = new Guid($"00000000-0000-0000-0000-{ordinal:D12}"),

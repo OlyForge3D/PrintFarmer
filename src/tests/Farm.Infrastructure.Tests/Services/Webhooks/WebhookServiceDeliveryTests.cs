@@ -14,7 +14,6 @@ using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain.Webhooks;
 using Farm.Infrastructure.Services.Security;
 using Farm.Infrastructure.Services.Webhooks;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -97,7 +96,6 @@ public sealed class WebhookServiceDeliveryTests : IAsyncLifetime, IDisposable
         _sut?.Dispose();
         _sut = null;
         await _serviceProvider.DisposeAsync();
-        SqliteConnection.ClearAllPools();
         try
         {
             File.Delete(_dbPath);

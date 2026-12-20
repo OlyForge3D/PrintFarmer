@@ -105,6 +105,7 @@ public sealed class PrusaConnectLocalStatusClient : IPrinterStatusClient, IManag
                 FlowFactorPercent: status.FlowFactorPercent)
             {
                 RawActivityState = status.RawActivityState,
+                FileName = status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -149,7 +150,7 @@ public sealed class PrusaConnectLocalStatusClient : IPrinterStatusClient, IManag
             ModelName: printer.Model?.Name,
             Progress: status.Progress,
             JobName: status.JobName,
-            FileName: PrinterStatusDto.ExtractFileName(status.JobName),
+            FileName: status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
             ThumbnailUrl: status.ThumbnailUrl,
             CameraStreamUrl: null,
             CameraSnapshotUrl: null,
