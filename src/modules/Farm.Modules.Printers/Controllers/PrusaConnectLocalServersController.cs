@@ -17,7 +17,8 @@ namespace Farm.Modules.Printers.Controllers;
 [Tags("Prusa Connect Local Servers")]
 public sealed class PrusaConnectLocalServersController(
     IPrusaConnectLocalServerService serverService,
-    IPrusaConnectLocalServerSyncService syncService) : ControllerBase
+    IPrusaConnectLocalServerSyncService syncService,
+    IPrusaConnectLocalDeviceResolutionService resolutionService) : ControllerBase
 {
     /// <summary>Lists registered servers.</summary>
     [HttpGet]
@@ -144,4 +145,63 @@ public sealed class PrusaConnectLocalServersController(
         PrusaConnectLocalDeviceDto? device = await serverService.RetryDeviceAsync(id, deviceId, ct);
         return device is null ? NotFound(new { error = "Device not found" }) : Ok(device);
     }
+
+    /// <summary>Lists the same-model printers a device may be, including ones that cannot be picked now and why.</summary>
+    [HttpGet("{id:guid}/devices/{deviceId:guid}/resolution-candidates")]
+    [ProducesResponseType(typeof(IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>>> ListResolutionCandidatesAsync(
+        Guid id,
+        Guid deviceId,
+        CancellationToken ct)
+    {
+        IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>? candidates = await resolutionService.ListCandidatesAsync(id, deviceId, ct);
+        return candidates is null ? NotFound(new { error = "Device not found" }) : Ok(candidates);
+    }
+
+    /// <summary>
+    /// Identifies a device as an existing printer, switching that printer to the device in place, or adds it as a
+    /// new printer. Refused with 409 while the printer is busy.
+    /// </summary>
+    [HttpPost("{id:guid}/devices/{deviceId:guid}/resolve")]
+    [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PrusaConnectLocalDeviceDto>> ResolveDeviceAsync(
+        Guid id,
+        Guid deviceId,
+        [FromBody] ResolvePrusaConnectLocalDeviceRequest request,
+        CancellationToken ct)
+    {
+        try
+        {
+            return ToActionResult(await resolutionService.ResolveAsync(id, deviceId, request, Actor, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>Switches a manually linked printer back to its earlier connection. Refused with 409 while it is busy.</summary>
+    [HttpPost("{id:guid}/devices/{deviceId:guid}/undo-resolve")]
+    [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PrusaConnectLocalDeviceDto>> UndoResolveDeviceAsync(Guid id, Guid deviceId, CancellationToken ct) =>
+        ToActionResult(await resolutionService.UndoAsync(id, deviceId, Actor, ct));
+
+    private string Actor =>
+        User.FindFirst("sub")?.Value ??
+        User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ??
+        User.Identity?.Name ??
+        "unknown";
+
+    private ActionResult<PrusaConnectLocalDeviceDto> ToActionResult(PrusaConnectLocalResolutionResult result) =>
+        result.NotFound || (result.Error is null && result.Device is null)
+            ? NotFound(new { error = "Device not found" })
+            : result.Error is not null
+                ? Conflict(new { error = result.Error })
+                : Ok(result.Device);
 }

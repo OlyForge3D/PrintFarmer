@@ -764,6 +764,7 @@ public static class ServiceCollectionExtensions
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerSyncService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerSyncService>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrinterSerialReader, Farm.Infrastructure.Services.PrusaConnectLocal.BackendPrinterSerialReader>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalPrinterEnroller, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalPrinterEnroller>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceResolutionService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceResolutionService>();
 
         // Guided filament swap validation (per-tool material requirement check against a scanned spool).
         _ = services.AddScoped<

@@ -34,6 +34,8 @@ public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<Pru
         _ = builder.Property(d => d.Firmware).HasMaxLength(100);
         _ = builder.Property(d => d.StateDetail).HasMaxLength(500);
         _ = builder.Property(d => d.State).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(d => d.RollbackSnapshot).HasMaxLength(4000);
+        _ = builder.Property(d => d.ResolvedBy).HasMaxLength(256);
         _ = builder.HasIndex(d => new { d.ServerId, d.DeviceId }).IsUnique();
         _ = builder.HasIndex(d => d.Serial);
 

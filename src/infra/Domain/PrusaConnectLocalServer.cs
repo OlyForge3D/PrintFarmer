@@ -81,6 +81,18 @@ public class PrusaConnectLocalDevice
 
     /// <summary>The existing printer that blocked enrolment, for conflict states.</summary>
     public Guid? ConflictPrinterId { get; set; }
+
+    /// <summary>
+    /// The linked printer's previous connection (backend, address and credentials) as protected JSON, kept so an
+    /// administrator can undo a manual resolution. Null when there is nothing to undo.
+    /// </summary>
+    public string? RollbackSnapshot { get; set; }
+
+    /// <summary>When an administrator last resolved or undid this device manually.</summary>
+    public DateTime? ResolvedAtUtc { get; set; }
+
+    /// <summary>Who last resolved or undid this device manually.</summary>
+    public string? ResolvedBy { get; set; }
 }
 
 /// <summary>Enrolment state of a Prusa Connect Local device.</summary>

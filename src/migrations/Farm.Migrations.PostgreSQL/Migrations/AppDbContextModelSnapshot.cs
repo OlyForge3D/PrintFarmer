@@ -7509,6 +7509,17 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                     b.Property<Guid?>("PrinterId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResolvedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("RollbackSnapshot")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
                     b.Property<string>("Serial")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");

@@ -7534,6 +7534,17 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.Property<Guid?>("PrinterId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ResolvedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("RollbackSnapshot")
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
                     b.Property<string>("Serial")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");

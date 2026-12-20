@@ -378,6 +378,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             }
 
             device.PrinterId = null;
+            device.RollbackSnapshot = null;
         }
 
         if (device.State is PrusaConnectLocalDeviceState.Enrolled or PrusaConnectLocalDeviceState.Removed)

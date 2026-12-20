@@ -45,7 +45,8 @@ public sealed record PrusaConnectLocalDeviceDto(
     Guid? ConflictPrinterId,
     string? PrinterName = null,
     string? ConflictPrinterName = null,
-    string? ConflictServerName = null);
+    string? ConflictServerName = null,
+    bool CanUndoResolution = false);
 
 /// <summary>Request to register a server.</summary>
 public sealed class CreatePrusaConnectLocalServerRequest
@@ -104,6 +105,9 @@ public interface IPrusaConnectLocalServerService
 
     /// <summary>Clears a device's conflict or removed state so the next sync re-evaluates it.</summary>
     Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
+
+    /// <summary>Reads one ledger row with its printer and server names.</summary>
+    Task<PrusaConnectLocalDeviceDto?> GetDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
 }
 
 /// <inheritdoc />
@@ -301,6 +305,16 @@ public sealed class PrusaConnectLocalServerService(
         }
     }
 
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalDeviceDto?> GetDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct)
+    {
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        return device is null ? null : (await ToDtosAsync(serverId, [device], ct).ConfigureAwait(false))[0];
+    }
+
     /// <summary>Normalizes a server URL to its origin, rejecting anything but a plain http(s) origin.</summary>
     /// <param name="value">The URL entered by the administrator.</param>
     /// <returns>The origin without a trailing slash.</returns>
@@ -453,5 +467,6 @@ public sealed class PrusaConnectLocalServerService(
         d.State,
         d.StateDetail,
         d.PrinterId,
-        d.ConflictPrinterId);
+        d.ConflictPrinterId,
+        CanUndoResolution: d.RollbackSnapshot is not null && d.State == PrusaConnectLocalDeviceState.Enrolled && d.PrinterId is not null);
 }

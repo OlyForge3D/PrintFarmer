@@ -7488,6 +7488,17 @@ namespace Farm.Migrations.Sqlite.Migrations
                     b.Property<Guid?>("PrinterId")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResolvedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RollbackSnapshot")
+                        .HasMaxLength(4000)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Serial")
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");

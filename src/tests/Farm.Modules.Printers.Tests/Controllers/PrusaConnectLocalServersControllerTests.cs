@@ -10,11 +10,31 @@ namespace Farm.Modules.Printers.Tests.Controllers;
 public class PrusaConnectLocalServersControllerTests
 {
     private readonly Mock<IPrusaConnectLocalServerSyncService> _sync = new();
+    private readonly Mock<IPrusaConnectLocalDeviceResolutionService> _resolution = new();
     private readonly PrusaConnectLocalServersController _controller;
 
     public PrusaConnectLocalServersControllerTests()
     {
-        _controller = new PrusaConnectLocalServersController(Mock.Of<IPrusaConnectLocalServerService>(), _sync.Object);
+        _controller = new PrusaConnectLocalServersController(Mock.Of<IPrusaConnectLocalServerService>(), _sync.Object, _resolution.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() },
+        };
+    }
+
+    [Fact]
+    public async Task Resolve_MapsRefusalToConflictAndMissingDeviceToNotFound()
+    {
+        Guid server = Guid.NewGuid();
+        Guid refused = Guid.NewGuid();
+        Guid missing = Guid.NewGuid();
+        ResolvePrusaConnectLocalDeviceRequest request = new() { AddAsNew = true };
+        _ = _resolution.Setup(r => r.ResolveAsync(server, refused, request, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrusaConnectLocalResolutionResult(null, "\"col1\" cannot be switched now."));
+        _ = _resolution.Setup(r => r.ResolveAsync(server, missing, request, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrusaConnectLocalResolutionResult(null, null, NotFound: true));
+
+        (await _controller.ResolveDeviceAsync(server, refused, request, default)).Result.Should().BeOfType<ConflictObjectResult>();
+        (await _controller.ResolveDeviceAsync(server, missing, request, default)).Result.Should().BeOfType<NotFoundObjectResult>();
     }
 
     [Fact]
