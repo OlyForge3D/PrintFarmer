@@ -275,26 +275,53 @@ public sealed class PrusaConnectLocalServerService(
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct)
     {
-        // Read the attempt time first: a sync landing before the device read only makes rows newer, never Unknown.
+        (bool found, DateTime? before) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+        if (!found)
+        {
+            return null;
+        }
+
+        // A sync finishing between the reads could make a row it omitted look listed, so re-read until both agree.
+        // If syncs keep landing, the later attempt can only show rows as Unknown, never stale as current.
+        List<PrusaConnectLocalDevice> devices;
+        DateTime? after;
+        int reads = 0;
+        do
+        {
+            devices = await db.PrusaConnectLocalDevices
+                .AsNoTracking()
+                .Where(d => d.ServerId == serverId)
+                .OrderBy(d => d.Name)
+                .ThenBy(d => d.DeviceId)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+            (found, after) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+            if (!found)
+            {
+                return null;
+            }
+
+            if (after == before)
+            {
+                break;
+            }
+
+            before = after;
+        }
+        while (++reads < 3);
+
+        return await ToDtosAsync(serverId, devices, after, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(bool Found, DateTime? LastSyncAttemptAtUtc)> ReadLastSyncAttemptAsync(Guid serverId, CancellationToken ct)
+    {
         var server = await db.PrusaConnectLocalServers
             .AsNoTracking()
             .Where(s => s.Id == serverId)
             .Select(s => new { s.LastSyncAttemptAtUtc })
             .FirstOrDefaultAsync(ct)
             .ConfigureAwait(false);
-        if (server is null)
-        {
-            return null;
-        }
-
-        List<PrusaConnectLocalDevice> devices = await db.PrusaConnectLocalDevices
-            .AsNoTracking()
-            .Where(d => d.ServerId == serverId)
-            .OrderBy(d => d.Name)
-            .ThenBy(d => d.DeviceId)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-        return await ToDtosAsync(serverId, devices, server.LastSyncAttemptAtUtc, ct).ConfigureAwait(false);
+        return (server is not null, server?.LastSyncAttemptAtUtc);
     }
 
     /// <inheritdoc />
@@ -320,12 +347,7 @@ public sealed class PrusaConnectLocalServerService(
                 _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
 
-            DateTime? lastSyncAttemptAtUtc = await db.PrusaConnectLocalServers
-                .AsNoTracking()
-                .Where(s => s.Id == serverId)
-                .Select(s => s.LastSyncAttemptAtUtc)
-                .FirstOrDefaultAsync(ct)
-                .ConfigureAwait(false);
+            (_, DateTime? lastSyncAttemptAtUtc) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
             return (await ToDtosAsync(serverId, [device], lastSyncAttemptAtUtc, ct).ConfigureAwait(false))[0];
         }
         finally

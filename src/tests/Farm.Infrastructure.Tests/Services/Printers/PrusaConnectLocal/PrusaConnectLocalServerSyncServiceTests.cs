@@ -1,8 +1,10 @@
-﻿using Farm.Infrastructure.Data;
+﻿using System.Data.Common;
+using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.PrusaConnectLocal;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Farm.Infrastructure.Tests.Services.Printers.PrusaConnectLocal;
@@ -418,6 +420,27 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ListDevices_PartialSyncFinishingBetweenReads_KeepsOmittedRowUnlisted()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Devices = [Device(DeviceB, "SN-B")];
+        _directory.Completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
+        SyncBeforeDeviceRead interleave = new(() => CreateSync().SyncAsync(server.Id, default));
+        await using AppDbContext reader = new(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_db.Database.GetDbConnection())
+            .AddInterceptors(interleave)
+            .Options);
+
+        IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await new PrusaConnectLocalServerService(reader, _protector).ListDevicesAsync(server.Id, default))!;
+
+        interleave.Ran.Should().BeTrue("the partial sync must finish between the attempt and device reads");
+        devices.Single(d => d.DeviceId == DeviceA).ListedByLastSync.Should().BeFalse("the partial sync omitted it");
+        devices.Single(d => d.DeviceId == DeviceB).ListedByLastSync.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task TestConnection_UsesStoredKeyOnlyForTheSavedOriginAndSavesNothing()
     {
         PrusaConnectLocalServer server = await AddServerAsync("secret");
@@ -815,6 +838,27 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
 
         public Task<string?> TryReadSerialAsync(Printer printer, CancellationToken ct) =>
             Failure is null ? Task.FromResult(Serials.GetValueOrDefault(printer.Id)) : Task.FromException<string?>(Failure);
+    }
+
+    /// <summary>Runs a sync once, just before the first device query executes, to land it between two reads.</summary>
+    private sealed class SyncBeforeDeviceRead(Func<Task> sync) : DbCommandInterceptor
+    {
+        public bool Ran { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Ran && command.CommandText.Contains("FROM \"PrusaConnectLocalDevices\"", StringComparison.Ordinal))
+            {
+                Ran = true;
+                await sync();
+            }
+
+            return result;
+        }
     }
 
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
