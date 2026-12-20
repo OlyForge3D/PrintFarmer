@@ -355,6 +355,7 @@ public sealed class PrusaConnectLocalSyncCoordinator(
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                _owner._logger.LogDebug("Prusa Connect Local sync lease {OwnerId} renewal stopped", OwnerId);
             }
         }
 
@@ -365,13 +366,18 @@ public sealed class PrusaConnectLocalSyncCoordinator(
                 return;
             }
 
-            await _stop.CancelAsync().ConfigureAwait(false);
+            using CancellationTokenSource stop = _stop;
+            await stop.CancelAsync().ConfigureAwait(false);
 #pragma warning disable VSTHRD003 // The owned renewal task has no synchronization-context dependency.
             try
             {
                 await _renewal.ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (OperationCanceledException ex)
+            {
+                _owner._logger.LogWarning(ex, "Prusa Connect Local sync lease renewal was cancelled unexpectedly");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _owner._logger.LogWarning(ex, "Prusa Connect Local sync lease renewal stopped unexpectedly");
             }
@@ -390,13 +396,13 @@ public sealed class PrusaConnectLocalSyncCoordinator(
                         CancellationToken.None)
                     .ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (OperationCanceledException ex)
+            {
+                _owner._logger.LogWarning(ex, "Releasing the Prusa Connect Local sync lease was cancelled; it expires on its own");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _owner._logger.LogWarning(ex, "Releasing the Prusa Connect Local sync lease failed; it expires on its own");
-            }
-            finally
-            {
-                _stop.Dispose();
             }
         }
     }
