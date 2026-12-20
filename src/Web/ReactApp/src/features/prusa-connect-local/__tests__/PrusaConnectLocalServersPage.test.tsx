@@ -272,13 +272,27 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it('reports a partial sync as a warning, not a success or failure', async () => {
-    api.post.mockResolvedValue({ data: { serverId: 'north', succeeded: true, error: 'Listed 3 of 5 devices.', devicesSeen: 3, enrolled: 0, adopted: 0, conflicts: 0 } });
+  it('reports a partial sync only through the persistent Warning cell, without a toast', async () => {
+    let synced = false;
+    api.get.mockImplementation(async (url: string) => {
+      if (url === BASE) {
+        return { data: [synced ? server({ lastSyncStatus: 'Warning', lastSyncError: 'Listed 3 of 5 devices.' }) : server({})] };
+      }
+      if (url === `${BASE}/north/devices`) return { data: devices };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    api.post.mockImplementation(async () => {
+      synced = true;
+      return { data: { serverId: 'north', succeeded: true, error: 'Listed 3 of 5 devices.', devicesSeen: 3, enrolled: 0, adopted: 0, conflicts: 0 } };
+    });
     renderPage();
 
     await userEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
 
-    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('Synced North lab with a warning: Listed 3 of 5 devices.'));
+    const serverRow = within(await screen.findByRole('table', { name: 'Servers' })).getAllByRole('row')[1];
+    await waitFor(() => expect(serverRow).toHaveTextContent('Warning'));
+    expect(within(serverRow).getByRole('button', { name: 'Sync warning: Listed 3 of 5 devices.' })).toBeInTheDocument();
+    expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });

@@ -57,11 +57,10 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
   const handleSync = async (server: PrusaConnectLocalServer) => {
     try {
       const result = await syncMutation.mutateAsync(server.id);
-      if (result.succeeded && result.error) {
-        toast.warning(`Synced ${server.name} with a warning: ${result.error}`);
-      } else if (result.succeeded) {
+      // A partial listing succeeds with a warning; the persistent Warning cell reports it, so no toast.
+      if (result.succeeded && !result.error) {
         toast.success(`Synced ${server.name}: ${result.devicesSeen} devices, ${result.enrolled} added.`);
-      } else {
+      } else if (!result.succeeded) {
         toast.error(`Failed to sync ${server.name}: ${result.error ?? 'Unknown error'}`);
       }
     } catch (err) {
