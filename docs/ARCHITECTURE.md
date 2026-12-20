@@ -675,15 +675,23 @@ App
        sends to the printer, so these prove the command was not delivered. An invalid device URL is
        rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
        refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
-       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
+       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead, with
+       a message saying the command was both refused and still in progress. Its `command_id` is
+       kept so its physical completion can still be read.
      - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
        Check the printer before retrying.
 
      A single read of `GET /api/v1/commands/<command_id>` reports physical completion as open,
      succeeded, failed (`failed`, `refused`, `unauthorized`) or unknown (`timed_out`,
-     `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
-     does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
-     Cancel confirmation and Out of Service eligibility are unchanged.
+     `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). A record
+     naming a different `command_id` is unknown, because the record endpoint is server-scoped.
+     The plugin does not poll. The plugin exposes this read through
+     `ISupportsControlCompletion`. When a command is accepted, or is unknown but still names a
+     `command_id`, the API returns an opaque, printer-bound completion handle. The handle is
+     Data Protection-protected and expires after 24 hours. Raw provider ids are never accepted
+     from clients (see `docs/API.md`, Active print controls). PrintFarmer adds no locks, leases
+     or extra gates; existing authorization, Cancel confirmation and Out of Service eligibility
+     are unchanged.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream

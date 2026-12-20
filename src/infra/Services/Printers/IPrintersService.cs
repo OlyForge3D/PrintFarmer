@@ -556,6 +556,15 @@ public interface IPrintersService
         Guid id, BackendControlOperation operation, Func<Printer, Task<bool>> isCurrent, CancellationToken ct);
 
     /// <summary>
+    /// Reads the physical completion of a previously accepted lifecycle command once, bounded by a short timeout.
+    /// Never polls or resends the command; any failure or unsupported backend is <see cref="BackendControlCompletion.Unknown"/>.
+    /// </summary>
+    /// <param name="id">The printer that accepted the command.</param>
+    /// <param name="providerCommandId">The provider command id recorded when the command was accepted.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<BackendControlCompletion> ReadControlCompletionAsync(Guid id, string providerCommandId, CancellationToken ct);
+
+    /// <summary>
     /// Immediately stops and cancels the currently running print job using emergency stop (M112).
     /// This is more aggressive than CancelPrintAsync - use only in emergencies.
     /// </summary>

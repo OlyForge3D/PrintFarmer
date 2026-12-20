@@ -517,15 +517,38 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
 
     /// <inheritdoc />
     public async Task<BackendControlOutcome> PauseWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
-        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.PausePrint, credential, ct).ConfigureAwait(false)).Outcome;
+        WithCommandId(await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.PausePrint, credential, ct).ConfigureAwait(false));
 
     /// <inheritdoc />
     public async Task<BackendControlOutcome> ResumeWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
-        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.ResumePrint, credential, ct).ConfigureAwait(false)).Outcome;
+        WithCommandId(await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.ResumePrint, credential, ct).ConfigureAwait(false));
 
     /// <inheritdoc />
     public async Task<BackendControlOutcome> CancelWithOutcomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
-        (await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.StopPrint, credential, ct).ConfigureAwait(false)).Outcome;
+        WithCommandId(await SendLifecycleCommandAsync(baseUrl, PrusaConnectLocalLifecycleVerb.StopPrint, credential, ct).ConfigureAwait(false));
+
+    /// <inheritdoc />
+    public async Task<BackendControlCompletion> GetControlCompletionAsync(
+        string baseUrl,
+        string providerCommandId,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default) =>
+        (await GetCommandCompletionAsync(baseUrl, providerCommandId, credential, ct).ConfigureAwait(false)) switch
+        {
+            PrusaConnectLocalCommandCompletion.Open => BackendControlCompletion.Pending,
+            PrusaConnectLocalCommandCompletion.Succeeded => BackendControlCompletion.Completed,
+            PrusaConnectLocalCommandCompletion.Failed => BackendControlCompletion.Failed,
+            _ => BackendControlCompletion.Unknown,
+        };
+
+    private static BackendControlOutcome WithCommandId(PrusaConnectLocalCommandSubmission submission) =>
+        submission.Outcome.Status switch
+        {
+            BackendControlStatus.Accepted => BackendControlOutcome.Accepted(submission.CommandId, submission.Pending),
+            BackendControlStatus.Unknown when !string.IsNullOrWhiteSpace(submission.CommandId) =>
+                submission.Outcome with { ProviderCommandId = submission.CommandId, CompletionPending = submission.Pending },
+            _ => submission.Outcome,
+        };
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalCommandSubmission> SendLifecycleCommandAsync(
@@ -589,9 +612,19 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             record = await _api.GetJsonAsync<PclHistoryCommand>(
                 PrusaConnectLocalApi.CommandUri(origin, commandId), Bearer(credential), ct).ConfigureAwait(false);
         }
-        catch (PrusaConnectLocalApiException ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _logger.LogDebug("Prusa Connect Local command record read failed ({Kind})", ex.Kind);
+            throw;
+        }
+        catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
+        {
+            _logger.LogDebug("Prusa Connect Local command record read failed ({Failure})", ex.GetType().Name);
+            return PrusaConnectLocalCommandCompletion.Unknown;
+        }
+
+        // The record endpoint is server-scoped: a record for another command is never evidence for this one.
+        if (record.CommandId is { } recordId && !string.Equals(recordId.Trim(), commandId.Trim(), StringComparison.Ordinal))
+        {
             return PrusaConnectLocalCommandCompletion.Unknown;
         }
 
@@ -614,6 +647,14 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
                     Bound(result.FaultCode) ?? "core.printer/COMMAND_REFUSED_WITHOUT_REASON",
                     Bound(result.MachineReason) ?? "The printer refused the command.");
                 return new(refused, Bound(result.CommandId), false);
+            }
+
+            if (result?.Ok == false)
+            {
+                // A refusal that is also pending or a duplicate may still run; keep its id so it can be read later.
+                BackendControlOutcome contradictory = BackendControlOutcome.Unknown(
+                    "Prusa Connect Local reported the command as both refused and still in progress; check the printer before retrying.");
+                return new(contradictory, Bound(result.CommandId), result.Pending == true);
             }
 
             BackendControlOutcome unreadable = BackendControlOutcome.Unknown(

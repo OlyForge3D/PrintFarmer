@@ -25,7 +25,9 @@ using FluentValidation.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using BackendControlCompletion = Farm.Infrastructure.Services.Printers.BackendControlCompletion;
 using BackendControlOperation = Farm.Infrastructure.Services.Printers.BackendControlOperation;
+using ControlCompletionReferences = Farm.Infrastructure.Services.Printers.ControlCompletionReferences;
 using IPrinterConnectionHealthProvider = Farm.Infrastructure.Services.Printers.IPrinterConnectionHealthProvider;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
@@ -3538,6 +3540,7 @@ public partial class PrintersController(
         {
             WarningCode = result.WarningCode,
             PrinterName = result.PrinterName,
+            Completion = result.Completion,
         };
         return result.StatusCode switch
         {
@@ -3545,6 +3548,48 @@ public partial class PrintersController(
             404 => NotFound(response),
             _ => StatusCode(result.StatusCode, response),
         };
+    }
+
+    /// <summary>
+    /// Reads once whether an accepted print control physically completed on the printer.
+    /// </summary>
+    /// <param name="id">The printer that accepted the command.</param>
+    /// <param name="completionRef">The opaque reference returned with the accepted command.</param>
+    /// <param name="ct">Cancellation token for the operation.</param>
+    /// <returns><c>pending</c>, <c>completed</c>, <c>failed</c> or <c>unknown</c>.</returns>
+    /// <response code="200">Returns the completion status read from the printer.</response>
+    /// <response code="404">The printer is not visible, or the reference is invalid, expired or for another printer.</response>
+    [HttpGet("{id:guid}/control-completions/{completionRef}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(ControlCompletionDto), 200)]
+    [ProducesResponseType(404)]
+    public async Task<ActionResult<ControlCompletionDto>> GetControlCompletionAsync(
+        Guid id,
+        string completionRef,
+        CancellationToken ct)
+    {
+        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        {
+            return NotFound();
+        }
+
+        ControlCompletionReferences? references =
+            HttpContext.RequestServices?.GetService<ControlCompletionReferences>();
+        if (references is null || !references.TryUnprotect(completionRef, id, out string? providerCommandId))
+        {
+            return NotFound();
+        }
+
+        BackendControlCompletion completion =
+            await _printersService.ReadControlCompletionAsync(id, providerCommandId, ct);
+        string status = completion switch
+        {
+            BackendControlCompletion.Pending => "pending",
+            BackendControlCompletion.Completed => "completed",
+            BackendControlCompletion.Failed => "failed",
+            _ => "unknown",
+        };
+        return new ControlCompletionDto(status);
     }
 
     private ActionResult<CommandResult> MapActuationDenial(PrinterActuationResult result) =>

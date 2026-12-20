@@ -153,6 +153,9 @@ public class PrintersService(
     /// </summary>
     private static readonly TimeSpan FallbackSpoolLookupTimeout = TimeSpan.FromSeconds(4);
 
+    /// <summary>Bounds a single physical-completion read so an unresponsive provider never holds a request.</summary>
+    private static readonly TimeSpan ControlCompletionReadTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Re-probe cadence (hours) for <see cref="RefreshDetectedFirmwareIdentityAsync"/>, configurable via
     /// <c>Discovery:FirmwareReprobeIntervalHours</c>. Defaults to 6h — the bottom of the 6-12h range
@@ -4085,6 +4088,41 @@ public class PrintersService(
         }
 
         return ExecuteControlCoreAsync(id, operation, null, ct, isCurrent);
+    }
+
+    /// <inheritdoc />
+    public async Task<BackendControlCompletion> ReadControlCompletionAsync(Guid id, string providerCommandId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(providerCommandId))
+        {
+            return BackendControlCompletion.Unknown;
+        }
+
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bounded.CancelAfter(ControlCompletionReadTimeout);
+        try
+        {
+            Printer? printer = await FindByIdAsync(id, bounded.Token).ConfigureAwait(false);
+            if (printer is null ||
+                !_capabilityFactory.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out ISupportsControlOperations? controlClient) ||
+                controlClient is not ISupportsControlCompletion completionClient)
+            {
+                return BackendControlCompletion.Unknown;
+            }
+
+            return await completionClient
+                .GetControlCompletionAsync(printer.BackendUrl, providerCommandId, printer.Credential, bounded.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Control completion read failed on printer {PrinterId}", id);
+            return BackendControlCompletion.Unknown;
+        }
     }
 
     private async Task<BackendControlOutcome> ExecuteControlCoreAsync(

@@ -14,7 +14,15 @@ using BackendControlPayload = Farm.Infrastructure.Services.Queue.BackendControlC
 namespace Farm.Infrastructure.Services.Queue;
 
 /// <summary>A backend acknowledgement describes delivery, not physical completion.</summary>
-public sealed record OperatorControlResult(int StatusCode, string Message, string? WarningCode = null, string? PrinterName = null)
+/// <param name="StatusCode">HTTP status describing delivery of the command.</param>
+/// <param name="Message">Operator-facing result message.</param>
+/// <param name="WarningCode">Optional advisory independent of backend acceptance.</param>
+/// <param name="PrinterName">The target printer name for advisories.</param>
+/// <param name="Completion">
+/// Handle for a single later physical-completion read, when the provider accepted a command it can report on.
+/// </param>
+public sealed record OperatorControlResult(
+    int StatusCode, string Message, string? WarningCode = null, string? PrinterName = null, ControlCompletionHandle? Completion = null)
 {
     public bool Accepted => StatusCode == 200;
 }
@@ -29,7 +37,8 @@ public sealed class OperatorPrintControlService(
     IQueueResourceAuthorizationService access,
     IDbOutboxSequenceAllocator allocator,
     ILogger<OperatorPrintControlService> logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    ControlCompletionReferences? completionReferences = null)
 {
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
@@ -154,6 +163,12 @@ public sealed class OperatorPrintControlService(
             : null;
         BackendControlOutcome outcome = await (stop ?? SendAsync(printerId, operation, ct));
 
+        // The printer recorded this id even if bookkeeping below downgrades the result to unknown.
+        // An unknown delivery that still names a command can be resolved by reading its record.
+        ControlCompletionHandle? completion = outcome.Status is BackendControlStatus.Accepted or BackendControlStatus.Unknown
+            ? TryIssueCompletion(printerId, outcome.ProviderCommandId)
+            : null;
+
         try
         {
             // A lost HTTP response must not cancel bookkeeping after the command was sent.
@@ -207,16 +222,37 @@ public sealed class OperatorPrintControlService(
         {
             BackendControlStatus.Accepted when startInProgress => new(
                 200, $"{printer.Name} accepted {operation}, but a print may still start. Check the printer.",
-                "start_in_progress", printer.Name),
+                "start_in_progress", printer.Name, completion),
             BackendControlStatus.Accepted => new(
                 200,
-                $"{printer.Name}: {action} accepted; physical completion is not confirmed.", PrinterName: jobPrinterName),
+                $"{printer.Name}: {action} accepted; physical completion is not confirmed.", PrinterName: jobPrinterName,
+                Completion: completion),
             BackendControlStatus.Rejected when outcome.ErrorCode == "printer_not_found" => new(404, "Printer not found."),
             BackendControlStatus.Rejected => new(
                 502,
                 $"{printer.Name} rejected {action}. Check the printer's status and supported controls.", PrinterName: jobPrinterName),
-            _ => new(503, $"Couldn't confirm {action} on {printer.Name}. Check the printer before retrying.", PrinterName: jobPrinterName),
+            _ => new(503, $"Couldn't confirm {action} on {printer.Name}. Check the printer before retrying.", PrinterName: jobPrinterName,
+                Completion: completion),
         };
+    }
+
+    /// <summary>A sent command must still report its delivery result if a reference cannot be issued.</summary>
+    private ControlCompletionHandle? TryIssueCompletion(Guid printerId, string? providerCommandId)
+    {
+        if (completionReferences is null || string.IsNullOrWhiteSpace(providerCommandId))
+        {
+            return null;
+        }
+
+        try
+        {
+            return new ControlCompletionHandle(printerId, completionReferences.Protect(printerId, providerCommandId));
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or InvalidOperationException or IOException)
+        {
+            logger.LogWarning(ex, "Could not issue a completion reference for printer {PrinterId}", printerId);
+            return null;
+        }
     }
 
     private async Task<BackendControlOutcome> SendAsync(Guid printerId, BackendControlOperation operation, CancellationToken ct)
@@ -646,7 +682,8 @@ public sealed class OperatorPrintControlService(
             };
             QueueAuditWriter.Add(db, actor, QueueAuditOperations.PhysicalControl, audit, nameof(Printer),
                 resourceId: printerId, printerId: printerId, printJobId: jobId, dispatchAttemptId: attemptId,
-                reasonCode: outcome.ErrorCode, detail: new { operation = name, requestedJobId }, timeProvider: _clock);
+                reasonCode: outcome.ErrorCode,
+                detail: new { operation = name, requestedJobId, providerCommandId = outcome.ProviderCommandId }, timeProvider: _clock);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return startInProgress;
@@ -723,7 +760,7 @@ public sealed class OperatorPrintControlService(
             QueueAuditWriter.Add(db, actor, QueueAuditOperations.PhysicalControl,
                 accepted ? QueueAuditOutcomes.Success : QueueAuditOutcomes.Unknown, nameof(PrintJob),
                 resourceId: job.Id, printerId: printerId, printJobId: job.Id, dispatchAttemptId: attempt.Id,
-                detail: new { operation = name, requestedJobId }, timeProvider: _clock);
+                detail: new { operation = name, requestedJobId, providerCommandId = outcome.ProviderCommandId }, timeProvider: _clock);
             await QueueLifecycleEventWriter.AddEventAsync(db, allocator, QueueLifecycleEventWriter.EventTypeControlUnknown,
                 job.Id, printerId, attempt.Id, job.RowVersion, command.FailureCode,
                 JsonSerializer.Serialize(new { jobId = job.Id, printerId, attemptId = attempt.Id, operation = name }),

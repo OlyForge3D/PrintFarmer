@@ -151,6 +151,60 @@ public sealed class PrintersServicePluginControlTests
     }
 
     [Theory]
+    [InlineData(BackendControlCompletion.Pending)]
+    [InlineData(BackendControlCompletion.Completed)]
+    [InlineData(BackendControlCompletion.Failed)]
+    public async Task ReadControlCompletion_PassesProviderCompletionThrough(BackendControlCompletion expected)
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        client.As<ISupportsControlOutcomes>();
+        Mock<ISupportsControlCompletion> completion = client.As<ISupportsControlCompletion>();
+        completion.Setup(c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expected);
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(expected);
+        completion.Verify(
+            c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task ReadControlCompletion_IsUnknown_WhenProviderCannotReport()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        client.As<ISupportsControlOperations>();
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(BackendControlCompletion.Unknown);
+    }
+
+    [Fact]
+    public async Task ReadControlCompletion_ProviderException_IsUnknown_AndCallerCancellationPropagates()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        client.As<ISupportsControlOutcomes>();
+        Mock<ISupportsControlCompletion> completion = client.As<ISupportsControlCompletion>();
+        completion.Setup(c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("lost"));
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(BackendControlCompletion.Unknown);
+
+        completion.Setup(c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException());
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ReadControlCompletionAsync(printer.Id, "cmd-1", cancelled.Token));
+    }
+
+    [Theory]
     [InlineData("home")]
     [InlineData("xy")]
     [InlineData("z")]

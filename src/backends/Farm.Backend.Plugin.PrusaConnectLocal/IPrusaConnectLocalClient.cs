@@ -72,6 +72,7 @@ public interface IPrusaConnectLocalClient :
     ISupportsConnectionTest,
     ISupportsPrinterControlCapabilities,
     ISupportsControlOutcomes,
+    ISupportsControlCompletion,
     ISupportsPrinterCameraProfile,
     ISupportsTriggeredCameraSnapshot,
     IDisposable

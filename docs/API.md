@@ -167,6 +167,25 @@ reports acceptance, not a physical observation. `502` indicates rejection;
 This includes a failure to record the result after sending the command.
 Check the printer before retrying. Never replay on reconnect.
 
+### Physical completion
+
+When the backend can report physical completion (currently Prusa Connect Local),
+the command result also carries `completion: { "printerId": "...", "ref": "..." }`.
+It is present on an accepted `200`. It is also present on a `503` when the
+printer recorded the command but its delivery result was contradictory. It is
+absent for other backends and for rejections. Job pause, resume and cancel
+controls under `/api/job-queue` include the same `completion` field.
+
+`GET /api/printers/{printerId}/control-completions/{ref}` reads the printer once
+and returns `{ "status": "pending" | "completed" | "failed" | "unknown" }`. It
+needs printer visibility only. It never resends the command, and the server
+does not poll. `unknown` means the printer could not confirm the result (for
+example a timeout or an outcome-unknown record); the command may still have
+executed, so never present it as "not executed". The `ref` is opaque, bound to
+that printer and expires after 24 hours. A raw provider command id, a reference
+for another printer, an expired or tampered reference, or a hidden printer
+returns `404`. Completion never gates Pause, Resume, Cancel or Stop.
+
 Read `supportsEmergencyStop` from `GET /api/printers/{id}/backend-capabilities`
 before offering `/emergency-stop` or `/stop`. It is true only for backends with a
 native emergency stop (currently Moonraker and OctoPrint). When false, the route

@@ -176,8 +176,6 @@ public sealed class PrusaConnectLocalControlTests
     [InlineData("{}")]
     [InlineData("""{"ok":"maybe"}""")]
     [InlineData("null")]
-    [InlineData("""{"ok":false,"pending":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
-    [InlineData("""{"ok":false,"duplicate":true,"fault_code":"core.printer/COMMAND_REFUSED"}""")]
     public async Task UnreadableOkResult_IsUnknown(string body)
     {
         using var handler = new RecordingHandler(_ => Json(body));
@@ -186,7 +184,51 @@ public sealed class PrusaConnectLocalControlTests
         BackendControlOutcome outcome = await client.PauseWithOutcomeAsync(DeviceUrl);
 
         outcome.Status.Should().Be(BackendControlStatus.Unknown);
+        outcome.ErrorDetail.Should().Contain("unreadable");
+        outcome.ProviderCommandId.Should().BeNull();
         handler.Requests.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("""{"ok":false,"command_id":"cmd-9","pending":true,"fault_code":"core.printer/COMMAND_REFUSED"}""", true)]
+    [InlineData("""{"ok":false,"command_id":"cmd-9","duplicate":true,"fault_code":"core.printer/COMMAND_REFUSED"}""", false)]
+    public async Task ContradictoryRefusal_IsUnknown_AndKeepsItsCommandId(string body, bool pending)
+    {
+        using var handler = new RecordingHandler(_ => Json(body));
+        using var client = CreateClient(handler);
+
+        BackendControlOutcome outcome = await client.PauseWithOutcomeAsync(DeviceUrl);
+
+        outcome.Status.Should().Be(BackendControlStatus.Unknown);
+        outcome.ErrorDetail.Should().Contain("both refused and still in progress").And.NotContain("unreadable");
+        outcome.ProviderCommandId.Should().Be("cmd-9");
+        outcome.CompletionPending.Should().Be(pending);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task TypedAcceptedOutcome_CarriesCommandIdForCompletionRead()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true,"command_id":"cmd-42","pending":true}"""));
+        using var client = CreateClient(handler);
+
+        BackendControlOutcome outcome = await client.CancelWithOutcomeAsync(DeviceUrl);
+
+        outcome.Status.Should().Be(BackendControlStatus.Accepted);
+        outcome.ProviderCommandId.Should().Be("cmd-42");
+        outcome.CompletionPending.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task TypedRefusal_DoesNotOfferCompletionRead()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"command_id":"cmd-7"}"""));
+        using var client = CreateClient(handler);
+
+        BackendControlOutcome outcome = await client.ResumeWithOutcomeAsync(DeviceUrl);
+
+        outcome.Status.Should().Be(BackendControlStatus.Rejected);
+        outcome.ProviderCommandId.Should().BeNull();
     }
 
     [Fact]
@@ -269,7 +311,7 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Theory]
-    [InlineData("""{"command_id":"cmd-1"}""", PrusaConnectLocalCommandCompletion.Open)]
+    [InlineData("""{"command_id":"cmd/1"}""", PrusaConnectLocalCommandCompletion.Open)]
     [InlineData("""{"status":"succeeded"}""", PrusaConnectLocalCommandCompletion.Succeeded)]
     [InlineData("""{"status":"failed"}""", PrusaConnectLocalCommandCompletion.Failed)]
     [InlineData("""{"status":"refused"}""", PrusaConnectLocalCommandCompletion.Failed)]
@@ -309,12 +351,41 @@ public sealed class PrusaConnectLocalControlTests
         handler.Requests.Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData("""{"command_id":"cmd-1"}""", BackendControlCompletion.Pending)]
+    [InlineData("""{"command_id":"cmd-1","status":"succeeded"}""", BackendControlCompletion.Completed)]
+    [InlineData("""{"command_id":"cmd-1","status":"refused"}""", BackendControlCompletion.Failed)]
+    [InlineData("""{"command_id":"cmd-1","status":"timed_out"}""", BackendControlCompletion.Unknown)]
+    [InlineData("""{"command_id":"cmd-other","status":"succeeded"}""", BackendControlCompletion.Unknown)]
+    public async Task ControlCompletion_MapsRecord_AndIgnoresAnotherCommandsRecord(string json, BackendControlCompletion expected)
+    {
+        using var handler = new RecordingHandler(_ => Json(json));
+        using var client = CreateClient(handler);
+
+        BackendControlCompletion completion = await client.GetControlCompletionAsync(DeviceUrl, "cmd-1");
+
+        completion.Should().Be(expected);
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ControlCompletion_IsUnknown_WhenTransportFails()
+    {
+        using var handler = new RecordingHandler(_ => throw new HttpRequestException("synthetic"));
+        using var client = CreateClient(handler);
+
+        BackendControlCompletion completion = await client.GetControlCompletionAsync(DeviceUrl, "cmd-1");
+
+        completion.Should().Be(BackendControlCompletion.Unknown);
+        handler.Requests.Should().ContainSingle();
+    }
+
     [Fact]
     public void Client_ExposesTypedLifecycleControl_ButNoMotionOrGcode()
     {
         Type[] interfaces = typeof(PrusaConnectLocalClient).GetInterfaces();
 
-        interfaces.Should().Contain([typeof(ISupportsControlOperations), typeof(ISupportsControlOutcomes)]);
+        interfaces.Should().Contain([typeof(ISupportsControlOperations), typeof(ISupportsControlOutcomes), typeof(ISupportsControlCompletion)]);
         interfaces.Should().NotContain([typeof(ISupportsGcodeExecution), typeof(ISupportsMovement), typeof(ISupportsStartPrint)]);
     }
 

@@ -23,7 +23,26 @@ public record CommandResult(bool Success, string? Message = null)
     /// <summary>The target of a print control advisory, independent of cached job assignments.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PrinterName { get; init; }
+
+    /// <summary>Handle for one later physical-completion read of an accepted print control.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ControlCompletionHandle? Completion { get; init; }
 }
+
+/// <summary>
+/// Opaque, expiring handle for reading whether an accepted print control physically completed.
+/// Read it with <c>GET /api/printers/{printerId}/control-completions/{ref}</c>.
+/// </summary>
+/// <param name="PrinterId">The printer that accepted the command.</param>
+/// <param name="Ref">Opaque reference bound to that printer.</param>
+public sealed record ControlCompletionHandle(Guid PrinterId, string Ref);
+
+/// <summary>Physical completion of an accepted print control, read once from the printer.</summary>
+/// <param name="Status">
+/// <c>pending</c>, <c>completed</c>, <c>failed</c> or <c>unknown</c>. Unknown means the printer could not
+/// confirm the result; the command may still have executed.
+/// </param>
+public sealed record ControlCompletionDto(string Status);
 
 /// <summary>
 /// Non-serialized failure discriminator for a toolhead spool bind.

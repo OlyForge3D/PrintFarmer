@@ -24,6 +24,7 @@ internal static class JobControlResponse
             message = result.Message,
             warningCode = result.WarningCode,
             printerName = result.PrinterName,
+            completion = result.Completion,
             code = status,
         })
         {

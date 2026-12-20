@@ -31,8 +31,25 @@ public sealed record BackendControlOutcome(
     string? ErrorCode = null,
     string? ErrorDetail = null)
 {
+    /// <summary>
+    /// Provider identifier for an accepted command, or for an unknown delivery the provider still recorded,
+    /// used for a later physical-completion read.
+    /// Server-scoped on some providers, so it must never be accepted back from a client unbound to its printer.
+    /// </summary>
+    public string? ProviderCommandId { get; init; }
+
+    /// <summary>Whether the provider reported the accepted command is still being carried out.</summary>
+    public bool CompletionPending { get; init; }
+
     public static BackendControlOutcome Accepted() =>
         new(BackendControlStatus.Accepted);
+
+    public static BackendControlOutcome Accepted(string? providerCommandId, bool completionPending) =>
+        new(BackendControlStatus.Accepted)
+        {
+            ProviderCommandId = string.IsNullOrWhiteSpace(providerCommandId) ? null : providerCommandId,
+            CompletionPending = completionPending,
+        };
 
     public static BackendControlOutcome Rejected(string code, string detail) =>
         new(BackendControlStatus.Rejected, code, detail);
