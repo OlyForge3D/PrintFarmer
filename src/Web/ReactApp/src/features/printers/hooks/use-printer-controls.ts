@@ -238,6 +238,8 @@ export function usePrinterControls(
       canPauseOrResume: canPauseOrResume(eligibility),
       canCancel: canCancelNow && !pending.has(cancelKey),
       canEmergencyStop: canEmergencyStop(eligibility) && (!isShutdown || isEnabled),
+      // Hide only on an explicit `false`; loading, old servers and errors keep the stop.
+      showEmergencyStop: backendCapabilities?.supportsEmergencyStop !== false,
       onControlAction: handleControlAction,
     },
     movementProps: {
