@@ -992,9 +992,10 @@ thread cannot be told apart from a starved one, so it is deferred too. Every
 stall still aborts by 45s, before XCTest's 60s snapshot timeout, with a
 backtrace, and the abort text says when a stall was deferred. A starved
 watchdog can itself tick late: during a deferred stall, a gap longer than 3s is
-counted toward the 45s when the main thread kept a starved share of CPU across
-it (the same test as above), so late ticks cannot push the abort past XCTest's
-timeout. A gap with less main-thread CPU than that means the whole process was
+counted toward the 45s when the main thread kept at least the starved minimum
+share of CPU across it (the lower bound above), so late ticks cannot push the
+abort past XCTest's timeout. A thread that turned busy across the gap is
+counted too, and then aborts on that tick because it is no longer starved. A gap with less main-thread CPU than that means the whole process was
 suspended for at least part of it, and the stall restarts as before.
 
 #### Runner self-test shutdown scheduling

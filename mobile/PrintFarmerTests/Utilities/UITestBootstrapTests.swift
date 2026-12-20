@@ -254,6 +254,21 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(fired, 40 + 45)
     }
 
+    func test_stallProbe_abortsADeferredStallThatTurnsBusyAcrossALateTick() {
+        // Starved until 22s, then a full CPU across a late tick: the gap is
+        // bridged and the busy thread aborts on that tick, not 20s later.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...22) + Array(26...90)
+        let fired = seconds.first { second in
+            let cpu = second <= 22 ? 0.01 * Double(second) : 0.22 + Double(second - 22)
+            return probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: cpu,
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 26)
+    }
+
     func test_stallProbe_doesNotDeferAThreadThatBurstThenBlocked() {
         // 0.2s of CPU early, then none: 1% over the stall, but 0% recently.
         var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)

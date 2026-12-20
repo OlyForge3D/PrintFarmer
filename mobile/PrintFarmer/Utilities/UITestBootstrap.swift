@@ -3313,12 +3313,25 @@ struct UITestMainThreadStallProbe {
         loadAverage: [Double]?,
         processorCount: Int
     ) -> Bool {
-        guard stalled > 0, let mainThreadCPU, let load1 = loadAverage?.first,
-              processorCount > 0, load1 >= starvedLoadPerCPU * Double(processorCount) else { return false }
-        let share = max(0, mainThreadCPU) / stalled
+        guard let share = progressShare(
+            over: stalled, mainThreadCPU: mainThreadCPU, loadAverage: loadAverage, processorCount: processorCount
+        ) else { return false }
+        return share < maximumStarvedShare
+    }
+
+    /// The main thread's CPU share over `span` when the host is overloaded and
+    /// the thread kept at least the starved minimum, else nil.
+    static func progressShare(
+        over span: TimeInterval,
+        mainThreadCPU: TimeInterval?,
+        loadAverage: [Double]?,
+        processorCount: Int
+    ) -> Double? {
+        guard span > 0, let mainThreadCPU, let load1 = loadAverage?.first,
+              processorCount > 0, load1 >= starvedLoadPerCPU * Double(processorCount) else { return nil }
+        let share = max(0, mainThreadCPU) / span
         let fairShare = Double(processorCount) / load1
-        return share >= max(minimumFairShareFraction * fairShare, minimumProgressShare)
-            && share < maximumStarvedShare
+        return share >= max(minimumFairShareFraction * fairShare, minimumProgressShare) ? share : nil
     }
 
     /// Returns the abort message when the stall reaches the limit, else nil.
@@ -3337,17 +3350,18 @@ struct UITestMainThreadStallProbe {
             return value
         }
         // Once deferred, a late watchdog tick is bridged only if the main
-        // thread kept a starved share of CPU across it: the process kept
-        // running, starved. Less means it was suspended for at least part of
-        // the gap, so timing restarts.
+        // thread kept at least the starved minimum share of CPU across it: the
+        // process kept running. Less means it was suspended for at least part
+        // of the gap, so timing restarts. A busier thread is bridged too, and
+        // then fails the recent-window test below, so it aborts on this tick.
         var bridgeGap = false
         if deferredForStarvation, let cpu, let last = recent.last, now > last.time {
-            bridgeGap = Self.isStarved(
-                stalled: now - last.time,
+            bridgeGap = Self.progressShare(
+                over: now - last.time,
                 mainThreadCPU: cpu - last.cpu,
                 loadAverage: load(),
                 processorCount: processorCount
-            )
+            ) != nil
         }
         let fired = meter.tick(beat: beat, at: now, bridgeGap: bridgeGap)
         // The meter restarts its window whenever it reports zero stall, so the
@@ -3365,16 +3379,16 @@ struct UITestMainThreadStallProbe {
         }
         guard fired else { return nil }
         let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
-        let load = load()
+        let hostLoad = load()
         if meter.stalled < starvedLimit, Self.isStarved(
             stalled: meter.stalled,
             mainThreadCPU: consumed,
-            loadAverage: load,
+            loadAverage: hostLoad,
             processorCount: processorCount
         ), let cpu, let baseline = recent.first, now > baseline.time, Self.isStarved(
             stalled: now - baseline.time,
             mainThreadCPU: cpu - baseline.cpu,
-            loadAverage: load,
+            loadAverage: hostLoad,
             processorCount: processorCount
         ) {
             deferredForStarvation = true
@@ -3383,7 +3397,7 @@ struct UITestMainThreadStallProbe {
         return UITestMainThreadStallReport.message(
             stalled: meter.stalled,
             mainThreadCPU: consumed,
-            loadAverage: load,
+            loadAverage: hostLoad,
             processorCount: processorCount,
             deferredForStarvation: deferredForStarvation
         )
