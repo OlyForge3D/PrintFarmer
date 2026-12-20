@@ -94,6 +94,62 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         (await _db.Printers.CountAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(PrusaConnectLocalListingCompleteness.TotalNotReported)]
+    [InlineData(PrusaConnectLocalListingCompleteness.PageLimitReached)]
+    [InlineData(PrusaConnectLocalListingCompleteness.EndedBeforeTotal)]
+    [InlineData(PrusaConnectLocalListingCompleteness.Inconsistent)]
+    public async Task Sync_PartialListing_LeavesUnlistedDevicesUnchangedAndEnrolsListedOnes(PrusaConnectLocalListingCompleteness completeness)
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Devices = [Device(DeviceB, "SN-B")];
+        _directory.Completeness = completeness;
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Succeeded.Should().BeTrue();
+        result.Error.Should().Be(PrusaConnectLocalServerSyncService.PartialListing);
+        result.DevicesSeen.Should().Be(1);
+        result.Enrolled.Should().Be(1);
+        PrusaConnectLocalServer stored = await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync();
+        stored.LastSyncError.Should().Be(PrusaConnectLocalServerSyncService.PartialListing);
+        PrusaConnectLocalDevice unlisted = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceA);
+        unlisted.PresentOnServer.Should().BeTrue("a partial listing cannot prove the device left the server");
+        unlisted.Connected.Should().BeTrue();
+        unlisted.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        PrusaConnectLocalDevice listed = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceB);
+        listed.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        (await _db.Printers.CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Sync_CompleteListingAfterPartial_FlagsMissingDeviceAndClearsWarning()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Devices = [Device(DeviceB, "SN-B")];
+        _directory.Completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Completeness = PrusaConnectLocalListingCompleteness.Complete;
+
+        PrusaConnectLocalSyncResult? result = await CreateSync().SyncAsync(server.Id, default);
+
+        result!.Succeeded.Should().BeTrue();
+        result.Error.Should().BeNull();
+        PrusaConnectLocalServer stored = await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync();
+        stored.LastSyncError.Should().BeNull();
+        PrusaConnectLocalDevice missing = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceA);
+        missing.PresentOnServer.Should().BeFalse();
+        missing.Connected.Should().BeFalse();
+        missing.PrinterId.Should().NotBeNull();
+        PrusaConnectLocalDevice present = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.DeviceId == DeviceB);
+        present.PresentOnServer.Should().BeTrue();
+        (await _db.Printers.CountAsync()).Should().Be(2);
+    }
+
     [Fact]
     public async Task Sync_SerialMatchesPrusaLinkPrinter_IsMigrationCandidateAndNotAdded()
     {
@@ -594,17 +650,21 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     {
         public IReadOnlyList<PrusaConnectLocalDeviceInfo> Devices { get; set; } = [];
 
+        public PrusaConnectLocalListingCompleteness Completeness { get; set; } = PrusaConnectLocalListingCompleteness.Complete;
+
         public Exception? Failure { get; set; }
 
         public List<string?> ApiKeys { get; } = [];
 
         public List<Uri> Origins { get; } = [];
 
-        public Task<IReadOnlyList<PrusaConnectLocalDeviceInfo>> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct)
+        public Task<PrusaConnectLocalDeviceListing> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct)
         {
             ApiKeys.Add(apiKey);
             Origins.Add(origin);
-            return Failure is null ? Task.FromResult(Devices) : Task.FromException<IReadOnlyList<PrusaConnectLocalDeviceInfo>>(Failure);
+            return Failure is null
+                ? Task.FromResult(new PrusaConnectLocalDeviceListing(Devices, Completeness))
+                : Task.FromException<PrusaConnectLocalDeviceListing>(Failure);
         }
     }
 

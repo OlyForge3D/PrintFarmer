@@ -21,6 +21,13 @@ public sealed record PrusaConnectLocalDeviceSummary(
     string? Firmware,
     bool Connected);
 
+/// <summary>The devices enumerated from a server, with the listing's known coverage.</summary>
+/// <param name="Devices">The printer devices read.</param>
+/// <param name="Completeness">Whether every device on the server was read, or why that is not known.</param>
+public sealed record PrusaConnectLocalDeviceList(
+    IReadOnlyList<PrusaConnectLocalDeviceSummary> Devices,
+    Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalListingCompleteness Completeness);
+
 /// <summary>
 /// Read-only client for printers exposed through a Prusa Connect Local server.
 /// </summary>
@@ -51,8 +58,12 @@ public interface IPrusaConnectLocalClient :
     /// <param name="serverUrl">The server origin (any path is ignored).</param>
     /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The printer devices reported by the server.</returns>
-    Task<IReadOnlyList<PrusaConnectLocalDeviceSummary>> ListDevicesAsync(
+    /// <returns>
+    /// The printer devices reported by the server, and whether the listing is known to be complete.
+    /// A listing is complete only when every page reported the same total and it was reached
+    /// without hitting the page cap or seeing a device twice.
+    /// </returns>
+    Task<PrusaConnectLocalDeviceList> ListDevicesAsync(
         Uri serverUrl,
         PrinterCredential? credential = null,
         CancellationToken ct = default);
