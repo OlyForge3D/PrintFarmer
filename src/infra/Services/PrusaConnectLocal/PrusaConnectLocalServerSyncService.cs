@@ -643,8 +643,23 @@ public sealed class PrusaConnectLocalServerSyncService(
         new(CatalogModelByDeviceModel.Values, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether a printer could be the same physical model as a device. Unknown device models, and printers
-    /// whose catalog model is not one the table maps to, are never ruled out.
+    /// Models a printer can be upgraded between in place (MK4 to MK4S to CORE One kits), so a printer catalogued
+    /// under one may now report another. Models absent here form their own family.
+    /// </summary>
+    private static readonly Dictionary<string, string> UpgradeFamilyByCatalogModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Prusa MK4"] = "MK4",
+            ["Prusa MK4S"] = "MK4",
+            ["Prusa CORE One"] = "MK4",
+        };
+
+    private static string UpgradeFamily(string catalogModel) =>
+        UpgradeFamilyByCatalogModel.TryGetValue(catalogModel, out string? family) ? family : catalogModel;
+
+    /// <summary>
+    /// Whether a printer could be the same physical model as a device, including in-place upgrades. Unknown device
+    /// models, and printers whose catalog model is not one the table maps to, are never ruled out.
     /// </summary>
     internal static bool MayBeSameModel(string? deviceModel, Printer printer)
     {
@@ -657,7 +672,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             return true;
         }
 
-        return string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(UpgradeFamily(catalogModel), UpgradeFamily(printerModel), StringComparison.OrdinalIgnoreCase);
     }
 
     private static string DescribeBlockers(List<Printer> printers)

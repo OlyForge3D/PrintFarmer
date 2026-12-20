@@ -718,9 +718,11 @@ App
        PrusaLink and PCL report serials in different formats, so a serial mismatch never rules
        out a PrusaLink printer (issue #4272): a device is also held here while any unlinked
        PrusaLink printer of the same model exists (PCL model codes such as `COREONEL` are mapped
-       to catalog models), or while any unlinked PrusaLink printer exists when either model is
-       unknown. Disabled printers count as possible matches but never block because their
-       serial cannot be read.
+       to catalog models; MK4, MK4S and CORE One count as one family because they can be upgraded
+       in place), or while any unlinked PrusaLink printer exists when either model is unknown.
+       Disabled printers count as possible matches but never block because their serial cannot
+       be read. Even a disabled or retired PrusaLink printer therefore holds every device of its
+       model until each device is resolved by hand (below) or the printer is deleted.
      - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
        printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
      A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
@@ -747,13 +749,19 @@ App
      same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
      (busy, or already linked to another device). `POST .../devices/{rowId}/resolve` with
      `{ printerId }` switches that printer to the device in place, keeping its ID, history,
-     stats and settings, or with `{ addAsNew: true }` creates a new printer. A printer with an
+     stats and settings, or with `{ addAsNew: true }` creates a new printer. Adding as new is
+     refused unless the device is `IdentityUnverified`, because the other states are an exact
+     serial or device match. Resolving requires the server to be enabled. A printer with an
      active or assigned job, a cached active print or an unresolved dispatch attempt is refused
-     by name. The switch advances the printer's configuration revision and invalidates the
-     printer cache; its earlier backend, address and credentials are kept as a protected
-     `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve` restores that
-     connection when `canUndoResolution` is true, and the device needs resolving again. Both
-     actions are audit-logged with `ResolvedAtUtc` and `ResolvedBy`. The admin page shows
+     by name, as is an address already used by another printer. The switch advances the
+     printer's configuration revision, clears its reported backend version and invalidates the
+     printer and verified-safety caches; its earlier backend, address and credentials are kept
+     as a protected `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve`
+     restores that connection when `canUndoResolution` is true, and the device needs resolving
+     again. Undo is refused if the printer was changed after the switch or another printer now
+     uses its earlier address. Both actions are audit-logged with `ResolvedAtUtc` and
+     `ResolvedBy`. Deleting a server discards its rollback snapshots (logged as a warning), so
+     switched printers can no longer be switched back. The admin page shows
      *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
      "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.
 

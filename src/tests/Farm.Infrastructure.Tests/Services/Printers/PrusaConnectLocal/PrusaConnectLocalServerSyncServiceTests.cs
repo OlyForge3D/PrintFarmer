@@ -181,7 +181,9 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     [InlineData("SOMEFUTUREMODEL", "Prusa CORE One L")]
     [InlineData(null, "Prusa CORE One L")]
     [InlineData("MK4", "Unmapped catalog model")]
-    public async Task Sync_UnknownModelOnEitherSide_IsBlockedByAnyPrusaLinkPrinter(string? deviceModel, string printerModel)
+    [InlineData("MK4S", "Prusa MK4")]
+    [InlineData("COREONE", "Prusa MK4S")]
+    public async Task Sync_UnknownModelOrUpgradeFamily_IsBlockedByPrusaLinkPrinter(string? deviceModel, string printerModel)
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);
         Printer prusaLink = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.36", modelName: printerModel);

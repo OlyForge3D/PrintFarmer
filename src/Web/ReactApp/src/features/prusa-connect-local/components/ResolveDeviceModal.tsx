@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, Button, RadioGroup, Spinner } from '@/common/components/ui';
 import type { RadioOption } from '@/common/components/ui';
@@ -27,10 +27,9 @@ function candidateOption(candidate: PrusaConnectLocalResolutionCandidate): Radio
     candidate.modelKnown ? candidate.modelName : 'model unknown',
     candidate.host,
   ].filter(Boolean).join(' · ');
-  const reason = candidate.unavailableReason ? ` (${candidate.unavailableReason})` : '';
   return {
     value: candidate.printerId,
-    label: `${candidate.name} — ${details}${reason}`,
+    label: `${candidate.name} — ${details}${candidate.unavailableReason ? ' (unavailable)' : ''}`,
     disabled: !!candidate.unavailableReason,
   };
 }
@@ -51,11 +50,33 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   const [submitError, setSubmitError] = useState<string | null>(null);
   const name = deviceLabel(device);
   const chosen = candidates.find((c) => c.printerId === selected) ?? null;
+  const unavailable = candidates.filter((c) => c.unavailableReason);
+  const unavailableId = useId();
+  const confirmBodyRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const stepChanged = useRef(false);
+
+  // Both steps share one Modal, so its open-time focus does not run again. Move focus explicitly so a
+  // second Enter on the reused footer button cannot commit before the confirmation is read.
+  useEffect(() => {
+    if (!stepChanged.current) return;
+    if (confirming) {
+      confirmBodyRef.current?.focus();
+    } else if (selected) {
+      optionsRef.current?.querySelector<HTMLInputElement>(`input[value="${CSS.escape(selected)}"]`)?.focus();
+    }
+  }, [confirming, selected]);
+
+  const goToStep = (next: boolean) => {
+    stepChanged.current = true;
+    setConfirming(next);
+  };
 
   const identity = [device.model, device.serial ? `serial ${device.serial}` : null].filter(Boolean).join(', ');
   const options: RadioOption[] = [
     ...candidates.map(candidateOption),
-    { value: ADD_AS_NEW, label: 'Not in PrintFarmer — add as a new printer' },
+    // Other states are an exact serial or device match, so the server refuses adding them again.
+    ...(device.state === 'IdentityUnverified' ? [{ value: ADD_AS_NEW, label: 'Not in PrintFarmer — add as a new printer' }] : []),
   ];
 
   const handleConfirm = async () => {
@@ -66,7 +87,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
         deviceRowId: device.id,
         request: chosen ? { printerId: chosen.printerId } : { addAsNew: true },
       });
-      toast.success(chosen ? `Switched ${chosen.name} to ${name}.` : `Added ${name} as a new printer.`);
+      toast.success(chosen ? `${chosen.name} now connects through ${server.name}.` : `Added ${name} as a new printer.`);
       onClose();
     } catch (err) {
       setSubmitError(getErrorMessage(err, 'The device could not be resolved.'));
@@ -74,7 +95,11 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   };
 
   if (confirming) {
-    const title = chosen ? `Switch ${chosen.name} to Prusa Connect Local?` : `Add ${name} as a new printer?`;
+    const title = !chosen
+      ? `Add ${name} as a new printer?`
+      : chosen.backend === 'PrusaConnectLocal'
+        ? `Move ${chosen.name} to ${server.name}?`
+        : `Switch ${chosen.name} to Prusa Connect Local?`;
     return (
       <Modal
         isOpen
@@ -84,14 +109,14 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
         isDisabled={resolveMutation.isPending}
         footer={(
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setConfirming(false)} disabled={resolveMutation.isPending}>Back</Button>
+            <Button variant="secondary" onClick={() => goToStep(false)} disabled={resolveMutation.isPending}>Back</Button>
             <Button variant="primary" onClick={handleConfirm} loading={resolveMutation.isPending}>
               {chosen ? 'Switch printer' : 'Add printer'}
             </Button>
           </div>
         )}
       >
-        <div className="space-y-3 text-sm text-pf-text-primary">
+        <div ref={confirmBodyRef} tabIndex={-1} className="space-y-3 text-sm text-pf-text-primary focus:outline-hidden">
           {chosen ? (
             <p>
               {chosen.name} keeps its history, stats and settings. It will connect through {server.name}
@@ -116,7 +141,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
       footer={(
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!selected}>Continue</Button>
+          <Button variant="primary" onClick={() => goToStep(true)} disabled={!selected}>Continue</Button>
         </div>
       )}
     >
@@ -131,13 +156,28 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
         ) : error ? (
           <Alert variant="error">{getErrorMessage(error, 'Failed to load printers.')}</Alert>
         ) : (
-          <RadioGroup
-            name={`resolve-${device.id}`}
-            options={options}
-            value={selected ?? undefined}
-            onChange={setSelected}
-            aria-labelledby={questionId}
-          />
+          <>
+            <div ref={optionsRef}>
+              <RadioGroup
+                name={`resolve-${device.id}`}
+                options={options}
+                value={selected ?? undefined}
+                onChange={setSelected}
+                aria-labelledby={questionId}
+                aria-describedby={unavailable.length > 0 ? unavailableId : undefined}
+              />
+            </div>
+            {unavailable.length > 0 && (
+              <div id={unavailableId} className="text-sm text-pf-text-secondary">
+                <p>{unavailable.length === 1 ? '1 printer can’t be chosen right now:' : `${unavailable.length} printers can’t be chosen right now:`}</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {unavailable.map((c) => (
+                    <li key={c.printerId}>{c.name}: {c.unavailableReason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
         )}
       </div>
     </Modal>

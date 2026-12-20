@@ -308,6 +308,67 @@ describe('PrusaConnectLocalServersPage', () => {
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${BASE}/north/devices/b4/resolve`, { printerId: 'p4' }));
   });
 
+  it('moves focus into the confirmation so a second Enter cannot commit, and Back returns to the choice', async () => {
+    const candidates = [
+      { printerId: 'p4', name: 'Link 04', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.36', unavailableReason: null },
+      { printerId: 'p9', name: 'Busy 09', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.37', unavailableReason: 'It has an active or assigned print job.' },
+    ];
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: candidates } : baseGet(url));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('radiogroup')).toHaveAccessibleDescription(/Busy 09: It has an active or assigned print job\./);
+    await user.click(within(dialog).getByRole('radio', { name: /Link 04/ }));
+    within(dialog).getByRole('button', { name: 'Continue' }).focus();
+    await user.keyboard('{Enter}');
+
+    await screen.findByRole('dialog', { name: 'Switch Link 04 to Prusa Connect Local?' });
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/keeps its history/));
+    await user.keyboard('{Enter}');
+    expect(api.post).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Link 04/ })).toHaveFocus());
+  });
+
+  it('does not offer adding an exact match as a new printer', async () => {
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b7/resolution-candidates` ? { data: [] } : baseGet(url));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 07' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Resolve Bench 07' });
+    await waitFor(() => expect(within(dialog).queryByRole('status')).not.toBeInTheDocument());
+    expect(within(dialog).queryByRole('radio', { name: /add as a new printer/ })).not.toBeInTheDocument();
+  });
+
+  it('describes moving a Prusa Connect Local printer to this server', async () => {
+    const candidates = [
+      { printerId: 'p5', name: 'Remote 05', backend: 'PrusaConnectLocal', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: null, unavailableReason: null },
+    ];
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: candidates } : baseGet(url));
+    api.post.mockResolvedValue({ data: devices[1] });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /Remote 05/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Move Remote 05 to North lab?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Switch printer' }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Remote 05 now connects through North lab.'));
+  });
+
   it('keeps the dialog open and shows a refusal from the server', async () => {
     const baseGet = api.get.getMockImplementation()!;
     api.get.mockImplementation(async (url: string) =>

@@ -2,6 +2,7 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 
@@ -114,7 +115,8 @@ public interface IPrusaConnectLocalServerService
 public sealed class PrusaConnectLocalServerService(
     AppDbContext db,
     ISensitiveDataProtector protector,
-    TimeProvider? timeProvider = null) : IPrusaConnectLocalServerService
+    TimeProvider? timeProvider = null,
+    ILogger<PrusaConnectLocalServerService>? logger = null) : IPrusaConnectLocalServerService
 {
     private const int MaxNameLength = 200;
     private const int MaxApiKeyLength = 512;
@@ -243,6 +245,19 @@ public sealed class PrusaConnectLocalServerService(
             if (server is null)
             {
                 return false;
+            }
+
+            List<Guid?> switchedPrinters = server.Devices
+                .Where(d => d.RollbackSnapshot is not null)
+                .Select(d => d.PrinterId)
+                .ToList();
+            if (switchedPrinters.Count > 0)
+            {
+                // The switched printers stay on this connection; only their way back is lost.
+                logger?.LogWarning(
+                    "Deleting Prusa Connect Local server {ServerId} discards the earlier connections of switched printers {PrinterIds}",
+                    id,
+                    switchedPrinters);
             }
 
             db.PrusaConnectLocalDevices.RemoveRange(server.Devices);

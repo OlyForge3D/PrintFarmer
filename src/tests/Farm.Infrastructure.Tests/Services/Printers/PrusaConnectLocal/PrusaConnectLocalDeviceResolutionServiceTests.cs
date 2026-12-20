@@ -25,6 +25,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
     private readonly Mock<IPrinterMonitoringReader> _monitoring = new();
     private readonly Mock<IPrusaConnectLocalPrinterEnroller> _enroller = new();
     private readonly Mock<IPrinterCacheInvalidator> _invalidator = new();
+    private readonly Mock<IPrinterBackendCapabilitiesService> _capabilities = new();
     private Guid _manufacturerId;
 
     public void Dispose()
@@ -56,6 +57,9 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         stored.Username.Should().BeNull();
         stored.Password.Should().BeNull();
         stored.ConfigurationRevision.Should().BeGreaterThan(revisionBefore, "cached clients and dispatch claims must see a new configuration");
+        stored.BackendVersion.Should().BeNull("the reported version belonged to PrusaLink");
+        stored.BackendApiVersion.Should().BeNull();
+        _capabilities.Verify(c => c.InvalidateVerifiedSafety(printer.Id), Times.Once);
         PrusaConnectLocalDevice ledger = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
         ledger.ResolvedBy.Should().Be(Actor);
         ledger.ResolvedAtUtc.Should().NotBeNull();
@@ -212,6 +216,115 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData(PrusaConnectLocalDeviceState.MigrationCandidate)]
+    [InlineData(PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere)]
+    public async Task Resolve_AddAsNew_ExactMatch_IsRefusedByName(PrusaConnectLocalDeviceState state)
+    {
+        Printer match = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL", state, match.Id);
+
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
+
+        result.Error.Should().Contain("\"col1\"");
+        _enroller.Verify(e => e.EnrollAsync(It.IsAny<PrusaConnectLocalEnrollmentRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).State.Should().Be(state);
+    }
+
+    [Fact]
+    public async Task Resolve_DisabledServer_IsRefused()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL", serverEnabled: false);
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+
+        result.Error.Should().Contain("pcl-01");
+        (await _db.Printers.AsNoTracking().SingleAsync()).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+    }
+
+    [Fact]
+    public async Task Resolve_UnreadableServerKey_IsRefusedAndChangesNothing()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL", encryptedApiKey: "not-decryptable");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+
+        result.Error.Should().Be(PrusaConnectLocalDeviceResolutionService.KeyUnreadable);
+        Printer stored = await _db.Printers.AsNoTracking().SingleAsync();
+        stored.Backend.Should().Be((int)PrinterBackend.PrusaLink);
+        stored.ApiKey.Should().Be(printer.ApiKey);
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).RollbackSnapshot.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Undo_UnreadableSnapshot_IsRefusedAndChangesNothing()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+        _ = await _db.PrusaConnectLocalDevices.ExecuteUpdateAsync(s => s.SetProperty(d => d.RollbackSnapshot, "corrupt"));
+
+        PrusaConnectLocalResolutionResult result = await CreateService().UndoAsync(server.Id, device.Id, Actor, default);
+
+        result.Error.Should().Be(PrusaConnectLocalDeviceResolutionService.SnapshotUnreadable);
+        (await _db.Printers.AsNoTracking().SingleAsync()).Backend.Should().Be((int)PrinterBackend.PrusaConnectLocal);
+        PrusaConnectLocalDevice ledger = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
+        ledger.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        ledger.RollbackSnapshot.Should().Be("corrupt");
+    }
+
+    [Fact]
+    public async Task Undo_PrinterEditedAfterSwitch_IsRefusedByName()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+        _ = await _db.Printers.ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.Backend, (int)PrinterBackend.PrusaLink)
+            .SetProperty(p => p.ServerUrl, "http://192.0.2.99"));
+
+        PrusaConnectLocalResolutionResult result = await CreateService().UndoAsync(server.Id, device.Id, Actor, default);
+
+        result.Error.Should().Contain("\"col1\"").And.Contain("changed");
+        (await _db.Printers.AsNoTracking().SingleAsync()).ServerUrl.Should().Be("http://192.0.2.99");
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync()).RollbackSnapshot.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Undo_EarlierAddressNowUsedByAnotherPrinter_IsRefusedByName()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default);
+        Printer readded = await AddPrinterAsync("col1-again", PrusaLinkBackend, "Prusa CORE One L");
+        _ = await _db.Printers.Where(p => p.Id == readded.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.ServerUrl, printer.ServerUrl));
+
+        PrusaConnectLocalResolutionResult result = await CreateService().UndoAsync(server.Id, device.Id, Actor, default);
+
+        result.Error.Should().Contain("\"col1\"").And.Contain("\"col1-again\"");
+        (await _db.Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id)).Backend.Should().Be((int)PrinterBackend.PrusaConnectLocal);
+    }
+
+    [Fact]
+    public async Task DeviceFromAnotherServer_IsNotFound()
+    {
+        (_, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer printer = await AddPrinterAsync("col1", PrusaLinkBackend, "Prusa CORE One L");
+        Guid otherServer = Guid.NewGuid();
+
+        (await CreateService().ListCandidatesAsync(otherServer, device.Id, default)).Should().BeNull();
+        (await CreateService().ResolveAsync(otherServer, device.Id, new ResolvePrusaConnectLocalDeviceRequest { PrinterId = printer.Id }, Actor, default))
+            .NotFound.Should().BeTrue();
+        (await CreateService().UndoAsync(otherServer, device.Id, Actor, default)).NotFound.Should().BeTrue();
+        (await _db.Printers.AsNoTracking().SingleAsync()).Backend.Should().Be((int)PrinterBackend.PrusaLink);
+    }
+
     private const PrinterBackend PrusaLinkBackend = PrinterBackend.PrusaLink;
 
     private PrusaConnectLocalDeviceResolutionService CreateService()
@@ -224,18 +337,24 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             _enroller.Object,
             new PrusaConnectLocalServerService(_db, _protector),
             NullLogger<PrusaConnectLocalDeviceResolutionService>.Instance,
-            _invalidator.Object);
+            _invalidator.Object,
+            capabilities: _capabilities.Object);
     }
 
-    private async Task<(PrusaConnectLocalServer Server, PrusaConnectLocalDevice Device)> AddDeviceAsync(string model)
+    private async Task<(PrusaConnectLocalServer Server, PrusaConnectLocalDevice Device)> AddDeviceAsync(
+        string model,
+        PrusaConnectLocalDeviceState state = PrusaConnectLocalDeviceState.IdentityUnverified,
+        Guid? conflictPrinterId = null,
+        string? encryptedApiKey = null,
+        bool serverEnabled = true)
     {
         PrusaConnectLocalServer server = new()
         {
             Id = Guid.NewGuid(),
             Name = "pcl-01",
             BaseUrl = Origin,
-            EncryptedApiKey = _protector.Protect("server-key"),
-            IsEnabled = true,
+            EncryptedApiKey = encryptedApiKey ?? _protector.Protect("server-key"),
+            IsEnabled = serverEnabled,
             CreatedAtUtc = DateTime.UtcNow,
             UpdatedAtUtc = DateTime.UtcNow,
         };
@@ -249,7 +368,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             Serial = "SYNTHETICSERIAL1",
             Connected = true,
             PresentOnServer = true,
-            State = PrusaConnectLocalDeviceState.IdentityUnverified,
+            State = state,
+            ConflictPrinterId = conflictPrinterId,
         };
         _ = _db.PrusaConnectLocalServers.Add(server);
         _ = _db.PrusaConnectLocalDevices.Add(device);
@@ -287,6 +407,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             Username = "maker",
             Password = _protector.Protect("printer-password"),
             IsEnabled = enabled,
+            BackendVersion = "2.1.2",
+            BackendApiVersion = "1.0",
             ManufacturerId = _manufacturerId,
             ModelId = model.Id,
         };

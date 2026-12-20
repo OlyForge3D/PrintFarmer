@@ -262,7 +262,7 @@ function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevic
             <TableBody>
               {sortedDevices.map((device) => (
                 <TableRow key={device.id}>
-                  <TableCell className="font-semibold">{device.name ?? EM_DASH}</TableCell>
+                  <TableCell className="whitespace-nowrap font-semibold">{device.name ?? EM_DASH}</TableCell>
                   <TableCell>{device.model ?? EM_DASH}</TableCell>
                   <TableCell className={device.serial ? 'whitespace-nowrap font-mono text-xs' : undefined}>{device.serial ?? EM_DASH}</TableCell>
                   <TableCell>{device.presentOnServer ? (device.connected ? 'Yes' : 'No') : EM_DASH}</TableCell>
