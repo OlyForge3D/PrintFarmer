@@ -280,6 +280,90 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ServerAndDevices_NeverSynced_ReportNeverAndDoNotFlagRows()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _ = _db.PrusaConnectLocalDevices.Add(new PrusaConnectLocalDevice
+        {
+            Id = Guid.NewGuid(),
+            ServerId = server.Id,
+            DeviceId = DeviceA,
+            PresentOnServer = true,
+            Connected = true,
+        });
+        _ = await _db.SaveChangesAsync();
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Never);
+        (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ServerAndDevices_CompleteSync_ReportSucceededAndListedRows()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Succeeded);
+        (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ServerAndDevices_PartialListing_ReportWarningAndFlagOnlyUnlistedRows()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Devices = [Device(DeviceB, "SN-B")];
+        _directory.Completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        PrusaConnectLocalServerDto dto = (await service.ListAsync(default)).Single();
+        IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await service.ListDevicesAsync(server.Id, default))!;
+
+        dto.LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Warning);
+        dto.LastSyncError.Should().Be(PrusaConnectLocalServerSyncService.PartialListing);
+        PrusaConnectLocalDeviceDto unlisted = devices.Single(d => d.DeviceId == DeviceA);
+        unlisted.PresentOnServer.Should().BeTrue();
+        unlisted.ListedByLastSync.Should().BeFalse("its Connected value predates the last sync");
+        devices.Single(d => d.DeviceId == DeviceB).ListedByLastSync.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task ServerAndDevices_FailedSyncAfterSuccess_ReportFailedAndFlagEveryRow()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        _directory.Failure = new HttpRequestException("down");
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        PrusaConnectLocalServerDto dto = (await service.ListAsync(default)).Single();
+
+        dto.LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Failed);
+        dto.LastSyncSucceededAtUtc.Should().NotBeNull("an earlier sync succeeded");
+        (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ServerAndDevices_UnexpectedFailure_ReportsFailedNotWarning()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        _ = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.50");
+        _serials.Failure = new InvalidOperationException("database exploded");
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+        _ = await CreateSync().SyncAsync(server.Id, default);
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+
+        (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Failed);
+        (await service.ListDevicesAsync(server.Id, default))!.Should().OnlyContain(d => !d.ListedByLastSync);
+    }
+
+    [Fact]
     public async Task TestConnection_UsesStoredKeyOnlyForTheSavedOriginAndSavesNothing()
     {
         PrusaConnectLocalServer server = await AddServerAsync("secret");

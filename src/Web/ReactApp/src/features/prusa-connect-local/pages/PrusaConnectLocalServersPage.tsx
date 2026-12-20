@@ -57,7 +57,9 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
   const handleSync = async (server: PrusaConnectLocalServer) => {
     try {
       const result = await syncMutation.mutateAsync(server.id);
-      if (result.succeeded) {
+      if (result.succeeded && result.error) {
+        toast.warning(`Synced ${server.name} with a warning: ${result.error}`);
+      } else if (result.succeeded) {
         toast.success(`Synced ${server.name}: ${result.devicesSeen} devices, ${result.enrolled} added.`);
       } else {
         toast.error(`Failed to sync ${server.name}: ${result.error ?? 'Unknown error'}`);
@@ -181,15 +183,38 @@ function LastSyncCell({ server }: { server: PrusaConnectLocalServer }) {
     return <span className="text-pf-text-secondary">Never</span>;
   }
 
-  const failed = !!server.lastSyncError;
+  const failed = server.lastSyncStatus === 'Failed';
+  const warning = server.lastSyncStatus === 'Warning';
+  const message = server.lastSyncError ?? 'Unknown error';
   return (
     <div>
       <span className="inline-flex items-center gap-1">
-        <strong className={failed ? 'text-pf-error' : undefined}>{failed ? 'Failed' : 'Completed'}</strong>
-        {failed && <InfoTooltip activation="press" content={server.lastSyncError} label={`Sync failed: ${server.lastSyncError}`} />}
+        <strong className={failed ? 'text-pf-error' : warning ? 'text-pf-warning-text' : undefined}>
+          {failed ? 'Failed' : warning ? 'Warning' : 'Completed'}
+        </strong>
+        {failed && <InfoTooltip activation="press" content={message} label={`Sync failed: ${message}`} />}
+        {warning && <InfoTooltip activation="press" content={message} label={`Sync warning: ${message}`} />}
       </span>
       <span className="block text-xs text-pf-text-secondary">{formatSyncTime(server.lastSyncAttemptAtUtc)}</span>
     </div>
+  );
+}
+
+/** A device the last sync did not list keeps an old connection state, which must not read as current. */
+function DeviceConnectedCell({ device }: { device: PrusaConnectLocalDevice }) {
+  if (!device.presentOnServer) {
+    return <>{EM_DASH}</>;
+  }
+  if (device.listedByLastSync) {
+    return <>{device.connected ? 'Yes' : 'No'}</>;
+  }
+
+  const detail = `Not listed by the last sync. Last seen ${formatSyncTime(device.lastSeenAtUtc)}, ${device.connected ? 'connected' : 'not connected'}.`;
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="text-pf-text-secondary">Unknown</span>
+      <InfoTooltip activation="press" content={detail} label={`Connection unknown: ${detail}`} />
+    </span>
   );
 }
 
@@ -262,7 +287,7 @@ function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevic
                   <TableCell className="font-semibold">{device.name ?? EM_DASH}</TableCell>
                   <TableCell>{device.model ?? EM_DASH}</TableCell>
                   <TableCell className={device.serial ? 'whitespace-nowrap font-mono text-xs' : undefined}>{device.serial ?? EM_DASH}</TableCell>
-                  <TableCell>{device.presentOnServer ? (device.connected ? 'Yes' : 'No') : EM_DASH}</TableCell>
+                  <TableCell><DeviceConnectedCell device={device} /></TableCell>
                   <TableCell>{device.presentOnServer ? 'Yes' : 'No'}</TableCell>
                   <TableCell>
                     <DeviceStatusCell
