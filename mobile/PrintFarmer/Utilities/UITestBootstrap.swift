@@ -157,6 +157,8 @@ enum UITestBootstrap {
     }
     static let issue3259ControlIdleLaunchArgument =
         "--uitesting-issue3259-control-idle"
+    /// Disables the #4240 inline Farm search so the #4255 canary can observe the native bar.
+    static let nativeFarmSearchLaunchArgument = "--uitesting-native-farm-search"
     static let issue3259SafeFilamentActionsLaunchArgument =
         "--uitesting-issue3259-safe-filament-actions"
     /// Gives the primary visual-acceptance printer a polled snapshot camera.

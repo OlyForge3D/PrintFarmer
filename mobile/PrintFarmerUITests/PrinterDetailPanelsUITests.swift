@@ -109,10 +109,6 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
     #if DEBUG
     @MainActor
     class Issue3259MockupTestBase: PrintFarmerUITestCase {
-        /// iOS 27.2 keeps the floating search bar's touch region at its keyboard-up frame after an
-        /// accessibility-size search is submitted, so taps there never reach the Farm (#4240).
-        private var submittedSearchFieldBand: ClosedRange<CGFloat>?
-
         /// #3509 sorts the Farm by state group, then name, so at large text sizes
         /// the card can sit below the fold or under the Scan dock. tap() targets its
         /// centre, so filter the Farm by name and tap the card's top edge clear of the dock.
@@ -128,22 +124,16 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 .firstMatch
             XCTAssertTrue(farmScroll.waitForExistence(timeout: 8))
             // At accessibility sizes a card can be taller than the space above the
-            // Scan dock and keyboard, so tap near its top edge rather than its centre,
-            // clear of the band a submitted search can leave behind (#4240).
+            // Scan dock and keyboard, so tap near its top edge rather than its centre.
             func tapPoint() -> CGPoint? {
                 guard printerCard.exists, printerCard.isHittable else { return nil }
                 let card = printerCard.frame
-                var y = card.minY + min(44, card.height / 2)
-                if let band = submittedSearchFieldBand,
-                   (band.lowerBound - 44...band.upperBound + 44).contains(y) {
-                    // Keep a full touch target clear of the band: touches near it still reach the bar.
-                    y = band.upperBound + 44 < card.maxY - 8 ? band.upperBound + 44 : band.lowerBound - 44
-                    guard y > card.minY + 8, y < card.maxY - 8 else { return nil }
-                }
-                let point = CGPoint(x: card.midX, y: y)
+                let point = CGPoint(x: card.midX, y: card.minY + min(44, card.height / 2))
                 var bottom = farmScroll.frame.maxY
                 let scan = app.buttons["navigation.scan"]
                 if scan.exists { bottom = min(bottom, scan.frame.minY - 8) }
+                let inlineSearch = app.textFields["farm.search.field"]
+                if inlineSearch.exists { bottom = min(bottom, inlineSearch.frame.minY - 8) }
                 let keyboard = app.keyboards.firstMatch
                 if keyboard.exists { bottom = min(bottom, keyboard.frame.minY - 8) }
                 return farmScroll.frame.contains(point) && point.y < bottom ? point : nil
@@ -151,10 +141,14 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             // Search by name rather than scrolling through the full grid to locate a target card.
             if tapPoint() == nil, let name = Self.fixturePrinterNames[printerID] {
                 searchFarm(name)
+                // The app-owned field dismisses the keyboard on Return; native search may keep it on iPad.
+                if app.textFields["farm.search.field"].exists {
+                    XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+                }
                 _ = printerCard.waitForExistence(timeout: 8)
             }
             guard let point = tapPoint() else {
-                XCTFail("The top of the printer card must be on screen, clear of a submitted search, before tapping")
+                XCTFail("The top of the printer card must be visible above the Scan dock and keyboard before tapping")
                 return
             }
             app.coordinate(withNormalizedOffset: .zero)
@@ -164,32 +158,52 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
 
         /// Filters the Farm by name so a target card can be located without scrolling the full grid.
         /// Submitting dismisses the keyboard so it stops covering cards and the dock.
-        func searchFarm(_ query: String) {
+        func searchFarm(_ query: String, beforeSubmit: (() -> Void)? = nil) {
             let searchButton = app.buttons["farm.search"]
-            let field = app.searchFields.firstMatch
-            func presentField() {
-                if !field.exists {
+            let inline = app.textFields["farm.search.field"]
+            let native = app.searchFields.element
+            let either = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'farm.search.field' OR elementType == %d",
+                XCUIElement.ElementType.searchField.rawValue
+            )).firstMatch
+            func presentField() -> XCUIElement {
+                if !inline.exists && !native.exists {
                     XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
                     searchButton.tap()
                 }
-                XCTAssertTrue(field.waitForExistence(timeout: 8))
+                // iOS 27.2 at accessibility sizes inserts the app-owned field; wait before choosing.
+                XCTAssertTrue(either.waitForExistence(timeout: 8))
+                let field = inline.exists ? inline : native
                 field.tap()
+                return field
             }
-            presentField()
-            // Tapping places the caret mid-text, so clear with the field's own button.
-            let clear = field.buttons["Clear text"]
+            var field = presentField()
+            let clear = inline.exists ? app.buttons["farm.search.clear"] : field.buttons["Clear text"]
             if clear.exists {
+                let clearsInline = inline.exists
                 clear.tap()
-                presentField()
+                if clearsInline {
+                    // Clear must keep the inline field editing, not close search (#4240).
+                    XCTAssertTrue(
+                        inline.waitForExistence(timeout: 2) && app.keyboards.element.waitForExistence(timeout: 8),
+                        "Clear must keep the search field and keyboard"
+                    )
+                } else {
+                    field = presentField()
+                }
             }
             let current = (field.value as? String) ?? ""
             XCTAssertTrue(
                 current.isEmpty || current == field.placeholderValue,
                 "Farm search must be empty before typing a new query, found '\(current)'."
             )
-            _ = app.keyboards.firstMatch.waitForExistence(timeout: 2)
-            submittedSearchFieldBand = field.frame.minY...field.frame.maxY
-            field.typeText(query + "\n")
+            if let beforeSubmit {
+                field.typeText(query)
+                beforeSubmit()
+                field.typeText("\n")
+            } else {
+                field.typeText(query + "\n")
+            }
         }
 
         static let fixturePrinterNames = [
@@ -1675,6 +1689,120 @@ final class Issue3484MissingRuntimeFactorsUITests: PrinterDetailPanelsUITests.Is
             }
         }
         attachScreen("control-tune-speed-flow-not-reported")
+    }
+}
+
+@MainActor
+final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
+    private let printerID = "10000000-0001-0000-0000-000000000001"
+
+    override var contentSizeCategory: String {
+        "UICTContentSizeCategoryAccessibilityXL"
+    }
+
+    override var additionalLaunchArguments: [String] {
+        var arguments = super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
+        if name.contains("testNativeFloatingSearchStillBlocksFormerBand") {
+            arguments.append("--uitesting-native-farm-search")
+        }
+        return arguments
+    }
+
+    func testReturnLetsTapReachPrinterInsideFormerFloatingSearchBand() throws {
+        let (card, band) = try submitSearchInsideFloatingBand()
+        let destination = app.staticTexts["printer.detail.destination.\(printerID)"]
+        tap(band)
+        XCTAssertTrue(destination.waitForExistence(timeout: 8), "The tap inside the former band must open the printer")
+
+        // Returning to the filtered Farm must keep the query without reopening the keyboard.
+        let back = app.buttons["printer.detail.farm"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
+        XCTAssertFalse(app.keyboards.element.waitForExistence(timeout: 2), "Returning to Farm must not refocus search")
+        attachScreen("farm-search-after-back")
+
+        // Editing the kept query directly must not hide the field when it empties.
+        let field = app.textFields["farm.search.field"]
+        field.tap()
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.exists, "Clearing a directly edited query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.exists, "Clearing a directly edited query must keep the keyboard")
+
+        // Clear on a kept query that is not being edited must start a new search, not cancel.
+        field.typeText("Prusa MK4 #1\n")
+        XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Clear on a submitted query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Clear on a submitted query must keep editing")
+    }
+
+    /// Canary for #4255: with the workaround disabled, the native bar must still swallow the tap.
+    /// When this fails, the OS no longer reproduces #4240 and the workaround can be removed.
+    func testNativeFloatingSearchStillBlocksFormerBand() throws {
+        guard #available(iOS 27.2, *) else {
+            throw XCTSkip("#4240 does not reproduce before iOS 27.2")
+        }
+        let (_, band) = try submitSearchInsideFloatingBand(requiresKeyboardOnFirstTap: false)
+        XCTAssertFalse(app.textFields["farm.search.field"].exists, "The canary must exercise the native search bar")
+        tap(band)
+        XCTAssertFalse(
+            app.staticTexts["printer.detail.destination.\(printerID)"].waitForExistence(timeout: 4),
+            "iOS no longer reproduces #4240: verify on the shipping OS and remove the workaround (#4255)"
+        )
+    }
+
+    /// Searches at an accessibility size, submits, and returns the matching card plus the part
+    /// of it inside the search field's keyboard-up frame.
+    private func submitSearchInsideFloatingBand(
+        requiresKeyboardOnFirstTap: Bool = true
+    ) throws -> (XCUIElement, CGRect) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            throw XCTSkip("#4240 and its mitigation are compact-width only")
+        }
+        let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
+        XCTAssertTrue(farm.waitForExistence(timeout: 8))
+        farm.tap()
+        let searchButton = app.buttons["farm.search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
+        searchButton.tap()
+        if requiresKeyboardOnFirstTap {
+            XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Search must open the keyboard on the first tap")
+        }
+        var keyboardUpField = CGRect.null
+        searchFarm("Prusa MK4 #1") {
+            XCTAssertTrue(self.app.keyboards.element.waitForExistence(timeout: 8))
+            let inline = self.app.textFields["farm.search.field"]
+            keyboardUpField = (inline.exists ? inline : self.app.searchFields.element).frame
+            self.attachScreen("farm-search-editing")
+        }
+        XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+
+        let card = app.buttons["farm-card-\(printerID)"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
+
+        // iOS 27.2's native floating bar kept intercepting touches at its keyboard-up frame (#4240).
+        let window = app.windows.element(boundBy: 0).frame
+        XCTAssertFalse(keyboardUpField.isNull, "The keyboard-up search field frame must be recorded")
+        let geometry = XCTAttachment(string: "device=\(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.model) window=\(window) " +
+            "keyboardUpField=\(keyboardUpField) card=\(card.frame)")
+        geometry.name = "farm-search-geometry"
+        geometry.lifetime = .keepAlways
+        add(geometry)
+        let overlap = keyboardUpField.insetBy(dx: 8, dy: 8).intersection(card.frame.insetBy(dx: 8, dy: 8))
+        XCTAssertFalse(overlap.isEmpty, "The regression tap must hit the card inside the former band")
+        attachScreen("farm-search-submitted")
+        return (card, overlap)
+    }
+
+    private func tap(_ rect: CGRect) {
+        let window = app.windows.element(boundBy: 0).frame
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: rect.midX - window.minX, dy: rect.midY - window.minY))
+            .tap()
     }
 }
 
