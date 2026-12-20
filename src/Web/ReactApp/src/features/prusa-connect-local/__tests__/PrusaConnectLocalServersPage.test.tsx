@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,9 +58,10 @@ function device(overrides: Partial<PrusaConnectLocalDevice>): PrusaConnectLocalD
   };
 }
 
+// The API lists servers by name.
 const servers = [
-  server({ id: 'overflow', name: 'Overflow lab', baseUrl: 'https://overflow.example.invalid', isEnabled: false }),
   server({}),
+  server({ id: 'overflow', name: 'Overflow lab', baseUrl: 'https://overflow.example.invalid', isEnabled: false }),
 ];
 
 const devices = [
@@ -124,7 +125,7 @@ describe('PrusaConnectLocalServersPage', () => {
 
   it('tests an edited server with its stored key and keeps the key when saving blank', async () => {
     api.post.mockResolvedValue({ data: { succeeded: true, error: null, devicesFound: 5 } });
-    api.put.mockResolvedValue({ data: servers[1] });
+    api.put.mockResolvedValue({ data: servers[0] });
     const user = userEvent.setup();
     renderPage();
 
@@ -171,6 +172,71 @@ describe('PrusaConnectLocalServersPage', () => {
       isEnabled: true,
       autoEnrollEnabled: false,
     }));
+  });
+
+  it('keeps the selected server when the table is re-sorted', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const serverTable = await screen.findByRole('table', { name: 'Servers' });
+    await screen.findByRole('table', { name: 'Devices from North lab' });
+    await user.click(within(within(serverTable).getByRole('columnheader', { name: /Name/ })).getByRole('button'));
+
+    const rows = within(serverTable).getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Overflow lab');
+    expect(screen.getByRole('button', { name: 'Show devices for North lab' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('table', { name: 'Devices from North lab' })).toBeInTheDocument();
+  });
+
+  it('refetches the device ledger after saving a server', async () => {
+    api.put.mockResolvedValue({ data: server({ name: 'North lab renamed' }) });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    const dialog = await screen.findByRole('dialog');
+    const deviceFetches = () => api.get.mock.calls.filter(([url]) => url === `${BASE}/north/devices`).length;
+    const before = deviceFetches();
+    await user.clear(within(dialog).getByLabelText(/Name/));
+    await user.type(within(dialog).getByLabelText(/Name/), 'North lab renamed');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(deviceFetches()).toBeGreaterThan(before));
+  });
+
+  it('requires a new API key before saving a different URL', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    const dialog = await screen.findByRole('dialog');
+    const url = within(dialog).getByLabelText(/URL/);
+    await user.clear(url);
+    await user.type(url, 'https://elsewhere.example.invalid');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(await within(dialog).findByText('Enter the API key to use a different URL.')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('API key')).toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByLabelText('API key')).toHaveFocus();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('discards a connection test result once the URL changes', async () => {
+    let resolveTest!: (value: unknown) => void;
+    api.post.mockReturnValue(new Promise((resolve) => { resolveTest = resolve; }));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Test connection' }));
+    await user.type(within(dialog).getByLabelText(/URL/), '/other');
+    await act(async () => {
+      resolveTest({ data: { succeeded: true, error: null, devicesFound: 5 } });
+    });
+
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(within(dialog).queryByText(/Connected\./)).not.toBeInTheDocument();
   });
 
   it('reports a failed sync without claiming success', async () => {

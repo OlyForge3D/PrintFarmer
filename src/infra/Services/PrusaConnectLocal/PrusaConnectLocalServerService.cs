@@ -92,7 +92,7 @@ public interface IPrusaConnectLocalServerService
     /// <exception cref="InvalidOperationException">The server URL is already registered.</exception>
     Task<PrusaConnectLocalServerDto> CreateAsync(CreatePrusaConnectLocalServerRequest request, CancellationToken ct);
 
-    /// <summary>Updates a server.</summary>
+    /// <summary>Updates a server. Changing the URL of a server with a stored key requires a new key or clearApiKey.</summary>
     /// <exception cref="ArgumentException">The request is invalid.</exception>
     /// <exception cref="InvalidOperationException">The server URL is already registered.</exception>
     Task<PrusaConnectLocalServerDto?> UpdateAsync(Guid id, UpdatePrusaConnectLocalServerRequest request, CancellationToken ct);
@@ -114,6 +114,9 @@ public sealed class PrusaConnectLocalServerService(
 {
     private const int MaxNameLength = 200;
     private const int MaxApiKeyLength = 512;
+
+    /// <summary>Returned when a stored key would be used with, or kept for, a different server origin.</summary>
+    internal const string KeyRequiredForNewUrl = "Enter the API key to use a different URL.";
 
     /// <summary>Keeps the derived device URL (origin + 52-character device path) within the printer URL limit.</summary>
     internal const int MaxBaseUrlLength = 200;
@@ -194,6 +197,16 @@ public sealed class PrusaConnectLocalServerService(
         {
             string baseUrl = NormalizeBaseUrl(request.BaseUrl);
             await EnsureUniqueAsync(baseUrl, server.Id, ct).ConfigureAwait(false);
+
+            // A stored key must never follow the server to an origin it was not entered for.
+            if (!string.Equals(baseUrl, server.BaseUrl, StringComparison.Ordinal) &&
+                !string.IsNullOrEmpty(server.EncryptedApiKey) &&
+                NormalizeApiKey(request.ApiKey) is null &&
+                !request.ClearApiKey)
+            {
+                throw new ArgumentException(KeyRequiredForNewUrl);
+            }
+
             server.BaseUrl = baseUrl;
         }
 

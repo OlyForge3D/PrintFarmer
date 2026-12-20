@@ -50,7 +50,8 @@ export function useUpdatePrusaConnectLocalServer() {
   return useMutation({
     mutationFn: async ({ id, request }: { id: string; request: UpdatePrusaConnectLocalServerRequest }) =>
       (await apiClient.put<PrusaConnectLocalServer>(`${BASE_PATH}/${id}`, request)).data,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.list() }),
+    // Device rows carry derived server names, so every cached ledger may change.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
   });
 }
 

@@ -51,7 +51,8 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
     url: (s) => s.baseUrl,
     lastSync: (s) => syncTime(s.lastSyncAttemptAtUtc),
   });
-  const selectedServer = sortedServers.find((s) => s.id === requestedServerId) ?? sortedServers[0] ?? null;
+  // The API lists servers by name; the default stays on that server whatever the table sort.
+  const selectedServer = servers.find((s) => s.id === requestedServerId) ?? servers[0] ?? null;
 
   const handleSync = async (server: PrusaConnectLocalServer) => {
     try {
@@ -185,7 +186,7 @@ function LastSyncCell({ server }: { server: PrusaConnectLocalServer }) {
     <div>
       <span className="inline-flex items-center gap-1">
         <strong className={failed ? 'text-pf-error' : undefined}>{failed ? 'Failed' : 'Completed'}</strong>
-        {failed && <InfoTooltip content={server.lastSyncError} label={`Sync failed: ${server.lastSyncError}`} />}
+        {failed && <InfoTooltip activation="press" content={server.lastSyncError} label={`Sync failed: ${server.lastSyncError}`} />}
       </span>
       <span className="block text-xs text-pf-text-secondary">{formatSyncTime(server.lastSyncAttemptAtUtc)}</span>
     </div>
@@ -260,7 +261,7 @@ function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevic
                 <TableRow key={device.id}>
                   <TableCell className="font-semibold">{device.name ?? EM_DASH}</TableCell>
                   <TableCell>{device.model ?? EM_DASH}</TableCell>
-                  <TableCell className="whitespace-nowrap font-mono text-xs">{device.serial ?? EM_DASH}</TableCell>
+                  <TableCell className={device.serial ? 'whitespace-nowrap font-mono text-xs' : undefined}>{device.serial ?? EM_DASH}</TableCell>
                   <TableCell>{device.presentOnServer ? (device.connected ? 'Yes' : 'No') : EM_DASH}</TableCell>
                   <TableCell>{device.presentOnServer ? 'Yes' : 'No'}</TableCell>
                   <TableCell>

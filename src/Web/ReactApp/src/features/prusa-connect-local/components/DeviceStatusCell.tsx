@@ -16,7 +16,7 @@ export function DeviceStatusCell({ device, onRetry, isRetrying }: DeviceStatusCe
     <div className="flex flex-col items-start gap-1">
       <span className="inline-flex items-center gap-1">
         <Badge variant={status.variant}>{status.label}</Badge>
-        {status.help && <InfoTooltip content={status.help} label={`${status.label}: ${status.help}`} />}
+        {status.help && <InfoTooltip activation="press" content={status.help} label={`${status.label}: ${status.help}`} />}
       </span>
       {status.subtext && <span className="text-xs text-pf-text-secondary">{status.subtext}</span>}
       {status.canRetry && (
@@ -37,7 +37,12 @@ export function DeviceStatusCell({ device, onRetry, isRetrying }: DeviceStatusCe
 export function DevicePrinterLink({ device }: { device: PrusaConnectLocalDevice }) {
   const printerId = device.printerId ?? device.conflictPrinterId;
   if (!printerId) {
-    return <span aria-label="No printer">&mdash;</span>;
+    return (
+      <>
+        <span aria-hidden="true">&mdash;</span>
+        <span className="sr-only">No printer</span>
+      </>
+    );
   }
 
   const name = (device.printerId ? device.printerName : device.conflictPrinterName) ?? 'Printer';

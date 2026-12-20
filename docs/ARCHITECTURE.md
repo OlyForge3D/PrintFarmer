@@ -734,7 +734,8 @@ App
      enumeration and returns `{ succeeded, error, devicesFound }` without saving anything. A
      blank key uses an existing server's stored key only when the URL equals its saved origin;
      a different URL requires the key to be re-entered, so a stored key is never sent to a new
-     origin.
+     origin. `PUT .../servers/{id}` enforces the same rule: changing the URL of a server with a
+     stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
 
 ### Catalog Integration
 

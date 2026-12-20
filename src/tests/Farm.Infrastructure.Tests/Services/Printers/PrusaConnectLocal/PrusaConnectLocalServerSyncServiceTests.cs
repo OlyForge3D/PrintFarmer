@@ -454,6 +454,33 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ServerService_ChangingUrlKeepsNoStoredKeyWithoutANewKey()
+    {
+        var service = new PrusaConnectLocalServerService(_db, _protector);
+        PrusaConnectLocalServerDto created = await service.CreateAsync(
+            new CreatePrusaConnectLocalServerRequest { Name = "Farm PCL", BaseUrl = Origin, ApiKey = "secret" }, default);
+        const string moved = "http://198.51.100.7:8080";
+
+        Func<Task> blankKey = () => service.UpdateAsync(created.Id, new UpdatePrusaConnectLocalServerRequest { BaseUrl = moved }, default);
+        await blankKey.Should().ThrowAsync<ArgumentException>().WithMessage(PrusaConnectLocalServerService.KeyRequiredForNewUrl);
+        (await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync()).BaseUrl.Should().Be(Origin, "a rejected update changes nothing");
+
+        PrusaConnectLocalServerDto? sameOrigin = await service.UpdateAsync(
+            created.Id, new UpdatePrusaConnectLocalServerRequest { BaseUrl = "HTTP://192.0.2.10:8080/", Name = "Renamed" }, default);
+        sameOrigin!.HasApiKey.Should().BeTrue("the saved origin keeps its key");
+
+        PrusaConnectLocalServerDto? newKey = await service.UpdateAsync(
+            created.Id, new UpdatePrusaConnectLocalServerRequest { BaseUrl = moved, ApiKey = "replacement" }, default);
+        newKey!.BaseUrl.Should().Be(moved);
+        _protector.Unprotect((await _db.PrusaConnectLocalServers.AsNoTracking().SingleAsync()).EncryptedApiKey).Should().Be("replacement");
+
+        PrusaConnectLocalServerDto? cleared = await service.UpdateAsync(
+            created.Id, new UpdatePrusaConnectLocalServerRequest { BaseUrl = Origin, ClearApiKey = true }, default);
+        cleared!.HasApiKey.Should().BeFalse();
+        cleared.BaseUrl.Should().Be(Origin);
+    }
+
+    [Fact]
     public void NormalizeBaseUrl_RejectsUserInfo()
     {
         string url = new UriBuilder("http", "192.0.2.10") { UserName = "user", Password = "pw" }.Uri.ToString();

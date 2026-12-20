@@ -98,7 +98,7 @@ public sealed class PrusaConnectLocalServerSyncService(
 
     internal const string KeyUnreadable = "The stored API key could not be decrypted. Re-enter the key.";
 
-    internal const string KeyRequiredForNewUrl = "Enter the API key to test a different URL.";
+    internal const string KeyRequiredForNewUrl = PrusaConnectLocalServerService.KeyRequiredForNewUrl;
 
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 

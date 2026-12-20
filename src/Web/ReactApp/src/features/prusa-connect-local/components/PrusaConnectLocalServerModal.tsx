@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { Alert, Button, Checkbox, FormField, Input } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
 import { getErrorMessage } from '@/common/utils/apiErrors';
@@ -19,16 +19,39 @@ interface PrusaConnectLocalServerModalProps {
   isSyncing?: boolean;
 }
 
+type FieldErrors = Partial<Record<'name' | 'url' | 'key', string>>;
+
+const KEY_REQUIRED_FOR_NEW_URL = 'Enter the API key to use a different URL.';
+
+/** Compares URLs loosely so a trailing slash or letter case does not demand the key again. */
+function sameOrigin(a: string, b: string): boolean {
+  const normalize = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase();
+  return normalize(a) === normalize(b);
+}
+
 export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync, isSyncing = false }: PrusaConnectLocalServerModalProps) {
   const isEdit = !!server;
   const formId = useId();
+  const ids = {
+    name: `${formId}-name`,
+    url: `${formId}-url`,
+    key: `${formId}-key`,
+    keyHelp: `${formId}-key-help`,
+    syncHint: `${formId}-sync-hint`,
+  };
   const [name, setName] = useState(server?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(server?.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
   const [isEnabled, setIsEnabled] = useState(server?.isEnabled ?? true);
   const [autoEnrollEnabled, setAutoEnrollEnabled] = useState(server?.autoEnrollEnabled ?? false);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState('');
   const [testResult, setTestResult] = useState<PrusaConnectLocalConnectionTestResult | null>(null);
+  // Results of a test started before the URL or key was edited are discarded.
+  const testRequestRef = useRef(0);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
+  const keyRef = useRef<HTMLInputElement>(null);
 
   const createMutation = useCreatePrusaConnectLocalServer();
   const updateMutation = useUpdatePrusaConnectLocalServer();
@@ -41,38 +64,52 @@ export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync,
     || apiKey.trim() !== ''
     || isEnabled !== server.isEnabled
     || autoEnrollEnabled !== server.autoEnrollEnabled;
+  const keyRequiredForUrl = !!server?.hasApiKey && !sameOrigin(baseUrl, server.baseUrl) && !apiKey.trim();
 
-  const resetTest = () => setTestResult(null);
+  const invalidateTest = () => {
+    testRequestRef.current += 1;
+    setTestResult(null);
+  };
+
+  const focusFirstError = (errors: FieldErrors) => {
+    if (errors.name) nameRef.current?.focus();
+    else if (errors.url) urlRef.current?.focus();
+    else if (errors.key) keyRef.current?.focus();
+  };
 
   const validate = (): boolean => {
-    if (!name.trim()) {
-      setFormError('Name is required.');
-      return false;
-    }
-    if (!baseUrl.trim()) {
-      setFormError('URL is required.');
-      return false;
-    }
+    const errors: FieldErrors = {};
+    if (!name.trim()) errors.name = 'Name is required.';
+    if (!baseUrl.trim()) errors.url = 'URL is required.';
+    else if (keyRequiredForUrl) errors.key = KEY_REQUIRED_FOR_NEW_URL;
+    setFieldErrors(errors);
     setFormError('');
-    return true;
+    focusFirstError(errors);
+    return Object.keys(errors).length === 0;
   };
 
   const handleTest = async () => {
     if (!baseUrl.trim()) {
-      setFormError('URL is required.');
+      const errors = { url: 'URL is required.' };
+      setFieldErrors(errors);
+      focusFirstError(errors);
       return;
     }
+    setFieldErrors({});
     setFormError('');
-    setTestResult(null);
+    invalidateTest();
+    const requestId = testRequestRef.current;
+    let result: PrusaConnectLocalConnectionTestResult;
     try {
-      setTestResult(await testMutation.mutateAsync({
+      result = await testMutation.mutateAsync({
         serverId: server?.id,
         baseUrl: baseUrl.trim(),
         apiKey: apiKey.trim() || undefined,
-      }));
+      });
     } catch (error) {
-      setTestResult({ succeeded: false, error: getErrorMessage(error, 'The connection test failed.'), devicesFound: 0 });
+      result = { succeeded: false, error: getErrorMessage(error, 'The connection test failed.'), devicesFound: 0 };
     }
+    if (requestId === testRequestRef.current) setTestResult(result);
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -105,14 +142,24 @@ export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync,
 
   const footer = (
     <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" type="button" onClick={handleTest} loading={testMutation.isPending}>
           Test connection
         </Button>
         {isEdit && onSync && (
-          <Button variant="secondary" type="button" onClick={onSync} loading={isSyncing} disabled={isDirty}>
-            Sync now
-          </Button>
+          <>
+            <Button
+              variant="secondary"
+              type="button"
+              onClick={onSync}
+              loading={isSyncing}
+              disabled={isDirty}
+              aria-describedby={isDirty ? ids.syncHint : undefined}
+            >
+              Sync now
+            </Button>
+            {isDirty && <span id={ids.syncHint} className="text-xs text-pf-text-secondary">Save changes before syncing.</span>}
+          </>
         )}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -121,6 +168,8 @@ export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync,
       </div>
     </div>
   );
+
+  const keyHelp = isEdit ? 'Leave blank to keep the saved key.' : 'Write-only; the saved key is never displayed.';
 
   return (
     <Modal
@@ -132,37 +181,54 @@ export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync,
     >
       <form id={formId} onSubmit={handleSubmit} className="space-y-4" noValidate>
         {formError && <Alert variant="error">{formError}</Alert>}
-        <FormField label="Name" htmlFor={`${formId}-name`} required>
+        <FormField label="Name" htmlFor={ids.name} required error={fieldErrors.name} errorId={`${ids.name}-error`}>
           <Input
-            id={`${formId}-name`}
+            ref={nameRef}
+            id={ids.name}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Server name"
             autoComplete="off"
+            aria-required="true"
+            invalid={!!fieldErrors.name}
+            aria-invalid={!!fieldErrors.name}
+            aria-describedby={fieldErrors.name ? `${ids.name}-error` : undefined}
           />
         </FormField>
-        <FormField label="URL" htmlFor={`${formId}-url`} required>
+        <FormField label="URL" htmlFor={ids.url} required error={fieldErrors.url} errorId={`${ids.url}-error`}>
           <Input
-            id={`${formId}-url`}
+            ref={urlRef}
+            id={ids.url}
             type="url"
             value={baseUrl}
-            onChange={(e) => { setBaseUrl(e.target.value); resetTest(); }}
+            onChange={(e) => { setBaseUrl(e.target.value); invalidateTest(); }}
             placeholder="https://server.example.invalid"
             autoComplete="off"
+            aria-required="true"
+            invalid={!!fieldErrors.url}
+            aria-invalid={!!fieldErrors.url}
+            aria-describedby={fieldErrors.url ? `${ids.url}-error` : undefined}
           />
         </FormField>
         <FormField
           label="API key"
-          htmlFor={`${formId}-key`}
-          helper={isEdit ? 'Leave blank to keep the saved key.' : 'Write-only; the saved key is never displayed.'}
+          htmlFor={ids.key}
+          helper={keyRequiredForUrl ? 'Enter the key for the new URL; the saved key is not sent to a different address.' : keyHelp}
+          helperId={ids.keyHelp}
+          error={fieldErrors.key}
+          errorId={`${ids.key}-error`}
         >
           <Input
-            id={`${formId}-key`}
+            ref={keyRef}
+            id={ids.key}
             type="password"
             value={apiKey}
-            onChange={(e) => { setApiKey(e.target.value); resetTest(); }}
+            onChange={(e) => { setApiKey(e.target.value); invalidateTest(); }}
             placeholder={isEdit ? 'Enter a replacement key' : 'Enter API key'}
             autoComplete="new-password"
+            invalid={!!fieldErrors.key}
+            aria-invalid={!!fieldErrors.key}
+            aria-describedby={fieldErrors.key ? `${ids.key}-error` : ids.keyHelp}
           />
         </FormField>
         <div className="flex flex-wrap gap-4">

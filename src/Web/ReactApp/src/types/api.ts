@@ -5672,11 +5672,15 @@ export interface CreatePrusaConnectLocalServerRequest {
   autoEnrollEnabled: boolean;
 }
 
-/** Partial update; omitted properties are unchanged and an omitted key keeps the stored key. */
+/**
+ * Partial update; omitted properties are unchanged and an omitted key keeps the stored key.
+ * Changing the URL of a server with a stored key requires a new key or `clearApiKey`.
+ */
 export interface UpdatePrusaConnectLocalServerRequest {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
+  clearApiKey?: boolean;
   isEnabled?: boolean;
   autoEnrollEnabled?: boolean;
 }
