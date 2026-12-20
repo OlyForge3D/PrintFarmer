@@ -4,6 +4,7 @@ using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.PrusaConnectLocal;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Backend.Plugin.PrusaConnectLocal;
@@ -69,7 +70,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     public PrinterControlCapabilities ControlCapabilities { get; } = new();
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<PrusaConnectLocalDeviceSummary>> ListDevicesAsync(
+    public async Task<PrusaConnectLocalDeviceList> ListDevicesAsync(
         Uri serverUrl,
         PrinterCredential? credential = null,
         CancellationToken ct = default)
@@ -85,7 +86,13 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         Uri origin = new UriBuilder(serverUrl.Scheme, serverUrl.Host, serverUrl.Port).Uri;
         List<PrusaConnectLocalDeviceSummary> devices = [];
         HashSet<Guid> seen = [];
+        bool duplicateSeen = false;
+        int? expectedTotal = null;
         int offset = 0;
+
+        // Absent devices are only proven gone when the server reported a stable total and every
+        // page up to it was read (issue #4264); anything else leaves coverage unknown.
+        PrusaConnectLocalListingCompleteness completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
         for (int page = 0; page < MaxDevicePages; page++)
         {
             PclDeviceList list = await _api.GetJsonAsync<PclDeviceList>(
@@ -95,9 +102,14 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             {
                 if (!string.Equals(device.Kind ?? "printer", "printer", StringComparison.OrdinalIgnoreCase) ||
                     !Guid.TryParseExact(device.Id, "D", out Guid id) ||
-                    id == Guid.Empty ||
-                    !seen.Add(id))
+                    id == Guid.Empty)
                 {
+                    continue;
+                }
+
+                if (!seen.Add(id))
+                {
+                    duplicateSeen = true;
                     continue;
                 }
 
@@ -112,13 +124,35 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             }
 
             offset += items.Count;
-            if (items.Count == 0 || list.Total is not int total || offset >= total)
+            if (list.Total is not int total)
             {
+                completeness = PrusaConnectLocalListingCompleteness.TotalNotReported;
+                break;
+            }
+
+            if (total < 0 || (expectedTotal is int previous && previous != total))
+            {
+                completeness = PrusaConnectLocalListingCompleteness.Inconsistent;
+                break;
+            }
+
+            expectedTotal = total;
+            if (offset >= total)
+            {
+                completeness = duplicateSeen
+                    ? PrusaConnectLocalListingCompleteness.Inconsistent
+                    : PrusaConnectLocalListingCompleteness.Complete;
+                break;
+            }
+
+            if (items.Count == 0)
+            {
+                completeness = PrusaConnectLocalListingCompleteness.EndedBeforeTotal;
                 break;
             }
         }
 
-        return devices;
+        return new PrusaConnectLocalDeviceList(devices, completeness);
     }
 
     /// <inheritdoc />

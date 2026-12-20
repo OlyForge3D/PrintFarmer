@@ -10,13 +10,14 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 public sealed class PrusaConnectLocalDeviceDirectory(IPrusaConnectLocalClient client) : IPrusaConnectLocalDeviceDirectory
 {
     /// <inheritdoc />
-    public async Task<IReadOnlyList<PrusaConnectLocalDeviceInfo>> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct)
+    public async Task<PrusaConnectLocalDeviceListing> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct)
     {
         PrinterCredential? credential = string.IsNullOrEmpty(apiKey) ? null : PrinterCredential.FromApiKey(apiKey);
-        IReadOnlyList<PrusaConnectLocalDeviceSummary> devices = await client.ListDevicesAsync(origin, credential, ct).ConfigureAwait(false);
-        return devices
+        PrusaConnectLocalDeviceList list = await client.ListDevicesAsync(origin, credential, ct).ConfigureAwait(false);
+        List<PrusaConnectLocalDeviceInfo> devices = list.Devices
             .Select(d => new PrusaConnectLocalDeviceInfo(d.DeviceId, d.Name, d.Model, d.Serial, d.Firmware, d.Connected))
             .ToList();
+        return new PrusaConnectLocalDeviceListing(devices, list.Completeness);
     }
 }
 

@@ -721,8 +721,14 @@ App
      are untouched. An unexpected failure during a pass (for example a database error) also
      records `lastSyncError`. A stored key that cannot be decrypted fails the sync and must be
      re-entered. Server origins are limited to 200 characters so device URLs fit the printer
-     URL column. Devices missing from a successful enumeration are flagged
-     `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
+     URL column. Devices missing from a complete enumeration are flagged
+     `presentOnServer: false`; printers are never deleted. An enumeration is complete only
+     when the server reports a non-negative `total`, the pages reach it before the page cap,
+     the total stays the same across pages, and no device UUID repeats (issue #4264). Any
+     other listing is partial: listed devices are still updated and enrolled, but unlisted
+     rows keep their previous state, the sync still succeeds, and `lastSyncError` records a
+     warning that the device list was incomplete. Servers that never report `total` therefore
+     never flag devices as missing. Syncs, server deletion and device
      retries are serialized per API process; running several API instances against one
      database can race on enrolment.
    - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local

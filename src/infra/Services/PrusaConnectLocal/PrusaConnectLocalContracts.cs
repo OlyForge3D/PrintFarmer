@@ -17,6 +17,36 @@ public sealed record PrusaConnectLocalDeviceInfo(
     string? Firmware,
     bool Connected);
 
+/// <summary>Whether a device listing is known to cover every device on the server (issue #4264).</summary>
+public enum PrusaConnectLocalListingCompleteness
+{
+    /// <summary>The server reported a stable total and every page up to it was read.</summary>
+    Complete = 0,
+
+    /// <summary>A page omitted the total, so coverage is unknown.</summary>
+    TotalNotReported = 1,
+
+    /// <summary>The client's page cap was reached before the reported total.</summary>
+    PageLimitReached = 2,
+
+    /// <summary>The server returned an empty page before the reported total.</summary>
+    EndedBeforeTotal = 3,
+
+    /// <summary>The total changed, was invalid, or a device repeated while paging.</summary>
+    Inconsistent = 4,
+}
+
+/// <summary>A device listing with its known coverage.</summary>
+/// <param name="Devices">The devices read.</param>
+/// <param name="Completeness">Whether the listing is known to be complete, or why not.</param>
+public sealed record PrusaConnectLocalDeviceListing(
+    IReadOnlyList<PrusaConnectLocalDeviceInfo> Devices,
+    PrusaConnectLocalListingCompleteness Completeness)
+{
+    /// <summary>Gets a value indicating whether devices absent from the listing are proven absent from the server.</summary>
+    public bool IsComplete => Completeness == PrusaConnectLocalListingCompleteness.Complete;
+}
+
 /// <summary>
 /// Read-only enumeration of the devices on a Prusa Connect Local server. Implemented by the
 /// Prusa Connect Local backend plugin.
@@ -27,8 +57,8 @@ public interface IPrusaConnectLocalDeviceDirectory
     /// <param name="origin">The server origin.</param>
     /// <param name="apiKey">The plain-text bearer key, or null for an open server.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The devices; throws when the server cannot be read.</returns>
-    Task<IReadOnlyList<PrusaConnectLocalDeviceInfo>> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct);
+    /// <returns>The devices and whether the listing is known to be complete; throws when the server cannot be read.</returns>
+    Task<PrusaConnectLocalDeviceListing> ListDevicesAsync(Uri origin, string? apiKey, CancellationToken ct);
 }
 
 /// <summary>Reads a printer's serial number from its backend for identity checks.</summary>
