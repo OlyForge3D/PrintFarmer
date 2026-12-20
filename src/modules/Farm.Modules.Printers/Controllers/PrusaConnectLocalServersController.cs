@@ -102,6 +102,29 @@ public sealed class PrusaConnectLocalServersController(
         return result is null ? NotFound(new { error = "Server not found" }) : Ok(result);
     }
 
+    /// <summary>
+    /// Checks that a server can be enumerated with the entered settings. Nothing is saved. A blank key
+    /// uses an existing server's stored key only for its saved URL.
+    /// </summary>
+    [HttpPost("test-connection")]
+    [ProducesResponseType(typeof(PrusaConnectLocalConnectionTestResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<PrusaConnectLocalConnectionTestResult>> TestConnectionAsync(
+        [FromBody] PrusaConnectLocalConnectionTestRequest request,
+        CancellationToken ct)
+    {
+        try
+        {
+            PrusaConnectLocalConnectionTestResult? result = await syncService.TestConnectionAsync(request, ct);
+            return result is null ? NotFound(new { error = "Server not found" }) : Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
     /// <summary>Lists the server's device ledger.</summary>
     [HttpGet("{id:guid}/devices")]
     [ProducesResponseType(typeof(IReadOnlyList<PrusaConnectLocalDeviceDto>), StatusCodes.Status200OK)]
