@@ -16,6 +16,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<PrinterGroup> PrinterGroups => Set<PrinterGroup>();
 
+    public DbSet<PrusaConnectLocalServer> PrusaConnectLocalServers => Set<PrusaConnectLocalServer>();
+
+    public DbSet<PrusaConnectLocalDevice> PrusaConnectLocalDevices => Set<PrusaConnectLocalDevice>();
+
     public DbSet<PrinterGroupAccess> PrinterGroupAccesses => Set<PrinterGroupAccess>();
 
     public DbSet<BedType> BedTypes => Set<BedType>();

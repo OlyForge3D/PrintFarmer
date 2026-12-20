@@ -18,7 +18,7 @@ struct ServersView: View {
         }
         .navigationTitle("Servers")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        .navigationBarTitleDisplayMode(titleDisplayMode)
         #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -70,6 +70,16 @@ struct ServersView: View {
             Text(deleteMessage(for: server))
         }
     }
+
+    #if os(iOS)
+    private var titleDisplayMode: NavigationBarItem.TitleDisplayMode {
+        // On iOS 27.2, changing title modes during live text resizing shifts the List.
+        if #available(iOS 27.2, *) {
+            return .inline
+        }
+        return dynamicTypeSize.isAccessibilitySize ? .large : .inline
+    }
+    #endif
 
     @ViewBuilder
     private func serverList(_ viewModel: ServerManagementViewModel) -> some View {

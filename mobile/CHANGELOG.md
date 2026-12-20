@@ -21,6 +21,9 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   44-point target, so they stay readable in the navigation bar in light and
   dark mode.
 
+- **Certificate Trust (#4224)** — The warning heading uses higher-contrast
+  text on iOS 27 and keeps its amber warning icon.
+
 - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
   without a second full-width Abort below the row.
 
