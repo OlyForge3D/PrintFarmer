@@ -30,7 +30,7 @@ struct SpoolInventoryView: View {
                         Text(error)
                     } actions: {
                         Button("Retry") {
-                            let task = Task { await viewModel.loadSpools() }
+                            let task = Task { await reloadInventory() }
                             activeTasks.append(task)
                         }
                     }
@@ -78,7 +78,7 @@ struct SpoolInventoryView: View {
             #endif
             .rootNavigationChrome(for: .filament)
             .refreshable {
-                await viewModel.loadSpools()
+                await reloadInventory()
             }
             .navigationDestination(for: AppDestination.self) { destination in
                 destinationView(for: destination)
@@ -100,30 +100,30 @@ struct SpoolInventoryView: View {
                     Text(error)
                 }
             }
-            .iPadFullScreenSheet(isPresented: $showAddSpool) {
+            .tabFullScreenSheet(isPresented: $showAddSpool) {
                 AddSpoolView()
                     .onDisappear {
-                        let task = Task { await viewModel.loadSpools() }
+                        let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
-            .iPadFullScreenSheet(isPresented: $showBarcodeIntake) {
+            .tabFullScreenSheet(isPresented: $showBarcodeIntake) {
                 BarcodeIntakeView()
                     .onDisappear {
-                        let task = Task { await viewModel.loadSpools() }
+                        let task = Task { await reloadInventory() }
                         activeTasks.append(task)
                     }
             }
-            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
+            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
                 if let data = viewModel.scannedSpoolData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
-                            let task = Task { await viewModel.loadSpools() }
+                            let task = Task { await reloadInventory() }
                             activeTasks.append(task)
                         }
                 }
             }
-            .sheet(item: $viewModel.pendingNFCTagLink) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink) { tag in
                 NFCTagLinkView(
                         uid: tag.uid,
                         scannedData: viewModel.nfcTagLinkData,
@@ -132,12 +132,13 @@ struct SpoolInventoryView: View {
                         viewModel.completeNFCTagLink(to: spool)
                 }
             }
-            .iPadFullScreenSheet(item: $nfcWriteTarget) { target in
+            .tabSheet(item: $nfcWriteTarget, fullScreenOnPad: true) { target in
                 NFCWriteView(spool: target.spool, filament: target.filament) {
                     await viewModel.writeNFCTag(for: target.spool)
                 }
             }
-            .task {
+            .task(id: inventoryLoadEpoch) {
+                guard inventoryLoadEpoch != nil else { return }
                 viewModel.configure(spoolService: services.spoolService)
                 viewModel.configure(printerService: services.printerService)
                 #if canImport(UIKit)
@@ -145,24 +146,39 @@ struct SpoolInventoryView: View {
                     viewModel.configureNFC(scanner: nfc)
                 }
                 #endif
-                await viewModel.loadSpools()
-                if let spoolId = router.pendingSpoolHighlightId {
-                    router.pendingSpoolHighlightId = nil
-                    viewModel.setHighlight(spoolId: spoolId)
-                }
+                await reloadInventory()
             }
             .onAppear { viewModel.isViewActive = true }
-            .onChange(of: router.pendingSpoolHighlightId) { _, spoolId in
-                guard let spoolId else { return }
-                router.pendingSpoolHighlightId = nil
-                viewModel.setHighlight(spoolId: spoolId)
-            }
             .onDisappear {
                 viewModel.isViewActive = false
                 viewModel.invalidateHighlightOwnership()
                 activeTasks.forEach { $0.cancel() }
             }
         }
+    }
+
+    // A failed lookup can present an alert only after the scan sheet is gone.
+    private var inventoryLoadEpoch: Int? {
+        router.selectedTab == .filament && !router.isScanSheetCovering && !router.hasDeferredRoute
+            ? router.navigationEpoch : nil
+    }
+
+    private func reloadInventory() async {
+        await Self.reloadInventory(viewModel: viewModel, router: router)
+    }
+
+    static func reloadInventory(viewModel: SpoolInventoryViewModel, router: AppRouter) async {
+        viewModel.inventoryRouter = router
+        let epoch = router.navigationEpoch
+        func isCurrent() -> Bool {
+            !Task.isCancelled && router.selectedTab == .filament && !router.hasDeferredRoute && !router.isScanSheetCovering
+                && router.navigationEpoch == epoch
+        }
+        guard isCurrent() else { return }
+        await viewModel.loadSpools(revealing: router.pendingSpoolHighlightId, isCurrent: isCurrent)
+        guard isCurrent(), !viewModel.isLoading else { return }
+        if viewModel.errorMessage == nil { router.pendingSpoolHighlightId = nil }
+        await viewModel.presentPendingScan()
     }
 
     private var inventoryFilters: some View {
@@ -225,7 +241,11 @@ struct SpoolInventoryView: View {
                 withAnimation { viewModel.showOnlyMissingNFC.toggle() }
             } label: {
                 Label(
-                    "No NFC",
+                    InventoryMenuChoice.title(
+                        "No NFC",
+                        isSelected: viewModel.showOnlyMissingNFC,
+                        accessibilityTextSize: dynamicTypeSize.isAccessibilitySize
+                    ),
                     systemImage: viewModel.showOnlyMissingNFC ? "checkmark" : "wave.3.right.circle"
                 )
             }
@@ -297,7 +317,14 @@ struct SpoolInventoryView: View {
             }
         } label: {
             if viewModel.selectedMaterial == material {
-                Label(material, systemImage: "checkmark")
+                Label(
+                    InventoryMenuChoice.title(
+                        material,
+                        isSelected: true,
+                        accessibilityTextSize: dynamicTypeSize.isAccessibilitySize
+                    ),
+                    systemImage: "checkmark"
+                )
             } else {
                 Text(material)
             }
@@ -356,7 +383,8 @@ struct SpoolInventoryView: View {
                     inventoryActions
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, horizontalSizeClass == .compact && dynamicTypeSize <= .large ? 7 : 8)
 
                 List {
                     ForEach(viewModel.filteredSpools) { spool in
@@ -375,12 +403,12 @@ struct SpoolInventoryView: View {
                 .scrollContentBackground(.hidden)
                 .accessibilityIdentifier("inventory.spoolList")
             }
-            .onChange(of: viewModel.highlightedSpoolId) { _, newId in
+            .onChange(of: viewModel.highlightGeneration, initial: true) {
                 // Scroll animation only. Highlight expiry is owned synchronously
                 // by the view model inside `setHighlight`, so no expiry task is
                 // spawned here — this avoids the assignment-to-authority gap
                 // that previously let a stale timer clear a newer highlight.
-                if let newId {
+                if let newId = viewModel.highlightedSpoolId {
                     withAnimation {
                         proxy.scrollTo(newId, anchor: .center)
                     }
@@ -465,6 +493,7 @@ struct SpoolInventoryRowView: View {
     var assignedPrinterName: String? = nil
     var assignmentsLoaded = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var weightPercent: Double? {
         guard let remaining = spool.remainingWeightG,
@@ -506,7 +535,7 @@ struct SpoolInventoryRowView: View {
                 }
             }
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, sizeClass == .compact && dynamicTypeSize <= .large ? 3 : 7)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("inventory.spool.\(spool.id)")
         .accessibilityLabel(spoolAccessibilityLabel)
@@ -664,5 +693,15 @@ struct SpoolInventoryRowView: View {
         }
         .frame(width: 44, height: 44)
         .accessibilityHidden(true)
+    }
+}
+
+/// Titles for the Filament More menu's choices. iOS 27.2 drops menu item
+/// images at accessibility text sizes (#4199), so the checkmark alone cannot
+/// mark the active choice there; the title carries the state in text, which
+/// VoiceOver also reads.
+enum InventoryMenuChoice {
+    static func title(_ name: String, isSelected: Bool, accessibilityTextSize: Bool) -> String {
+        isSelected && accessibilityTextSize ? "Selected: \(name)" : name
     }
 }

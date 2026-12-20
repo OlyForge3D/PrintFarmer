@@ -1197,10 +1197,14 @@ describe('AdminControlCenterPage', () => {
       expect(screen.getByTestId('admin-hub-operations')).toBeInTheDocument();
     });
     const cards = screen.getAllByTestId('admin-hub-destination');
-    expect(cards.length).toBe(1);
+    expect(cards.length).toBe(2);
     expect(screen.getByRole('link', { name: /Hardware/i })).toHaveAttribute(
       'href',
       '/admin/settings?scope=system&tab=hardware&sub=printer-groups',
+    );
+    expect(screen.getByRole('link', { name: /Integrations/i })).toHaveAttribute(
+      'href',
+      '/admin/settings?scope=system&tab=integrations&sub=prusa-connect-local',
     );
   });
 

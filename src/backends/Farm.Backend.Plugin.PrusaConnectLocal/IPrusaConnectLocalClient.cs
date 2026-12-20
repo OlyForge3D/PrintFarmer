@@ -49,7 +49,8 @@ public enum PrusaConnectLocalCommandCompletion
 /// <remarks>
 /// Reads are GET-only. The only writes are the pause, resume and stop lifecycle verbs, submitted
 /// once each with no retry. It implements no upload, start, G-code, temperature, movement or delete
-/// capability, and all motion/temperature control capabilities are reported as unsupported.
+/// capability, and all motion/temperature control capabilities are reported as unsupported. Camera
+/// access is limited to listing the device's associated cameras and reading their snapshots.
 /// </remarks>
 public interface IPrusaConnectLocalClient :
     IBackendClient,
@@ -64,6 +65,8 @@ public interface IPrusaConnectLocalClient :
     ISupportsConnectionTest,
     ISupportsPrinterControlCapabilities,
     ISupportsControlOutcomes,
+    ISupportsPrinterCameraProfile,
+    ISupportsTriggeredCameraSnapshot,
     IDisposable
 {
     /// <summary>Submits one lifecycle command exactly once and reports its typed delivery outcome.</summary>
@@ -113,4 +116,34 @@ public interface IPrusaConnectLocalClient :
         string baseUrl,
         PrinterCredential? credential,
         CancellationToken ct);
+
+    /// <summary>
+    /// Lists the cameras the server associates with the device and exposes to the credential.
+    /// </summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// The cameras, or a non-available status when the camera API is missing, the credential is
+    /// rejected or the server fails. An empty available list also covers a credential without
+    /// read access to the device, which the server does not distinguish.
+    /// </returns>
+    Task<PrusaConnectLocalCameraListResult> ListCamerasAsync(
+        string baseUrl,
+        PrinterCredential? credential,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Reads a JPEG snapshot from a named camera associated with the device.
+    /// </summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="cameraName">The camera name, as returned by <see cref="ListCamerasAsync"/>.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The snapshot outcome; the image is present only for a validated JPEG.</returns>
+    Task<PrusaConnectLocalCameraSnapshotResult> GetCameraSnapshotAsync(
+        string baseUrl,
+        string cameraName,
+        PrinterCredential? credential,
+        CancellationToken ct = default);
 }

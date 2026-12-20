@@ -33,6 +33,7 @@ final class MockSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     // Call tracking
     var listSpoolsCalled = false
     var onListSpools: (() -> Void)?
+    var beforeListSpools: (@Sendable () async -> Void)?
     // swiftlint:disable:next large_tuple
     var listSpoolsArgs: (limit: Int, offset: Int, search: String?, material: String?, vendor: String?)?
     /// Every `listSpools` call's arguments, in order — needed to assert
@@ -50,6 +51,7 @@ final class MockSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     var listMaterialsCalled = false
     var listAvailableMaterialsCalled = false
     var tagScanCalledWith: SpoolmanTagScanRequest?
+    var beforeScanTag: (@Sendable () async -> Void)?
     var linkedTag: (uid: String, spoolID: Int)?
     var unlinkedTag: (uid: String, spoolID: Int)?
 
@@ -58,6 +60,7 @@ final class MockSpoolService: SpoolServiceProtocol, @unchecked Sendable {
         onListSpools?()
         listSpoolsArgs = (limit, offset, search, material, vendor)
         listSpoolsCallHistory.append((limit, offset, search, material, vendor))
+        await beforeListSpools?()
         if let error = errorToThrow { throw error }
         if let pages = spoolsPagesToReturn {
             let callIndex = listSpoolsCallHistory.count - 1
@@ -125,6 +128,7 @@ final class MockSpoolService: SpoolServiceProtocol, @unchecked Sendable {
 
     func scanTag(uid: String, format: String?, payloadB64: String?) async throws -> SpoolmanTagScanResponse {
         tagScanCalledWith = SpoolmanTagScanRequest(uid: uid, format: format, payloadB64: payloadB64)
+        await beforeScanTag?()
         if let error = errorToThrow { throw error }
         return tagScanToReturn
     }
@@ -161,6 +165,8 @@ final class MockSpoolService: SpoolServiceProtocol, @unchecked Sendable {
         createSpoolCallCount = 0
         createFilamentCallCount = 0
         listSpoolsCalled = false
+        beforeScanTag = nil
+        beforeListSpools = nil
         onListSpools = nil
         listSpoolsArgs = nil
         listSpoolsCallHistory = []

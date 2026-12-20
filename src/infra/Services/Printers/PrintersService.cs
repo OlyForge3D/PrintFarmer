@@ -3068,9 +3068,10 @@ public class PrintersService(
             FirmwareDetectedAtUtc = dto.FirmwareDetectedAtUtc,
 
             // Inherit auto-dispatch defaults from model template
-            AutoDispatchEnabled = modelTemplate?.DefaultAutoDispatchState != null
+            AutoDispatchEnabled = !dto.DisableAutoDispatch
+                && modelTemplate?.DefaultAutoDispatchState != null
                 && modelTemplate.DefaultAutoDispatchState != AutoDispatchState.None,
-            UseModelDispatchDefaults = true
+            UseModelDispatchDefaults = !dto.DisableAutoDispatch
         };
 
         // Get default toolhead values from model's toolhead templates (nozzle diameter, max hotend temp, etc.)
@@ -3614,7 +3615,9 @@ public class PrintersService(
 
             if (!string.IsNullOrWhiteSpace(snapshotUrl))
             {
-                return await FetchBytesFromUrlAsync(snapshotUrl, p.ApiKey, ct).ConfigureAwait(false);
+                // A Prusa Connect Local API key is a server bearer token; never send it to a configured camera.
+                string? apiKey = (PrinterBackend)p.Backend == PrinterBackend.PrusaConnectLocal ? null : p.ApiKey;
+                return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, ct).ConfigureAwait(false);
             }
 
             return null;
@@ -3663,7 +3666,7 @@ public class PrintersService(
         }
         catch (Exception ex)
         {
-            _logger.LogDebug("Failed to fetch snapshot from {Url}: {Message}", url, ex.Message);
+            _logger.LogDebug("Failed to fetch configured camera snapshot: {ExceptionType}", ex.GetType().Name);
             return null;
         }
     }

@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import CryptoKit
+import Vision
 import notify
 
 private struct ScreenshotPixelRect: Equatable {
@@ -61,23 +62,26 @@ private struct ScreenshotPixelBuffer {
         self.init(cgImage: cgImage)
     }
 
-    init?(cgImage: CGImage) {
+    init?(cgImage: CGImage, colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()) {
         width = cgImage.width
         height = cgImage.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
+        let imageWidth = cgImage.width, imageHeight = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: imageWidth * imageHeight * 4)
+        let drawn = pixels.withUnsafeMutableBytes { storage in
+            guard let context = CGContext(
+                data: storage.baseAddress,
+                width: imageWidth,
+                height: imageHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: imageWidth * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .none
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight))
+            return true
         }
-        context.interpolationQuality = .none
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard drawn else { return nil }
         rgba = pixels
     }
 
@@ -113,6 +117,61 @@ private struct ScreenshotPixelBuffer {
             }
         }
         return false
+    }
+
+    func textContrast(in words: [ScreenshotPixelRect]) -> (ratio: Double, backgroundLuminance: Double)? {
+        guard let first = words.first, let colors = textColors(in: first),
+              words.dropFirst().allSatisfy({ textColors(in: $0) == colors }) else { return nil }
+        let background = relativeLuminance(colors.background)
+        let foreground = relativeLuminance(colors.foreground)
+        return ((max(background, foreground) + 0.05) / (min(background, foreground) + 0.05), background)
+    }
+
+    private struct TextColors: Equatable {
+        let foreground: UInt32
+        let background: UInt32
+    }
+
+    private func textColors(in word: ScreenshotPixelRect) -> TextColors? {
+        let margin = 2
+        let surrounded = ScreenshotPixelRect(
+            x: word.x - margin, y: word.y - margin,
+            width: word.width + 2 * margin, height: word.height + 2 * margin
+        )
+        guard word.isValid(in: self), surrounded.isValid(in: self) else { return nil }
+        let background = rgb(x: surrounded.x, y: surrounded.y)
+        var palette: [UInt32: Int] = [:]
+        for y in surrounded.y..<(surrounded.y + surrounded.height) {
+            for x in surrounded.x..<(surrounded.x + surrounded.width) {
+                let color = rgb(x: x, y: y)
+                if word.contains(x: x, y: y) {
+                    palette[color, default: 0] += 1
+                } else if color != background {
+                    return nil
+                }
+            }
+        }
+        // Each tight word crop must show the same flat fill and solid glyph color.
+        guard let backgroundCount = palette.removeValue(forKey: background),
+              backgroundCount > word.width * word.height / 2,
+              let foreground = palette.max(by: { $0.value < $1.value }),
+              !palette.contains(where: { $0.key != foreground.key && $0.value == foreground.value }) else {
+            return nil
+        }
+        return TextColors(foreground: foreground.key, background: background)
+    }
+
+    private func rgb(x: Int, y: Int) -> UInt32 {
+        let offset = (y * width + x) * 4
+        return (UInt32(rgba[offset]) << 16) | (UInt32(rgba[offset + 1]) << 8) | UInt32(rgba[offset + 2])
+    }
+
+    private func relativeLuminance(_ rgb: UInt32) -> Double {
+        func linear(_ shift: UInt32) -> Double {
+            let c = Double((rgb >> shift) & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
     }
 }
 
@@ -2034,6 +2093,73 @@ final class CatalogRootVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             object: app.descendants(matching: .any)["certificateTrustSheet"]
         )
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+    }
+
+    func testCertificateWarningHeadingHasReadableContrast() throws {
+        let title = "Untrusted Certificate"
+        let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for appearance in ["light", "dark"] {
+            captureThemeMode = appearance
+            relaunchCatalogRoot("certificate")
+            let heading = app.staticTexts[title]
+            let screenshot = try settledCertificateHeadingFrame(heading, appearance: appearance)
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            // Vision can read the warning triangle as a letter before the heading.
+            let match = request.results?.compactMap { observation -> (VNRecognizedText, Range<String.Index>)? in
+                guard let text = observation.topCandidates(1).first,
+                      let range = text.string.range(of: title, options: [.anchored, .backwards]),
+                      range.lowerBound == text.string.startIndex
+                        || text.string[..<range.lowerBound].last?.isWhitespace == true else { return nil }
+                return (text, range)
+            }.first
+            let (text, titleRange) = try XCTUnwrap(match, "Heading not recognized in \(appearance) mode")
+            let words = try text.string[titleRange].split(separator: " ").map { word in
+                let box = try XCTUnwrap(text.boundingBox(for: word.startIndex..<word.endIndex)).boundingBox
+                let rect = try XCTUnwrap(ScreenshotPixelRect(
+                    points: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
+                    window: CGRect(x: 0, y: 0, width: 1, height: 1),
+                    imageWidth: image.width, imageHeight: image.height
+                ))
+                // Vision's word bounds can trim antialiasing at the top or bottom.
+                return ScreenshotPixelRect(x: rect.x, y: rect.y - 4, width: rect.width, height: rect.height + 8)
+            }
+            let pixels = try XCTUnwrap(ScreenshotPixelBuffer(cgImage: image, colorSpace: sRGB))
+            let sample = try XCTUnwrap(pixels.textContrast(in: words), "Ambiguous glyph or form fill in \(appearance) mode")
+            if appearance == "light" {
+                XCTAssertGreaterThan(sample.backgroundLuminance, 0.5, "Expected a light form row")
+            } else {
+                XCTAssertLessThan(sample.backgroundLuminance, 0.5, "Expected a dark form row")
+            }
+            XCTAssertGreaterThanOrEqual(sample.ratio, 4.5, "\(title) against its form row in \(appearance) mode")
+        }
+    }
+
+    private func settledCertificateHeadingFrame(_ heading: XCUIElement, appearance: String) throws -> XCUIScreenshot {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        var latest = XCUIScreen.main.screenshot()
+        var previous: Data?
+        var matchingFrames = 0
+        var settled: XCUIScreenshot?
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            let hittable = heading.exists && heading.isHittable
+            latest = XCUIScreen.main.screenshot()
+            let data = latest.pngRepresentation
+            matchingFrames = hittable && data == previous ? matchingFrames + 1 : 0
+            previous = hittable ? data : nil
+            if matchingFrames >= 3 {
+                settled = latest
+                break
+            }
+        }
+        let attachment = XCTAttachment(screenshot: latest)
+        attachment.name = "certificate-heading-contrast-\(appearance)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return try XCTUnwrap(settled, "The certificate heading did not settle in \(appearance) mode")
     }
 
     func testCertificateActionsAtLargestText() {

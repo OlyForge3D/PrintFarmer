@@ -1,6 +1,53 @@
 import SwiftUI
 import OSLog
 
+extension EnvironmentValues {
+    @Entry var shellTab: AppTab = .farm
+    @Entry var compactSheetRouter: AppRouter? = nil
+    @Entry var isShellTabSelected = true
+}
+
+private struct CompactPagePosition: PreferenceKey, Equatable {
+    let width: CGFloat
+    let alignedTab: AppTab?
+    static let defaultValue = CompactPagePosition(width: 0, alignedTab: nil)
+
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        if next.alignedTab != nil || value.width == 0 { value = next }
+    }
+}
+
+/// A swipe owns selection only until the next tap or explicit route,
+/// including a route back to the same tab while the pager decelerates.
+struct CompactTabPaging {
+    private var alignedTab: AppTab?
+    private var pageWidth: CGFloat?
+    private var swipeRevision: Int?
+
+    @MainActor
+    mutating func align(_ tab: AppTab?, width: CGFloat, router: AppRouter) -> AppTab? {
+        guard width > 0 else { return nil }
+        defer {
+            alignedTab = tab
+            pageWidth = width
+        }
+        if width != pageWidth {
+            swipeRevision = nil
+            return tab == router.selectedTab ? nil : router.selectedTab
+        }
+        guard let tab else {
+            swipeRevision = alignedTab == router.selectedTab ? router.tabSelectionRevision : nil
+            return nil
+        }
+        defer { swipeRevision = nil }
+        guard tab != router.selectedTab else { return nil }
+        guard swipeRevision == router.tabSelectionRevision else { return router.selectedTab }
+        router.selectedTab = tab
+        return nil
+    }
+}
+
 struct ContentView: View {
     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "SidebarCounts")
     static let sidebarRowMinimumHeight: CGFloat = 44
@@ -9,17 +56,27 @@ struct ContentView: View {
     @Environment(ServiceContainer.self) private var services
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var mountedTabs: Set<AppTab> = []
+    @State private var paging = CompactTabPaging()
     @State private var showScan = false
     @State private var scanSessionActive = false
     @State private var externalScanRequestID: UUID?
+    // Lets the router tell this shell's Scan sheet from a replaced shell's.
+    @State private var scanSheetID = UUID()
     @State private var sidebarCounts: [AppTab: Int] = [:]
+
+    // Replacing the navigation container would tear down the active sheet
+    // or its submitting detail before the operator sees the outcome.
+    private var useSidebar: Bool { router.shouldUseSidebar(for: sizeClass) }
 
     var body: some View {
         @Bindable var router = router
 
         Group {
-            if sizeClass == .regular {
+            if useSidebar {
                 NavigationSplitView(columnVisibility: $router.sidebarVisibility) {
                     List {
                         ForEach(AppTab.allCases, id: \.self) { tab in
@@ -41,7 +98,7 @@ struct ContentView: View {
                                             .font(.system(size: 18, weight: .semibold))
                                             .frame(width: 24)
                                         Text(tab.title)
-                                            .font(.subheadline)
+                                            .font(.subheadline.weight(tab == .queue || router.selectedTab == tab ? .semibold : .regular))
                                             .fixedSize(horizontal: false, vertical: true)
                                             .frame(minHeight: Self.sidebarRowMinimumHeight, alignment: .leading)
                                         Spacer(minLength: 8)
@@ -79,7 +136,7 @@ struct ContentView: View {
                                     .foregroundStyle(Color.pfTextPrimary)
                                 if !dynamicTypeSize.isAccessibilitySize {
                                     Text("& servers")
-                                        .font(.caption)
+                                        .font(.subheadline)
                                         .foregroundStyle(Color.pfTextSecondary)
                                 }
                                 Spacer()
@@ -94,6 +151,7 @@ struct ContentView: View {
                     }
                 } detail: {
                     tabContentView(for: router.selectedTab)
+                        .environment(\.shellTab, router.selectedTab)
                         .safeAreaInset(edge: .bottom, alignment: .trailing) {
                             if router.isAtRoot(router.selectedTab) { scanFooter }
                         }
@@ -102,28 +160,33 @@ struct ContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             } else {
-                TabView(selection: $router.selectedTab) {
-                    ForEach(AppTab.allCases, id: \.self) { tab in
-                        tabContentView(for: tab)
-                            .tabItem {
-                                Label(tab.title, systemImage: tab.systemImage)
-                            }
-                            .tag(tab)
-                            .badge(tab == .farm ? router.pendingReadyCount : 0)
+                // A page-style TabView around the navigation stacks stops
+                // forwarding live Dynamic Type changes to their destinations.
+                VStack(spacing: 0) {
+                    GeometryReader { viewport in
+                        // Paging snaps to the full scroll viewport. Inset the
+                        // stacks, not the page stride, around a landscape cutout.
+                        compactPages(insets: viewport.safeAreaInsets)
+                            .ignoresSafeArea(.container, edges: .horizontal)
                     }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .toolbar(.hidden, for: .tabBar)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if router.isAtRoot(router.selectedTab) {
                         compactShellDock
                     }
                 }
+                .onChange(of: router.selectedTab) {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                    )
+                }
             }
         }
+        .onAppear { router.scanSheetHostAppeared(scanSheetID) }
         .task { presentPendingExternalScan() }
+        .onChange(of: useSidebar) { _, regular in
+            if regular { router.compactShellRemoved() }
+        }
         .task(id: sidebarCountTaskKey) {
-            guard sizeClass == .regular else { return }
+            guard useSidebar else { return }
             await loadSidebarCounts()
         }
         .onChange(of: router.pendingExternalScanRequestID) { presentPendingExternalScan() }
@@ -136,15 +199,63 @@ struct ContentView: View {
             externalScanRequestID = nil
             router.completeScanFlowDismissal(capabilities: services.capabilitiesService.resolved)
             presentPendingExternalScan()
+            // An immediate re-presentation keeps routes waiting for its dismissal.
+            if !showScan { router.scanSheetDismissed(scanSheetID) }
         }) {
             ScanFlowView(externalScanRequestID: externalScanRequestID)
         }
     }
 
+    private func compactPages(insets: EdgeInsets) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(AppTab.allCases, id: \.self) { tab in
+                        GeometryReader { page in
+                            let x = page.frame(in: .scrollView(axis: .horizontal)).minX
+                            let selected = tab == router.selectedTab
+                            let visible = selected || abs(x) < page.size.width
+                            let aligned = page.size.width > 0 && abs(x * displayScale) <= 1
+                            // Keep each visited stack and pending command, even on a cancelled swipe.
+                            if visible || mountedTabs.contains(tab) {
+                                tabContentView(for: tab)
+                                    .padding(.leading, insets.leading)
+                                    .padding(.trailing, insets.trailing)
+                                    .environment(\.compactSheetRouter, router)
+                                    .environment(\.shellTab, tab)
+                                    .environment(\.isShellTabSelected, selected)
+                                    .environment(\.scenePhase, !selected && scenePhase == .active ? .inactive : scenePhase)
+                                    .opacity(visible ? 1 : 0)
+                                    .accessibilityHidden(!selected)
+                                    .allowsHitTesting(selected)
+                                    .onAppear { mountedTabs.insert(tab) }
+                                    .preference(key: CompactPagePosition.self, value: CompactPagePosition(
+                                        width: page.size.width, alignedTab: aligned ? tab : nil
+                                    ))
+                            }
+                        }
+                        .containerRelativeFrame(.horizontal)
+                        .id(tab)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .onChange(of: router.tabSelectionRevision, initial: true) {
+                proxy.scrollTo(router.selectedTab, anchor: .center)
+            }
+            // scrollPosition can omit the ID when the destination mounts mid-swipe.
+            .onPreferenceChange(CompactPagePosition.self) { position in
+                if let target = paging.align(position.alignedTab, width: position.width, router: router) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+        }
+    }
+
     private var scanButton: some View {
         Button {
-            scanSessionActive = true
-            showScan = true
+            presentScan()
         } label: {
             Label("Scan", systemImage: "barcode.viewfinder")
                 .font(.body.weight(.semibold))
@@ -238,6 +349,7 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .badge(tab == .farm ? router.pendingReadyCount : 0)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(router.selectedTab == tab ? .isSelected : [])
                 .accessibilityIdentifier(tab.tabAccessibilityIdentifier)
@@ -251,12 +363,17 @@ struct ContentView: View {
         let requestID = router.pendingExternalScanRequestID
         guard router.consumeExternalScanRequest() else { return }
         externalScanRequestID = requestID
+        presentScan()
+    }
+
+    private func presentScan() {
         scanSessionActive = true
         showScan = true
+        router.scanSheetPresented(scanSheetID)
     }
 
     private var sidebarCountTaskKey: String {
-        let layout = sizeClass == .regular ? "regular" : "compact"
+        let layout = useSidebar ? "regular" : "compact"
         return "\(layout):\(services.activeServerGeneration)"
     }
 

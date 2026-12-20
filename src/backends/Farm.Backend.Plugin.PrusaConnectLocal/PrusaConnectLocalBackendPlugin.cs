@@ -9,11 +9,13 @@ using Microsoft.Extensions.Options;
 namespace Farm.Backend.Plugin.PrusaConnectLocal;
 
 /// <summary>
-/// Plugin descriptor for the read-only Prusa Connect Local backend.
+/// Plugin descriptor for the Prusa Connect Local backend.
 /// </summary>
 /// <remarks>
-/// Phase 1 is strictly read-only: the client only issues HTTP GET requests and advertises no
-/// control, upload or dispatch capability. No <see cref="IExtendedBackendPlugin.TelemetryCadence"/>
+/// Reads are HTTP GETs; the only writes are the pause, resume and stop lifecycle commands. The
+/// client advertises no motion, temperature, upload or dispatch capability. Camera support reads snapshots from cameras the
+/// server already associates with the device; it adds no setup, pairing or live view.
+/// No <see cref="IExtendedBackendPlugin.TelemetryCadence"/>
 /// is declared, so freshness-gated dispatch paths stay fail-closed for this backend.
 /// </remarks>
 public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
@@ -66,6 +68,10 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
         });
 
         services.AddSingleton<IHostedService, PrusaConnectLocalTelemetryService>();
+
+        // Server-level discovery and automatic enrolment (issue #4242).
+        services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceDirectory, PrusaConnectLocalDeviceDirectory>();
+        services.AddSingleton<IHostedService, PrusaConnectLocalServerDiscoveryService>();
     }
 
     /// <inheritdoc />

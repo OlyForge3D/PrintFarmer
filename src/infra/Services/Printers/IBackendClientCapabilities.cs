@@ -1008,4 +1008,9 @@ public class StandardPrinterInfo
     /// Null if the firmware does not report this field.
     /// </summary>
     public int? ToolCount { get; set; }
+
+    /// <summary>
+    /// The printer serial number, when the backend reports one. Null when unknown or unreadable.
+    /// </summary>
+    public string? Serial { get; set; }
 }

@@ -146,6 +146,7 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
     subPages: [
       { id: 'connections', label: 'External Services', description: 'Configure Spoolman, Home Assistant, Telegram, and slicer auth.', keywords: ['spoolman', 'home assistant', 'telegram', 'slicer', 'octoprint'] },
       { id: 'webhooks', label: 'Webhooks', description: 'Manage outgoing webhook endpoints.', keywords: ['webhook', 'api', 'endpoints'] },
+      { id: 'prusa-connect-local', label: 'Prusa Connect Local servers', description: 'Register Prusa Connect Local servers and review the printers they add.', keywords: ['prusa', 'connect', 'local', 'pcl', 'server', 'printer', 'sync', 'enrol'] },
     ],
   },
   {

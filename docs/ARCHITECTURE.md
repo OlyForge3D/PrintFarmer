@@ -699,9 +699,63 @@ App
    - Each enabled printer is mapped once per server origin and device UUID. If several
      printers name the same device, the lowest printer id owns it and the others are reported
      offline. Disabled, removed or remapped printers are reported offline.
-   - Motion and temperature control capabilities report `false`. Upload, dispatch, G-code,
-     cameras and network discovery are deferred to later phases. Discover device URLs with
-     the server's device list, then add each printer manually.
+   - Cameras: the client lists the cameras the server associates with the device
+     (`GET /api/v1/cameras?device=<uuid>`) and reads JPEG snapshots by name
+     (`GET /api/v1/cameras/<name>/snapshot`) with the printer's bearer token, so the server's
+     per-device authorization applies. Cameras owned by another device are ignored. When the
+     printer has no configured camera snapshot URL, the printer snapshot endpoint returns a
+     snapshot from the first snapshot-capable camera (serving cameras first). Camera addresses
+     are never stored or returned and no camera records are created. A server without the
+     camera API (404), no camera, a camera without snapshots or no frame yet yields no
+     snapshot. Each snapshot reads the camera list and then the frame (two GETs); the list is
+     not cached and `min_interval_ms` is not enforced yet. Snapshots use each printer's own
+     credential and do not apply the duplicate-device ownership rule above, so a duplicate
+     printer can read frames only where the server authorizes its credential. The PCL bearer
+     token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
+     or WebRTC), camera setup and pairing are not supported.
+   - Motion and temperature control capabilities report `false`. Upload, dispatch, G-code and
+     live camera view are deferred to later phases. Printers are added by registering their
+     server (below) or manually with a device URL.
+   - **Server-level discovery (issue #4242).** Register each PCL server once with
+     `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL
+     (`http(s)://host[:port]`, no path) and an optional bearer key. The key is stored protected
+     and is write-only (responses expose only `hasApiKey`). `PrusaConnectLocalServerDiscoveryService`
+     enumerates every enabled server with a read-only `GET /api/v1/devices` one minute after
+     start-up and then every five minutes; `POST .../{id}/sync` runs one pass immediately.
+     Each listed device gets a ledger row (`GET .../{id}/devices`) with one of these states:
+     - `Enrolled`: a printer was created (In Service, auto-dispatch off, detached from model
+       dispatch defaults) or an existing printer for the same device UUID and server origin was
+       linked. The server's address and key are copied to linked printers on each sync.
+     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
+       in-place backend switch is a follow-up.
+     - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
+       server, another PCL address, or (same serial) another device identifier on the same
+       server. Serials are compared trimmed and upper-cased.
+     - `IdentityUnverified`: an existing PrusaLink or unlinked PCL printer's serial (or an
+       enrolled printer whose ledger row has no serial) could not be read, or the device has no
+       serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
+       blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
+     - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
+       printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
+     A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
+     are untouched. An unexpected failure during a pass (for example a database error) also
+     records `lastSyncError`. A stored key that cannot be decrypted fails the sync and must be
+     re-entered. Server origins are limited to 200 characters so device URLs fit the printer
+     URL column. Devices missing from a successful enumeration are flagged
+     `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
+     retries are serialized per API process; running several API instances against one
+     database can race on enrolment.
+   - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local
+     servers* (`/admin/settings?tab=integrations&sub=prusa-connect-local`, `printers:admin`)
+     lists servers and the selected server's device ledger, and adds, edits, syncs and retries
+     devices. Device rows include `printerName`, `conflictPrinterName` and
+     `conflictServerName` (the other server through which a conflicting printer is enrolled).
+     `POST .../servers/test-connection` (`{ serverId?, baseUrl, apiKey? }`) runs one read-only
+     enumeration and returns `{ succeeded, error, devicesFound }` without saving anything. A
+     blank key uses an existing server's stored key only when the URL equals its saved origin;
+     a different URL requires the key to be re-entered, so a stored key is never sent to a new
+     origin. `PUT .../servers/{id}` enforces the same rule: changing the URL of a server with a
+     stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
 
 ### Catalog Integration
 

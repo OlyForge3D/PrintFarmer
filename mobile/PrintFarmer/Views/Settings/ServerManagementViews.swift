@@ -18,7 +18,7 @@ struct ServersView: View {
         }
         .navigationTitle("Servers")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        .navigationBarTitleDisplayMode(titleDisplayMode)
         #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -34,7 +34,7 @@ struct ServersView: View {
                 viewModel = ServerManagementViewModel(registry: registry)
             }
         }
-        .iPadFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
+        .tabFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) {
             NavigationStack {
@@ -43,7 +43,7 @@ struct ServersView: View {
                 }
             }
         }
-        .iPadFullScreenSheet(item: $editingServer, onDismiss: {
+        .tabSheet(item: $editingServer, fullScreenOnPad: true, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) { server in
             NavigationStack {
@@ -70,6 +70,16 @@ struct ServersView: View {
             Text(deleteMessage(for: server))
         }
     }
+
+    #if os(iOS)
+    private var titleDisplayMode: NavigationBarItem.TitleDisplayMode {
+        // On iOS 27.2, changing title modes during live text resizing shifts the List.
+        if #available(iOS 27.2, *) {
+            return .inline
+        }
+        return dynamicTypeSize.isAccessibilitySize ? .large : .inline
+    }
+    #endif
 
     @ViewBuilder
     private func serverList(_ viewModel: ServerManagementViewModel) -> some View {
@@ -445,15 +455,8 @@ struct ServerEditorView: View {
         }
         .navigationTitle(showsNavigationTitle ? title : "")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
-        .toolbar {
-            if showsCancel && !dynamicTypeSize.isAccessibilitySize {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Text("Cancel")
-                            .font(.body)
-                    }
-                }
-            }
+        .opaqueDismissToolbarItem("Cancel", isPresented: showsCancel && !dynamicTypeSize.isAccessibilitySize) {
+            dismiss()
         }
         .onAppear(perform: prepare)
         .onDisappear {
