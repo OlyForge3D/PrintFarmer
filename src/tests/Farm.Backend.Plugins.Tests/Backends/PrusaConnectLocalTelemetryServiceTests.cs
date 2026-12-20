@@ -247,6 +247,36 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         OnlineSequence(printer.Id).Last().Should().BeFalse();
     }
 
+    [Fact]
+    public async Task PublishedStateAndSettledCommandFrames_ReachTheControlEvidenceSink()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "PAUSED"));
+        string settled = $$$"""
+            {"specversion":"1.0","id":"e9","source":"synthetic","type":"com.prusa.connect.device.command.settled","time":"2024-01-01T00:00:00Z","subject":"device:{{{DeviceA}}}","evclass":"state","data":{"command_id":"01J0CMD","verb":"core.command.pause_print","status":"refused","elapsed_ms":12}}
+            """;
+        _handler.Events = _ =>
+        {
+            HttpResponseMessage response = new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    $"id: 9\nevent: com.prusa.connect.device.command.settled\ndata: {settled.Trim()}\n\n", Encoding.UTF8),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+        Mock<IPrintControlEvidenceSink> sink = new();
+
+        await StartAsync(FastTimings, evidenceSink: sink.Object);
+
+        await WaitUntilAsync(() => sink.Invocations.Any(i => i.Method.Name == nameof(IPrintControlEvidenceSink.ObserveCommandSettled)) &&
+            sink.Invocations.Any(i => i.Method.Name == nameof(IPrintControlEvidenceSink.ObservePrinterActivity)));
+        sink.Verify(s => s.ObserveCommandSettled(printer.Id, "01J0CMD", BackendControlCompletion.Failed), Times.AtLeastOnce);
+        sink.Verify(s => s.ObservePrinterActivity(printer.Id, ObservedPrintActivity.Paused), Times.AtLeastOnce);
+        sink.Verify(s => s.ObservePrinterActivity(It.IsAny<Guid>(), It.Is<ObservedPrintActivity>(a => a != ObservedPrintActivity.Paused)), Times.Never);
+    }
+
     private static Printer CreatePrinter(int ordinal, string deviceId) => new()
     {
         Id = new Guid($"00000000-0000-0000-0000-{ordinal:D12}"),
@@ -275,7 +305,10 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     private List<bool> OnlineSequence(Guid printerId) =>
         _published.Where(s => s.Id == printerId).Select(s => s.IsOnline).ToList();
 
-    private Task StartAsync(PrusaConnectLocalTelemetryTimings timings, Action<TimeSpan>? reconnectScheduled = null)
+    private Task StartAsync(
+        PrusaConnectLocalTelemetryTimings timings,
+        Action<TimeSpan>? reconnectScheduled = null,
+        IPrintControlEvidenceSink? evidenceSink = null)
     {
         Mock<IPrintersRepository> printers = new(MockBehavior.Loose);
         printers
@@ -315,7 +348,8 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             scopeFactory.Object,
             httpClientFactory.Object,
             NullLogger<PrusaConnectLocalTelemetryService>.Instance,
-            cacheWriter.Object)
+            cacheWriter.Object,
+            evidenceSink: evidenceSink)
         {
             Timings = timings,
             StreamReconnectScheduled = reconnectScheduled,

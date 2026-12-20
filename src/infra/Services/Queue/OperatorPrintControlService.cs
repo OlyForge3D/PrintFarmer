@@ -38,7 +38,8 @@ public sealed class OperatorPrintControlService(
     IDbOutboxSequenceAllocator allocator,
     ILogger<OperatorPrintControlService> logger,
     TimeProvider? timeProvider = null,
-    ControlCompletionReferences? completionReferences = null)
+    ControlCompletionReferences? completionReferences = null,
+    PrintControlVerifier? verifier = null)
 {
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private static readonly JsonSerializerOptions PayloadOptions = new(JsonSerializerDefaults.Web);
@@ -162,6 +163,9 @@ public sealed class OperatorPrintControlService(
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
+        // Only printer activity published after this point can confirm the command.
+        long evidenceSince = verifier?.EvidenceSequence ?? 0;
+
         // An emergency stop must not queue behind the observation writer.
         Task<BackendControlOutcome>? stop = operation == BackendControlOperation.EmergencyStop ? SendAsync(printerId, operation, ct) : null;
         Guid? receiptId = target is { AttemptId: not null }
@@ -170,9 +174,9 @@ public sealed class OperatorPrintControlService(
         BackendControlOutcome outcome = await (stop ?? SendAsync(printerId, operation, ct));
 
         // The printer recorded this id even if bookkeeping below downgrades the result to unknown.
-        // An unknown delivery that still names a command can be resolved by reading its record.
+        // The server verifies it from provider evidence; the handle lets callers read that verdict.
         ControlCompletionHandle? completion = outcome.Status is BackendControlStatus.Accepted or BackendControlStatus.Unknown
-            ? TryIssueCompletion(printerId, printer.EndpointHash, outcome.ProviderCommandId)
+            ? TryIssueCompletion(printerId, printer.EndpointHash, operation, outcome.ProviderCommandId, evidenceSince)
             : null;
 
         try
@@ -243,17 +247,21 @@ public sealed class OperatorPrintControlService(
     }
 
     /// <summary>A sent command must still report its delivery result if a reference cannot be issued.</summary>
-    private ControlCompletionHandle? TryIssueCompletion(Guid printerId, string endpointFingerprint, string? providerCommandId)
+    private ControlCompletionHandle? TryIssueCompletion(
+        Guid printerId, string endpointFingerprint, BackendControlOperation operation, string? providerCommandId, long evidenceSince)
     {
         if (completionReferences is null || string.IsNullOrWhiteSpace(providerCommandId))
         {
             return null;
         }
 
+        PrintControlVerification? verification =
+            verifier?.Begin(printerId, endpointFingerprint, operation, providerCommandId, evidenceSince);
+
         try
         {
             return new ControlCompletionHandle(
-                printerId, completionReferences.Protect(printerId, endpointFingerprint, providerCommandId));
+                printerId, completionReferences.Protect(printerId, endpointFingerprint, providerCommandId), verification?.Id);
         }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or InvalidOperationException or IOException)
         {

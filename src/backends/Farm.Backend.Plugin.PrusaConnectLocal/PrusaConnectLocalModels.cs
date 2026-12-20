@@ -232,6 +232,16 @@ internal sealed class PclTelemetrySample
     public JsonElement? Value { get; set; }
 }
 
+/// <summary>Data member of <c>com.prusa.connect.device.command.settled</c>.</summary>
+internal sealed class PclCommandSettled
+{
+    public string? CommandId { get; set; }
+
+    public string? Status { get; set; }
+
+    public bool OutcomeUnknown { get; set; }
+}
+
 /// <summary>Shared JSON options for the Prusa Connect Local wire format.</summary>
 internal static class PclJson
 {

@@ -24,6 +24,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     private readonly Mock<IQueueResourceAuthorizationService> authorization = new();
     private readonly Mock<IPrintersService> printers = new();
     private readonly ControlCompletionReferences completionReferences = new(new EphemeralDataProtectionProvider());
+    private readonly PrintControlVerifier verifier = new(Mock.Of<IServiceScopeFactory>(), NullLogger<PrintControlVerifier>.Instance);
     private SqliteConnection keepAlive = null!;
 
     public async Task InitializeAsync()
@@ -51,7 +52,11 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         await db.SaveChangesAsync();
     }
 
-    public async Task DisposeAsync() => await keepAlive.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        verifier.Dispose();
+        await keepAlive.DisposeAsync();
+    }
 
     async ValueTask IAsyncDisposable.DisposeAsync() => await DisposeAsync();
 
@@ -407,19 +412,12 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         printers.Verify(service => service.EmergencyStopAsync(printerId, It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [Theory]
-    [InlineData(BackendControlCompletion.Pending, "pending")]
-    [InlineData(BackendControlCompletion.Completed, "completed")]
-    [InlineData(BackendControlCompletion.Failed, "failed")]
-    [InlineData(BackendControlCompletion.Unknown, "unknown")]
-    public async Task PauseAsync_Accepted_ReturnsPrinterBoundCompletionHandle_ReadOnce(
-        BackendControlCompletion completion, string status)
+    [Fact]
+    public async Task PauseAsync_Accepted_IsPendingUntilTheServerObservesThePrinterPaused()
     {
         await using AppDbContext db = CreateContext();
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: true));
-        printers.Setup(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.Is<string>(e => e.Length > 0), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(completion);
         PrintersController controller = CreateCompletionController(db);
 
         ActionResult<CommandResult> response = await controller.PauseAsync(printerId, default);
@@ -428,11 +426,36 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.True(accepted.Success);
         ControlCompletionHandle handle = Assert.IsType<ControlCompletionHandle>(accepted.Completion);
         Assert.Equal(printerId, handle.PrinterId);
+        Assert.NotNull(handle.Id);
         Assert.DoesNotContain("cmd-1", handle.Ref);
-        ActionResult<ControlCompletionDto> read = await controller.GetControlCompletionAsync(printerId, handle.Ref, default);
-        Assert.Equal(status, Assert.IsType<ControlCompletionDto>(read.Value).Status);
-        printers.Verify(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        ControlCompletionDto pending = Assert.IsType<ControlCompletionDto>(
+            (await controller.GetControlCompletionAsync(printerId, handle.Ref, default)).Value);
+        Assert.Equal(("pending", "pause", handle.Id), (pending.Status, pending.Operation, pending.Id));
+
+        verifier.ObservePrinterActivity(printerId, ObservedPrintActivity.Paused);
+
+        ControlCompletionDto completed = Assert.IsType<ControlCompletionDto>(
+            (await controller.GetControlCompletionAsync(printerId, handle.Ref, default)).Value);
+        Assert.Equal(("completed", PrintControlVerificationReasons.PrinterStateObserved), (completed.Status, completed.Reason));
+
+        // Reading the verdict contacts no printer and never resends the command.
+        printers.Verify(p => p.ReadControlCompletionAsync(
+            It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetControlCompletionAsync_ValidReferenceTheServerNoLongerHolds_IsUnknownNotFailed()
+    {
+        await using AppDbContext db = CreateContext();
+        string reference = completionReferences.Protect(printerId, "endpoint", "cmd-before-restart");
+
+        ActionResult<ControlCompletionDto> read =
+            await CreateCompletionController(db).GetControlCompletionAsync(printerId, reference, default);
+
+        ControlCompletionDto dto = Assert.IsType<ControlCompletionDto>(read.Value);
+        Assert.Equal(("unknown", PrintControlVerificationReasons.NotTracked), (dto.Status, dto.Reason));
     }
 
     [Fact]
@@ -451,6 +474,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.NotNull(unknown.Completion);
         Assert.True(completionReferences.TryUnprotect(unknown.Completion!.Ref, printerId, out ControlCompletionTarget? target));
         Assert.Equal("cmd-9", target.ProviderCommandId);
+        Assert.Equal(
+            PrintControlVerificationStatus.Pending,
+            verifier.Find(printerId, "cmd-9", target.EndpointFingerprint)?.Status);
     }
 
     [Fact]
@@ -510,11 +536,10 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             .ReturnsAsync(false);
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: false));
-        printers.Setup(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(BackendControlCompletion.Completed);
         PrintersController controller = CreateCompletionController(db, exchange);
 
         CommandResult accepted = Assert.IsType<CommandResult>((await controller.PauseAsync(printerId, default)).Value);
+        verifier.ObservePrinterActivity(printerId, ObservedPrintActivity.Paused);
         ActionResult<ControlCompletionDto> read = await controller.GetControlCompletionAsync(printerId, accepted.Completion!.Ref, default);
 
         Assert.Equal("completed", Assert.IsType<ControlCompletionDto>(read.Value).Status);
@@ -1362,7 +1387,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         factory.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(CreateContext);
         return new OperatorPrintControlService(
             factory.Object, printers.Object, authorization.Object, new DbOutboxSequenceAllocator(),
-            NullLogger<OperatorPrintControlService>.Instance, clock, completionReferences);
+            NullLogger<OperatorPrintControlService>.Instance, clock, completionReferences, verifier);
     }
 
     private PrintersController CreateCompletionController(AppDbContext db, ClaimsPrincipal? user = null)
@@ -1375,6 +1400,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
 
         controller.HttpContext.RequestServices = new ServiceCollection()
             .AddSingleton(completionReferences)
+            .AddSingleton(verifier)
             .BuildServiceProvider();
         return controller;
     }

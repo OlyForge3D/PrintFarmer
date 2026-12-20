@@ -31,18 +31,37 @@ public record CommandResult(bool Success, string? Message = null)
 
 /// <summary>
 /// Opaque, expiring handle for reading whether an accepted print control physically completed.
-/// Read it with <c>GET /api/printers/{printerId}/control-completions/{ref}</c>.
+/// Read it with <c>GET /api/printers/{printerId}/control-completions/{ref}</c>; the server also pushes
+/// each change as <c>printcontrolcompletionchanged</c> to the printer's SignalR group.
 /// </summary>
 /// <param name="PrinterId">The printer that accepted the command.</param>
 /// <param name="Ref">Opaque reference bound to that printer.</param>
-public sealed record ControlCompletionHandle(Guid PrinterId, string Ref);
+/// <param name="Id">Verification id carried by the pushed updates, when the server is verifying the command.</param>
+public sealed record ControlCompletionHandle(
+    Guid PrinterId,
+    string Ref,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Id = null);
 
-/// <summary>Physical completion of an accepted print control, read once from the printer.</summary>
+/// <summary>Server-verified physical completion of an accepted print control.</summary>
 /// <param name="Status">
-/// <c>pending</c>, <c>completed</c>, <c>failed</c> or <c>unknown</c>. Unknown means the printer could not
-/// confirm the result; the command may still have executed.
+/// <c>pending</c> (accepted, not yet confirmed), <c>completed</c> (the printer reported the requested state),
+/// <c>failed</c> (the printer or its host failed or refused the command) or <c>unknown</c>. Unknown means there
+/// was no conclusive evidence; the command may still have executed.
 /// </param>
-public sealed record ControlCompletionDto(string Status);
+/// <param name="Reason">Why the status was reached, for example <c>printer_state_observed</c> or <c>superseded</c>.</param>
+/// <param name="Id">Verification id, shared by every update for the same command.</param>
+/// <param name="PrinterId">The printer the command was sent to.</param>
+/// <param name="Operation"><c>pause</c>, <c>resume</c>, <c>cancel</c> or <c>abort</c>.</param>
+/// <param name="PrinterAccepted">Whether the printer acknowledged the command. Not proof of its effect.</param>
+/// <param name="UpdatedAt">When the status last changed.</param>
+public sealed record ControlCompletionDto(
+    string Status,
+    string Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? Id = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PrinterId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Operation = null,
+    bool PrinterAccepted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? UpdatedAt = null);
 
 /// <summary>
 /// Non-serialized failure discriminator for a toolhead spool bind.

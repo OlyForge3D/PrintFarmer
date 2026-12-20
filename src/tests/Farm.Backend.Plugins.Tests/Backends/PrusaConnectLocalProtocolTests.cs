@@ -234,6 +234,64 @@ public sealed class PrusaConnectLocalProtocolTests
     }
 
     [Theory]
+    [InlineData("succeeded", false, BackendControlCompletion.Completed)]
+    [InlineData("failed", false, BackendControlCompletion.Failed)]
+    [InlineData("refused", false, BackendControlCompletion.Failed)]
+    [InlineData("unauthorized", false, BackendControlCompletion.Failed)]
+    [InlineData("timed_out", true, BackendControlCompletion.Unknown)]
+    [InlineData("abandoned", true, BackendControlCompletion.Unknown)]
+    [InlineData("server_restarted", true, BackendControlCompletion.Unknown)]
+    [InlineData("succeeded", true, BackendControlCompletion.Unknown)]
+    public void TryParseCommandSettled_MapsOnlyExplicitFailuresToFailed(string status, bool outcomeUnknown, BackendControlCompletion expected)
+    {
+        string data = $$$"""
+            {"specversion":"1.0","id":"e2","source":"synthetic","type":"com.prusa.connect.device.command.settled",
+             "time":"2024-01-01T00:00:00Z","subject":"device:{{{DeviceId}}}","causationid":"01J0CMD","evclass":"state",
+             "data":{"command_id":"01J0CMD","verb":"core.command.pause_print","status":"{{{status}}}",
+                     "outcome_unknown":{{{(outcomeUnknown ? "true" : "false")}}},"ok":true,"elapsed_ms":40}}
+            """;
+
+        bool parsed = PrusaConnectLocalTelemetryService.TryParseCommandSettled(
+            data, out Guid deviceId, out string commandId, out BackendControlCompletion settled);
+
+        parsed.Should().BeTrue();
+        deviceId.Should().Be(Guid.Parse(DeviceId));
+        commandId.Should().Be("01J0CMD");
+        settled.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"com.prusa.connect.device.telemetry.sampled","subject":"device:11111111-2222-4333-8444-555555555555","data":{"command_id":"c","status":"failed"}}""")]
+    [InlineData("""{"type":"com.prusa.connect.device.command.settled","subject":"server:x","data":{"command_id":"c","status":"failed"}}""")]
+    [InlineData("""{"type":"com.prusa.connect.device.command.settled","subject":"device:11111111-2222-4333-8444-555555555555","data":{"status":"failed"}}""")]
+    [InlineData("not json")]
+    public void TryParseCommandSettled_RejectsUnknownOrMalformedEvents(string data)
+    {
+        PrusaConnectLocalTelemetryService.TryParseCommandSettled(data, out _, out _, out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("paused", ObservedPrintActivity.Paused)]
+    [InlineData("printing", ObservedPrintActivity.Printing)]
+    [InlineData("stopped", ObservedPrintActivity.Stopped)]
+    [InlineData("idle", ObservedPrintActivity.Stopped)]
+    [InlineData("ready", ObservedPrintActivity.Stopped)]
+    [InlineData("finished", ObservedPrintActivity.Other)]
+    [InlineData("attention", ObservedPrintActivity.Other)]
+    [InlineData(null, ObservedPrintActivity.Other)]
+    public void MapActivity_OnlyReportsStatesThatCanConfirmAControl(string? state, ObservedPrintActivity expected)
+    {
+        PrusaConnectLocalTelemetryService.MapActivity(state).Should().Be(expected);
+    }
+
+    [Fact]
+    public void EventsUri_SubscribesToTelemetryAndSettledCommands()
+    {
+        PrusaConnectLocalApi.EventsUri(new Uri("http://pcl.local/")).Query.Should().Be(
+            "?types=com.prusa.connect.device.telemetry.sampled,com.prusa.connect.device.command.settled");
+    }
+
+    [Theory]
     [InlineData(1, null, 5)]
     [InlineData(2, null, 10)]
     [InlineData(3, null, 20)]

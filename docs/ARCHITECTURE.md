@@ -681,19 +681,34 @@ App
      - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
        Check the printer before retrying.
 
-     A single read of `GET /api/v1/commands/<command_id>` reports physical completion as open,
+     A single read of `GET /api/v1/commands/<command_id>` reports the command record as open,
      succeeded, failed (`failed`, `refused`, `unauthorized`) or unknown (`timed_out`,
      `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). A record
      naming a different `command_id` is unknown, because the record endpoint is server-scoped.
-     The plugin does not poll. The plugin exposes this read through
-     `ISupportsControlCompletion`. When a command is accepted, or is unknown but still names a
-     `command_id`, the API returns an opaque completion handle. It is bound to the printer and to
-     a fingerprint of its backend endpoint, so a printer repointed to another server reads as
-     unknown. The handle is Data Protection-protected and expires after 24 hours. An `ok: true`
-     without a `command_id` stays Accepted but gets no handle. Raw provider ids are never accepted
-     from clients (see `docs/API.md`, Active print controls). PrintFarmer adds no locks, leases
-     or extra gates; existing authorization, Cancel confirmation and Out of Service eligibility
-     are unchanged.
+     `succeeded` means the printer accepted the command, not that the print physically changed.
+     The plugin exposes this read through `ISupportsControlCompletion`. When a command is
+     accepted, or is unknown but still names a `command_id`, the API returns an opaque completion
+     handle. It is bound to the printer and to a fingerprint of its backend endpoint, so a printer
+     repointed to another server reads as unknown. The handle is Data Protection-protected and
+     expires after 24 hours. An `ok: true` without a `command_id` stays Accepted but gets no
+     handle. Raw provider ids are never accepted from clients (see `docs/API.md`, Active print
+     controls).
+
+     `PrintControlVerifier` (infra singleton) verifies each handled command on the server. The
+     telemetry service feeds it every published device state and every
+     `com.prusa.connect.device.command.settled` event; both can arrive before the HTTP reply, so
+     it buffers them and counts only state published after the send. A matching state (paused,
+     printing, or stopped/idle/ready) completes the command; an explicit failure or refusal fails
+     it. One bounded command-record read runs 5 seconds after the send; it is a starting point,
+     and later evidence still settles the command. Anything unconfirmed after 90 seconds (the
+     PCL 60 second command deadline plus following telemetry) becomes unknown, as does an
+     unconfirmed command superseded by a newer one on the same printer. Verifications are held
+     in memory only; after a restart they read as unknown (`not_tracked`). Changes are pushed as
+     `printcontrolcompletionchanged`. Known evidence limits: the settled event is matched by its
+     `device:<uuid>` subject; `finished`, `error` and `attention` states never confirm a command;
+     and with the event stream down, state arrives only through the polling fallback.
+     PrintFarmer adds no locks, leases or extra gates; existing authorization, Cancel
+     confirmation and Out of Service eligibility are unchanged.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream

@@ -73,7 +73,8 @@ public sealed class PrusaConnectLocalTelemetryService(
     IPrinterStatusCacheWriter statusCacheWriter,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null,
     IMutationWatermarkReader? watermarkReader = null,
-    IPrinterCacheInvalidator? printerCacheInvalidator = null) : IHostedService, IDisposable
+    IPrinterCacheInvalidator? printerCacheInvalidator = null,
+    IPrintControlEvidenceSink? evidenceSink = null) : IHostedService, IDisposable
 {
     internal const int OfflineFailureThreshold = 3;
 
@@ -407,6 +408,90 @@ public sealed class PrusaConnectLocalTelemetryService(
         return true;
     }
 
+    /// <summary>Extracts how the host settled one command from a CloudEvent payload.</summary>
+    /// <param name="data">The SSE data field.</param>
+    /// <param name="deviceId">The device the command was sent to.</param>
+    /// <param name="commandId">The host command id.</param>
+    /// <param name="settled">
+    /// Completed when the printer accepted the command (not proof of its effect), Failed when it failed or was
+    /// refused, otherwise Unknown.
+    /// </param>
+    /// <returns><c>true</c> when the event is a well-formed settled-command frame.</returns>
+    internal static bool TryParseCommandSettled(
+        string data, out Guid deviceId, out string commandId, out BackendControlCompletion settled)
+    {
+        deviceId = Guid.Empty;
+        commandId = string.Empty;
+        settled = BackendControlCompletion.Unknown;
+        PclCloudEvent? cloudEvent;
+        PclCommandSettled? payload;
+        try
+        {
+            cloudEvent = JsonSerializer.Deserialize<PclCloudEvent>(data, PclJson.Options);
+            payload = cloudEvent?.Data is { ValueKind: JsonValueKind.Object } element
+                ? element.Deserialize<PclCommandSettled>(PclJson.Options)
+                : null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        const string subjectPrefix = "device:";
+        if (cloudEvent is null ||
+            !string.Equals(cloudEvent.Type, PrusaConnectLocalApi.CommandSettledEventType, StringComparison.Ordinal) ||
+            cloudEvent.Subject is not { } subject ||
+            !subject.StartsWith(subjectPrefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(subject[subjectPrefix.Length..], "D", out deviceId) ||
+            payload?.CommandId is not { Length: > 0 } id)
+        {
+            return false;
+        }
+
+        commandId = id;
+        settled = payload.OutcomeUnknown
+            ? BackendControlCompletion.Unknown
+            : payload.Status switch
+            {
+                "succeeded" => BackendControlCompletion.Completed,
+                "failed" or "refused" or "unauthorized" => BackendControlCompletion.Failed,
+                _ => BackendControlCompletion.Unknown,
+            };
+        return true;
+    }
+
+    /// <summary>Reduces a Prusa Connect Local device state to what control verification needs.</summary>
+    /// <param name="state">The mapped device state.</param>
+    /// <returns>The observed print activity.</returns>
+    internal static ObservedPrintActivity MapActivity(string? state) => state?.ToUpperInvariant() switch
+    {
+        "PRINTING" => ObservedPrintActivity.Printing,
+        "PAUSED" => ObservedPrintActivity.Paused,
+        "STOPPED" or "IDLE" or "READY" => ObservedPrintActivity.Stopped,
+        _ => ObservedPrintActivity.Other,
+    };
+
+    private void ObserveCommandSettled(Guid printerId, string commandId, BackendControlCompletion settled) =>
+        ObserveEvidence(sink => sink.ObserveCommandSettled(printerId, commandId, settled));
+
+    /// <summary>Evidence is advisory: a failing sink must never disturb telemetry.</summary>
+    private void ObserveEvidence(Action<IPrintControlEvidenceSink> observe)
+    {
+        if (evidenceSink is null)
+        {
+            return;
+        }
+
+        try
+        {
+            observe(evidenceSink);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Prusa Connect Local control evidence was not recorded");
+        }
+    }
+
     /// <summary>Computes the stream reconnect delay with the default bounds.</summary>
     /// <param name="consecutiveFailures">Consecutive stream failures (at least 1).</param>
     /// <param name="serverRetry">The server <c>retry:</c> hint, if any.</param>
@@ -562,6 +647,10 @@ public sealed class PrusaConnectLocalTelemetryService(
 
             state.LastBroadcastUpdate = await PublishLockedAsync(printerId, status, spoolInfo, state.LastBroadcastUpdate, ct)
                 .ConfigureAwait(false);
+            if (status.IsOnline)
+            {
+                ObserveEvidence(sink => sink.ObservePrinterActivity(printerId, MapActivity(status.State)));
+            }
         }
         finally
         {
@@ -883,6 +972,17 @@ public sealed class PrusaConnectLocalTelemetryService(
                     Volatile.Write(ref _streamDeliveredEvent, 1);
                     Volatile.Write(ref _lastEventId, parser.LastEventId);
                     ServerRetry = parser.Retry;
+                    if (string.Equals(sseEvent.EventType, PrusaConnectLocalApi.CommandSettledEventType, StringComparison.Ordinal))
+                    {
+                        if (TryParseCommandSettled(sseEvent.Data, out Guid settledDevice, out string commandId, out BackendControlCompletion settled) &&
+                            _devices.TryGetValue(settledDevice, out Printer? settledPrinter))
+                        {
+                            _owner.ObserveCommandSettled(settledPrinter.Id, commandId, settled);
+                        }
+
+                        continue;
+                    }
+
                     if (!string.Equals(sseEvent.EventType, PrusaConnectLocalApi.TelemetryEventType, StringComparison.Ordinal) ||
                         !TryParseTelemetry(sseEvent.Data, out Guid deviceId, out string path, out JsonElement value) ||
                         !_devices.ContainsKey(deviceId))

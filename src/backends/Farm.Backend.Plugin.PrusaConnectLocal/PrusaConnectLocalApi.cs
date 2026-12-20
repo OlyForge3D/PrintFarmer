@@ -98,6 +98,9 @@ internal sealed class PrusaConnectLocalApi
     /// <summary>Telemetry event type carried on the event stream.</summary>
     public const string TelemetryEventType = "com.prusa.connect.device.telemetry.sampled";
 
+    /// <summary>Durable event reporting how the host settled one command.</summary>
+    public const string CommandSettledEventType = "com.prusa.connect.device.command.settled";
+
     private const int MaxProblemBytes = 16 * 1024;
 
     private static readonly TimeSpan FallbackRequestTimeout = TimeSpan.FromSeconds(30);
@@ -167,7 +170,7 @@ internal sealed class PrusaConnectLocalApi
         new(origin, $"api/v1/cameras/{Uri.EscapeDataString(cameraName)}/snapshot");
 
     public static Uri EventsUri(Uri origin) =>
-        new(origin, $"api/v1/events?types={Uri.EscapeDataString(TelemetryEventType)}");
+        new(origin, $"api/v1/events?types={Uri.EscapeDataString(TelemetryEventType)},{Uri.EscapeDataString(CommandSettledEventType)}");
 
     public static Uri CommandsUri(Uri origin, Guid deviceId) =>
         new(origin, $"api/v1/devices/{deviceId:D}/commands");

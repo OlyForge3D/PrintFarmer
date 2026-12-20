@@ -171,24 +171,37 @@ Check the printer before retrying. Never replay on reconnect.
 
 When the backend can report physical completion (currently Prusa Connect Local)
 and the printer returned a command id, the command result also carries
-`completion: { "printerId": "...", "ref": "..." }`. It is present whenever the
+`completion: { "printerId": "...", "ref": "...", "id": "..." }`. It is present whenever the
 printer recorded a command id and delivery was accepted (`200`) or is unknown
 (`503`), for example a contradictory response, or a failure to record the
 result after sending. It is absent for other backends, for rejections, and for
 an acceptance that did not include a command id. Job pause, resume and cancel
 controls under `/api/job-queue` include the same `completion` field.
 
-`GET /api/printers/{printerId}/control-completions/{ref}` reads the printer once
-and returns `{ "status": "pending" | "completed" | "failed" | "unknown" }`. It
-needs the same printer access as the control that issued the handle. It never
-resends the command, and the server does not poll. `unknown` means the printer
-could not confirm the result (for example a timeout or an outcome-unknown
-record, or a printer since repointed to another server); the command may still
-have executed, so never present it as "not executed". The `ref` is opaque,
-bound to that printer and its backend endpoint, and expires after 24 hours. A
-raw provider command id, a reference for another printer, an expired or
-tampered reference, or an inaccessible printer returns `404`. Completion never
-gates Pause, Resume, Cancel or Stop.
+The server verifies the command itself; no browser or operator action is
+needed. It treats the command as `pending` (accepted, not yet confirmed) until:
+
+- `completed`: the printer reported the requested state after the command was
+  sent (paused for Pause, printing for Resume, stopped/idle/ready for Cancel).
+  The printer acknowledging the command is reported as `printerAccepted: true`
+  but is not proof of its effect.
+- `failed`: the printer or its host explicitly failed or refused the command.
+- `unknown`: no conclusive evidence within 90 seconds, a newer command was sent
+  to the same printer first (`superseded`), or the server no longer holds the
+  command, for example after a restart (`not_tracked`). The command may still
+  have executed, so never present it as "not executed".
+
+Each change is pushed to the printer's SignalR group as
+`printcontrolcompletionchanged` with
+`{ "status", "reason", "id", "printerId", "operation", "printerAccepted", "updatedAt" }`;
+`id` matches `completion.id`.
+`GET /api/printers/{printerId}/control-completions/{ref}` returns the same
+object from server memory and contacts no printer. It needs the same printer
+access as the control that issued the handle. Nothing resends the command or
+polls. The `ref` is opaque, bound to that printer and its backend endpoint, and
+expires after 24 hours. A raw provider command id, a reference for another
+printer, an expired or tampered reference, or an inaccessible printer returns
+`404`. Completion never gates Pause, Resume, Cancel or Stop.
 
 Read `supportsEmergencyStop` from `GET /api/printers/{id}/backend-capabilities`
 before offering `/emergency-stop` or `/stop`. It is true only for backends with a

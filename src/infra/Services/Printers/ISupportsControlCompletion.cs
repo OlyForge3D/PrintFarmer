@@ -12,7 +12,10 @@ public enum BackendControlCompletion
     /// <summary>The printer is still carrying the command out.</summary>
     Pending,
 
-    /// <summary>The printer reports the command completed.</summary>
+    /// <summary>
+    /// The provider reports the command succeeded. For Prusa Connect Local this means the printer accepted it,
+    /// not that its physical effect was observed.
+    /// </summary>
     Completed,
 
     /// <summary>The printer reports the command failed or was refused.</summary>

@@ -25,7 +25,6 @@ using FluentValidation.Results;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using BackendControlCompletion = Farm.Infrastructure.Services.Printers.BackendControlCompletion;
 using BackendControlOperation = Farm.Infrastructure.Services.Printers.BackendControlOperation;
 using ControlCompletionReferences = Farm.Infrastructure.Services.Printers.ControlCompletionReferences;
 using ControlCompletionTarget = Farm.Infrastructure.Services.Printers.ControlCompletionTarget;
@@ -38,6 +37,9 @@ using MmuControlRequest = Farm.Infrastructure.Services.Printers.MmuControlReques
 using MoonrakerEndpointResolution = Farm.Infrastructure.Services.Printers.MoonrakerEndpointResolution;
 using MoonrakerOnboardingResolver = Farm.Infrastructure.Services.Printers.MoonrakerOnboardingResolver;
 using PerToolAttributionCapability = Farm.Infrastructure.Services.Printers.PerToolAttributionCapability;
+using PrintControlVerification = Farm.Infrastructure.Services.Printers.PrintControlVerification;
+using PrintControlVerificationReasons = Farm.Infrastructure.Services.Printers.PrintControlVerificationReasons;
+using PrintControlVerifier = Farm.Infrastructure.Services.Printers.PrintControlVerifier;
 using PrinterBackendUnsupportedException = Farm.Infrastructure.Services.Printers.PrinterBackendUnsupportedException;
 using PrinterControlException = Farm.Infrastructure.Services.Printers.PrinterControlException;
 using PrinterDirectControl = Farm.Infrastructure.Services.Printers.PrinterDirectControl;
@@ -3552,13 +3554,17 @@ public partial class PrintersController(
     }
 
     /// <summary>
-    /// Reads once whether an accepted print control physically completed on the printer.
+    /// Returns the server's verification of whether an accepted print control physically completed.
     /// </summary>
+    /// <remarks>
+    /// The server verifies the command itself from provider evidence; this read contacts no printer.
+    /// The same verdict is pushed to the printer's SignalR group as <c>printcontrolcompletionchanged</c>.
+    /// </remarks>
     /// <param name="id">The printer that accepted the command.</param>
     /// <param name="completionRef">The opaque reference returned with the accepted command.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    /// <returns><c>pending</c>, <c>completed</c>, <c>failed</c> or <c>unknown</c>.</returns>
-    /// <response code="200">Returns the completion status read from the printer.</response>
+    /// <returns><c>pending</c>, <c>completed</c>, <c>failed</c> or <c>unknown</c>, with a reason.</returns>
+    /// <response code="200">Returns the verification status.</response>
     /// <response code="404">The printer is not visible, or the reference is invalid, expired or for another printer.</response>
     [HttpGet("{id:guid}/control-completions/{completionRef}")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
@@ -3582,16 +3588,10 @@ public partial class PrintersController(
             return NotFound();
         }
 
-        BackendControlCompletion completion = await _printersService.ReadControlCompletionAsync(
-            id, target.ProviderCommandId, target.EndpointFingerprint, ct);
-        string status = completion switch
-        {
-            BackendControlCompletion.Pending => "pending",
-            BackendControlCompletion.Completed => "completed",
-            BackendControlCompletion.Failed => "failed",
-            _ => "unknown",
-        };
-        return new ControlCompletionDto(status);
+        // Not held after a restart or eviction: the command may still have executed.
+        PrintControlVerification? verification = HttpContext.RequestServices?.GetService<PrintControlVerifier>()
+            ?.Find(id, target.ProviderCommandId, target.EndpointFingerprint);
+        return verification?.ToDto() ?? new ControlCompletionDto("unknown", PrintControlVerificationReasons.NotTracked);
     }
 
     private ActionResult<CommandResult> MapActuationDenial(PrinterActuationResult result) =>
