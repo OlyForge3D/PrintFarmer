@@ -170,6 +170,18 @@ public sealed class PrusaConnectLocalDispatchTests
     }
 
     [Fact]
+    public async Task UnexpectedUploadException_Escapes_InsteadOfReleasingTheClaim()
+    {
+        using var handler = new PclHandler { Upload = _ => throw new InvalidOperationException("synthetic") };
+        using var client = CreateClient(handler);
+
+        Func<Task> act = async () => await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        handler.CommandCount.Should().Be(0);
+    }
+
+    [Fact]
     public async Task UploadDeadline_FailsBeforeStart_WithoutStartCommand()
     {
         using var handler = new PclHandler { HangOnUpload = true };

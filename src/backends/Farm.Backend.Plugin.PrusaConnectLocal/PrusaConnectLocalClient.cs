@@ -665,9 +665,11 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException
+                                       or OperationCanceledException or JsonException or NotSupportedException)
         {
-            // Nothing that could start a print has been sent yet.
+            // Nothing that could start a print has been sent yet. Any other exception type escapes,
+            // and the caller reports it as Unknown so the claim is kept.
             bool timedOut = ex is PrusaConnectLocalApiException { InnerException: OperationCanceledException } or OperationCanceledException;
             _logger.LogWarning("Prusa Connect Local upload failed before the print was started ({Failure})", ex.GetType().Name);
             progress?.Report(UploadAndPrintStage.Failed);
