@@ -398,6 +398,7 @@ const pclDeviceBase = {
   stateDetail: null,
   printerId: null,
   conflictPrinterId: null,
+  listedByLastSync: true,
   printerName: null,
   conflictPrinterName: null,
   conflictServerName: null,
@@ -412,7 +413,9 @@ const prusaConnectLocalResponses: Record<string, unknown> = {
       baseUrl: 'http://pcl-alpha.example.invalid',
       lastSyncAttemptAtUtc: '2026-10-30T13:45:00Z',
       lastSyncSucceededAtUtc: '2026-10-30T13:45:00Z',
-      lastSyncError: null,
+      // A partial listing: the sync succeeded but left Fixture MINI unrefreshed.
+      lastSyncError: "The server's device list was incomplete, so devices it did not list were left unchanged.",
+      lastSyncStatus: 'Warning',
       deviceCount: 5,
       enrolledCount: 2,
       attentionCount: 3,
@@ -427,6 +430,7 @@ const prusaConnectLocalResponses: Record<string, unknown> = {
       lastSyncAttemptAtUtc: '2026-10-30T13:30:00Z',
       lastSyncSucceededAtUtc: '2026-10-29T08:00:00Z',
       lastSyncError: 'Synthetic fixture: connection refused by pcl-bravo.example.invalid.',
+      lastSyncStatus: 'Failed',
       // Owns Fixture XL, which Alpha reports as added via this server.
       deviceCount: 1,
       enrolledCount: 1,
@@ -477,6 +481,8 @@ const prusaConnectLocalResponses: Record<string, unknown> = {
       name: 'Fixture MINI',
       model: 'MINI',
       serial: null,
+      lastSeenAtUtc: '2026-10-30T11:15:00Z',
+      listedByLastSync: false,
       state: 'IdentityUnverified',
     },
     {
@@ -489,6 +495,7 @@ const prusaConnectLocalResponses: Record<string, unknown> = {
       connected: false,
       presentOnServer: false,
       lastSeenAtUtc: '2026-10-28T10:00:00Z',
+      listedByLastSync: false,
       state: 'Enrolled',
       printerId: 'fixture-pcl-printer-05',
       printerName: 'Fixture MK4S B',
