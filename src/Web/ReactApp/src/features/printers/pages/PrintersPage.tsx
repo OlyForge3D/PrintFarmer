@@ -171,11 +171,15 @@ export function PrintersPage() {
   const printerBackendCapabilitiesQuery = usePrinterBackendCapabilities();
   const backendCapabilitiesByPrinterId = useMemo(() => {
     const map: Record<string, PrinterBackendCapabilitiesDto> = {};
+    const capabilitiesFailed = printerBackendCapabilitiesQuery.isError;
     (printerBackendCapabilitiesQuery.data ?? []).forEach((caps) => {
-      map[caps.printerId] = caps;
+      // Stale data survives a failed refetch; never let it hide the safety stop.
+      map[caps.printerId] = capabilitiesFailed && caps.supportsEmergencyStop === false
+        ? { ...caps, supportsEmergencyStop: undefined }
+        : caps;
     });
     return map;
-  }, [printerBackendCapabilitiesQuery.data]);
+  }, [printerBackendCapabilitiesQuery.data, printerBackendCapabilitiesQuery.isError]);
 
   // React 19: useTransition for async delete operations
   const [,startTransition] = useTransition();

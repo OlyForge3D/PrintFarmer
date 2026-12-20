@@ -185,12 +185,16 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
                 disabled={!supportsCommands || !actions.canCancel}
                 aria-label="Cancel print…" onClick={() => void actions.onControlAction('cancel')}>{small ? 'Cancel…' : 'Cancel print…'}</Button>
             </>}
-            <Button type="button" variant="danger" className="pf-focus-stop" disabled={!stopAllowed} explainedDisabled
+            {actions.showEmergencyStop && <Button type="button" variant="danger" className="pf-focus-stop" disabled={!stopAllowed} explainedDisabled
               aria-label="Emergency Stop" title={stopReason ?? 'Emergency Stop'} aria-description={stopReason}
               iconLeft={small ? undefined : <EmergencyStopIcon className="size-4" />}
               onClick={() => { if (stopAllowed) void actions.onControlAction('stop'); }}>
               Emergency Stop
-            </Button>
+            </Button>}
+            {!actions.showEmergencyStop && <p className="pf-focus-stop-note text-xs text-pf-text-secondary">
+              {small ? 'No emergency stop on this printer.'
+                : `This printer has no emergency stop. ${isActive ? 'Cancel the print or use' : 'Use'} the printer's power switch.`}
+            </p>}
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">
