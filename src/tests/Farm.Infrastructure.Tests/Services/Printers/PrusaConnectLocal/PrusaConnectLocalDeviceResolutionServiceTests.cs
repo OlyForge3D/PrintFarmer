@@ -278,6 +278,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
 
         result.Error.Should().Be("\"col-1\" was added but could not be linked to this device. Resolve the device to \"col-1\" instead of adding it again.");
+        result.ErrorCode.Should().Be(PrusaConnectLocalResolutionResult.AddedButUnlinked);
         (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).State
             .Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
         (await _db.PrusaConnectLocalResolutionAuditEntries.CountAsync()).Should().Be(0);

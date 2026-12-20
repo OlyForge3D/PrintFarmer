@@ -206,7 +206,7 @@ public sealed class PrusaConnectLocalServersController(
         result.NotFound
             ? NotFound(new { error = "Device not found" })
             : result.Error is not null
-                ? Conflict(new { error = result.Error })
+                ? Conflict(result.ErrorCode is null ? (object)new { error = result.Error } : new { error = result.Error, code = result.ErrorCode })
                 : result.Device is null
                     ? NoContent()
                     : Ok(result.Device);

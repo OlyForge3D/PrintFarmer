@@ -38,6 +38,21 @@ public class PrusaConnectLocalServersControllerTests
     }
 
     [Fact]
+    public async Task AddedButUnlinked_RefusalCarriesItsCode()
+    {
+        Guid server = Guid.NewGuid();
+        Guid device = Guid.NewGuid();
+        ResolvePrusaConnectLocalDeviceRequest request = new() { AddAsNew = true };
+        _ = _resolution.Setup(r => r.ResolveAsync(server, device, request, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrusaConnectLocalResolutionResult(null, "added", ErrorCode: PrusaConnectLocalResolutionResult.AddedButUnlinked));
+
+        ConflictObjectResult conflict = (await _controller.ResolveDeviceAsync(server, device, request, default)).Result
+            .Should().BeOfType<ConflictObjectResult>().Subject;
+
+        System.Text.Json.JsonSerializer.Serialize(conflict.Value).Should().Be("{\"error\":\"added\",\"code\":\"addedButUnlinked\"}");
+    }
+
+    [Fact]
     public async Task CommittedChange_WhoseDeviceCannotBeReRead_IsNoContentNotNotFound()
     {
         Guid server = Guid.NewGuid();

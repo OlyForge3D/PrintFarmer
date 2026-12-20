@@ -769,7 +769,9 @@ App
      `PrusaConnectLocalResolutionAuditEntries` (actor, time, action, server, device, printer,
      previous and new backend). Switch and undo write it in the same save as the change. Adding
      as new creates the printer first, then saves the link and audit row together; if that save
-     fails, the refusal names the created printer so it is resolved rather than added twice.
+     fails, the refusal (409 with `code: "addedButUnlinked"`) names the created printer, and the
+     dialog returns to the choice without the add-as-new option so it is resolved rather than
+     added twice.
      The table has no foreign keys, so the trail outlives deleted servers and printers. The
      ledger row also keeps `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted
      concurrently after a committed change, the endpoints return 204 instead of the device.

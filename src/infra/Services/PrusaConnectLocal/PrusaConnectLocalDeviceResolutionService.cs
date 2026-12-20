@@ -32,12 +32,22 @@ public sealed class ResolvePrusaConnectLocalDeviceRequest
     public bool AddAsNew { get; set; }
 }
 
-/// <summary>Outcome of a manual resolution. <c>Error</c> is an operator-facing refusal.</summary>
-public sealed record PrusaConnectLocalResolutionResult(PrusaConnectLocalDeviceDto? Device, string? Error, bool NotFound = false)
+/// <summary>
+/// Outcome of a manual resolution. <c>Error</c> is an operator-facing refusal; <c>ErrorCode</c> marks refusals a
+/// client must handle specially.
+/// </summary>
+public sealed record PrusaConnectLocalResolutionResult(
+    PrusaConnectLocalDeviceDto? Device,
+    string? Error,
+    bool NotFound = false,
+    string? ErrorCode = null)
 {
+    /// <summary>A printer was added but could not be linked; adding again would create a duplicate.</summary>
+    public const string AddedButUnlinked = "addedButUnlinked";
+
     internal static PrusaConnectLocalResolutionResult Missing { get; } = new(null, null, NotFound: true);
 
-    internal static PrusaConnectLocalResolutionResult Refused(string error) => new(null, error);
+    internal static PrusaConnectLocalResolutionResult Refused(string error, string? code = null) => new(null, error, ErrorCode: code);
 }
 
 /// <summary>Manual resolution of devices the sync could not match on its own.</summary>
@@ -219,7 +229,8 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             Guid printerId = device.PrinterId!.Value;
             try
             {
-                _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                // Once add-as-new has committed a printer, cancelling the link would orphan it unaudited.
+                _ = await db.SaveChangesAsync(request.AddAsNew ? CancellationToken.None : ct).ConfigureAwait(false);
             }
             catch (DbUpdateException ex)
             {
@@ -234,7 +245,8 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
                         printerId,
                         device.DeviceId);
                     return PrusaConnectLocalResolutionResult.Refused(
-                        $"\"{created}\" was added but could not be linked to this device. Resolve the device to \"{created}\" instead of adding it again.");
+                        $"\"{created}\" was added but could not be linked to this device. Resolve the device to \"{created}\" instead of adding it again.",
+                        PrusaConnectLocalResolutionResult.AddedButUnlinked);
                 }
 
                 if (ex is DbUpdateConcurrencyException)

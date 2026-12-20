@@ -392,6 +392,30 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it('returns to the choice without add-as-new when the added printer could not be linked', async () => {
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: [] } : baseGet(url));
+    const refusal = '"Bench 04" was added but could not be linked to this device. Resolve the device to "Bench 04" instead of adding it again.';
+    // apiClient rejects with the interceptor's ApiError shape.
+    api.post.mockRejectedValue({ message: refusal, statusCode: 409, data: { error: refusal, code: 'addedButUnlinked' } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /add as a new printer/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Add Bench 04 as a new printer?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Add printer' }));
+
+    const choice = await screen.findByRole('dialog', { name: 'Resolve Bench 04' });
+    expect(await within(choice).findByRole('alert')).toHaveTextContent(refusal);
+    expect(within(choice).queryByRole('radio', { name: /add as a new printer/ })).not.toBeInTheDocument();
+    expect(within(choice).getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   it('switches a manually linked printer back after confirmation', async () => {
     const linked = device({ id: 'b2', name: 'Bench 02', printerId: 'p2', printerName: 'Link 02', canUndoResolution: true });
     api.get.mockImplementation(async (url: string) => {

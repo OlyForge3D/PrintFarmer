@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { Alert, Button, RadioGroup, Spinner } from '@/common/components/ui';
 import type { RadioOption } from '@/common/components/ui';
 import { Modal } from '@/common/components/modals/Modal';
-import { getErrorMessage } from '@/common/utils/apiErrors';
+import { getErrorMessage, isApiError } from '@/common/utils/apiErrors';
 import {
   usePrusaConnectLocalResolutionCandidates,
   useResolvePrusaConnectLocalDevice,
@@ -12,6 +12,8 @@ import {
 import type { PrusaConnectLocalDevice, PrusaConnectLocalResolutionCandidate, PrusaConnectLocalServer } from '@/types/api';
 
 const ADD_AS_NEW = 'new';
+/** Server refusal code: a printer was created but not linked, so adding again would duplicate it. */
+const ADDED_BUT_UNLINKED = 'addedButUnlinked';
 const BACKEND_LABELS: Record<PrusaConnectLocalResolutionCandidate['backend'], string> = {
   PrusaLink: 'PrusaLink',
   PrusaConnectLocal: 'Prusa Connect Local',
@@ -48,6 +50,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   const [selected, setSelected] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [unlinkedError, setUnlinkedError] = useState<string | null>(null);
   const name = deviceLabel(device);
   const chosen = candidates.find((c) => c.printerId === selected) ?? null;
   const unavailable = candidates.filter((c) => c.unavailableReason);
@@ -77,7 +80,9 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
   const options: RadioOption[] = [
     ...candidates.map(candidateOption),
     // Other states are an exact serial or device match, so the server refuses adding them again.
-    ...(device.state === 'IdentityUnverified' ? [{ value: ADD_AS_NEW, label: 'Not in PrintFarmer — add as a new printer' }] : []),
+    ...(device.state === 'IdentityUnverified' && !unlinkedError
+      ? [{ value: ADD_AS_NEW, label: 'Not in PrintFarmer — add as a new printer' }]
+      : []),
   ];
 
   const handleConfirm = async () => {
@@ -91,7 +96,15 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
       toast.success(chosen ? `${chosen.name} now connects through ${server.name}.` : `Added ${name} as a new printer.`);
       onClose();
     } catch (err) {
-      setSubmitError(getErrorMessage(err, 'The device could not be resolved.'));
+      const message = getErrorMessage(err, 'The device could not be resolved.');
+      if (isApiError(err) && (err.data as { code?: unknown } | undefined)?.code === ADDED_BUT_UNLINKED) {
+        // The printer now exists; send the admin back to pick it rather than offering to add it again.
+        setUnlinkedError(message);
+        setSelected(null);
+        goToStep(false);
+        return;
+      }
+      setSubmitError(message);
     }
   };
 
@@ -158,6 +171,7 @@ export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceMod
         <p id={questionId} className="text-sm text-pf-text-primary">
           Which PrintFarmer printer is &ldquo;{name}&rdquo;{identity ? ` (${identity})` : ''}?
         </p>
+        {unlinkedError && <Alert variant="error">{unlinkedError}</Alert>}
         {isLoading ? (
           <div className="flex justify-center py-4" role="status" aria-label="Loading printers">
             <Spinner />
