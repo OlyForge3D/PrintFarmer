@@ -91,11 +91,13 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         let noNFC = app.buttons["inventory.filter.no-nfc"]
         XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
         XCTAssertEqual(noNFC.label, "No NFC")
+        XCTAssertFalse(noNFC.isSelected)
         noNFC.tap()
 
         more.tap()
         XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
         XCTAssertEqual(noNFC.label, "Selected: No NFC")
+        XCTAssertTrue(noNFC.isSelected, "#4256: the active No NFC row must expose the selected trait")
         XCTAssertEqual(
             app.buttons.matching(identifier: "inventory.filter.no-nfc").count, 1,
             "The No NFC choice keeps exactly one accessibility identifier"
@@ -107,11 +109,13 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         let abs = app.buttons["inventory.filter.material.ABS"]
         XCTAssertTrue(abs.waitForExistence(timeout: 5), "Overflow materials must remain available")
         XCTAssertEqual(abs.label, "ABS")
+        XCTAssertFalse(abs.isSelected)
         abs.tap()
 
         more.tap()
         XCTAssertTrue(abs.waitForExistence(timeout: 5), "The active material must keep its identifier")
         XCTAssertEqual(abs.label, "Selected: ABS", "The active material must be marked in text")
+        XCTAssertTrue(abs.isSelected, "#4256: the active material row must expose the selected trait")
         XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.ABS").count, 1)
         XCTAssertEqual(noNFC.label, "Selected: No NFC")
         attachMoreMenuScreenshot("ABS and No NFC selected")
@@ -187,6 +191,8 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertEqual(more.value as? String ?? "", "")
         let filters = app.descendants(matching: .any)["inventory.filters"]
         XCTAssertTrue(filters.exists, "The filter row must render")
+        let all = app.buttons["inventory.filter.all"]
+        assertChip(all, selected: true, "All")
 
         // PLA and PETG keep direct chips at this size on every width.
         XCTAssertTrue(app.buttons["inventory.filter.material.PLA"].exists, "PLA keeps its chip at the default size")
@@ -206,6 +212,8 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertTrue(noNFC.exists, "No NFC must stay in More")
         let order = (rows + [noNFC]).map(\.frame.minY)
         XCTAssertEqual(order, order.sorted(), "Materials must stay in order ahead of No NFC: \(order)")
+        XCTAssertFalse((rows + [noNFC]).contains(where: \.isSelected), "No More choice is active yet")
+        assertSilentSeparator(between: rows[rows.count - 1], and: noNFC)
         attachInventoryScreen("4165-more-default-open")
 
         let abs = rows[0]
@@ -221,6 +229,10 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertTrue(abs.waitForExistence(timeout: 5), "The selected ABS row must keep its identifier")
         XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.ABS").count, 1)
         XCTAssertEqual(abs.label, "ABS")
+        // #4256: at this size only a checkmark shows the active row, so it must
+        // also carry the selected trait for VoiceOver.
+        XCTAssertTrue(abs.isSelected, "The active ABS row must expose the selected trait")
+        XCTAssertFalse(rows[1].isSelected || noNFC.isSelected, "Only the active row is selected")
         attachInventoryScreen("4165-more-default-selected")
         waitUntilHittable(abs)
         abs.tap()
@@ -238,13 +250,53 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.PLA").count, 1)
         XCTAssertEqual(pla.label, "PLA")
         XCTAssertEqual(more.value as? String ?? "", "", "A direct chip must not mark More active")
+        assertChip(pla, selected: true, "PLA")
+        assertChip(all, selected: false, "All")
         attachInventoryScreen("4165-chip-default-selected")
         revealInFilters(pla, in: filters)
         pla.tap()
         XCTAssertTrue(absWhite.waitForExistence(timeout: 5), "Deselecting PLA must restore ABS White")
         XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.PLA").count, 1)
         XCTAssertEqual(pla.label, "PLA")
+        assertChip(pla, selected: false, "PLA")
+        assertChip(all, selected: true, "All")
         attachInventoryScreen("4165-chip-default-deselected")
+    }
+
+    /// #4256: a filter chip shows its state only by colour, so it also exposes
+    /// the selected trait and a spoken value.
+    private func assertChip(_ chip: XCUIElement, selected: Bool, _ name: String) {
+        XCTAssertEqual(chip.isSelected, selected, "The \(name) chip must expose its selected trait")
+        XCTAssertEqual(
+            chip.value as? String, selected ? "Selected" : "Not selected",
+            "The \(name) chip must expose its state as a value"
+        )
+    }
+
+    /// #4256: the divider between the materials and No NFC is one hairline that
+    /// exposes no label, value or identifier, so VoiceOver has nothing on it to
+    /// announce. Whether focus stops there is native behaviour XCTest cannot see.
+    private func assertSilentSeparator(between above: XCUIElement, and below: XCUIElement) {
+        let gap = CGRect(
+            x: below.frame.minX, y: above.frame.maxY,
+            width: below.frame.width, height: below.frame.minY - above.frame.maxY
+        ).insetBy(dx: -1, dy: -1)
+        guard let tree = try? app.snapshot() else {
+            XCTFail("The open More menu must yield an accessibility snapshot")
+            return
+        }
+        var pending = [tree]
+        var separators: [XCUIElementSnapshot] = []
+        while let element = pending.popLast() {
+            pending += element.children
+            if element.frame.height <= 2, gap.contains(element.frame) { separators.append(element) }
+        }
+        XCTAssertEqual(separators.count, 1, "One divider must sit between \(above.frame) and \(below.frame)")
+        for separator in separators {
+            XCTAssertEqual(separator.elementType, .other)
+            XCTAssertTrue(separator.label.isEmpty && separator.identifier.isEmpty, "\(separator)")
+            XCTAssertNil(separator.value as? String, "The divider must expose no value")
+        }
     }
 
     /// #4165: at XXXL, the first size that moves PETG behind More on compact
@@ -335,6 +387,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             app.buttons.matching(identifier: "inventory.filter.material.\(target.material)").count, 1
         )
         XCTAssertEqual(targetRow.label, selectedPrefix + target.material)
+        XCTAssertTrue(targetRow.isSelected, "#4256: the active row must expose the selected trait")
         attachInventoryScreen("4165-more-\(capture)-selected")
         targetRow.tap()
         XCTAssertTrue(noNFC.waitForNonExistence(timeout: 5), "Deselecting must close More")
@@ -439,12 +492,16 @@ final class PrinterListUITests: PrintFarmerUITestCase {
 
     /// Taps the first candidate point that lies outside every menu row, the
     /// More button and the filter row, so dismissal never picks a choice, and
-    /// records that point with the frames it avoided.
+    /// records that point with the frames it avoided. Candidates sit 4 pt inside
+    /// the window's side edges: a compact menu leaves only a 16 pt gutter, so a
+    /// fixed fraction of the width fell inside the rows' margin on the 402 pt
+    /// iPhone 17 (H4165D-05).
     private func dismissMoreOutside(avoiding elements: [XCUIElement], record name: String) {
         let frames = elements.filter(\.exists).map(\.frame)
+        let edge = 4 / app.windows.firstMatch.frame.width
         let candidates = [
-            CGVector(dx: 0.02, dy: 0.5), CGVector(dx: 0.98, dy: 0.5),
-            CGVector(dx: 0.02, dy: 0.3), CGVector(dx: 0.98, dy: 0.3),
+            CGVector(dx: edge, dy: 0.5), CGVector(dx: 1 - edge, dy: 0.5),
+            CGVector(dx: edge, dy: 0.3), CGVector(dx: 1 - edge, dy: 0.3),
         ]
         let outside = candidates.map { app.coordinate(withNormalizedOffset: $0) }.first { point in
             !frames.contains { $0.insetBy(dx: -8, dy: -8).contains(point.screenPoint) }

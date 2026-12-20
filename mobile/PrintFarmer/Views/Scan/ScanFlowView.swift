@@ -325,6 +325,7 @@ private struct UnrecognizedScanView: View {
     let onAddSpool: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var description: String {
         message ?? "\"\(code)\" isn't a spool label, a filament barcode, or a code PrintFarmer can remember. "
@@ -347,14 +348,26 @@ private struct UnrecognizedScanView: View {
                 .tint(Color.pfButtonPrimary)
                 .foregroundStyle(Color.pfButtonPrimaryText)
                 .accessibilityIdentifier("scan.unrecognized.addSpool")
+                if dynamicTypeSize.isAccessibilitySize {
+                    Button { dismiss() } label: {
+                        Text("Done")
+                            .font(.body)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.pfTextPrimary)
+                    .accessibilityIdentifier("scan.unrecognized.done")
+                }
             }
+            .unavailableContentScrollHost()
             .navigationTitle(message == nil ? "Unrecognized" : "Not Found")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                if !dynamicTypeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
         }

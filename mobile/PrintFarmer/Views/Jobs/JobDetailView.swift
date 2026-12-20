@@ -32,6 +32,7 @@ struct JobDetailView: View {
                         activeTasks.append(task)
                     }
                 }
+                .unavailableContentScrollHost()
             } else {
                 ProgressView("Loading job…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -9,19 +9,22 @@ class DemoJobService: JobServiceProtocol, @unchecked Sendable {
     private let hiddenJobIDs: Set<UUID>
     private let dispatchEnabled: Bool
     private let fixtureJobs: [PrintJob]
+    private let unavailableContent: Set<DemoUnavailableContent>
 
     init(
         jobNameOverrides: [UUID: String] = [:],
         queueJobOverrides: [QueuedPrintJobResponse] = [],
         hiddenJobIDs: Set<UUID> = [],
         dispatchEnabled: Bool = true,
-        fixtureDate: Date? = nil
+        fixtureDate: Date? = nil,
+        unavailableContent: Set<DemoUnavailableContent> = []
     ) {
         self.jobNameOverrides = jobNameOverrides
         self.queueJobOverrides = queueJobOverrides
         self.hiddenJobIDs = hiddenJobIDs
         self.dispatchEnabled = dispatchEnabled
         self.fixtureJobs = fixtureDate.map(Self.makeJobs) ?? Self.jobs
+        self.unavailableContent = unavailableContent
     }
 
     private static let jobs = makeJobs(now: Date())
@@ -153,6 +156,8 @@ class DemoJobService: JobServiceProtocol, @unchecked Sendable {
     }
 
     func listAllJobs() async throws -> QueuedPrintJobPage {
+        if unavailableContent.contains(.jobsFail) { throw DemoUnavailableContentError() }
+        if unavailableContent.contains(.jobsEmpty) { return QueuedPrintJobPage(jobs: [], mayHaveMore: false) }
         let jobs = fixtureJobs.filter { !hiddenJobIDs.contains($0.id) }.map { job in
             let displayName = jobNameOverrides[job.id] ?? job.gcodeFileName
             return QueuedPrintJobResponse(
@@ -193,6 +198,7 @@ class DemoJobService: JobServiceProtocol, @unchecked Sendable {
     }
 
     func get(id: UUID) async throws -> PrintJob {
+        if unavailableContent.contains(.jobDetailFail) { throw DemoUnavailableContentError() }
         guard let job = fixtureJobs.first(where: { $0.id == id }) else {
             throw ServiceError.notImplemented("Job not found in demo data")
         }

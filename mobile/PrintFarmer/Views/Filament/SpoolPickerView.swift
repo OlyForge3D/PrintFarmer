@@ -166,12 +166,14 @@ struct SpoolPickerView: View {
                         activeTasks.append(task)
                     }
                 }
+                .unavailableContentScrollHost()
             } else if viewModel.availableMaterials.isEmpty && !viewModel.isLoading {
                 ContentUnavailableView {
                     Label("No Materials", systemImage: "cube")
                 } description: {
                     Text("No spools with remaining filament found. Add spools in the Inventory tab.")
                 }
+                .unavailableContentScrollHost()
             } else {
                 List(viewModel.availableMaterials, id: \.self) { material in
                     Button {
@@ -213,6 +215,7 @@ struct SpoolPickerView: View {
                         activeTasks.append(task)
                     }
                 }
+                .unavailableContentScrollHost()
             } else if viewModel.spools.isEmpty && !viewModel.isLoading {
                 ContentUnavailableView {
                     Label("No Spools", systemImage: "cylinder")
@@ -223,10 +226,10 @@ struct SpoolPickerView: View {
                         Text("No spools available. Add spools in the Inventory tab.")
                     }
                 }
+                .unavailableContentScrollHost()
             } else if viewModel.hasActiveSearch && viewModel.filteredSpools.isEmpty {
                 VStack(spacing: 0) {
                     statusFilterChips
-                    Spacer()
                     ContentUnavailableView {
                         Label("No Matching Spools", systemImage: "line.3.horizontal.decrease.circle")
                     } description: {
@@ -240,7 +243,7 @@ struct SpoolPickerView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(Color.pfAccent)
                     }
-                    Spacer()
+                    .unavailableContentScrollHost()
                 }
             } else {
                 VStack(spacing: 0) {

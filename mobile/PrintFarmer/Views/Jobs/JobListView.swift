@@ -125,6 +125,7 @@ struct JobListView: View {
                         retryTask = Task { await viewModel.loadJobs() }
                     }
                 }
+                .unavailableContentScrollHost()
             } else if !viewModel.hasAnyJobs && !hasFeedback {
                 EmptyStateView(
                     icon: "tray",
@@ -696,7 +697,13 @@ struct JobListView: View {
 
     private func recentFailureRow(_ item: QueueHistoryEntry) -> some View {
         let jobID = UUID(uuidString: item.id)
-        return HStack(alignment: .top, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 12) {
+        // At accessibility sizes a trailing Retry cannot shrink, so it ran off
+        // screen and squeezed the row taller than the space below the pinned
+        // header. Stack it under the row like the active and queued rows.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
             recentFailureNavigationLink(item, id: jobID)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)

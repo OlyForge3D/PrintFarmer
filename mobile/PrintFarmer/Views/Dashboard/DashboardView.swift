@@ -83,6 +83,7 @@ struct DashboardView: View {
                 retryTask = Task { await viewModel.loadDashboard() }
             }
         }
+        .unavailableContentScrollHost()
     }
 
     private var coldOfflineShell: some View {
@@ -122,6 +123,7 @@ struct DashboardView: View {
                     retryTask = Task { await viewModel.loadDashboard() }
                 }
             }
+            .unavailableContentScrollHost()
         }
         .accessibilityIdentifier("farm-absent-state")
     }

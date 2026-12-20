@@ -86,6 +86,7 @@ struct QRScannerView: View {
         } description: {
             Text("This device does not support barcode scanning.")
         }
+        .unavailableContentScrollHost()
     }
 }
 

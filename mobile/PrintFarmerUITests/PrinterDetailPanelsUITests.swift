@@ -394,6 +394,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                         }
                         queueList.swipeUp()
                     }
+                    settle(failedJob, below: heading, above: scan.frame.minY - 8, in: queueList)
                     let failedJobExists = failedJob.waitForExistence(timeout: 5)
                     XCTAssertTrue(failedJobExists, "The visual acceptance fixture must expose the first failed job.")
                     guard failedJobExists else { return }

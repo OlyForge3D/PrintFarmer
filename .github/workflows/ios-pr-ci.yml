@@ -403,6 +403,7 @@ jobs:
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
+              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
           - key: iphone-4
             family: iPhone
             shard: 4
@@ -413,6 +414,9 @@ jobs:
               -only-testing:PrintFarmerUITests/UIWaitBudgetTests
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
               -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
+              -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
+              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
+              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
               -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
           - key: ipad-1
             family: iPad
@@ -442,6 +446,7 @@ jobs:
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
+              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
           - key: ipad-4
             family: iPad
             shard: 4
@@ -452,6 +457,9 @@ jobs:
               -only-testing:PrintFarmerUITests/UIWaitBudgetTests
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
               -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
+              -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
+              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
+              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
               -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
               -only-testing:PrintFarmerUITests/JobDetailIPadNavigationUITests
     defaults:

@@ -6,19 +6,27 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     private let allSpools: [SpoolmanSpool]
     private let failFirstFilamentLoad: Bool
     private let failFirstVendorLoad: Bool
+    private let unavailableContent: Set<DemoUnavailableContent>
     private let lock = NSLock()
     private var filamentLoadFailed = false
     private var vendorLoadFailed = false
 
-    init(spoolOverrides: [SpoolmanSpool] = [], failFirstFilamentLoad: Bool = false, failFirstVendorLoad: Bool = false) {
+    init(
+        spoolOverrides: [SpoolmanSpool] = [],
+        failFirstFilamentLoad: Bool = false,
+        failFirstVendorLoad: Bool = false,
+        unavailableContent: Set<DemoUnavailableContent> = []
+    ) {
         self.failFirstFilamentLoad = failFirstFilamentLoad
         self.failFirstVendorLoad = failFirstVendorLoad
+        self.unavailableContent = unavailableContent
         let overrides = Dictionary(uniqueKeysWithValues: spoolOverrides.map { ($0.id, $0) })
         allSpools = DemoData.spools.map { overrides[$0.id] ?? $0 }
     }
 
     func listSpools(limit: Int, offset: Int, search: String?, material: String?, vendor: String?) async throws -> SpoolmanPagedResult<SpoolmanSpool> {
-        var filtered = allSpools
+        if unavailableContent.contains(.spoolsFail) { throw DemoUnavailableContentError() }
+        var filtered = unavailableContent.contains(.spoolsEmpty) ? [] : allSpools
         if let search, !search.isEmpty {
             filtered = filtered.filter { $0.name.localizedCaseInsensitiveContains(search) }
         }
@@ -44,6 +52,7 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     func deleteSpool(id: Int) async throws {}
 
     func listFilaments() async throws -> [SpoolmanFilament] {
+        if unavailableContent.contains(.filamentsEmpty) { return [] }
         let failNow = lock.withLock {
             guard failFirstFilamentLoad, !filamentLoadFailed else { return false }
             filamentLoadFailed = true
@@ -110,7 +119,9 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     }
 
     func listAvailableMaterials() async throws -> [String] {
-        ["PLA", "PETG", "ABS", "TPU", "ASA"]
+        if unavailableContent.contains(.materialsFail) { throw DemoUnavailableContentError() }
+        if unavailableContent.contains(.materialsEmpty) { return [] }
+        return ["PLA", "PETG", "ABS", "TPU", "ASA"]
     }
 
     func scanTag(uid: String, format: String?, payloadB64: String?) async throws -> SpoolmanTagScanResponse {
