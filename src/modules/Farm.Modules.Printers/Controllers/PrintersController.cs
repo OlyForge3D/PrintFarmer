@@ -28,6 +28,7 @@ using Microsoft.EntityFrameworkCore;
 using BackendControlCompletion = Farm.Infrastructure.Services.Printers.BackendControlCompletion;
 using BackendControlOperation = Farm.Infrastructure.Services.Printers.BackendControlOperation;
 using ControlCompletionReferences = Farm.Infrastructure.Services.Printers.ControlCompletionReferences;
+using ControlCompletionTarget = Farm.Infrastructure.Services.Printers.ControlCompletionTarget;
 using IPrinterConnectionHealthProvider = Farm.Infrastructure.Services.Printers.IPrinterConnectionHealthProvider;
 using IPrinterMonitoringReader = Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader;
 using IPrinterVersionCache = Farm.Infrastructure.Services.Printers.IPrinterVersionCache;
@@ -3568,20 +3569,21 @@ public partial class PrintersController(
         string completionRef,
         CancellationToken ct)
     {
-        if (!await CanAccessPrinterAsync(id, PrinterGroupAccessLevel.View, ct))
+        // Same reach as the controls themselves, so every caller that received a handle can read it.
+        if (operatorControls is null || !await operatorControls.CanReachPrinterAsync(User, id, ct))
         {
             return NotFound();
         }
 
         ControlCompletionReferences? references =
             HttpContext.RequestServices?.GetService<ControlCompletionReferences>();
-        if (references is null || !references.TryUnprotect(completionRef, id, out string? providerCommandId))
+        if (references is null || !references.TryUnprotect(completionRef, id, out ControlCompletionTarget? target))
         {
             return NotFound();
         }
 
-        BackendControlCompletion completion =
-            await _printersService.ReadControlCompletionAsync(id, providerCommandId, ct);
+        BackendControlCompletion completion = await _printersService.ReadControlCompletionAsync(
+            id, target.ProviderCommandId, target.EndpointFingerprint, ct);
         string status = completion switch
         {
             BackendControlCompletion.Pending => "pending",

@@ -78,10 +78,7 @@ public sealed class OperatorPrintControlService(
     public async Task<bool> CanControlPrinterAsync(
         ClaimsPrincipal user, Guid printerId, Guid? requestedJobId, BackendControlOperation operation, CancellationToken ct)
     {
-        // Exchange tokens have scoped grants but not the owner's role claims.
-        bool allowed = user.HasClaim(DesktopScopeClaims.TokenUse, DesktopScopeClaims.DesktopExchangeTokenUse)
-            ? await access.CanActorAccessPrinterAsync(QueueActorIdentity.Resolve(user), printerId, PrinterGroupAccessLevel.Submit, ct)
-            : await access.CanAccessPrinterAsync(user, printerId, PrinterGroupAccessLevel.View, ct);
+        bool allowed = await CanReachPrinterAsync(user, printerId, ct);
         if (!allowed)
         {
             await AuditDenialAsync(user, printerId, requestedJobId, operation, "printer_not_found", ct);
@@ -89,6 +86,15 @@ public sealed class OperatorPrintControlService(
 
         return allowed;
     }
+
+    /// <summary>
+    /// Whether <paramref name="user"/> may control, and read control results for, the printer.
+    /// Exchange tokens have scoped grants but not the owner's role claims.
+    /// </summary>
+    public Task<bool> CanReachPrinterAsync(ClaimsPrincipal user, Guid printerId, CancellationToken ct) =>
+        user.HasClaim(DesktopScopeClaims.TokenUse, DesktopScopeClaims.DesktopExchangeTokenUse)
+            ? access.CanActorAccessPrinterAsync(QueueActorIdentity.Resolve(user), printerId, PrinterGroupAccessLevel.Submit, ct)
+            : access.CanAccessPrinterAsync(user, printerId, PrinterGroupAccessLevel.View, ct);
 
     private async Task AuditDenialAsync(
         ClaimsPrincipal user, Guid? printerId, Guid? jobId, BackendControlOperation operation, string reason, CancellationToken ct)
@@ -166,7 +172,7 @@ public sealed class OperatorPrintControlService(
         // The printer recorded this id even if bookkeeping below downgrades the result to unknown.
         // An unknown delivery that still names a command can be resolved by reading its record.
         ControlCompletionHandle? completion = outcome.Status is BackendControlStatus.Accepted or BackendControlStatus.Unknown
-            ? TryIssueCompletion(printerId, outcome.ProviderCommandId)
+            ? TryIssueCompletion(printerId, printer.EndpointHash, outcome.ProviderCommandId)
             : null;
 
         try
@@ -237,7 +243,7 @@ public sealed class OperatorPrintControlService(
     }
 
     /// <summary>A sent command must still report its delivery result if a reference cannot be issued.</summary>
-    private ControlCompletionHandle? TryIssueCompletion(Guid printerId, string? providerCommandId)
+    private ControlCompletionHandle? TryIssueCompletion(Guid printerId, string endpointFingerprint, string? providerCommandId)
     {
         if (completionReferences is null || string.IsNullOrWhiteSpace(providerCommandId))
         {
@@ -246,7 +252,8 @@ public sealed class OperatorPrintControlService(
 
         try
         {
-            return new ControlCompletionHandle(printerId, completionReferences.Protect(printerId, providerCommandId));
+            return new ControlCompletionHandle(
+                printerId, completionReferences.Protect(printerId, endpointFingerprint, providerCommandId));
         }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or InvalidOperationException or IOException)
         {

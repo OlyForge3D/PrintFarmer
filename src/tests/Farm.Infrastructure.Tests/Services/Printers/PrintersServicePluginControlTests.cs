@@ -165,7 +165,7 @@ public sealed class PrintersServicePluginControlTests
             .ReturnsAsync(expected);
         PrintersService service = CreateService(db, printer, client.Object);
 
-        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(expected);
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", Endpoint(printer), default)).Should().Be(expected);
         completion.Verify(
             c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()),
             Times.Once);
@@ -180,7 +180,7 @@ public sealed class PrintersServicePluginControlTests
         client.As<ISupportsControlOperations>();
         PrintersService service = CreateService(db, printer, client.Object);
 
-        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(BackendControlCompletion.Unknown);
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", Endpoint(printer), default)).Should().Be(BackendControlCompletion.Unknown);
     }
 
     [Fact]
@@ -195,13 +195,13 @@ public sealed class PrintersServicePluginControlTests
             .ThrowsAsync(new HttpRequestException("lost"));
         PrintersService service = CreateService(db, printer, client.Object);
 
-        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", default)).Should().Be(BackendControlCompletion.Unknown);
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", Endpoint(printer), default)).Should().Be(BackendControlCompletion.Unknown);
 
         completion.Setup(c => c.GetControlCompletionAsync(printer.BackendUrl, "cmd-1", It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new OperationCanceledException());
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ReadControlCompletionAsync(printer.Id, "cmd-1", cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.ReadControlCompletionAsync(printer.Id, "cmd-1", Endpoint(printer), cancelled.Token));
     }
 
     [Theory]
@@ -506,6 +506,25 @@ public sealed class PrintersServicePluginControlTests
             new MmuControlRequest(MmuControlAction.Unload, MmuControlProtocol.Qidibox, GateIndex: 1), 220, default));
         backend.VerifyNoOtherCalls();
     }
+
+    [Fact]
+    public async Task ReadControlCompletion_PrinterRepointedSinceIssue_IsUnknownWithoutReadingAnotherServer()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        client.As<ISupportsControlOutcomes>();
+        Mock<ISupportsControlCompletion> completion = client.As<ISupportsControlCompletion>();
+        PrintersService service = CreateService(db, printer, client.Object);
+        string issuedFor = Endpoint(printer);
+        printer.ServerUrl = "http://other-server.local";
+
+        (await service.ReadControlCompletionAsync(printer.Id, "cmd-1", issuedFor, default)).Should().Be(BackendControlCompletion.Unknown);
+        completion.VerifyNoOtherCalls();
+    }
+
+    private static string Endpoint(Printer printer) =>
+        Farm.Infrastructure.Services.Queue.ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl);
 
     private static AppDbContext CreateDbContext() => new(
         new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);

@@ -169,22 +169,26 @@ Check the printer before retrying. Never replay on reconnect.
 
 ### Physical completion
 
-When the backend can report physical completion (currently Prusa Connect Local),
-the command result also carries `completion: { "printerId": "...", "ref": "..." }`.
-It is present on an accepted `200`. It is also present on a `503` when the
-printer recorded the command but its delivery result was contradictory. It is
-absent for other backends and for rejections. Job pause, resume and cancel
+When the backend can report physical completion (currently Prusa Connect Local)
+and the printer returned a command id, the command result also carries
+`completion: { "printerId": "...", "ref": "..." }`. It is present whenever the
+printer recorded a command id and delivery was accepted (`200`) or is unknown
+(`503`), for example a contradictory response, or a failure to record the
+result after sending. It is absent for other backends, for rejections, and for
+an acceptance that did not include a command id. Job pause, resume and cancel
 controls under `/api/job-queue` include the same `completion` field.
 
 `GET /api/printers/{printerId}/control-completions/{ref}` reads the printer once
 and returns `{ "status": "pending" | "completed" | "failed" | "unknown" }`. It
-needs printer visibility only. It never resends the command, and the server
-does not poll. `unknown` means the printer could not confirm the result (for
-example a timeout or an outcome-unknown record); the command may still have
-executed, so never present it as "not executed". The `ref` is opaque, bound to
-that printer and expires after 24 hours. A raw provider command id, a reference
-for another printer, an expired or tampered reference, or a hidden printer
-returns `404`. Completion never gates Pause, Resume, Cancel or Stop.
+needs the same printer access as the control that issued the handle. It never
+resends the command, and the server does not poll. `unknown` means the printer
+could not confirm the result (for example a timeout or an outcome-unknown
+record, or a printer since repointed to another server); the command may still
+have executed, so never present it as "not executed". The `ref` is opaque,
+bound to that printer and its backend endpoint, and expires after 24 hours. A
+raw provider command id, a reference for another printer, an expired or
+tampered reference, or an inaccessible printer returns `404`. Completion never
+gates Pause, Resume, Cancel or Stop.
 
 Read `supportsEmergencyStop` from `GET /api/printers/{id}/backend-capabilities`
 before offering `/emergency-stop` or `/stop`. It is true only for backends with a

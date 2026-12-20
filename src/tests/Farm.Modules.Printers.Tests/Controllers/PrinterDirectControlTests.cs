@@ -418,7 +418,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         await using AppDbContext db = CreateContext();
         printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
             .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: true));
-        printers.Setup(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<CancellationToken>()))
+        printers.Setup(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.Is<string>(e => e.Length > 0), It.IsAny<CancellationToken>()))
             .ReturnsAsync(completion);
         PrintersController controller = CreateCompletionController(db);
 
@@ -431,7 +431,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.DoesNotContain("cmd-1", handle.Ref);
         ActionResult<ControlCompletionDto> read = await controller.GetControlCompletionAsync(printerId, handle.Ref, default);
         Assert.Equal(status, Assert.IsType<ControlCompletionDto>(read.Value).Status);
-        printers.Verify(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<CancellationToken>()), Times.Once);
+        printers.Verify(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         printers.Verify(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -449,8 +449,8 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         CommandResult unknown = Assert.IsType<CommandResult>(result.Value);
         Assert.False(unknown.Success);
         Assert.NotNull(unknown.Completion);
-        Assert.True(completionReferences.TryUnprotect(unknown.Completion!.Ref, printerId, out string? commandId));
-        Assert.Equal("cmd-9", commandId);
+        Assert.True(completionReferences.TryUnprotect(unknown.Completion!.Ref, printerId, out ControlCompletionTarget? target));
+        Assert.Equal("cmd-9", target.ProviderCommandId);
     }
 
     [Fact]
@@ -475,17 +475,73 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         string reference = scenario switch
         {
             "raw" => "cmd-1",
-            "foreign" => completionReferences.Protect(Guid.NewGuid(), "cmd-1"),
-            _ => completionReferences.Protect(printerId, "cmd-1"),
+            "foreign" => completionReferences.Protect(Guid.NewGuid(), "endpoint", "cmd-1"),
+            _ => completionReferences.Protect(printerId, "endpoint", "cmd-1"),
         };
 
-        ActionResult<ControlCompletionDto> read = await CreateCompletionController(db, printerVisible: scenario != "hidden")
-            .GetControlCompletionAsync(printerId, reference, default);
+        if (scenario == "hidden")
+        {
+            authorization.Setup(service => service.CanAccessPrinterAsync(
+                It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+        }
+
+        ActionResult<ControlCompletionDto> read =
+            await CreateCompletionController(db).GetControlCompletionAsync(printerId, reference, default);
 
         Assert.IsType<NotFoundResult>(read.Result);
         printers.Verify(
-            p => p.ReadControlCompletionAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            p => p.ReadControlCompletionAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Fact]
+    public async Task GetControlCompletionAsync_DesktopExchangeToken_ReadsWithSameAccessAsTheControl()
+    {
+        await using AppDbContext db = CreateContext();
+        var exchange = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+                new Claim(Farm.Infrastructure.Authorization.DesktopScopeClaims.TokenUse,
+                    Farm.Infrastructure.Authorization.DesktopScopeClaims.DesktopExchangeTokenUse),
+            ], "test"));
+        authorization.Setup(service => service.CanAccessPrinterAsync(
+            It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: false));
+        printers.Setup(p => p.ReadControlCompletionAsync(printerId, "cmd-1", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlCompletion.Completed);
+        PrintersController controller = CreateCompletionController(db, exchange);
+
+        CommandResult accepted = Assert.IsType<CommandResult>((await controller.PauseAsync(printerId, default)).Value);
+        ActionResult<ControlCompletionDto> read = await controller.GetControlCompletionAsync(printerId, accepted.Completion!.Ref, default);
+
+        Assert.Equal("completed", Assert.IsType<ControlCompletionDto>(read.Value).Status);
+    }
+
+    [Fact]
+    public async Task ControlResponses_SerializeCompletionCamelCase_AndOmitItWithoutHandle()
+    {
+        await using AppDbContext db = CreateContext();
+        var apiJson = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        };
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: true));
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Resume, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        PrintersController controller = CreateCompletionController(db);
+
+        JsonElement withHandle = JsonSerializer.SerializeToElement((await controller.PauseAsync(printerId, default)).Value, apiJson);
+        JsonElement withoutId = JsonSerializer.SerializeToElement((await controller.ResumeAsync(printerId, default)).Value, apiJson);
+
+        JsonElement completion = withHandle.GetProperty("completion");
+        Assert.Equal(printerId, completion.GetProperty("printerId").GetGuid());
+        Assert.False(string.IsNullOrWhiteSpace(completion.GetProperty("ref").GetString()));
+        Assert.True(withoutId.GetProperty("success").GetBoolean());
+        Assert.False(withoutId.TryGetProperty("completion", out _));
     }
 
     [Fact]
@@ -1309,19 +1365,14 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             NullLogger<OperatorPrintControlService>.Instance, clock, completionReferences);
     }
 
-    private PrintersController CreateCompletionController(AppDbContext db, bool printerVisible = true)
+    private PrintersController CreateCompletionController(AppDbContext db, ClaimsPrincipal? user = null)
     {
-        var viewAccess = new Mock<IQueueResourceAuthorizationService>();
-        PrintersController controller = PrintersControllerControlGuardsTests.CreateController(
-            printers, new Mock<IPrinterStatusCacheReader>(), out _,
-            resourceAuthorization: viewAccess,
-            realActuation: CreateActuation(db),
-            operatorControls: CreateControls());
-        viewAccess.Setup(service => service.CanAccessPrinterAsync(
-                It.IsAny<ClaimsPrincipal>(), printerId, PrinterGroupAccessLevel.View, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(printerVisible);
-        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
-            [new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "test"));
+        PrintersController controller = CreateController(db);
+        if (user is not null)
+        {
+            controller.HttpContext.User = user;
+        }
+
         controller.HttpContext.RequestServices = new ServiceCollection()
             .AddSingleton(completionReferences)
             .BuildServiceProvider();

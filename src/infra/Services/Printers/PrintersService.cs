@@ -4091,9 +4091,10 @@ public class PrintersService(
     }
 
     /// <inheritdoc />
-    public async Task<BackendControlCompletion> ReadControlCompletionAsync(Guid id, string providerCommandId, CancellationToken ct)
+    public async Task<BackendControlCompletion> ReadControlCompletionAsync(
+        Guid id, string providerCommandId, string endpointFingerprint, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(providerCommandId))
+        if (string.IsNullOrWhiteSpace(providerCommandId) || string.IsNullOrWhiteSpace(endpointFingerprint))
         {
             return BackendControlCompletion.Unknown;
         }
@@ -4104,9 +4105,14 @@ public class PrintersService(
         {
             Printer? printer = await FindByIdAsync(id, bounded.Token).ConfigureAwait(false);
             if (printer is null ||
+                !string.Equals(
+                    Farm.Infrastructure.Services.Queue.ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl),
+                    endpointFingerprint,
+                    StringComparison.Ordinal) ||
                 !_capabilityFactory.TryGetControlOperationsClientTyped((PrinterBackend)printer.Backend, out ISupportsControlOperations? controlClient) ||
                 controlClient is not ISupportsControlCompletion completionClient)
             {
+                // A repointed printer may share command ids with an unrelated server: never read its record.
                 return BackendControlCompletion.Unknown;
             }
 

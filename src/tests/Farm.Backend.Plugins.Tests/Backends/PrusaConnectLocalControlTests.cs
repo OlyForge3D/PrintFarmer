@@ -220,6 +220,18 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
+    public async Task TypedAcceptedOutcome_WithoutCommandId_StaysAcceptedWithoutCompletionRead()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true}"""));
+        using var client = CreateClient(handler);
+
+        BackendControlOutcome outcome = await client.PauseWithOutcomeAsync(DeviceUrl);
+
+        outcome.Status.Should().Be(BackendControlStatus.Accepted, "the printer explicitly accepted the command");
+        outcome.ProviderCommandId.Should().BeNull();
+    }
+
+    [Fact]
     public async Task TypedRefusal_DoesNotOfferCompletionRead()
     {
         using var handler = new RecordingHandler(_ => Json("""{"ok":false,"command_id":"cmd-7"}"""));

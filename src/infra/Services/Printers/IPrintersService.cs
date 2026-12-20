@@ -560,9 +560,12 @@ public interface IPrintersService
     /// Never polls or resends the command; any failure or unsupported backend is <see cref="BackendControlCompletion.Unknown"/>.
     /// </summary>
     /// <param name="id">The printer that accepted the command.</param>
-    /// <param name="providerCommandId">The provider command id recorded when the command was accepted.</param>
+    /// <param name="providerCommandId">The provider command id recorded when the command was sent.</param>
+    /// <param name="endpointFingerprint">
+    /// Fingerprint of the backend endpoint the command was sent to. A printer since repointed elsewhere reads as Unknown.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
-    Task<BackendControlCompletion> ReadControlCompletionAsync(Guid id, string providerCommandId, CancellationToken ct);
+    Task<BackendControlCompletion> ReadControlCompletionAsync(Guid id, string providerCommandId, string endpointFingerprint, CancellationToken ct);
 
     /// <summary>
     /// Immediately stops and cancels the currently running print job using emergency stop (M112).

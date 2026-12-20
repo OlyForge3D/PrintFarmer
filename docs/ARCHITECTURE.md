@@ -687,8 +687,10 @@ App
      naming a different `command_id` is unknown, because the record endpoint is server-scoped.
      The plugin does not poll. The plugin exposes this read through
      `ISupportsControlCompletion`. When a command is accepted, or is unknown but still names a
-     `command_id`, the API returns an opaque, printer-bound completion handle. The handle is
-     Data Protection-protected and expires after 24 hours. Raw provider ids are never accepted
+     `command_id`, the API returns an opaque completion handle. It is bound to the printer and to
+     a fingerprint of its backend endpoint, so a printer repointed to another server reads as
+     unknown. The handle is Data Protection-protected and expires after 24 hours. An `ok: true`
+     without a `command_id` stays Accepted but gets no handle. Raw provider ids are never accepted
      from clients (see `docs/API.md`, Active print controls). PrintFarmer adds no locks, leases
      or extra gates; existing authorization, Cancel confirmation and Out of Service eligibility
      are unchanged.
