@@ -104,7 +104,7 @@ final class UITestBootstrapTests: XCTestCase {
             UITestMainThreadStallReport.message(
                 stalled: 20, mainThreadCPU: 3.104, loadAverage: [14.214, 9.8, 6.02], processorCount: 6
             ),
-            "UI-test main run loop stalled for 20s; main-thread CPU 3.10s (16% of stall); "
+            "UI-test main run loop stalled for 20s; main-thread CPU 3.10s (15.5% of stall); "
                 + "host load 14.21/9.80/6.02 on 6 CPUs; "
                 + "aborting to retain the main-thread backtrace (#3013)"
         )
@@ -135,7 +135,7 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(loadReads, 0, "Host load is read only when the watchdog fires")
         XCTAssertEqual(
             tick(2, 5, cpu: 5.75),
-            "UI-test main run loop stalled for 3s; main-thread CPU 0.75s (25% of stall); "
+            "UI-test main run loop stalled for 3s; main-thread CPU 0.75s (25.0% of stall); "
                 + "host load 7.99/4.00/2.00 on 4 CPUs; "
                 + "aborting to retain the main-thread backtrace (#3013)"
         )
@@ -170,7 +170,7 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(abort.second, 45)
         XCTAssertEqual(
             abort.message,
-            "UI-test main run loop stalled for 45s; main-thread CPU 0.27s (1% of stall); "
+            "UI-test main run loop stalled for 45s; main-thread CPU 0.27s (0.6% of stall); "
                 + "host load 600.00/600.00/600.00 on 3 CPUs; "
                 + "deferred past the stall limit for host starvation; "
                 + "aborting to retain the main-thread backtrace (#3013)"
@@ -184,6 +184,8 @@ final class UITestBootstrapTests: XCTestCase {
         // Blocked (deadlock or wait): almost no main-thread CPU, even under load.
         XCTAssertEqual(firstAbort(cpuShare: 0, load1: 600)?.second, 20)
         XCTAssertEqual(firstAbort(cpuShare: 0.001, load1: 600)?.second, 20)
+        // Above a quarter of the fair share at load 600, but under the 0.3% floor.
+        XCTAssertEqual(firstAbort(cpuShare: 0.002, load1: 600)?.second, 20)
         // Busy: the main thread holds half a CPU or more, which load does not explain.
         XCTAssertEqual(firstAbort(cpuShare: 0.5, load1: 600)?.second, 20)
         XCTAssertEqual(firstAbort(cpuShare: 1, load1: 600)?.second, 20)

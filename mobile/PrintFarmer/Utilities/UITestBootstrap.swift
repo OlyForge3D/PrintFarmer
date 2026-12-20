@@ -3227,7 +3227,7 @@ enum UITestMainThreadStallReport {
     ) -> String {
         let cpu: String
         if let mainThreadCPU, stalled > 0 {
-            let share = Int((max(0, mainThreadCPU) / stalled * 100).rounded())
+            let share = String(format: "%.1f", max(0, mainThreadCPU) / stalled * 100)
             cpu = "main-thread CPU " + String(format: "%.2f", max(0, mainThreadCPU))
                 + "s (\(share)% of stall)"
         } else {
@@ -3273,8 +3273,9 @@ enum UITestMainThreadStallReport {
 /// A stall explained by host starvation is deferred up to `starvedLimit`
 /// (#4248). It qualifies when host load is at least `starvedLoadPerCPU` times
 /// the CPU count, and the main thread kept running at no less than
-/// `minimumFairShareFraction` of its fair share of the CPUs (CPUs / load1) but
-/// below `maximumStarvedShare` of one CPU. A blocked thread (deadlock or wait)
+/// `minimumFairShareFraction` of its fair share of the CPUs (CPUs / load1),
+/// and never below `minimumProgressShare`, but below `maximumStarvedShare` of
+/// one CPU. A blocked thread (deadlock or wait)
 /// accumulates almost no CPU and still aborts at `limit`; so does a busy
 /// thread on a host whose load does not explain the stall. Under load a busy
 /// thread cannot be told apart from a starved one, so it too is deferred, but
@@ -3286,6 +3287,7 @@ struct UITestMainThreadStallProbe {
     static let starvedLimit: TimeInterval = 45
     static let starvedLoadPerCPU = 2.0
     static let minimumFairShareFraction = 0.25
+    static let minimumProgressShare = 0.003
     static let maximumStarvedShare = 0.5
 
     private var meter: UITestMainThreadStallMeter
@@ -3308,7 +3310,8 @@ struct UITestMainThreadStallProbe {
               processorCount > 0, load1 >= starvedLoadPerCPU * Double(processorCount) else { return false }
         let share = max(0, mainThreadCPU) / stalled
         let fairShare = Double(processorCount) / load1
-        return share >= minimumFairShareFraction * fairShare && share < maximumStarvedShare
+        return share >= max(minimumFairShareFraction * fairShare, minimumProgressShare)
+            && share < maximumStarvedShare
     }
 
     /// Returns the abort message when the stall reaches the limit, else nil.
