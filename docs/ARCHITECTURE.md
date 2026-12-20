@@ -793,9 +793,30 @@ App
      `Warning` or `Failed`) so this warning is not mistaken for a failure, and device rows expose
      `listedByLastSync`, which is false when the last sync attempt did not list the row, so its
      `connected` value is not current. The admin page shows these as *Warning* and a
-     connection of *Unknown*, with details in tooltips (issue #4281). Syncs, server deletion and device
-     retries are serialized per API process; running several API instances against one
-     database can race on enrolment.
+     connection of *Unknown*, with details in tooltips (issue #4281).
+     Syncs, server deletion and device retries hold one
+     cluster-wide database lease (the single `PrusaConnectLocalSyncLeases` row, issue #4265),
+     so several API instances sharing a database never enrol a device or serial twice. A
+     holder renews the lease every 20 seconds; a crashed holder's lease expires after 60
+     seconds and is then taken over (logged as a warning). Every ledger or enrolment write is
+     fenced: it first re-checks the lease's per-acquisition owner token inside its own
+     transaction, which also locks the lease row until commit, and an enrolment's printer
+     insert is rolled back with its ledger update. A pass whose lease was taken over stops
+     without writing and returns `Synchronization stopped because another instance took
+     over`. Ownership depends only on that token, not on clocks; clock skew between instances
+     only changes when an abandoned lease may be taken over, so keep instance clocks
+     synchronized (NTP) to well under 60 seconds. One acquisition holds the lease for at most
+     15 minutes; a holder that is alive but stuck then stops renewing and its next write is
+     refused. A background pass waits 5 seconds per server and skips servers while another
+     instance holds the lease. A manual sync waits 30 seconds and then returns `succeeded:
+     false` with a busy error; server deletion and device retry return 409 instead. Each claim
+     attempt is bounded by a 5-second database timeout, and a claim that times out or fails is
+     reported as busy, so a wait can overrun by up to that timeout. An enrolment keeps the lease
+     row locked while the printer is created (including hostname resolution for hostname
+     origins). On SQLite that also holds the database write lock, delaying other writers until
+     the enrolment commits; enrolments are rare, so this is accepted. Queue-client membership
+     hints and camera discovery for an enrolled printer are sent only after it commits.
+     Upgrade every API instance together: a pre-#4265 instance ignores the lease.
    - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local
      servers* (`/admin/settings?tab=integrations&sub=prusa-connect-local`, `printers:admin`)
      lists servers and the selected server's device ledger, and adds, edits, syncs and retries

@@ -24,6 +24,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     private readonly FakeDirectory _directory = new();
     private readonly FakeSerialReader _serials = new();
     private readonly FakeEnroller _enroller;
+    private readonly PrusaConnectLocalSyncCoordinator _coordinator;
     private TimeProvider? _clock;
     private Guid _manufacturerId;
     private Guid _modelId;
@@ -31,6 +32,9 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     public PrusaConnectLocalServerSyncServiceTests()
     {
         _enroller = new FakeEnroller(this);
+        _coordinator = new PrusaConnectLocalSyncCoordinator(
+            new SharedConnectionFactory(_db),
+            NullLogger<PrusaConnectLocalSyncCoordinator>.Instance);
     }
 
     public void Dispose()
@@ -270,7 +274,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(first.Id, default);
         _directory.Devices = [Device(DeviceB, "SN-A")];
         _ = await CreateSync().SyncAsync(second.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalDeviceDto enrolled = (await service.ListDevicesAsync(first.Id, default))!.Single();
         PrusaConnectLocalDeviceDto conflict = (await service.ListDevicesAsync(second.Id, default))!.Single();
@@ -295,7 +299,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             Connected = true,
         });
         _ = await _db.SaveChangesAsync();
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Never);
         (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeTrue();
@@ -307,7 +311,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         PrusaConnectLocalServer server = await AddServerAsync(null);
         _directory.Devices = [Device(DeviceA, "SN-A")];
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Succeeded);
         (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeTrue();
@@ -322,7 +326,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _directory.Devices = [Device(DeviceB, "SN-B")];
         _directory.Completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalServerDto dto = (await service.ListAsync(default)).Single();
         IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await service.ListDevicesAsync(server.Id, default))!;
@@ -343,7 +347,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(server.Id, default);
         _directory.Failure = new HttpRequestException("down");
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalServerDto dto = (await service.ListAsync(default)).Single();
 
@@ -362,7 +366,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _serials.Failure = new InvalidOperationException("database exploded");
         _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Failed);
         (await service.ListDevicesAsync(server.Id, default))!.Should().NotBeEmpty().And.OnlyContain(d => !d.ListedByLastSync);
@@ -377,7 +381,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(server.Id, default);
         _directory.Failure = new HttpRequestException("down");
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Failed);
         (await service.ListDevicesAsync(server.Id, default))!.Single().ListedByLastSync.Should().BeFalse();
@@ -395,7 +399,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _directory.Devices = [Device(DeviceB, "SN-B")];
         _directory.Completeness = PrusaConnectLocalListingCompleteness.PageLimitReached;
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         (await service.ListAsync(default)).Single().LastSyncStatus.Should().Be(PrusaConnectLocalSyncStatus.Warning);
         IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await service.ListDevicesAsync(server.Id, default))!;
@@ -408,7 +412,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);
         _ = await CreateSync().SyncAsync(server.Id, default);
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
         List<PrusaConnectLocalSyncStatus> duringSync = [];
         _enroller.BeforeEnroll = async () => duringSync.Add((await service.ListAsync(default)).Single().LastSyncStatus);
         _directory.Devices = [Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")];
@@ -433,7 +437,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             .AddInterceptors(interleave)
             .Options);
 
-        IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await new PrusaConnectLocalServerService(reader, _protector).ListDevicesAsync(server.Id, default))!;
+        IReadOnlyList<PrusaConnectLocalDeviceDto> devices = (await new PrusaConnectLocalServerService(reader, _protector, _coordinator).ListDevicesAsync(server.Id, default))!;
 
         interleave.Ran.Should().BeTrue("the partial sync must finish between the attempt and device reads");
         devices.Single(d => d.DeviceId == DeviceA).ListedByLastSync.Should().BeFalse("the partial sync omitted it");
@@ -501,7 +505,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await CreateSync().SyncAsync(server.Id, default);
         PrusaConnectLocalDevice removed = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
         _db.ChangeTracker.Clear();
-        _ = await new PrusaConnectLocalServerService(_db, _protector).RetryDeviceAsync(server.Id, removed.Id, default);
+        _ = await new PrusaConnectLocalServerService(_db, _protector, _coordinator).RetryDeviceAsync(server.Id, removed.Id, default);
         _ = await CreateSync().SyncAsync(server.Id, default);
 
         removed.State.Should().Be(PrusaConnectLocalDeviceState.Removed);
@@ -653,7 +657,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     [Fact]
     public async Task ServerService_StoresKeyProtectedAndNeverReturnsIt()
     {
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
 
         PrusaConnectLocalServerDto dto = await service.CreateAsync(
             new CreatePrusaConnectLocalServerRequest { Name = "Farm PCL", BaseUrl = "HTTP://192.0.2.10:8080/", ApiKey = "secret" },
@@ -673,7 +677,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     [Fact]
     public async Task ServerService_ChangingUrlKeepsNoStoredKeyWithoutANewKey()
     {
-        var service = new PrusaConnectLocalServerService(_db, _protector);
+        var service = new PrusaConnectLocalServerService(_db, _protector, _coordinator);
         PrusaConnectLocalServerDto created = await service.CreateAsync(
             new CreatePrusaConnectLocalServerRequest { Name = "Farm PCL", BaseUrl = Origin, ApiKey = "secret" }, default);
         const string moved = "http://198.51.100.7:8080";
@@ -730,6 +734,7 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
             _protector,
             _serials,
             _enroller,
+            _coordinator,
             NullLogger<PrusaConnectLocalServerSyncService>.Instance,
             _directory,
             _clock);
@@ -741,6 +746,8 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         bool autoEnroll = true,
         bool enabled = true)
     {
+        // Seed the catalog outside any enrolment: a failed enrolment rolls back everything it created.
+        await EnsureCatalogAsync();
         PrusaConnectLocalServer server = new()
         {
             Id = Guid.NewGuid(),
@@ -796,6 +803,13 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         _ = await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
         return printer;
+    }
+
+    /// <summary>Gives the coordinator its own contexts over the test's single in-memory connection.</summary>
+    private sealed class SharedConnectionFactory(AppDbContext db) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(db.Database.GetDbConnection()).Options);
     }
 
     private sealed class FakeProtector : ISensitiveDataProtector
