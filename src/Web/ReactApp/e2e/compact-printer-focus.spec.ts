@@ -85,6 +85,29 @@ test('a same-file rerun stays separate even when its intermediate frames are bat
 });
 
 for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844 }]) {
+  test(`Focus omits the unsupported Emergency Stop note at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const printer = compactFleet[0];
+    await page.route('**/api/printers/backend-capabilities', route => route.fulfill({ json: compactFleet.map(item => ({
+      printerId: item.id, supportsControlOperations: true, supportsHistory: true, supportsFileList: true,
+      supportsEmergencyStop: false,
+    })) }));
+    await page.reload();
+    await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+    await expect(page.getByRole('heading', { name: printer.name, exact: true })).toBeVisible();
+    const controls = page.getByRole('group', { name: 'Primary printer controls' });
+    await expect(controls.getByRole('button', { name: 'Emergency Stop', exact: true })).toHaveCount(0);
+    await expect(controls.getByRole('button', { name: 'Cancel print…' })).toBeVisible();
+    await expect(page.getByText(/no emergency stop|power switch/i)).toHaveCount(0);
+    const screenshot = info.outputPath(`focus-unsupported-stop-${viewport.width}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true });
+    await info.attach(`focus-unsupported-stop-${viewport.width}`, { path: screenshot, contentType: 'image/png' });
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]);
+  });
+
   test(`compact fleet and Focus at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const requests = await mountCompactFleet(page);
