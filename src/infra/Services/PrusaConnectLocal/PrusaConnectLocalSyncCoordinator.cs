@@ -108,6 +108,18 @@ public sealed class PrusaConnectLocalSyncCoordinator(
 
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>
+    /// Bounds each claim attempt. A holder in an enrolment transaction keeps the lease row locked, and a claim
+    /// that would wait for it longer than this is treated as "held" rather than blocking the caller.
+    /// </summary>
+    internal TimeSpan ClaimTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The longest one acquisition may keep the lease. A holder that is alive but stuck stops renewing and fails
+    /// its next fence after this, so it cannot block other instances indefinitely.
+    /// </summary>
+    internal TimeSpan MaxHold { get; init; } = TimeSpan.FromMinutes(15);
+
     internal string OwnerName { get; init; } = $"{Environment.MachineName}/{Environment.ProcessId}";
 
     /// <inheritdoc />
@@ -119,7 +131,18 @@ public sealed class PrusaConnectLocalSyncCoordinator(
         {
             ct.ThrowIfCancellationRequested();
             Guid owner = Guid.NewGuid();
-            PrusaConnectLocalSyncLease? holder = await TryClaimAsync(owner, ct).ConfigureAwait(false);
+            PrusaConnectLocalSyncLease? holder;
+            try
+            {
+                holder = await TryClaimAsync(owner, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // A lock timeout or transient database error means the lease could not be proven free.
+                _logger.LogWarning(ex, "Claiming the Prusa Connect Local sync lease failed; treating it as held");
+                holder = new PrusaConnectLocalSyncLease { Id = PrusaConnectLocalSyncLease.SingletonId };
+            }
+
             if (holder is null)
             {
                 return new Lease(this, owner);
@@ -135,8 +158,14 @@ public sealed class PrusaConnectLocalSyncCoordinator(
                 return null;
             }
 
+            TimeSpan remaining = wait - elapsed.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                continue;
+            }
+
             TimeSpan delay = RetryDelay + TimeSpan.FromMilliseconds(System.Security.Cryptography.RandomNumberGenerator.GetInt32(0, 100));
-            await Task.Delay(delay < wait - elapsed.Elapsed ? delay : wait - elapsed.Elapsed, ct).ConfigureAwait(false);
+            await Task.Delay(delay < remaining ? delay : remaining, ct).ConfigureAwait(false);
         }
     }
 
@@ -145,6 +174,11 @@ public sealed class PrusaConnectLocalSyncCoordinator(
     private async Task<PrusaConnectLocalSyncLease?> TryClaimAsync(Guid owner, CancellationToken ct)
     {
         await using AppDbContext db = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        if (db.Database.IsRelational())
+        {
+            db.Database.SetCommandTimeout(ClaimTimeout);
+        }
+
         PrusaConnectLocalSyncLease? current = await db.PrusaConnectLocalSyncLeases
             .AsNoTracking()
             .SingleOrDefaultAsync(l => l.Id == PrusaConnectLocalSyncLease.SingletonId, ct)
@@ -214,6 +248,7 @@ public sealed class PrusaConnectLocalSyncCoordinator(
         private readonly PrusaConnectLocalSyncCoordinator _owner;
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _renewal;
+        private readonly System.Diagnostics.Stopwatch _held = System.Diagnostics.Stopwatch.StartNew();
         private int _lost;
         private int _disposed;
 
@@ -233,6 +268,12 @@ public sealed class PrusaConnectLocalSyncCoordinator(
             ArgumentNullException.ThrowIfNull(db);
             if (IsLost)
             {
+                return false;
+            }
+
+            if (_held.Elapsed > _owner.MaxHold)
+            {
+                MarkLost();
                 return false;
             }
 
@@ -273,7 +314,7 @@ public sealed class PrusaConnectLocalSyncCoordinator(
         {
             if (Interlocked.Exchange(ref _lost, 1) == 0)
             {
-                _owner._logger.LogWarning("Lost the Prusa Connect Local sync lease {OwnerId} to another instance", OwnerId);
+                _owner._logger.LogWarning("Prusa Connect Local sync lease {OwnerId} is no longer held; further writes under it are refused", OwnerId);
             }
         }
 
@@ -285,6 +326,17 @@ public sealed class PrusaConnectLocalSyncCoordinator(
                 using PeriodicTimer timer = new(_owner.LeaseDuration / 3, _owner._time);
                 while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
                 {
+                    if (_held.Elapsed > _owner.MaxHold)
+                    {
+                        // Let the lease expire so a stuck holder cannot block other instances forever.
+                        _owner._logger.LogWarning(
+                            "Prusa Connect Local sync lease {OwnerId} was held for more than {MaxHold}; no longer renewing it",
+                            OwnerId,
+                            _owner.MaxHold);
+                        MarkLost();
+                        return;
+                    }
+
                     try
                     {
                         await using AppDbContext db = await _owner._dbFactory.CreateDbContextAsync(token).ConfigureAwait(false);

@@ -883,8 +883,9 @@ public class PrintersService(
         // so creation changes the authorized-subscription set for already-connected
         // clients exactly like delete/reassign does. IPrintersRepository.AddAsync above
         // self-commits (see EfPrintersRepository.AddAsync), so the row is durably
-        // persisted by this point and it is safe to notify here.
-        if (_membershipNotifier is not null)
+        // persisted by this point and it is safe to notify here. Inside a caller-owned
+        // transaction the row is not yet visible, so that caller notifies after commit (#4265).
+        if (_membershipNotifier is not null && _db.Database.CurrentTransaction is null)
         {
             await _membershipNotifier.NotifyMembershipChangedAsync(ct);
         }
@@ -3198,7 +3199,11 @@ public class PrintersService(
         }
 
         // Discover plugin-reported cameras in the background (#3328); covers single and bulk create.
-        _cameraSyncTrigger?.RequestSync(p.Id);
+        // A caller-owned transaction requests it after commit instead, once the printer is visible (#4265).
+        if (_db.Database.CurrentTransaction is null)
+        {
+            _cameraSyncTrigger?.RequestSync(p.Id);
+        }
 
         // Return offline DTO for newly imported printer (hasn't fetched status yet)
         return CreateOfflinePrinterDto(p);

@@ -97,7 +97,9 @@ public sealed class PrusaConnectLocalServerSyncService(
     IPrusaConnectLocalSyncCoordinator coordinator,
     ILogger<PrusaConnectLocalServerSyncService> logger,
     IPrusaConnectLocalDeviceDirectory? directory = null,
-    TimeProvider? timeProvider = null) : IPrusaConnectLocalServerSyncService
+    TimeProvider? timeProvider = null,
+    Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
+    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null) : IPrusaConnectLocalServerSyncService
 {
     /// <summary>How long an administrator-requested sync or ledger edit waits for the lease.</summary>
     internal static readonly TimeSpan InteractiveLeaseWait = TimeSpan.FromSeconds(30);
@@ -602,6 +604,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             // Save inside the try so a failing insert is contained to this device.
             _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             await transaction.CommitAsync(ct).ConfigureAwait(false);
+            await NotifyEnrolledAsync(printerId, ct).ConfigureAwait(false);
             logger.LogInformation("Enrolled Prusa Connect Local device {DeviceId} from server {ServerId} as printer {PrinterId}", device.DeviceId, device.ServerId, printerId);
             return Outcome.Enrolled;
         }
@@ -641,6 +644,29 @@ public sealed class PrusaConnectLocalServerSyncService(
 
             SetState(device, PrusaConnectLocalDeviceState.EnrollmentFailed, "Creating the printer failed. Retrying on the next sync.");
             return Outcome.None;
+        }
+    }
+
+    /// <summary>
+    /// Sends the printer-created notifications that printer creation skips inside the enrolment transaction,
+    /// now that the printer is committed and visible to other connections.
+    /// </summary>
+    private async Task NotifyEnrolledAsync(Guid printerId, CancellationToken ct)
+    {
+        cameraSyncTrigger?.RequestSync(printerId);
+        if (membershipNotifier is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await membershipNotifier.NotifyMembershipChangedAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The printer is committed; a missed hint only delays clients until their next refresh.
+            logger.LogWarning(ex, "Could not announce enrolled printer {PrinterId} to queue clients", printerId);
         }
     }
 

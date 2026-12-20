@@ -184,6 +184,116 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
         (await db.PrusaConnectLocalSyncLeases.SingleAsync()).OwnerId.Should().Be(thief);
     }
 
+    [Fact]
+    public async Task EnrolmentInProgress_CannotBeTakenOver_EvenByAnInstanceThatSeesTheLeaseExpired()
+    {
+        Guid serverId = await AddServerAsync(OriginA);
+        Instance first = CreateInstance([Device(DeviceA, "SN-A")]);
+        first.Enroller.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PrusaConnectLocalSyncCoordinator skewed = new(
+            new Factory(CreateContext),
+            NullLogger<PrusaConnectLocalSyncCoordinator>.Instance,
+            new OffsetTimeProvider(TimeSpan.FromMinutes(5)))
+        {
+            ClaimTimeout = TimeSpan.FromSeconds(1),
+        };
+
+        Task<PrusaConnectLocalSyncResult?> sync = Task.Run(() => first.Sync.SyncAsync(serverId, default));
+        await first.Enroller.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        IPrusaConnectLocalSyncLease? stolen = await Task.Run(() => skewed.TryAcquireAsync(TimeSpan.Zero, default));
+
+        stolen.Should().BeNull("the enrolment's fence keeps the lease row locked until it commits");
+        first.Enroller.Hold.SetResult();
+        PrusaConnectLocalSyncResult? result = await sync.WaitAsync(TimeSpan.FromSeconds(60));
+        result!.Enrolled.Should().Be(1);
+        await using IPrusaConnectLocalSyncLease? after = await Task.Run(() => skewed.TryAcquireAsync(TimeSpan.Zero, default));
+        after.Should().NotBeNull("the lease is free once the pass released it");
+    }
+
+    [Fact]
+    public async Task Enrolment_AnnouncesThePrinterOnlyAfterCommit_AndNeverOnRollback()
+    {
+        Guid serverId = await AddServerAsync(OriginA);
+        Instance instance = CreateInstance([Device(DeviceA, "SN-A"), Device(DeviceB, "SN-B")]);
+        instance.Enroller.FailFor = DeviceB;
+        List<int> visibleAtNotification = [];
+        instance.Notifier.OnNotify = async () =>
+        {
+            await using AppDbContext other = CreateContext();
+            visibleAtNotification.Add(await other.Printers.CountAsync());
+        };
+
+        PrusaConnectLocalSyncResult? result = await instance.Sync.SyncAsync(serverId, default);
+
+        result!.Enrolled.Should().Be(1);
+        visibleAtNotification.Should().Equal([1], "one notification, sent once the printer was visible to other connections");
+        await using AppDbContext db = CreateContext();
+        Guid printerId = (await db.Printers.SingleAsync()).Id;
+        instance.Cameras.Requests.Should().Equal(printerId);
+        (await db.PrusaConnectLocalDevices.SingleAsync(d => d.DeviceId == DeviceB)).State
+            .Should().Be(PrusaConnectLocalDeviceState.EnrollmentFailed);
+    }
+
+    [Fact]
+    public async Task HeldLease_IsRenewedPastItsDuration()
+    {
+        await SetLeaseAsync(null, null);
+        PrusaConnectLocalSyncCoordinator holder = CreateCoordinator(leaseDuration: TimeSpan.FromMilliseconds(900));
+        PrusaConnectLocalSyncCoordinator other = CreateCoordinator();
+
+        await using IPrusaConnectLocalSyncLease? held = await holder.TryAcquireAsync(TimeSpan.Zero, default);
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        IPrusaConnectLocalSyncLease? contender = await other.TryAcquireAsync(TimeSpan.Zero, default);
+
+        contender.Should().BeNull("renewal keeps a live holder's lease from expiring");
+        held!.IsLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LeaseHeldBeyondMaxHold_StopsRenewingAndRefusesWrites()
+    {
+        await SetLeaseAsync(null, null);
+        PrusaConnectLocalSyncCoordinator holder = CreateCoordinator(
+            leaseDuration: TimeSpan.FromMilliseconds(600),
+            maxHold: TimeSpan.FromMilliseconds(300));
+        PrusaConnectLocalSyncCoordinator other = CreateCoordinator();
+
+        await using IPrusaConnectLocalSyncLease? held = await holder.TryAcquireAsync(TimeSpan.Zero, default);
+        await Task.Delay(TimeSpan.FromSeconds(2));
+
+        held!.IsLost.Should().BeTrue();
+        await using IPrusaConnectLocalSyncLease? next = await other.TryAcquireAsync(TimeSpan.Zero, default);
+        next.Should().NotBeNull("a stuck holder's lease expires once it stops renewing");
+        await using AppDbContext db = CreateContext();
+        await using (await db.Database.BeginTransactionAsync())
+        {
+            (await held.FenceAsync(db, default)).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task ClaimFailure_IsReportedAsBusy()
+    {
+        PrusaConnectLocalSyncCoordinator broken = new(
+            new Factory(() => throw new InvalidOperationException("database unavailable")),
+            NullLogger<PrusaConnectLocalSyncCoordinator>.Instance)
+        {
+            RetryDelay = TimeSpan.FromMilliseconds(20),
+        };
+
+        IPrusaConnectLocalSyncLease? lease = await broken.TryAcquireAsync(TimeSpan.FromMilliseconds(100), default);
+
+        lease.Should().BeNull();
+    }
+
+    private PrusaConnectLocalSyncCoordinator CreateCoordinator(TimeSpan? leaseDuration = null, TimeSpan? maxHold = null) =>
+        new(new Factory(CreateContext), NullLogger<PrusaConnectLocalSyncCoordinator>.Instance)
+        {
+            RetryDelay = TimeSpan.FromMilliseconds(50),
+            LeaseDuration = leaseDuration ?? PrusaConnectLocalSyncCoordinator.DefaultLeaseDuration,
+            MaxHold = maxHold ?? TimeSpan.FromMinutes(15),
+        };
+
     private static PrusaConnectLocalDeviceInfo Device(Guid id, string serial) =>
         new(id, $"Printer {serial}", "MK4", serial, "6.2.0", true);
 
@@ -208,6 +318,8 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
             RetryDelay = TimeSpan.FromMilliseconds(50),
         };
         PassThroughProtector protector = new();
+        RecordingNotifier notifier = new();
+        RecordingCameraTrigger cameras = new();
         PrusaConnectLocalServerSyncService sync = new(
             db,
             protector,
@@ -215,12 +327,14 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
             enroller,
             coordinator,
             NullLogger<PrusaConnectLocalServerSyncService>.Instance,
-            directory)
+            directory,
+            membershipNotifier: notifier,
+            cameraSyncTrigger: cameras)
         {
             InteractiveWait = interactiveWait ?? TimeSpan.FromSeconds(30),
             BackgroundWait = TimeSpan.FromMilliseconds(200),
         };
-        Instance instance = new(db, directory, enroller, coordinator, sync, new PrusaConnectLocalServerService(db, protector, coordinator)
+        Instance instance = new(db, directory, enroller, notifier, cameras, coordinator, sync, new PrusaConnectLocalServerService(db, protector, coordinator)
         {
             LeaseWait = interactiveWait ?? TimeSpan.FromSeconds(30),
         });
@@ -257,6 +371,8 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
         AppDbContext Db,
         FakeDirectory Directory,
         FakeEnroller Enroller,
+        RecordingNotifier Notifier,
+        RecordingCameraTrigger Cameras,
         PrusaConnectLocalSyncCoordinator Coordinator,
         PrusaConnectLocalServerSyncService Sync,
         PrusaConnectLocalServerService Servers);
@@ -269,6 +385,26 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
     private sealed class OffsetTimeProvider(TimeSpan offset) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + offset;
+    }
+
+    private sealed class RecordingNotifier : Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier
+    {
+        public Func<Task>? OnNotify { get; set; }
+
+        public async Task NotifyMembershipChangedAsync(CancellationToken ct = default)
+        {
+            if (OnNotify is not null)
+            {
+                await OnNotify();
+            }
+        }
+    }
+
+    private sealed class RecordingCameraTrigger : Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger
+    {
+        public List<Guid> Requests { get; } = [];
+
+        public void RequestSync(Guid printerId) => Requests.Add(printerId);
     }
 
     private sealed class PassThroughProtector : ISensitiveDataProtector
@@ -313,6 +449,9 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
 
         public TaskCompletionSource? Hold { get; set; }
 
+        /// <summary>Adds the printer, then fails like an insert error, so the enrolment must roll back.</summary>
+        public Guid? FailFor { get; set; }
+
         public int Calls => Volatile.Read(ref _calls);
 
         public async Task<Guid> EnrollAsync(PrusaConnectLocalEnrollmentRequest request, CancellationToken ct)
@@ -336,6 +475,11 @@ public sealed class PrusaConnectLocalSyncCoordinationTests : IDisposable
             };
             _ = db.Printers.Add(printer);
             _ = await db.SaveChangesAsync(ct);
+            if (FailFor == request.Device.DeviceId)
+            {
+                throw new DbUpdateException("synthetic failure after insert");
+            }
+
             return printer.Id;
         }
     }

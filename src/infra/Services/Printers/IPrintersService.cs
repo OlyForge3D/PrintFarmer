@@ -273,6 +273,10 @@ public interface IPrintersService
     /// <summary>
     /// Creates a new printer from a DTO, resolving manufacturer/model and persisting to database.
     /// </summary>
+    /// <remarks>
+    /// When the caller has an open transaction on the shared context, the queue membership notification and
+    /// camera discovery request are skipped; the caller must send them after it commits.
+    /// </remarks>
     /// <param name="dto">The printer creation DTO with configuration</param>
     /// <param name="ct">Cancellation token</param>
     /// <returns>The created printer as a DTO</returns>
