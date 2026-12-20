@@ -3143,7 +3143,11 @@ enum UITestMainThreadHeartbeat {
         // that the watchdog is not yet guarding. Arming only once the run loop
         // turns means slow initial rendering is never reported as a stall.
         if beats.increment() == 1 {
-            UITestMainThreadWatchdog(beats: beats, limit: stallLimit).start()
+            UITestMainThreadWatchdog(
+                beats: beats,
+                limit: stallLimit,
+                mainThread: pthread_mach_thread_np(pthread_self())
+            ).start()
         }
         publish()
     }
@@ -3208,15 +3212,104 @@ struct UITestMainThreadStallMeter {
     }
 }
 
+/// Abort text for a main-run-loop stall, with evidence that separates causes
+/// (#4248). Over the stalled window, main-thread CPU near 0% means it was
+/// blocked (deadlock or wait). Near 100% means it was busy (app or XCTest
+/// work). A low but nonzero share with host load above the CPU count means
+/// the thread was runnable but starved by the host. The 20s limit is
+/// deliberately unchanged until recurrences are classified with this data.
+enum UITestMainThreadStallReport {
+    static func message(
+        stalled: TimeInterval,
+        mainThreadCPU: TimeInterval?,
+        loadAverage: [Double]?,
+        processorCount: Int
+    ) -> String {
+        let cpu: String
+        if let mainThreadCPU, stalled > 0 {
+            let share = Int((max(0, mainThreadCPU) / stalled * 100).rounded())
+            cpu = "main-thread CPU " + String(format: "%.2f", max(0, mainThreadCPU))
+                + "s (\(share)% of stall)"
+        } else {
+            cpu = "main-thread CPU unavailable"
+        }
+        let load: String
+        if let loadAverage, loadAverage.count == 3 {
+            load = "host load " + loadAverage.map { String(format: "%.2f", $0) }.joined(separator: "/")
+                + " on \(processorCount) CPUs"
+        } else {
+            load = "host load unavailable"
+        }
+        return "UI-test main run loop stalled for \(Int(stalled))s; \(cpu); \(load); "
+            + "aborting to retain the main-thread backtrace (#3013)"
+    }
+
+    /// User plus system CPU time consumed by `thread`, or nil if unreadable.
+    static func cpuSeconds(of thread: thread_act_t) -> TimeInterval? {
+        var info = thread_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return TimeInterval(info.user_time.seconds + info.system_time.seconds)
+            + TimeInterval(info.user_time.microseconds + info.system_time.microseconds) / 1_000_000
+    }
+
+    static func hostLoadAverage() -> [Double]? {
+        var loads = [Double](repeating: 0, count: 3)
+        return getloadavg(&loads, 3) == 3 ? loads : nil
+    }
+}
+
+/// Pairs the stall meter with a main-thread CPU baseline covering the same
+/// window, and produces the abort text once the stall reaches its limit.
+struct UITestMainThreadStallProbe {
+    private var meter: UITestMainThreadStallMeter
+    private var cpuAtStallStart: TimeInterval?
+
+    init(limit: TimeInterval) {
+        meter = UITestMainThreadStallMeter(limit: limit)
+    }
+
+    /// Returns the abort message when the stall reaches the limit, else nil.
+    mutating func tick(
+        beat: UInt64,
+        at now: TimeInterval,
+        mainThreadCPU cpu: TimeInterval?,
+        loadAverage: () -> [Double]?,
+        processorCount: Int
+    ) -> String? {
+        let fired = meter.tick(beat: beat, at: now)
+        // The meter restarts its window whenever it reports zero stall, so the
+        // CPU baseline restarts with it and both cover the same interval.
+        if meter.stalled == 0 { cpuAtStallStart = cpu }
+        guard fired else { return nil }
+        let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
+        return UITestMainThreadStallReport.message(
+            stalled: meter.stalled,
+            mainThreadCPU: consumed,
+            loadAverage: loadAverage(),
+            processorCount: processorCount
+        )
+    }
+}
+
 private final class UITestMainThreadWatchdog: @unchecked Sendable {
     private let beats: UITestMainThreadBeatCounter
+    private let mainThread: thread_act_t
     private let queue = DispatchQueue(label: "com.olyforge3d.printfarmer.uitesting.watchdog")
-    private var meter: UITestMainThreadStallMeter
+    private var probe: UITestMainThreadStallProbe
     private var timer: DispatchSourceTimer?
 
-    init(beats: UITestMainThreadBeatCounter, limit: TimeInterval) {
+    init(beats: UITestMainThreadBeatCounter, limit: TimeInterval, mainThread: thread_act_t) {
         self.beats = beats
-        meter = UITestMainThreadStallMeter(limit: limit)
+        self.mainThread = mainThread
+        probe = UITestMainThreadStallProbe(limit: limit)
     }
 
     func start() {
@@ -3229,11 +3322,14 @@ private final class UITestMainThreadWatchdog: @unchecked Sendable {
     }
 
     private func check() {
-        guard meter.tick(beat: beats.value, at: ProcessInfo.processInfo.systemUptime) else { return }
-        fatalError(
-            "UI-test main run loop stalled for \(Int(meter.stalled))s; "
-                + "aborting to retain the main-thread backtrace (#3013)"
-        )
+        guard let message = probe.tick(
+            beat: beats.value,
+            at: ProcessInfo.processInfo.systemUptime,
+            mainThreadCPU: UITestMainThreadStallReport.cpuSeconds(of: mainThread),
+            loadAverage: UITestMainThreadStallReport.hostLoadAverage,
+            processorCount: ProcessInfo.processInfo.activeProcessorCount
+        ) else { return }
+        fatalError(message)
     }
 }
 
