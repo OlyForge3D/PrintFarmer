@@ -233,6 +233,56 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Fact]
+    public async Task Resolve_AddAsNew_IsAudited()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer created = await AddPrinterAsync("col-1", PrinterBackend.PrusaConnectLocal, "Prusa CORE One L");
+        _ = _enroller.Setup(e => e.EnrollAsync(It.IsAny<PrusaConnectLocalEnrollmentRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(created.Id);
+
+        _ = await CreateService().ResolveAsync(server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
+
+        PrusaConnectLocalResolutionAuditEntry entry = await _db.PrusaConnectLocalResolutionAuditEntries.AsNoTracking().SingleAsync();
+        entry.Action.Should().Be(PrusaConnectLocalResolutionAction.AddedAsNew);
+        entry.PrinterId.Should().Be(created.Id);
+        entry.PrinterName.Should().Be("col-1");
+        entry.PreviousBackend.Should().BeNull();
+        entry.NewBackend.Should().Be(PrinterBackend.PrusaConnectLocal);
+        entry.Actor.Should().Be(Actor);
+    }
+
+    [Fact]
+    public async Task Resolve_AddAsNew_LinkFailure_NamesTheCreatedPrinterInsteadOfInvitingADuplicate()
+    {
+        (PrusaConnectLocalServer server, PrusaConnectLocalDevice device) = await AddDeviceAsync("COREONEL");
+        Printer created = await AddPrinterAsync("col-1", PrinterBackend.PrusaConnectLocal, "Prusa CORE One L");
+        _ = _db.PrusaConnectLocalDevices.Add(new PrusaConnectLocalDevice
+        {
+            Id = Guid.NewGuid(),
+            ServerId = server.Id,
+            DeviceId = Guid.NewGuid(),
+            Name = "Other",
+            State = PrusaConnectLocalDeviceState.Enrolled,
+            PrinterId = created.Id,
+            FirstSeenAtUtc = DateTime.UtcNow,
+            LastSeenAtUtc = DateTime.UtcNow,
+        });
+        _ = await _db.SaveChangesAsync();
+
+        // The enroller commits a printer the ledger cannot link (its unique printer index is already taken).
+        _ = _enroller.Setup(e => e.EnrollAsync(It.IsAny<PrusaConnectLocalEnrollmentRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(created.Id);
+
+        PrusaConnectLocalResolutionResult result = await CreateService().ResolveAsync(
+            server.Id, device.Id, new ResolvePrusaConnectLocalDeviceRequest { AddAsNew = true }, Actor, default);
+
+        result.Error.Should().Be("\"col-1\" was added but could not be linked to this device. Resolve the device to \"col-1\" instead of adding it again.");
+        (await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync(d => d.Id == device.Id)).State
+            .Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
+        (await _db.PrusaConnectLocalResolutionAuditEntries.CountAsync()).Should().Be(0);
+    }
+
     [Theory]
     [InlineData(PrusaConnectLocalDeviceState.MigrationCandidate)]
     [InlineData(PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere)]

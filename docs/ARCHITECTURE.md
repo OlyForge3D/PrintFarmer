@@ -767,10 +767,13 @@ App
      again. Undo is refused if the printer was changed after the switch or another printer now
      uses its earlier address. Each resolve and undo appends a row to
      `PrusaConnectLocalResolutionAuditEntries` (actor, time, action, server, device, printer,
-     previous and new backend) in the same save as the change; the table has no foreign keys,
-     so the trail outlives deleted servers and printers. The ledger row also keeps
-     `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted concurrently after a
-     committed change, the endpoints return 204 instead of the device. Deleting a server discards its rollback snapshots (logged as a warning), so
+     previous and new backend). Switch and undo write it in the same save as the change. Adding
+     as new creates the printer first, then saves the link and audit row together; if that save
+     fails, the refusal names the created printer so it is resolved rather than added twice.
+     The table has no foreign keys, so the trail outlives deleted servers and printers. The
+     ledger row also keeps `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted
+     concurrently after a committed change, the endpoints return 204 instead of the device.
+     Deleting a server discards its rollback snapshots (logged as a warning), so
      switched printers can no longer be switched back. The admin page shows
      *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
      "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.

@@ -216,23 +216,36 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
                 request.AddAsNew ? PrusaConnectLocalResolutionAction.AddedAsNew : PrusaConnectLocalResolutionAction.SwitchedInPlace,
                 previousBackend,
                 ct).ConfigureAwait(false);
+            Guid printerId = device.PrinterId!.Value;
             try
             {
                 _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-                return PrusaConnectLocalResolutionResult.Refused("The printer changed while it was being switched. Try again.");
-            }
             catch (DbUpdateException ex)
             {
-                logger.LogWarning(ex, "Saving the resolution of Prusa Connect Local device {DeviceId} failed", device.DeviceId);
                 db.ChangeTracker.Clear();
+                if (request.AddAsNew)
+                {
+                    // The enroller has already committed the printer, so "try again" would add it twice.
+                    string created = await PrinterNameAsync(printerId, ct).ConfigureAwait(false) ?? "the new printer";
+                    logger.LogWarning(
+                        ex,
+                        "Printer {PrinterId} was added for Prusa Connect Local device {DeviceId} but linking it failed",
+                        printerId,
+                        device.DeviceId);
+                    return PrusaConnectLocalResolutionResult.Refused(
+                        $"\"{created}\" was added but could not be linked to this device. Resolve the device to \"{created}\" instead of adding it again.");
+                }
+
+                if (ex is DbUpdateConcurrencyException)
+                {
+                    return PrusaConnectLocalResolutionResult.Refused("The printer changed while it was being switched. Try again.");
+                }
+
+                logger.LogWarning(ex, "Saving the resolution of Prusa Connect Local device {DeviceId} failed", device.DeviceId);
                 return PrusaConnectLocalResolutionResult.Refused("The change could not be saved. Try again.");
             }
 
-            Guid printerId = device.PrinterId!.Value;
             cacheInvalidator?.Invalidate(printerId);
             capabilities?.InvalidateVerifiedSafety(printerId);
             logger.LogInformation(
