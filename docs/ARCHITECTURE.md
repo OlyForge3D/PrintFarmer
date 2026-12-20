@@ -789,7 +789,12 @@ App
      next sync corrects. Any other listing is partial: listed devices are still updated and enrolled, but unlisted
      rows keep their previous state, the sync still succeeds, and `lastSyncError` records a
      warning that the device list was incomplete. Servers that never report `total` therefore
-     never flag devices as missing. Syncs, server deletion and device retries hold one
+     never flag devices as missing. Server rows expose `lastSyncStatus` (`Never`, `Succeeded`,
+     `Warning` or `Failed`) so this warning is not mistaken for a failure, and device rows expose
+     `listedByLastSync`, which is false when the last sync attempt did not list the row, so its
+     `connected` value is not current. The admin page shows these as *Warning* and a
+     connection of *Unknown*, with details in tooltips (issue #4281).
+     Syncs, server deletion and device retries hold one
      cluster-wide database lease (the single `PrusaConnectLocalSyncLeases` row, issue #4265),
      so several API instances sharing a database never enrol a device or serial twice. A
      holder renews the lease every 20 seconds; a crashed holder's lease expires after 60

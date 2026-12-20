@@ -295,7 +295,15 @@ public sealed class PrusaConnectLocalServerSyncService(
             return null;
         }
 
-        server.LastSyncAttemptAtUtc = _time.GetUtcNow().UtcDateTime;
+        DateTime? latestDeviceStamp = await db.PrusaConnectLocalDevices
+            .Where(d => d.ServerId == serverId)
+            .OrderByDescending(d => d.LastSeenAtUtc)
+            .Select(d => (DateTime?)d.LastSeenAtUtc)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+
+        // Later than any row the failed pass already saved, so those rows read as not listed by this attempt.
+        server.LastSyncAttemptAtUtc = NextAttemptTime(Latest(server.LastSyncAttemptAtUtc, latestDeviceStamp));
         server.LastSyncError = UnexpectedFailure;
         try
         {
@@ -325,26 +333,26 @@ public sealed class PrusaConnectLocalServerSyncService(
             return null;
         }
 
-        DateTime now = _time.GetUtcNow().UtcDateTime;
-        server.LastSyncAttemptAtUtc = now;
+        // Recorded only when the sync finishes, so readers see the previous outcome while it runs (issue #4281).
+        DateTime now = NextAttemptTime(Latest(server.LastSyncAttemptAtUtc, server.Devices.Count == 0 ? null : server.Devices.Max(d => d.LastSeenAtUtc)));
         if (!server.IsEnabled)
         {
-            return await FailAsync(server, "Server is disabled.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "Server is disabled.", ct).ConfigureAwait(false);
         }
 
         if (directory is null)
         {
-            return await FailAsync(server, "The Prusa Connect Local backend is not available.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "The Prusa Connect Local backend is not available.", ct).ConfigureAwait(false);
         }
 
         if (!Uri.TryCreate(server.BaseUrl, UriKind.Absolute, out Uri? origin))
         {
-            return await FailAsync(server, "Server URL is invalid.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "Server URL is invalid.", ct).ConfigureAwait(false);
         }
 
         if (!TryDecryptKey(server.EncryptedApiKey, out string? apiKey))
         {
-            return await FailAsync(server, KeyUnreadable, ct).ConfigureAwait(false);
+            return await FailAsync(server, now, KeyUnreadable, ct).ConfigureAwait(false);
         }
 
         PrusaConnectLocalDeviceListing listed;
@@ -359,7 +367,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Prusa Connect Local server {ServerId} could not be enumerated", server.Id);
-            return await FailAsync(server, DescribeFailure(ex), ct).ConfigureAwait(false);
+            return await FailAsync(server, now, DescribeFailure(ex), ct).ConfigureAwait(false);
         }
 
         HashSet<Guid> seen = UpsertLedger(server, listed, now);
@@ -402,6 +410,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
 
         PropagateServerSettings(context);
+        server.LastSyncAttemptAtUtc = now;
         server.LastSyncSucceededAtUtc = now;
         server.LastSyncError = partialWarning;
         await SaveFencedAsync(ct).ConfigureAwait(false);
@@ -696,11 +705,31 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
     }
 
-    private async Task<PrusaConnectLocalSyncResult> FailAsync(PrusaConnectLocalServer server, string error, CancellationToken ct)
+    private async Task<PrusaConnectLocalSyncResult> FailAsync(PrusaConnectLocalServer server, DateTime attemptAtUtc, string error, CancellationToken ct)
     {
+        server.LastSyncAttemptAtUtc = attemptAtUtc;
         server.LastSyncError = error;
         await SaveFencedAsync(ct).ConfigureAwait(false);
         return new PrusaConnectLocalSyncResult(server.Id, false, error, 0, 0, 0, 0);
+    }
+
+    private static DateTime? Latest(DateTime? a, DateTime? b) => a is null ? b : b is null || a >= b ? a : b;
+
+    /// <summary>
+    /// An attempt time strictly later than every earlier attempt and device sighting, so a repeated or backward
+    /// clock reading cannot make a failure match an earlier success or an old sighting look listed (issue #4281).
+    /// The step is one millisecond so it survives every database's timestamp precision.
+    /// </summary>
+    private DateTime NextAttemptTime(DateTime? latestStamp)
+    {
+        DateTime now = _time.GetUtcNow().UtcDateTime;
+        if (latestStamp is not DateTime latest)
+        {
+            return now;
+        }
+
+        DateTime floor = DateTime.SpecifyKind(latest, DateTimeKind.Utc).AddMilliseconds(1);
+        return now < floor ? floor : now;
     }
 
     private bool TryDecryptKey(string? encrypted, out string? key)
