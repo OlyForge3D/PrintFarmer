@@ -50,6 +50,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @State private var compactIdentityHeight: CGFloat = 0
     @State private var selectorRowHeight: CGFloat = 0
     @State private var pagerHeight: CGFloat = 0
+    @State private var revealGeneration = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -194,12 +195,14 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
-                    // A superseded reveal leaves settling to the newer selection, so a
-                    // quick re-selection neither snaps back nor cuts its scroll short.
-                    let current = $selection
+                    // A superseded reveal leaves settling to the newest one, so a quick
+                    // re-selection (even back to the same panel) never cuts it short.
+                    revealGeneration += 1
+                    let generation = revealGeneration
+                    let latest = $revealGeneration
                     Self.scrollToSelection(
                         selected, animated: previous != selected && !reduceMotion, proxy: proxy
-                    ) { current.wrappedValue }
+                    ) { latest.wrappedValue == generation }
                 }
                 .onChange(of: pinsIdentity) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
@@ -229,7 +232,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
         _ selected: PrinterDetailPanel,
         animated: Bool = false,
         proxy: ScrollViewProxy,
-        settledSelection: (() -> PrinterDetailPanel)? = nil
+        isLatestReveal: (() -> Bool)? = nil
     ) {
         func reveal(_ panel: PrinterDetailPanel) {
             proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
@@ -246,7 +249,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
             withAnimation(.default, completionCriteria: .logicallyComplete) {
                 reveal(selected)
             } completion: {
-                guard (settledSelection?() ?? selected) == selected else { return }
+                guard isLatestReveal?() ?? true else { return }
                 withTransaction(Transaction(animation: nil)) { reveal(selected) }
             }
         }
