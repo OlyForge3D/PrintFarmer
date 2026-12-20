@@ -180,8 +180,14 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             var field = presentField()
             let clear = inline.exists ? app.buttons["farm.search.clear"] : field.buttons["Clear text"]
             if clear.exists {
+                let clearsInline = inline.exists
                 clear.tap()
-                field = presentField()
+                if clearsInline {
+                    // Clear must keep the inline field editing, not close search (#4240).
+                    XCTAssertTrue(inline.exists && app.keyboards.element.exists, "Clear must keep the search field and keyboard")
+                } else {
+                    field = presentField()
+                }
             }
             let current = (field.value as? String) ?? ""
             XCTAssertTrue(
@@ -1713,6 +1719,14 @@ final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTest
         XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
         XCTAssertFalse(app.keyboards.element.waitForExistence(timeout: 2), "Returning to Farm must not refocus search")
         attachScreen("farm-search-after-back")
+
+        // Editing the kept query directly must not hide the field when it empties.
+        let field = app.textFields["farm.search.field"]
+        field.tap()
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.exists, "Clearing a directly edited query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.exists, "Clearing a directly edited query must keep the keyboard")
     }
 
     /// Canary for #4255: with the workaround disabled, the native bar must still swallow the tap.

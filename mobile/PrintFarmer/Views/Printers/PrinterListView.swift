@@ -378,8 +378,6 @@ private struct FarmInlineSearchWorkaround: ViewModifier {
     @Binding var isPresented: Bool
     let isActive: Bool
     @FocusState private var isFocused: Bool
-    /// Set only by a Search request, so the field does not refocus whenever Farm reappears.
-    @State private var focusesOnAppear = false
 
     static func isNeeded(sizeClass: UserInterfaceSizeClass?, dynamicTypeSize: DynamicTypeSize) -> Bool {
         guard #available(iOS 27.2, *) else { return false }
@@ -393,7 +391,9 @@ private struct FarmInlineSearchWorkaround: ViewModifier {
         return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
     }
 
-    /// An active query keeps the field visible, so Farm is never filtered without it.
+    /// Inline search is presented exactly while the field is focused, apart from the moment
+    /// between a Search request and focus. An active query keeps the field visible, so Farm is
+    /// never filtered without it.
     private var isShown: Bool {
         isActive && (isPresented || !text.isEmpty)
     }
@@ -404,18 +404,15 @@ private struct FarmInlineSearchWorkaround: ViewModifier {
                 if isShown { field }
             }
             .onChange(of: isPresented) {
-                guard isActive, isPresented else { return }
-                // A query already shows the field; otherwise it appears in this update.
-                if text.isEmpty { focusesOnAppear = true } else { isFocused = true }
+                // A query already shows the field; otherwise its onAppear focuses it.
+                if isActive && isPresented && !text.isEmpty { isFocused = true }
             }
             .onChange(of: isFocused) {
-                // Return or any other dismissal ends presentation; the query keeps the field shown.
-                if isActive && !isFocused { isPresented = false }
+                // Tapping the field presents search; Return or any other dismissal ends it.
+                if isActive { isPresented = isFocused }
             }
             .onChange(of: isActive) {
-                focusesOnAppear = false
-                // Native search must stay presented for a query that started inline; the inline
-                // field is presented only while focused, and a query keeps it shown.
+                // Native search must stay presented for a query that started inline.
                 isPresented = !isActive && !text.isEmpty
             }
     }
@@ -429,18 +426,21 @@ private struct FarmInlineSearchWorkaround: ViewModifier {
                 .submitLabel(.search)
                 .focused($isFocused)
                 .onAppear {
-                    guard focusesOnAppear else { return }
-                    focusesOnAppear = false
-                    isFocused = true
+                    // Only a Search request presents an unfocused field, so returning to Farm with a
+                    // kept query does not reopen the keyboard.
+                    if isPresented { isFocused = true }
                 }
                 .onSubmit { isFocused = false }
                 .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
                 .accessibilityIdentifier("farm.search.field")
 
             if !text.isEmpty {
-                button("Clear text", icon: "xmark.circle.fill") { text = "" }
-                    .foregroundStyle(Color.pfTextSecondary)
-                    .accessibilityIdentifier("farm.search.clear")
+                button("Clear text", icon: "xmark.circle.fill") {
+                    text = ""
+                    isFocused = true
+                }
+                .foregroundStyle(Color.pfTextSecondary)
+                .accessibilityIdentifier("farm.search.clear")
             }
 
             button("Cancel search", icon: "xmark", action: cancel)
