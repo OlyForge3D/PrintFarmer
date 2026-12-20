@@ -275,7 +275,14 @@ public sealed class PrusaConnectLocalServerService(
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct)
     {
-        if (!await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == serverId, ct).ConfigureAwait(false))
+        // Read the attempt time first: a sync landing before the device read only makes rows newer, never Unknown.
+        var server = await db.PrusaConnectLocalServers
+            .AsNoTracking()
+            .Where(s => s.Id == serverId)
+            .Select(s => new { s.LastSyncAttemptAtUtc })
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (server is null)
         {
             return null;
         }
@@ -287,7 +294,7 @@ public sealed class PrusaConnectLocalServerService(
             .ThenBy(d => d.DeviceId)
             .ToListAsync(ct)
             .ConfigureAwait(false);
-        return await ToDtosAsync(serverId, devices, ct).ConfigureAwait(false);
+        return await ToDtosAsync(serverId, devices, server.LastSyncAttemptAtUtc, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -313,7 +320,13 @@ public sealed class PrusaConnectLocalServerService(
                 _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
             }
 
-            return (await ToDtosAsync(serverId, [device], ct).ConfigureAwait(false))[0];
+            DateTime? lastSyncAttemptAtUtc = await db.PrusaConnectLocalServers
+                .AsNoTracking()
+                .Where(s => s.Id == serverId)
+                .Select(s => s.LastSyncAttemptAtUtc)
+                .FirstOrDefaultAsync(ct)
+                .ConfigureAwait(false);
+            return (await ToDtosAsync(serverId, [device], lastSyncAttemptAtUtc, ct).ConfigureAwait(false))[0];
         }
         finally
         {
@@ -385,6 +398,7 @@ public sealed class PrusaConnectLocalServerService(
     private async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>> ToDtosAsync(
         Guid serverId,
         IReadOnlyList<PrusaConnectLocalDevice> devices,
+        DateTime? lastSyncAttemptAtUtc,
         CancellationToken ct)
     {
         List<Guid> printerIds = devices
@@ -393,12 +407,6 @@ public sealed class PrusaConnectLocalServerService(
             .Distinct()
             .ToList();
         List<Guid> conflictIds = devices.Select(d => d.ConflictPrinterId).OfType<Guid>().Distinct().ToList();
-        DateTime? lastSyncAttemptAtUtc = await db.PrusaConnectLocalServers
-            .AsNoTracking()
-            .Where(s => s.Id == serverId)
-            .Select(s => s.LastSyncAttemptAtUtc)
-            .FirstOrDefaultAsync(ct)
-            .ConfigureAwait(false);
 
         Dictionary<Guid, string> printerNames = printerIds.Count == 0
             ? []
@@ -467,8 +475,10 @@ public sealed class PrusaConnectLocalServerService(
         s.Devices.Count(d => !d.PresentOnServer));
 
     /// <summary>
-    /// A sync stamps <c>LastSyncSucceededAtUtc</c> with its attempt time only when it succeeds, so a success that
-    /// still recorded <c>LastSyncError</c> is the partial-listing warning (issue #4281).
+    /// A sync records its attempt time only when it finishes, stamping <c>LastSyncSucceededAtUtc</c> with the same
+    /// value only on success, so a running sync still reports the previous outcome. Each attempt time is strictly
+    /// later than every earlier stamp, so a failure never matches an earlier success. A success that still recorded
+    /// <c>LastSyncError</c> is the partial-listing warning (issue #4281).
     /// </summary>
     internal static PrusaConnectLocalSyncStatus DescribeLastSync(PrusaConnectLocalServer s)
     {
