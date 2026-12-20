@@ -18,6 +18,8 @@ internal static class PrusaConnectLocalStateMapper
     /// <summary>State-map key holding the printer state.</summary>
     public const string StatePath = "/state";
 
+    private static readonly string[] PrintFileExtensions = [".gcode", ".bgcode", ".gco", ".g"];
+
     private static readonly HashSet<string> KnownStates = new(StringComparer.OrdinalIgnoreCase)
     {
         "IDLE",
@@ -127,6 +129,7 @@ internal static class PrusaConnectLocalStateMapper
         {
             RawActivityState = mapped is null ? null : rawState!.Trim().ToUpperInvariant(),
             ActiveJobElapsedSeconds = elapsed,
+            JobFileName = jobActive ? JobFileName(currentJob!) : null,
         };
     }
 
@@ -143,6 +146,27 @@ internal static class PrusaConnectLocalStateMapper
         if (!string.IsNullOrWhiteSpace(job.DisplayName))
         {
             return job.DisplayName;
+        }
+
+        return JobFileName(job);
+    }
+
+    /// <summary>
+    /// The job's file name, the identity a dispatch uploaded and reconciliation matches against.
+    /// Buddy firmware reports a long file name as an 8.3 alias in the path (<c>SYNTH~1.GCO</c>)
+    /// and the long name as the display name, so a display name that is itself a print file name
+    /// wins; otherwise (for example a title such as <c>Benchy</c>) the last path segment is used.
+    /// </summary>
+    /// <param name="job">The job.</param>
+    /// <returns>The file name, or <c>null</c>.</returns>
+    public static string? JobFileName(PclJob job)
+    {
+        string? display = job.DisplayName?.Trim();
+        if (!string.IsNullOrEmpty(display) &&
+            display.IndexOf('/') < 0 &&
+            PrintFileExtensions.Any(ext => display.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
+        {
+            return display;
         }
 
         if (string.IsNullOrWhiteSpace(job.Path))

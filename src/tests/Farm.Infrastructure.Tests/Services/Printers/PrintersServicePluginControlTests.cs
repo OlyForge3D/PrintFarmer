@@ -113,6 +113,44 @@ public sealed class PrintersServicePluginControlTests
     }
 
     [Theory]
+    [InlineData(BackendControlOperation.Pause)]
+    [InlineData(BackendControlOperation.Resume)]
+    [InlineData(BackendControlOperation.Cancel)]
+    [InlineData(BackendControlOperation.Abort)]
+    public async Task TypedControlClient_PassesProviderOutcomeThrough_WithoutLegacyCall(BackendControlOperation operation)
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOutcomes> typed = client.As<ISupportsControlOutcomes>();
+        BackendControlOutcome refused = BackendControlOutcome.Rejected("core.printer/COMMAND_REFUSED", "not printing");
+        typed.Setup(c => c.PauseWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default)).ReturnsAsync(refused);
+        typed.Setup(c => c.ResumeWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default)).ReturnsAsync(refused);
+        typed.Setup(c => c.CancelWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default)).ReturnsAsync(refused);
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        BackendControlOutcome outcome = await service.ExecuteControlAsync(printer.Id, operation, default);
+
+        outcome.Should().Be(refused);
+        Assert.Single(typed.Invocations);
+    }
+
+    [Fact]
+    public async Task TypedControlClient_ProviderException_IsUnknown()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOutcomes> typed = client.As<ISupportsControlOutcomes>();
+        typed.Setup(c => c.PauseWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default))
+            .ThrowsAsync(new HttpRequestException("lost"));
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default)).Status
+            .Should().Be(BackendControlStatus.Unknown);
+    }
+
+    [Theory]
     [InlineData("home")]
     [InlineData("xy")]
     [InlineData("z")]
