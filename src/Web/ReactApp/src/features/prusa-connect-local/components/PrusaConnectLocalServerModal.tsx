@@ -23,10 +23,22 @@ type FieldErrors = Partial<Record<'name' | 'url' | 'key', string>>;
 
 const KEY_REQUIRED_FOR_NEW_URL = 'Enter the API key to use a different URL.';
 
-/** Compares URLs loosely so a trailing slash or letter case does not demand the key again. */
+/**
+ * Mirrors the server's origin normalization (scheme, host and non-default port, lowercased), so
+ * case, a trailing slash or an explicit default port does not demand the key again. Unparseable
+ * input is left to the server, which rejects it with its own URL error.
+ */
 function sameOrigin(a: string, b: string): boolean {
-  const normalize = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase();
-  return normalize(a) === normalize(b);
+  const origin = (value: string) => {
+    try {
+      return new URL(value.trim()).origin.toLowerCase();
+    } catch {
+      return null;
+    }
+  };
+  const left = origin(a);
+  const right = origin(b);
+  return left === null || right === null || left === right;
 }
 
 export function PrusaConnectLocalServerModal({ server, onClose, onSaved, onSync, isSyncing = false }: PrusaConnectLocalServerModalProps) {

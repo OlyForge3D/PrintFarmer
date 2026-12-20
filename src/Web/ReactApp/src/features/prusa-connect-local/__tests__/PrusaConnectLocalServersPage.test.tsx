@@ -221,6 +221,26 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(api.put).not.toHaveBeenCalled();
   });
 
+  it.each([
+    'https://NORTH-LAB.example.invalid',
+    'https://north-lab.example.invalid/',
+    'https://north-lab.example.invalid:443',
+  ])('keeps the stored key when the URL is only rewritten as %s', async (equivalentUrl) => {
+    api.put.mockResolvedValue({ data: servers[0] });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    const dialog = await screen.findByRole('dialog');
+    const url = within(dialog).getByLabelText(/URL/);
+    await user.clear(url);
+    await user.type(url, equivalentUrl);
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith(`${BASE}/north`, expect.objectContaining({ baseUrl: equivalentUrl, apiKey: undefined })));
+    expect(within(dialog).queryByText('Enter the API key to use a different URL.')).not.toBeInTheDocument();
+  });
+
   it('discards a connection test result once the URL changes', async () => {
     let resolveTest!: (value: unknown) => void;
     api.post.mockReturnValue(new Promise((resolve) => { resolveTest = resolve; }));
