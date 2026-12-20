@@ -725,6 +725,16 @@ App
      `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
      retries are serialized per API process; running several API instances against one
      database can race on enrolment.
+   - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local
+     servers* (`/admin/settings?tab=integrations&sub=prusa-connect-local`, `printers:admin`)
+     lists servers and the selected server's device ledger, and adds, edits, syncs and retries
+     devices. Device rows include `printerName`, `conflictPrinterName` and
+     `conflictServerName` (the other server through which a conflicting printer is enrolled).
+     `POST .../servers/test-connection` (`{ serverId?, baseUrl, apiKey? }`) runs one read-only
+     enumeration and returns `{ succeeded, error, devicesFound }` without saving anything. A
+     blank key uses an existing server's stored key only when the URL equals its saved origin;
+     a different URL requires the key to be re-entered, so a stored key is never sent to a new
+     origin.
 
 ### Catalog Integration
 
