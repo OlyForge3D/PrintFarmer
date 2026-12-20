@@ -3298,7 +3298,6 @@ struct UITestMainThreadStallProbe {
 
     private var meter: UITestMainThreadStallMeter
     private var cpuAtStallStart: TimeInterval?
-    private var lastCPU: TimeInterval?
     private var recent: [(time: TimeInterval, cpu: TimeInterval)] = []
     private var deferredForStarvation = false
     private let starvedLimit: TimeInterval
@@ -3330,12 +3329,27 @@ struct UITestMainThreadStallProbe {
         loadAverage: () -> [Double]?,
         processorCount: Int
     ) -> String? {
+        var sampledLoad: [Double]??
+        func load() -> [Double]? {
+            if let sampledLoad { return sampledLoad }
+            let value = loadAverage()
+            sampledLoad = .some(value)
+            return value
+        }
         // Once deferred, a late watchdog tick is bridged only if the main
-        // thread's CPU advanced across it: the process kept running, starved.
-        // No progress means the whole process was suspended, so timing restarts.
-        let progressed = cpu.flatMap { now in lastCPU.map { now > $0 } } ?? false
-        let fired = meter.tick(beat: beat, at: now, bridgeGap: deferredForStarvation && progressed)
-        lastCPU = cpu
+        // thread kept a starved share of CPU across it: the process kept
+        // running, starved. Less means it was suspended for at least part of
+        // the gap, so timing restarts.
+        var bridgeGap = false
+        if deferredForStarvation, let cpu, let last = recent.last, now > last.time {
+            bridgeGap = Self.isStarved(
+                stalled: now - last.time,
+                mainThreadCPU: cpu - last.cpu,
+                loadAverage: load(),
+                processorCount: processorCount
+            )
+        }
+        let fired = meter.tick(beat: beat, at: now, bridgeGap: bridgeGap)
         // The meter restarts its window whenever it reports zero stall, so the
         // CPU baselines restart with it and all cover the same interval.
         if meter.stalled == 0 {
@@ -3343,13 +3357,15 @@ struct UITestMainThreadStallProbe {
             recent = []
             deferredForStarvation = false
         }
+        // After a bridged gap the baseline can predate the window; that span
+        // already passed the same starvation test when it was bridged.
         if let cpu {
             recent.append((now, cpu))
             while recent.count > 1, recent[1].time <= now - Self.recentWindow { recent.removeFirst() }
         }
         guard fired else { return nil }
         let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
-        let load = loadAverage()
+        let load = load()
         if meter.stalled < starvedLimit, Self.isStarved(
             stalled: meter.stalled,
             mainThreadCPU: consumed,

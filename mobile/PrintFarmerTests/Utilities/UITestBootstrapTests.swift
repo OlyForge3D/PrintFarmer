@@ -239,6 +239,21 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(fired, 40 + 45)
     }
 
+    func test_stallProbe_restartsTimingWhenTheProcessWasSuspendedAfterBrieflyRunning() {
+        // A few ms of main-thread CPU across an 18s gap is far below a starved
+        // share, so the gap is a suspension and the stall restarts.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...22) + Array(40...120)
+        let fired = seconds.first { second in
+            let cpu = second <= 22 ? 0.01 * Double(second) : 0.23 + 0.01 * Double(second - 40)
+            return probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: cpu,
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 40 + 45)
+    }
+
     func test_stallProbe_doesNotDeferAThreadThatBurstThenBlocked() {
         // 0.2s of CPU early, then none: 1% over the stall, but 0% recently.
         var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)

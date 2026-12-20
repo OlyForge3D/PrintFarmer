@@ -125,7 +125,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "error", result["spotlight"].get("output", "")
         ) + ")"
         print(f"IOS_HOST: Spotlight indexing {state}")
-    if args.spotlight_only:
         write_result(args.output, result)
         return 0
     try:
