@@ -1,0 +1,104 @@
+name: iOS 4165 I2' inventory evidence
+on:
+  push:
+    branches: [jpapiez-squad-4165-i2p-phone, jpapiez-squad-4165-i2p-tablet]
+permissions:
+  contents: read
+concurrency:
+  group: ios-4165-4166-direct
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.repository == 'OlyForge3D/PrintFarmer' && github.event.created && github.run_attempt == 1
+    name: Native observations (${{ github.ref_name }})
+    runs-on: xcode-27
+    # 35 setup + 2 x 22 build + 8 x 9 tests + 17 cleanup/upload.
+    timeout-minutes: 200
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_DEVICE_FAMILY: ${{ github.ref_name == 'jpapiez-squad-4165-i2p-phone' && 'iPhone' || 'iPad' }}
+      MODEL: ${{ github.ref_name == 'jpapiez-squad-4165-i2p-phone' && 'iPhone 15' || 'iPad Pro 13-inch (M5)' }}
+      DEVICE_TYPE: ${{ github.ref_name == 'jpapiez-squad-4165-i2p-phone' && 'com.apple.CoreSimulator.SimDeviceType.iPhone-15' || 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB' }}
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+      PROBE: .github/qualify-4165-i2p/proof.py
+    steps:
+      - uses: actions/checkout@v7.0.1
+        timeout-minutes: 5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Admit first creation push only and rebuild every pinned tree
+        id: admission
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 -B -c 'import sys; assert sys.flags.optimize == 0'
+          mkdir evidence
+          python3 -B "$PROBE" admit
+          git rev-list --parents -1 HEAD > evidence/commit.txt
+          shasum -a 256 .github/qualify-4165-i2p/* .github/workflows/ios-4165-i2p.yml > evidence/sources.txt
+
+      - name: Test kit logic with stubbed commands
+        timeout-minutes: 2
+        run: python3 -B -m unittest discover -s .github/qualify-4165-i2p -p 'test_*.py' -v
+
+      - name: Verify standard runtime and create only the diagnostic device
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          (cd mobile && sw_vers > ../evidence/host.txt &&
+            xcodebuild -version > ../evidence/xcode.txt &&
+            ../scripts/ci/resolve-ios-simulator.sh --verify-toolchain)
+          [[ "$(uname -m)" == arm64 && "$(sw_vers -productVersion)" == 27.* ]]
+          xcrun --sdk iphonesimulator --show-sdk-path > evidence/sdk-path.txt
+          xcrun --sdk iphonesimulator --show-sdk-version > evidence/sdk-version.txt
+          xcrun --sdk iphonesimulator --show-sdk-build-version > evidence/sdk-build.txt
+          [[ "$(cat evidence/sdk-version.txt)" == 27.2 && "$(cat evidence/sdk-build.txt)" == 24B8118 ]]
+          python3 -B "$PROBE" create
+
+      # One hard cap across boot, bootstatus and status bar setup.
+      - name: Boot the isolated device with catalog system chrome
+        id: boot
+        timeout-minutes: 20
+        run: python3 -B "$PROBE" boot
+
+      - name: Build the exact candidate tree 0e17ecbf
+        id: after
+        timeout-minutes: 22
+        run: python3 -B "$PROBE" build after
+      - name: After A1-A9 and first-attempt tests
+        if: ${{ !cancelled() && steps.after.outcome == 'success' }}
+        timeout-minutes: 50
+        run: python3 -B "$PROBE" strict after
+
+      - name: Build the Before harness on 9d493d41 separately
+        id: before
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        timeout-minutes: 22
+        run: python3 -B "$PROBE" build before
+      - name: Before BF1-BF3, non-landing, visual parity only
+        if: ${{ !cancelled() && steps.before.outcome == 'success' }}
+        timeout-minutes: 30
+        run: python3 -B "$PROBE" harness before
+
+      - name: Delete only the created device
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python3 -B "$PROBE" cleanup
+
+      - name: Run record and per-attachment SHA-256 manifest
+        if: ${{ always() && steps.admission.outcome == 'success' }}
+        timeout-minutes: 5
+        run: python3 -B "$PROBE" manifest
+
+      - name: Retain raw observations including incomplete and negative results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        timeout-minutes: 12
+        with:
+          name: ios-4165-i2p-${{ env.IOS_SIMULATOR_DEVICE_FAMILY }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7

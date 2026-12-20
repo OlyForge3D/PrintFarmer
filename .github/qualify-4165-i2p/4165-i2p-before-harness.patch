@@ -1,0 +1,58 @@
+diff --git a/mobile/PrintFarmerUITests/PrinterListUITests.swift b/mobile/PrintFarmerUITests/PrinterListUITests.swift
+index eca408fd33efa03625d79bfab8d2272f169a75f8..b7f7c44a3c0a1c6f4afc505bd8b18cb309cb7e2a 100644
+--- a/mobile/PrintFarmerUITests/PrinterListUITests.swift
++++ b/mobile/PrintFarmerUITests/PrinterListUITests.swift
+@@ -128,6 +128,53 @@ final class PrinterListUITests: PrintFarmerUITestCase {
+         add(attachment)
+     }
+ 
++    // #4165 I2' kit harness (BF1/BF2): "Before: 9d493d41, non-landing, visual parity only".
++    func testObserveBeforeDefaultMore() { observeBeforeMore(nil, name: "4165-before-default-open") }
++    func testObserveBeforeLargestMore() {
++        observeBeforeMore("UICTContentSizeCategoryAccessibilityXXXL", name: "4165-before-largest-open")
++    }
++
++    /// Opens More by inventory.filter.more and records it unscrolled; never taps or drags a menu row.
++    private func observeBeforeMore(_ size: String?, name: String) {
++        if let size {
++            relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", size])
++        }
++        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
++        XCTAssertTrue(filament.exists)
++        filament.tap()
++        let more = app.buttons["inventory.filter.more"]
++        XCTAssertTrue(more.waitForExistence(timeout: 8))
++        let filters = app.descendants(matching: .any)["inventory.filters"]
++        for _ in 0..<3 where more.frame.maxX > filters.frame.maxX {
++            filters.swipeLeft()
++        }
++        XCTAssertTrue(more.isHittable)
++        XCTAssertEqual(more.value as? String ?? "", "")
++        more.tap()
++        let noNFC = app.buttons["inventory.filter.no-nfc"]
++        XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
++        let window = app.windows.firstMatch
++        var lines = ["\(name) \(window.horizontalSizeClass) \(window.frame)"]
++        let ids = ["ABS", "ASA", "PETG", "TPU"].map { "inventory.filter.material." + $0 }
++            + ["inventory.filter.no-nfc", "inventory.filter.more"]
++        for id in ids {
++            let matches = app.buttons.matching(identifier: id)
++            lines.append("\(id) count=\(matches.count)")
++            if matches.count == 1 {
++                let button = matches.element
++                lines.append("\(button.label) \(button.value as? String ?? "") \(button.frame)")
++            }
++        }
++        let record = XCTAttachment(string: lines.joined(separator: "\n"))
++        record.name = name + "-identity"
++        record.lifetime = .keepAlways
++        add(record)
++        let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
++        shot.name = name
++        shot.lifetime = .keepAlways
++        add(shot)
++    }
++
+     func testTapPrinterNavigatesToDetail() {
+         openFarm()
+         let printerCard = app.buttons["farm-card-\(printerID)"]
