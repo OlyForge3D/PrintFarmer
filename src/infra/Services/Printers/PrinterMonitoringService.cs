@@ -22,7 +22,9 @@ public interface IPrinterMonitoringReader
         HashSet<Guid> busy = [];
         foreach (Guid id in printerIds)
         {
-            if (await HasActiveWorkAsync(id, ct).ConfigureAwait(false))
+            // Sequential on purpose: implementations may share one DbContext.
+            bool active = await HasActiveWorkAsync(id, ct).ConfigureAwait(false);
+            if (active)
             {
                 _ = busy.Add(id);
             }
@@ -80,14 +82,9 @@ public sealed class PrinterMonitoringService(
                     || job.Status == PrintJobStatus.Printing || job.Status == PrintJobStatus.Paused))
             .Select(job => job.AssignedPrinterId!.Value).Distinct().ToListAsync(ct).ConfigureAwait(false);
         HashSet<Guid> busy = withJobs.ToHashSet();
-        foreach (Guid id in printerIds)
-        {
-            if (!busy.Contains(id) && statusCache.GetSnapshot(id)?.Status is { IsOnline: true } status
-                && PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State))
-            {
-                _ = busy.Add(id);
-            }
-        }
+        busy.UnionWith(printerIds.Where(id => !busy.Contains(id)
+            && statusCache.GetSnapshot(id)?.Status is { IsOnline: true } status
+            && PrinterStateClassifier.IsActivePrintingJob(status.RawActivityState ?? status.State)).ToList());
 
         return busy;
     }

@@ -456,11 +456,7 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
                     apiKey),
                 ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Adding Prusa Connect Local device {DeviceId} as a new printer failed", device.DeviceId);
             db.ChangeTracker.Clear();
