@@ -185,7 +185,8 @@ needed. It treats the command as `pending` (accepted, not yet confirmed) until:
   sent (paused for Pause, printing for Resume, stopped/idle/ready for Cancel).
   It must be seen outside that state first, at or after the send, so a printer
   already in the requested state does not confirm a new command. Only state
-  from the endpoint the command was sent to counts.
+  from the endpoint the command was sent to counts; if the printer is repointed
+  before the command reaches it, no `completion` is returned.
   The printer acknowledging the command is reported as `printerAccepted: true`
   but is not proof of its effect.
 - `failed`: the printer or its host explicitly failed or refused the command.

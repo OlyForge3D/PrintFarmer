@@ -6,6 +6,7 @@ using Farm.Infrastructure.Repositories.UnitOfWork;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -148,6 +149,60 @@ public sealed class PrintersServicePluginControlTests
 
         (await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default)).Status
             .Should().Be(BackendControlStatus.Unknown);
+    }
+
+    [Fact]
+    public async Task TypedControlClient_ActivityDuringLookup_PrecedesTheEvidenceBoundary()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+        using var verifier = new PrintControlVerifier(
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger<PrintControlVerifier>.Instance);
+        var lookup = new TaskCompletionSource<Printer?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOutcomes> typed = client.As<ISupportsControlOutcomes>();
+        typed.Setup(c => c.PauseWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default))
+            .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: false));
+        PrintersService service = CreateService(db, printer, client.Object, lookup: lookup, controlVerifier: verifier);
+        string endpoint = PrintControlVerifier.EndpointFingerprint(printer);
+        verifier.ObservePrinterActivity(printer, ObservedPrintActivity.Printing);
+
+        Task<BackendControlOutcome> send = service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default);
+        verifier.ObservePrinterActivity(printer, ObservedPrintActivity.Paused);
+        typed.VerifyNoOtherCalls();
+        lookup.SetResult(printer);
+        BackendControlOutcome outcome = await send.WaitAsync(TimeSpan.FromSeconds(5));
+
+        outcome.EvidenceBaseline.Should().NotBeNull();
+        outcome.EvidenceBaseline!.Value.Endpoint.Should().Be(endpoint);
+        outcome.EvidenceBaseline.Value.Activity.Should().Be(ObservedPrintActivity.Paused);
+        verifier.Begin(printer.Id, endpoint, BackendControlOperation.Pause, "cmd-1", outcome.EvidenceBaseline.Value)!
+            .Status.Should().Be(PrintControlVerificationStatus.Pending, "the printer paused before the provider was called");
+    }
+
+    [Fact]
+    public async Task TypedControlClient_ActivityDuringTheProviderCall_FollowsTheEvidenceBoundary()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.PrusaConnectLocal);
+        using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+        using var verifier = new PrintControlVerifier(
+            services.GetRequiredService<IServiceScopeFactory>(), NullLogger<PrintControlVerifier>.Instance);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        Mock<ISupportsControlOutcomes> typed = client.As<ISupportsControlOutcomes>();
+        typed.Setup(c => c.PauseWithOutcomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), default))
+            .Callback(() => verifier.ObservePrinterActivity(printer, ObservedPrintActivity.Paused))
+            .ReturnsAsync(BackendControlOutcome.Accepted("cmd-1", completionPending: false));
+        PrintersService service = CreateService(db, printer, client.Object, controlVerifier: verifier);
+        string endpoint = PrintControlVerifier.EndpointFingerprint(printer);
+        verifier.ObservePrinterActivity(printer, ObservedPrintActivity.Printing);
+
+        BackendControlOutcome outcome = await service.ExecuteControlAsync(printer.Id, BackendControlOperation.Pause, default);
+
+        outcome.EvidenceBaseline!.Value.Activity.Should().Be(ObservedPrintActivity.Printing);
+        verifier.Begin(printer.Id, endpoint, BackendControlOperation.Pause, "cmd-1", outcome.EvidenceBaseline.Value)!
+            .Status.Should().Be(PrintControlVerificationStatus.Completed);
     }
 
     [Theory]
@@ -545,7 +600,8 @@ public sealed class PrintersServicePluginControlTests
 
     private static PrintersService CreateService(
         AppDbContext db, Printer printer, IBackendClient client, IPrinterStatusClientFactory? statusClientFactory = null,
-        Farm.Infrastructure.Services.Interfaces.ISpoolmanService? spoolmanService = null, TaskCompletionSource<Printer?>? lookup = null)
+        Farm.Infrastructure.Services.Interfaces.ISpoolmanService? spoolmanService = null, TaskCompletionSource<Printer?>? lookup = null,
+        PrintControlVerifier? controlVerifier = null)
     {
         var printers = new Mock<IPrintersRepository>();
         printers.Setup(repository => repository.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>()))
@@ -575,6 +631,7 @@ public sealed class PrintersServicePluginControlTests
             spoolmanService ?? Mock.Of<Farm.Infrastructure.Services.Interfaces.ISpoolmanService>(),
             Mock.Of<Farm.Infrastructure.Services.Cameras.IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
-            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>());
+            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>(),
+            controlVerifier: controlVerifier);
     }
 }

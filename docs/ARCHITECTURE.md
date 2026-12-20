@@ -698,7 +698,9 @@ App
      telemetry service feeds it every published device state and every
      `com.prusa.connect.device.command.settled` event; both can arrive before the HTTP reply, so
      it buffers them and counts only state published after the send, from the endpoint the
-     command was sent to. A transition into the matching state (paused, printing, or
+     command was sent to. The boundary is captured after the printer lookup and preflight
+     checks, immediately before the provider client is called; if the printer was repointed
+     before that call, no completion handle is issued. A transition into the matching state (paused, printing, or
      stopped/idle/ready) completes the command; the printer must first be seen outside that
      state at or after the send, so a printer already there does not confirm it. An explicit
      failure or refusal fails it and overrides any earlier verdict. One bounded command-record read runs 5 seconds after the send; it is a starting point,

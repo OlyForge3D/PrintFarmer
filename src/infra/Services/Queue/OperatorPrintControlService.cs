@@ -163,11 +163,12 @@ public sealed class OperatorPrintControlService(
             logger.LogWarning(ex, "No queue snapshot for {Operation} on {PrinterId}; sending without a job transition", operation, printerId);
         }
 
-        // Only printer activity published after the send starts can confirm the command.
-        PrintControlEvidenceBaseline baseline = default;
+        // Fallback boundary for services that do not report one; the printers service captures a tighter one
+        // after its lookup and preflight checks, immediately before calling the provider client.
+        PrintControlEvidenceBaseline fallbackBaseline = default;
         async Task<BackendControlOutcome> SendWithBaselineAsync()
         {
-            baseline = verifier?.CaptureBaseline(printerId, printer.EndpointHash) ?? default;
+            fallbackBaseline = verifier?.CaptureBaseline(printerId, printer.EndpointHash) ?? default;
             return await SendAsync(printerId, operation, ct);
         }
 
@@ -181,7 +182,7 @@ public sealed class OperatorPrintControlService(
         // The printer recorded this id even if bookkeeping below downgrades the result to unknown.
         // The server verifies it from provider evidence; the handle lets callers read that verdict.
         ControlCompletionHandle? completion = outcome.Status is BackendControlStatus.Accepted or BackendControlStatus.Unknown
-            ? TryIssueCompletion(printerId, printer.EndpointHash, operation, outcome.ProviderCommandId, baseline)
+            ? TryIssueCompletion(printerId, printer.EndpointHash, operation, outcome.ProviderCommandId, outcome.EvidenceBaseline ?? fallbackBaseline)
             : null;
 
         try
@@ -257,6 +258,13 @@ public sealed class OperatorPrintControlService(
     {
         if (completionReferences is null || string.IsNullOrWhiteSpace(providerCommandId))
         {
+            return null;
+        }
+
+        // The printer was repointed between the snapshot and the send: its evidence cannot be bound to this handle.
+        if (baseline.Endpoint is { } sentTo && !string.Equals(sentTo, endpointFingerprint, StringComparison.Ordinal))
+        {
+            logger.LogWarning("Printer {PrinterId} changed endpoint before {Operation} was sent; completion is not tracked", printerId, operation);
             return null;
         }
 

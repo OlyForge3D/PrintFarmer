@@ -482,6 +482,46 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
     }
 
     [Fact]
+    public async Task PauseAsync_UsesTheBaselineTheServiceCapturedAtTheProviderCall()
+    {
+        await using AppDbContext db = CreateContext();
+        string endpoint = PrintControlVerifier.EndpointFingerprint(SeededPrinter);
+        verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Printing);
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                // Paused during the service's own lookup, before its provider-call boundary.
+                verifier.ObservePrinterActivity(SeededPrinter, ObservedPrintActivity.Paused);
+                return BackendControlOutcome.Accepted("late-boundary", completionPending: false) with
+                {
+                    EvidenceBaseline = verifier.CaptureBaseline(printerId, endpoint),
+                };
+            });
+
+        CommandResult result = Assert.IsType<CommandResult>((await CreateCompletionController(db).PauseAsync(printerId, default)).Value);
+
+        Assert.Equal(PrintControlVerificationStatus.Pending, verifier.Find(printerId, "late-boundary", endpoint)?.Status);
+        Assert.NotNull(result.Completion);
+    }
+
+    [Fact]
+    public async Task PauseAsync_SentToAnotherEndpointThanTheSnapshot_OffersNoCompletionRead()
+    {
+        await using AppDbContext db = CreateContext();
+        printers.Setup(p => p.ExecuteControlAsync(printerId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted("repointed", completionPending: false) with
+            {
+                EvidenceBaseline = verifier.CaptureBaseline(printerId, "another-endpoint"),
+            });
+
+        CommandResult result = Assert.IsType<CommandResult>((await CreateCompletionController(db).PauseAsync(printerId, default)).Value);
+
+        Assert.True(result.Success);
+        Assert.Null(result.Completion);
+        Assert.Null(verifier.Find(printerId, "repointed", "another-endpoint"));
+    }
+
+    [Fact]
     public async Task GetControlCompletionAsync_ValidReferenceTheServerNoLongerHolds_IsUnknownNotFailed()
     {
         await using AppDbContext db = CreateContext();

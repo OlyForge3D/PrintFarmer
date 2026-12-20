@@ -66,6 +66,7 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <param name="spoolmanStatusCache">Optional shared status-path spool cache (issue #2338) used by <see cref="GetAllCompleteDtosAsync"/>'s DB fallback to coalesce repeated spool lookups and bound their concurrency/timeout; null falls back to direct (uncached) <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/> reads</param>
 /// <param name="cameraSyncTrigger">Optional trigger that queues plugin camera discovery for newly created printers (issue #3328)</param>
 /// <param name="spoolBindingMutationGate">Optional coordination with central spool deletion.</param>
+/// <param name="controlVerifier">Optional verifier whose evidence baseline is captured at the provider-call boundary.</param>
 /// <exception cref="ArgumentNullException">Thrown if any dependency is null</exception>
 public class PrintersService(
     IUnitOfWork unitOfWork,
@@ -91,7 +92,8 @@ public class PrintersService(
     Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
     Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache? spoolmanStatusCache = null,
     Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
-    SpoolBindingMutationGate? spoolBindingMutationGate = null) : IPrintersService
+    SpoolBindingMutationGate? spoolBindingMutationGate = null,
+    PrintControlVerifier? controlVerifier = null) : IPrintersService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -4191,7 +4193,9 @@ public class PrintersService(
         {
             if (controlClient is ISupportsControlOutcomes typedClient && operation != BackendControlOperation.EmergencyStop)
             {
-                return operation switch
+                // Only activity published after this point, past every lookup and preflight check, can confirm it.
+                PrintControlEvidenceBaseline? baseline = controlVerifier?.CaptureBaseline(id, PrintControlVerifier.EndpointFingerprint(printer));
+                BackendControlOutcome typedOutcome = operation switch
                 {
                     BackendControlOperation.Pause =>
                         await typedClient.PauseWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false),
@@ -4204,6 +4208,7 @@ public class PrintersService(
                         await typedClient.CancelWithOutcomeAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false),
                     _ => BackendControlOutcome.Rejected("control_unsupported", "The lifecycle operation is not supported."),
                 };
+                return typedOutcome with { EvidenceBaseline = baseline };
             }
 
             bool accepted = operation switch

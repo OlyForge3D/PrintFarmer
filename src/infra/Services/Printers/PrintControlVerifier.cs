@@ -96,7 +96,8 @@ public sealed record PrintControlVerification(
 /// <summary>Evidence position and printer activity captured immediately before a command is sent.</summary>
 /// <param name="Sequence">Only evidence after this position counts.</param>
 /// <param name="Activity">The printer's last reported activity from the same endpoint, when known.</param>
-public readonly record struct PrintControlEvidenceBaseline(long Sequence, ObservedPrintActivity? Activity);
+/// <param name="Endpoint">Fingerprint of the endpoint the command was about to be sent to.</param>
+public readonly record struct PrintControlEvidenceBaseline(long Sequence, ObservedPrintActivity? Activity, string? Endpoint = null);
 
 /// <summary>Receives provider evidence about printers and the commands sent to them.</summary>
 /// <remarks>
@@ -214,7 +215,8 @@ public sealed class PrintControlVerifier : IPrintControlEvidenceSink, IDisposabl
         {
             return new(
                 _sequence,
-                _activity.TryGetValue(printerId, out ActivityLog? log) && log.Endpoint == endpointFingerprint ? log.Latest : null);
+                _activity.TryGetValue(printerId, out ActivityLog? log) && log.Endpoint == endpointFingerprint ? log.Latest : null,
+                endpointFingerprint);
         }
     }
 

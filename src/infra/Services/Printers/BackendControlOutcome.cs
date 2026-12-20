@@ -41,6 +41,12 @@ public sealed record BackendControlOutcome(
     /// <summary>Whether the provider reported the accepted command is still being carried out.</summary>
     public bool CompletionPending { get; init; }
 
+    /// <summary>
+    /// Evidence baseline captured immediately before the provider client was called, after every lookup and
+    /// preflight check. Null when the service did not reach a verifiable provider call.
+    /// </summary>
+    public PrintControlEvidenceBaseline? EvidenceBaseline { get; init; }
+
     public static BackendControlOutcome Accepted() =>
         new(BackendControlStatus.Accepted);
 
