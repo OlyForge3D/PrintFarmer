@@ -469,15 +469,6 @@ struct AddSpoolView: View {
         }
     }
 
-    /// A non-optional numeric field keeps its last parsed value when emptied, so an
-    /// empty field could save a stale weight. Map empty to NaN, which validation rejects.
-    private static func emptyAsInvalid(_ value: Binding<Double>) -> Binding<Double?> {
-        Binding(
-            get: { value.wrappedValue.isNaN ? nil : value.wrappedValue },
-            set: { value.wrappedValue = $0 ?? .nan }
-        )
-    }
-
     /// The correction sits inside the field's own row, so showing or clearing it never
     /// inserts a Form row that could take keyboard focus from the field (#4126).
     private func weightRow(
@@ -495,7 +486,7 @@ struct AddSpoolView: View {
                 DynamicTypeText(text: title)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
-                    TextField("grams", value: Self.emptyAsInvalid(value), format: .number)
+                    TextField("grams", value: value.weightEntry, format: WeightEntryFormat())
                         #if os(iOS)
                         .keyboardType(.decimalPad)
                         #endif
@@ -514,8 +505,43 @@ struct AddSpoolView: View {
                     .font(.footnote)
                     .foregroundStyle(Color.pfError)
                     .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("\(identifier).error")
+                    // The field's label already carries the correction; avoid a second reading.
+                    .accessibilityHidden(true)
             }
         }
+    }
+}
+
+/// Weight entry that never leaves a stale value behind its text (#4126). A numeric
+/// field keeps its last parsed value when emptied or given unparseable text; this
+/// style parses both to nil, which `weightEntry` stores as an invalid NaN weight.
+struct WeightEntryFormat: ParseableFormatStyle {
+    var parseStrategy: Strategy { Strategy() }
+
+    func format(_ value: Double?) -> String {
+        value.map { $0.formatted(.number) } ?? ""
+    }
+
+    struct Strategy: ParseStrategy {
+        func parse(_ value: String) throws -> Double? {
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            // Unlike the number format style, NumberFormatter rejects trailing text
+            // such as "1.2.3" or "12g" instead of keeping a parsed prefix.
+            let formatter = NumberFormatter()
+            formatter.numberStyle = .decimal
+            formatter.locale = .autoupdatingCurrent
+            return formatter.number(from: text)?.doubleValue
+        }
+    }
+}
+
+extension Binding where Value == Double {
+    /// Presents NaN as an empty entry and stores a missing entry as NaN.
+    var weightEntry: Binding<Double?> {
+        Binding<Double?>(
+            get: { wrappedValue.isNaN ? nil : wrappedValue },
+            set: { wrappedValue = $0 ?? .nan }
+        )
     }
 }

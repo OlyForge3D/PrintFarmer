@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import PrintFarmer
 
@@ -279,6 +280,38 @@ final class AddSpoolViewModelTests: XCTestCase {
         await viewModel.saveSpool()
         XCTAssertEqual(service.createSpoolCallCount, 1)
         XCTAssertEqual(service.createSpoolCalledWith?.initialWeight, 750)
+    }
+
+    func testDirectSaveNamesTheInvalidWeight() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = -1
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, AddSpoolViewModel.spoolWeightCorrection)
+        viewModel.spoolWeightG = 0
+        viewModel.totalWeightG = .nan
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, AddSpoolViewModel.totalWeightCorrection)
+        XCTAssertEqual(service.createSpoolCallCount, 0)
+    }
+
+    func testWeightEntryNeverKeepsAStaleValueBehindItsText() throws {
+        let strategy = WeightEntryFormat().parseStrategy
+        for text in ["", "  ", "abc", "1.2.3", "12g"] {
+            XCTAssertNil(try strategy.parse(text), "'\(text)' must not parse to a weight")
+        }
+        XCTAssertEqual(try strategy.parse("750"), 750)
+        XCTAssertEqual(try strategy.parse("1."), 1, "A decimal point mid-entry must not flash a correction.")
+        XCTAssertEqual(try strategy.parse("0.5"), 0.5)
+        XCTAssertEqual(try strategy.parse(WeightEntryFormat().format(1000)), 1000)
+        XCTAssertEqual(WeightEntryFormat().format(nil), "")
+
+        var stored = 1000.0
+        let entry = Binding(get: { stored }, set: { stored = $0 }).weightEntry
+        entry.wrappedValue = nil
+        XCTAssertTrue(stored.isNaN, "A missing entry must be stored as an invalid weight.")
+        XCTAssertNil(entry.wrappedValue)
+        entry.wrappedValue = 750
+        XCTAssertEqual(stored, 750)
     }
 
     func testZeroSpoolWeightStillOmitsOptionalSpoolWeight() async {

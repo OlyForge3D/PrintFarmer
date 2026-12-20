@@ -65,29 +65,26 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         let save = app.buttons["addSpool.save"]
         let total = weightField("Total weight in grams")
         let spool = weightField("Spool weight in grams")
-        let totalError = app.staticTexts["addSpool.totalWeight.error"]
-        let spoolError = app.staticTexts["addSpool.spoolWeight.error"]
-        let totalMessage = "Total weight must be greater than 0 g."
+        let totalMessage = "Total weight must be greater than 0\u{00A0}g."
+        let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
 
         try replaceWeight(spool, with: "0")
-        XCTAssertFalse(spoolError.exists, "A zero spool weight is valid.")
+        XCTAssertFalse(spool.label.contains(spoolMessage), "A zero spool weight is valid.")
         XCTAssertTrue(save.isEnabled, "A zero spool weight must not disable Save.")
+        // Focus the total (still valid) so both weight rows are loaded before measuring.
+        try replaceWeight(total, with: "1000")
+        XCTAssertTrue(save.isEnabled)
+        let validGap = spool.frame.minY - total.frame.minY
 
         try replaceWeight(total, with: "0")
         attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
-        XCTAssertTrue(totalError.waitForExistence(timeout: 5), "The invalid total must be explained on its field.")
-        XCTAssertEqual(totalError.label, totalMessage)
-        XCTAssertFalse(save.isEnabled)
-        XCTAssertFalse(spoolError.exists)
-        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true, "Feedback must not take focus while typing.")
+        try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+        XCTAssertFalse(spool.label.contains(spoolMessage))
         XCTAssertEqual(total.value as? String, "0")
         XCTAssertEqual(spool.value as? String, "0")
-        XCTAssertTrue(total.label.contains(totalMessage), "VoiceOver must hear the correction when revisiting the field.")
 
         try replaceWeight(total, with: "750")
-        XCTAssertTrue(totalError.waitForNonExistence(timeout: 5), "Correcting the total must clear its message.")
-        XCTAssertFalse(total.label.contains(totalMessage))
-        XCTAssertTrue(save.isEnabled)
+        try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
         XCTAssertEqual(spool.value as? String, "0")
         attachScreenshot(named: "add-spool-restored-total-\(suffix)")
 
@@ -99,18 +96,46 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
             "The selected filament must be kept through invalid entry."
         )
 
-        // An emptied total must not keep a stale parsed weight behind a placeholder.
-        try replaceWeight(total, with: "")
-        XCTAssertTrue(totalError.waitForExistence(timeout: 5), "An empty total must be explained.")
-        XCTAssertFalse(save.isEnabled, "An empty total must not save a stale weight.")
-        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true)
-        try replaceWeight(total, with: "750")
-        XCTAssertTrue(totalError.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(save.isEnabled)
+        // Empty or unparseable entries must not keep a stale weight behind their text.
+        for entry in ["", "1.2.3"] {
+            try replaceWeight(total, with: entry)
+            try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+            try replaceWeight(total, with: "750")
+            try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+        }
 
         try spoolTap(app.buttons["addSpool.cancel"])
         XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
         XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Invalid entry must never write a spool.")
+    }
+
+    /// The visible correction is hidden from accessibility (the field's label carries it),
+    /// so prove it is laid out by the spool row moving down within the same section.
+    private func assertTotalExplained(
+        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
+    ) throws {
+        let explained = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", message), object: total
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
+                       "VoiceOver must hear the correction on the invalid field.")
+        XCTAssertGreaterThan(spool.frame.minY - total.frame.minY, validGap + 8,
+                             "The correction must be shown inline below its field.")
+        XCTAssertFalse(app.buttons["addSpool.save"].isEnabled)
+        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true,
+                       "Feedback must not take focus while typing.")
+    }
+
+    private func assertTotalCleared(
+        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
+    ) throws {
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: total
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
+                       "Correcting the total must clear its message.")
+        XCTAssertEqual(spool.frame.minY - total.frame.minY, validGap, accuracy: 1)
+        XCTAssertTrue(app.buttons["addSpool.save"].isEnabled)
     }
 
     private func weightField(_ label: String) -> XCUIElement {
@@ -118,8 +143,9 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
     }
 
     private func replaceWeight(_ field: XCUIElement, with text: String) throws {
-        // Large text keeps lower Form rows unloaded until they are scrolled into view.
-        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeUp() }
+        // Large text keeps off-screen Form rows unloaded; search below first, then above.
+        for _ in 0..<4 where !(field.exists && field.isHittable) { app.swipeUp() }
+        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeDown(velocity: .slow) }
         try spoolRequire(field)
         if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
