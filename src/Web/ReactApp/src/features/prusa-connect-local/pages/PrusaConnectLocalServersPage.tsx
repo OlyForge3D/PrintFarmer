@@ -17,6 +17,7 @@ import { parseApiDateTime } from '@/common/utils/datetime';
 import { getErrorMessage } from '@/common/utils/apiErrors';
 import { DevicePrinterLink, DeviceStatusCell } from '@/features/prusa-connect-local/components/DeviceStatusCell';
 import { PrusaConnectLocalServerModal } from '@/features/prusa-connect-local/components/PrusaConnectLocalServerModal';
+import { ResolveDeviceModal, UndoResolutionModal } from '@/features/prusa-connect-local/components/ResolveDeviceModal';
 import {
   usePrusaConnectLocalDevices,
   usePrusaConnectLocalServers,
@@ -38,6 +39,7 @@ function syncTime(value: string | null): number | null {
 }
 
 type ModalState = { mode: 'add' } | { mode: 'edit'; server: PrusaConnectLocalServer } | null;
+type DeviceDialogState = { kind: 'resolve' | 'undo'; device: PrusaConnectLocalDevice } | null;
 
 export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePageProps) {
   const { data: servers = [], isLoading, error } = usePrusaConnectLocalServers();
@@ -203,6 +205,7 @@ interface ServerDevicesSectionProps {
 function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevicesSectionProps) {
   const { data: devices = [], isLoading, error } = usePrusaConnectLocalDevices(server.id);
   const retryMutation = useRetryPrusaConnectLocalDevice();
+  const [dialog, setDialog] = useState<DeviceDialogState>(null);
   const { headerProps, sortDataByValues } = useTableSort<'name' | 'model'>('name');
   const sortedDevices = sortDataByValues(devices, {
     name: (d) => d.name?.toLowerCase(),
@@ -269,6 +272,8 @@ function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevic
                       device={device}
                       onRetry={handleRetry}
                       isRetrying={retryMutation.isPending && retryMutation.variables?.deviceRowId === device.id}
+                      onResolve={(d) => setDialog({ kind: 'resolve', device: d })}
+                      onUndo={(d) => setDialog({ kind: 'undo', device: d })}
                     />
                   </TableCell>
                   <TableCell><DevicePrinterLink device={device} /></TableCell>
@@ -281,6 +286,12 @@ function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevic
       <p className="border-t border-pf-border px-4 py-2 text-xs text-pf-text-secondary">
         Newly added printers start with auto-dispatch off.
       </p>
+      {dialog?.kind === 'resolve' && (
+        <ResolveDeviceModal key={dialog.device.id} server={server} device={dialog.device} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === 'undo' && (
+        <UndoResolutionModal key={dialog.device.id} server={server} device={dialog.device} onClose={() => setDialog(null)} />
+      )}
     </section>
   );
 }

@@ -1,0 +1,192 @@
+import { useId, useState } from 'react';
+import { toast } from 'sonner';
+import { Alert, Button, RadioGroup, Spinner } from '@/common/components/ui';
+import type { RadioOption } from '@/common/components/ui';
+import { Modal } from '@/common/components/modals/Modal';
+import { getErrorMessage } from '@/common/utils/apiErrors';
+import {
+  usePrusaConnectLocalResolutionCandidates,
+  useResolvePrusaConnectLocalDevice,
+  useUndoPrusaConnectLocalResolution,
+} from '@/features/prusa-connect-local/hooks/usePrusaConnectLocalServers';
+import type { PrusaConnectLocalDevice, PrusaConnectLocalResolutionCandidate, PrusaConnectLocalServer } from '@/types/api';
+
+const ADD_AS_NEW = 'new';
+const BACKEND_LABELS: Record<PrusaConnectLocalResolutionCandidate['backend'], string> = {
+  PrusaLink: 'PrusaLink',
+  PrusaConnectLocal: 'Prusa Connect Local',
+};
+
+function deviceLabel(device: PrusaConnectLocalDevice): string {
+  return device.name ?? 'this device';
+}
+
+function candidateOption(candidate: PrusaConnectLocalResolutionCandidate): RadioOption {
+  const details = [
+    BACKEND_LABELS[candidate.backend],
+    candidate.modelKnown ? candidate.modelName : 'model unknown',
+    candidate.host,
+  ].filter(Boolean).join(' · ');
+  const reason = candidate.unavailableReason ? ` (${candidate.unavailableReason})` : '';
+  return {
+    value: candidate.printerId,
+    label: `${candidate.name} — ${details}${reason}`,
+    disabled: !!candidate.unavailableReason,
+  };
+}
+
+interface ResolveDeviceModalProps {
+  server: PrusaConnectLocalServer;
+  device: PrusaConnectLocalDevice;
+  onClose: () => void;
+}
+
+/** Asks which PrintFarmer printer a device is, then confirms switching it in place or adding a new printer. */
+export function ResolveDeviceModal({ server, device, onClose }: ResolveDeviceModalProps) {
+  const questionId = useId();
+  const { data: candidates = [], isLoading, error } = usePrusaConnectLocalResolutionCandidates(server.id, device.id);
+  const resolveMutation = useResolvePrusaConnectLocalDevice();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const name = deviceLabel(device);
+  const chosen = candidates.find((c) => c.printerId === selected) ?? null;
+
+  const identity = [device.model, device.serial ? `serial ${device.serial}` : null].filter(Boolean).join(', ');
+  const options: RadioOption[] = [
+    ...candidates.map(candidateOption),
+    { value: ADD_AS_NEW, label: 'Not in PrintFarmer — add as a new printer' },
+  ];
+
+  const handleConfirm = async () => {
+    setSubmitError(null);
+    try {
+      await resolveMutation.mutateAsync({
+        serverId: server.id,
+        deviceRowId: device.id,
+        request: chosen ? { printerId: chosen.printerId } : { addAsNew: true },
+      });
+      toast.success(chosen ? `Switched ${chosen.name} to ${name}.` : `Added ${name} as a new printer.`);
+      onClose();
+    } catch (err) {
+      setSubmitError(getErrorMessage(err, 'The device could not be resolved.'));
+    }
+  };
+
+  if (confirming) {
+    const title = chosen ? `Switch ${chosen.name} to Prusa Connect Local?` : `Add ${name} as a new printer?`;
+    return (
+      <Modal
+        isOpen
+        onClose={onClose}
+        title={title}
+        size="md"
+        isDisabled={resolveMutation.isPending}
+        footer={(
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setConfirming(false)} disabled={resolveMutation.isPending}>Back</Button>
+            <Button variant="primary" onClick={handleConfirm} loading={resolveMutation.isPending}>
+              {chosen ? 'Switch printer' : 'Add printer'}
+            </Button>
+          </div>
+        )}
+      >
+        <div className="space-y-3 text-sm text-pf-text-primary">
+          {chosen ? (
+            <p>
+              {chosen.name} keeps its history, stats and settings. It will connect through {server.name}
+              {chosen.host ? ` instead of ${chosen.host}` : ''}. Its {BACKEND_LABELS[chosen.backend]} address and
+              credentials are kept encrypted so you can switch back.
+            </p>
+          ) : (
+            <p>Only do this if {name} is not already in PrintFarmer. Otherwise one printer will appear twice.</p>
+          )}
+          {submitError && <Alert variant="error">{submitError}</Alert>}
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={`Resolve ${name}`}
+      size="md"
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={() => setConfirming(true)} disabled={!selected}>Continue</Button>
+        </div>
+      )}
+    >
+      <div className="space-y-3">
+        <p id={questionId} className="text-sm text-pf-text-primary">
+          Which PrintFarmer printer is &ldquo;{name}&rdquo;{identity ? ` (${identity})` : ''}?
+        </p>
+        {isLoading ? (
+          <div className="flex justify-center py-4" role="status" aria-label="Loading printers">
+            <Spinner />
+          </div>
+        ) : error ? (
+          <Alert variant="error">{getErrorMessage(error, 'Failed to load printers.')}</Alert>
+        ) : (
+          <RadioGroup
+            name={`resolve-${device.id}`}
+            options={options}
+            value={selected ?? undefined}
+            onChange={setSelected}
+            aria-labelledby={questionId}
+          />
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+interface UndoResolutionModalProps {
+  server: PrusaConnectLocalServer;
+  device: PrusaConnectLocalDevice;
+  onClose: () => void;
+}
+
+/** Confirms switching a manually linked printer back to its earlier connection. */
+export function UndoResolutionModal({ server, device, onClose }: UndoResolutionModalProps) {
+  const undoMutation = useUndoPrusaConnectLocalResolution();
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const printer = device.printerName ?? 'the printer';
+
+  const handleUndo = async () => {
+    setSubmitError(null);
+    try {
+      await undoMutation.mutateAsync({ serverId: server.id, deviceRowId: device.id });
+      toast.success(`Switched ${printer} back.`);
+      onClose();
+    } catch (err) {
+      setSubmitError(getErrorMessage(err, 'The printer could not be switched back.'));
+    }
+  };
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={`Switch ${printer} back?`}
+      size="md"
+      isDisabled={undoMutation.isPending}
+      footer={(
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={undoMutation.isPending}>Cancel</Button>
+          <Button variant="primary" onClick={handleUndo} loading={undoMutation.isPending}>Switch back</Button>
+        </div>
+      )}
+    >
+      <div className="space-y-3 text-sm text-pf-text-primary">
+        <p>
+          {printer} returns to its earlier address and credentials. {deviceLabel(device)} will need resolving again.
+        </p>
+        {submitError && <Alert variant="error">{submitError}</Alert>}
+      </div>
+    </Modal>
+  );
+}

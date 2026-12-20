@@ -21,6 +21,7 @@ function device(overrides: Partial<PrusaConnectLocalDevice>): PrusaConnectLocalD
     printerName: null,
     conflictPrinterName: null,
     conflictServerName: null,
+    canUndoResolution: false,
     ...overrides,
   };
 }

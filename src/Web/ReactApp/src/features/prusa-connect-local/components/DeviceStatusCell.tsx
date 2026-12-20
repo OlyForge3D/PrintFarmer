@@ -1,17 +1,21 @@
 import { Link } from 'react-router';
 import { Badge, Button, InfoTooltip } from '@/common/components/ui';
-import { describeDeviceStatus } from '@/features/prusa-connect-local/utils/deviceStatus';
+import { canResolveDevice, describeDeviceStatus } from '@/features/prusa-connect-local/utils/deviceStatus';
 import type { PrusaConnectLocalDevice } from '@/types/api';
 
 interface DeviceStatusCellProps {
   device: PrusaConnectLocalDevice;
   onRetry: (device: PrusaConnectLocalDevice) => void;
   isRetrying: boolean;
+  onResolve?: (device: PrusaConnectLocalDevice) => void;
+  onUndo?: (device: PrusaConnectLocalDevice) => void;
 }
 
-export function DeviceStatusCell({ device, onRetry, isRetrying }: DeviceStatusCellProps) {
+export function DeviceStatusCell({ device, onRetry, isRetrying, onResolve, onUndo }: DeviceStatusCellProps) {
   const status = describeDeviceStatus(device);
   const deviceName = device.name ?? 'device';
+  const showResolve = !!onResolve && canResolveDevice(device);
+  const showUndo = !!onUndo && device.canUndoResolution;
   return (
     <div className="flex flex-col items-start gap-1">
       <span className="inline-flex items-center gap-1">
@@ -19,16 +23,31 @@ export function DeviceStatusCell({ device, onRetry, isRetrying }: DeviceStatusCe
         {status.help && <InfoTooltip activation="press" content={status.help} label={`${status.label}: ${status.help}`} />}
       </span>
       {status.subtext && <span className="text-xs text-pf-text-secondary">{status.subtext}</span>}
-      {status.canRetry && (
-        <Button
-          variant="link"
-          size="sm"
-          onClick={() => onRetry(device)}
-          loading={isRetrying}
-          aria-label={`Retry ${deviceName} on the next sync`}
-        >
-          Retry
-        </Button>
+      {showUndo && <span className="text-xs text-pf-text-secondary">Linked manually</span>}
+      {(status.canRetry || showResolve || showUndo) && (
+        <span className="inline-flex flex-wrap items-center gap-3">
+          {showResolve && (
+            <Button variant="link" size="sm" onClick={() => onResolve(device)} aria-label={`Resolve ${deviceName}`}>
+              Resolve…
+            </Button>
+          )}
+          {status.canRetry && (
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => onRetry(device)}
+              loading={isRetrying}
+              aria-label={`Retry ${deviceName} on the next sync`}
+            >
+              Retry
+            </Button>
+          )}
+          {showUndo && (
+            <Button variant="link" size="sm" onClick={() => onUndo(device)} aria-label={`Undo linking ${deviceName}`}>
+              Undo
+            </Button>
+          )}
+        </span>
       )}
     </div>
   );

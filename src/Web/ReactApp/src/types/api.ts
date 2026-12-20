@@ -5662,7 +5662,24 @@ export interface PrusaConnectLocalDevice {
   printerName: string | null;
   conflictPrinterName: string | null;
   conflictServerName: string | null;
+  /** True when an administrator switched the linked printer to this device and can switch it back. */
+  canUndoResolution: boolean;
 }
+
+/** A printer a device may be. `unavailableReason` explains why it cannot be picked now. */
+export interface PrusaConnectLocalResolutionCandidate {
+  printerId: string;
+  name: string;
+  backend: 'PrusaLink' | 'PrusaConnectLocal';
+  modelName: string | null;
+  modelKnown: boolean;
+  isEnabled: boolean;
+  host: string | null;
+  unavailableReason: string | null;
+}
+
+/** Identify a device as an existing printer, or add it as a new one. */
+export type ResolvePrusaConnectLocalDeviceRequest = { printerId: string; addAsNew?: false } | { addAsNew: true };
 
 export interface CreatePrusaConnectLocalServerRequest {
   name: string;
