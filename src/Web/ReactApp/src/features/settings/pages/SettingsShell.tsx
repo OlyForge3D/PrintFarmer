@@ -54,6 +54,7 @@ import { BedTypeAdminPage } from '@/features/admin/pages/BedTypeAdminPage';
 import { NfcSettingsPage } from '@/features/nfc/pages/NfcSettingsPage';
 import { CustomFieldsAdminPage } from '@/features/admin/pages/CustomFieldsAdminPage';
 import { WebhooksAdminPage } from '@/features/webhooks/pages/WebhooksAdminPage';
+import { PrusaConnectLocalServersPage } from '@/features/prusa-connect-local/pages/PrusaConnectLocalServersPage';
 import { TagAdminPage } from '@/features/admin/pages/TagAdminPage';
 import { UserManagementPage } from '@/features/admin/pages/UserManagementPage';
 import { ApiKeysPage } from '@/features/profile/pages/ApiKeysPage';
@@ -154,6 +155,11 @@ const SUB_PAGE_CONTENT: Record<string, ReactNode> = {
   'integrations.webhooks': (
     <SettingsSection>
       <WebhooksAdminPage embedded />
+    </SettingsSection>
+  ),
+  'integrations.prusa-connect-local': (
+    <SettingsSection>
+      <PrusaConnectLocalServersPage embedded />
     </SettingsSection>
   ),
   'profile.preferences': <SettingsSection><UserSettingsSection /></SettingsSection>,

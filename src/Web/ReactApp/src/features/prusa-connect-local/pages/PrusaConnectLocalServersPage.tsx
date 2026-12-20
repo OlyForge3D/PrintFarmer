@@ -1,0 +1,285 @@
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { PageTemplate } from '@/common/components/PageTemplate';
+import type { EmbeddablePageProps } from '@/common/components/EmbeddablePageProps';
+import { Alert, Badge, Button, EmptyState, InfoTooltip } from '@/common/components/ui';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+} from '@/common/components/ui/Table';
+import { LoadingIcon, PlusIcon, ServerIcon } from '@/common/components/icons/MdiIcons';
+import { useTableSort } from '@/common/hooks/useTableSort';
+import { parseApiDateTime } from '@/common/utils/datetime';
+import { getErrorMessage } from '@/common/utils/apiErrors';
+import { DevicePrinterLink, DeviceStatusCell } from '@/features/prusa-connect-local/components/DeviceStatusCell';
+import { PrusaConnectLocalServerModal } from '@/features/prusa-connect-local/components/PrusaConnectLocalServerModal';
+import {
+  usePrusaConnectLocalDevices,
+  usePrusaConnectLocalServers,
+  useRetryPrusaConnectLocalDevice,
+  useSyncPrusaConnectLocalServer,
+} from '@/features/prusa-connect-local/hooks/usePrusaConnectLocalServers';
+import type { PrusaConnectLocalDevice, PrusaConnectLocalServer } from '@/types/api';
+
+const PAGE_TITLE = 'Prusa Connect Local servers';
+const EM_DASH = '\u2014';
+const syncTimeFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+function formatSyncTime(value: string): string {
+  return syncTimeFormat.format(parseApiDateTime(value));
+}
+
+function syncTime(value: string | null): number | null {
+  return value ? parseApiDateTime(value).getTime() : null;
+}
+
+type ModalState = { mode: 'add' } | { mode: 'edit'; server: PrusaConnectLocalServer } | null;
+
+export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePageProps) {
+  const { data: servers = [], isLoading, error } = usePrusaConnectLocalServers();
+  const syncMutation = useSyncPrusaConnectLocalServer();
+  const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
+  const [modal, setModal] = useState<ModalState>(null);
+  const { headerProps, sortDataByValues } = useTableSort<'name' | 'url' | 'lastSync'>('name');
+
+  const sortedServers = sortDataByValues(servers, {
+    name: (s) => s.name.toLowerCase(),
+    url: (s) => s.baseUrl,
+    lastSync: (s) => syncTime(s.lastSyncAttemptAtUtc),
+  });
+  const selectedServer = sortedServers.find((s) => s.id === requestedServerId) ?? sortedServers[0] ?? null;
+
+  const handleSync = async (server: PrusaConnectLocalServer) => {
+    try {
+      const result = await syncMutation.mutateAsync(server.id);
+      if (result.succeeded) {
+        toast.success(`Synced ${server.name}: ${result.devicesSeen} devices, ${result.enrolled} added.`);
+      } else {
+        toast.error(`Failed to sync ${server.name}: ${result.error ?? 'Unknown error'}`);
+      }
+    } catch (err) {
+      toast.error(`Failed to sync ${server.name}: ${getErrorMessage(err, 'Unknown error')}`);
+    }
+  };
+
+  const addButton = (
+    <Button variant="primary" onClick={() => setModal({ mode: 'add' })} iconLeft={<PlusIcon className="h-4 w-4" />}>
+      Add server
+    </Button>
+  );
+
+  if (isLoading) {
+    return (
+      <PageTemplate title={PAGE_TITLE} icon={ServerIcon} embedded={embedded}>
+        <div className="flex items-center justify-center py-12" role="status" aria-label="Loading Prusa Connect Local servers">
+          <LoadingIcon className="h-6 w-6 pf-animate-spin text-pf-accent" />
+        </div>
+      </PageTemplate>
+    );
+  }
+
+  if (error) {
+    return (
+      <PageTemplate title={PAGE_TITLE} icon={ServerIcon} embedded={embedded}>
+        <Alert variant="error">{getErrorMessage(error, 'Failed to load Prusa Connect Local servers.')}</Alert>
+      </PageTemplate>
+    );
+  }
+
+  return (
+    <PageTemplate title={PAGE_TITLE} icon={ServerIcon} actions={addButton} embedded={embedded}>
+      {servers.length === 0 ? (
+        <EmptyState
+          icon={<ServerIcon className="h-12 w-12" />}
+          title="No Prusa Connect Local servers"
+          description="Add a server to list its printers and add them to PrintFarmer."
+          action={addButton}
+        />
+      ) : (
+        <div className="space-y-4">
+          <Table aria-label="Servers">
+            <TableHead>
+              <tr>
+                <TableHeaderCell {...headerProps('name')}>Name</TableHeaderCell>
+                <TableHeaderCell {...headerProps('url')}>URL</TableHeaderCell>
+                <TableHeaderCell>Enabled</TableHeaderCell>
+                <TableHeaderCell>Auto-add</TableHeaderCell>
+                <TableHeaderCell {...headerProps('lastSync')}>Last sync</TableHeaderCell>
+                <TableHeaderCell>Added</TableHeaderCell>
+                <TableHeaderCell>Conflicts</TableHeaderCell>
+                <TableHeaderCell>Missing</TableHeaderCell>
+              </tr>
+            </TableHead>
+            <TableBody>
+              {sortedServers.map((server) => {
+                const isSelected = server.id === selectedServer?.id;
+                return (
+                  <TableRow key={server.id} isSelected={isSelected} className={isSelected ? 'shadow-[inset_3px_0_0_var(--color-pf-accent)]' : ''}>
+                    <TableCell>
+                      <Button
+                        variant="unstyled"
+                        className="text-left font-semibold text-pf-text-primary"
+                        aria-pressed={isSelected}
+                        aria-label={`Show devices for ${server.name}`}
+                        onClick={() => setRequestedServerId(server.id)}
+                      >
+                        {server.name}
+                      </Button>
+                      {isSelected && <span className="block text-xs text-pf-text-secondary">Selected</span>}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap font-mono text-xs">{server.baseUrl}</TableCell>
+                    <TableCell>
+                      <Badge variant={server.isEnabled ? 'success' : 'default'}>{server.isEnabled ? 'On' : 'Off'}</Badge>
+                    </TableCell>
+                    <TableCell>{server.autoEnrollEnabled ? 'On' : 'Off'}</TableCell>
+                    <TableCell><LastSyncCell server={server} /></TableCell>
+                    <TableCell>{server.enrolledCount}</TableCell>
+                    <TableCell>{server.attentionCount}</TableCell>
+                    <TableCell>{server.missingCount}</TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+
+          {selectedServer && (
+            <ServerDevicesSection
+              server={selectedServer}
+              onEdit={() => setModal({ mode: 'edit', server: selectedServer })}
+              onSync={() => handleSync(selectedServer)}
+              isSyncing={syncMutation.isPending && syncMutation.variables === selectedServer.id}
+            />
+          )}
+        </div>
+      )}
+
+      {modal && (
+        <PrusaConnectLocalServerModal
+          key={modal.mode === 'edit' ? modal.server.id : 'add'}
+          server={modal.mode === 'edit' ? modal.server : undefined}
+          onClose={() => setModal(null)}
+          onSaved={(saved) => {
+            toast.success(modal.mode === 'edit' ? `Saved ${saved.name}` : `Added ${saved.name}`);
+            setRequestedServerId(saved.id);
+            setModal(null);
+          }}
+          onSync={modal.mode === 'edit' ? () => handleSync(modal.server) : undefined}
+          isSyncing={syncMutation.isPending}
+        />
+      )}
+    </PageTemplate>
+  );
+}
+
+function LastSyncCell({ server }: { server: PrusaConnectLocalServer }) {
+  if (!server.lastSyncAttemptAtUtc) {
+    return <span className="text-pf-text-secondary">Never</span>;
+  }
+
+  const failed = !!server.lastSyncError;
+  return (
+    <div>
+      <span className="inline-flex items-center gap-1">
+        <strong className={failed ? 'text-pf-error' : undefined}>{failed ? 'Failed' : 'Completed'}</strong>
+        {failed && <InfoTooltip content={server.lastSyncError} label={`Sync failed: ${server.lastSyncError}`} />}
+      </span>
+      <span className="block text-xs text-pf-text-secondary">{formatSyncTime(server.lastSyncAttemptAtUtc)}</span>
+    </div>
+  );
+}
+
+interface ServerDevicesSectionProps {
+  server: PrusaConnectLocalServer;
+  onEdit: () => void;
+  onSync: () => void;
+  isSyncing: boolean;
+}
+
+function ServerDevicesSection({ server, onEdit, onSync, isSyncing }: ServerDevicesSectionProps) {
+  const { data: devices = [], isLoading, error } = usePrusaConnectLocalDevices(server.id);
+  const retryMutation = useRetryPrusaConnectLocalDevice();
+  const { headerProps, sortDataByValues } = useTableSort<'name' | 'model'>('name');
+  const sortedDevices = sortDataByValues(devices, {
+    name: (d) => d.name?.toLowerCase(),
+    model: (d) => d.model?.toLowerCase(),
+  });
+  const headingId = `pcl-devices-${server.id}`;
+
+  const handleRetry = async (device: PrusaConnectLocalDevice) => {
+    try {
+      await retryMutation.mutateAsync({ serverId: server.id, deviceRowId: device.id });
+      toast.success(`${device.name ?? 'Device'} will be re-evaluated on the next sync.`);
+    } catch (err) {
+      toast.error(`Failed to retry ${device.name ?? 'device'}: ${getErrorMessage(err, 'Unknown error')}`);
+    }
+  };
+
+  return (
+    <section aria-labelledby={headingId} className="rounded-lg border border-pf-border bg-pf-bg-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <div>
+          <h3 id={headingId} className="text-base font-semibold text-pf-text-primary">{server.name} &middot; Devices</h3>
+          <p className="text-sm text-pf-text-secondary">{devices.length} {devices.length === 1 ? 'device' : 'devices'}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={onEdit}>Edit server</Button>
+          <Button variant="secondary" onClick={onSync} loading={isSyncing}>Sync now</Button>
+        </div>
+      </div>
+
+      {isLoading ? (
+        <div className="flex justify-center py-8" role="status" aria-label="Loading devices">
+          <LoadingIcon className="h-6 w-6 pf-animate-spin text-pf-accent" />
+        </div>
+      ) : error ? (
+        <div className="px-4 pb-4"><Alert variant="error">{getErrorMessage(error, 'Failed to load devices.')}</Alert></div>
+      ) : devices.length === 0 ? (
+        <p className="border-t border-pf-border px-4 py-6 text-sm text-pf-text-secondary">
+          No devices yet. Sync now to list this server&apos;s printers.
+        </p>
+      ) : (
+        <div className="px-4 pb-2">
+          <Table aria-label={`Devices from ${server.name}`}>
+            <TableHead>
+              <tr>
+                <TableHeaderCell {...headerProps('name')}>Name</TableHeaderCell>
+                <TableHeaderCell {...headerProps('model')}>Model</TableHeaderCell>
+                <TableHeaderCell>Serial</TableHeaderCell>
+                <TableHeaderCell>Connected</TableHeaderCell>
+                <TableHeaderCell>Present</TableHeaderCell>
+                <TableHeaderCell>Status</TableHeaderCell>
+                <TableHeaderCell>PrintFarmer printer</TableHeaderCell>
+              </tr>
+            </TableHead>
+            <TableBody>
+              {sortedDevices.map((device) => (
+                <TableRow key={device.id}>
+                  <TableCell className="font-semibold">{device.name ?? EM_DASH}</TableCell>
+                  <TableCell>{device.model ?? EM_DASH}</TableCell>
+                  <TableCell className="whitespace-nowrap font-mono text-xs">{device.serial ?? EM_DASH}</TableCell>
+                  <TableCell>{device.presentOnServer ? (device.connected ? 'Yes' : 'No') : EM_DASH}</TableCell>
+                  <TableCell>{device.presentOnServer ? 'Yes' : 'No'}</TableCell>
+                  <TableCell>
+                    <DeviceStatusCell
+                      device={device}
+                      onRetry={handleRetry}
+                      isRetrying={retryMutation.isPending && retryMutation.variables?.deviceRowId === device.id}
+                    />
+                  </TableCell>
+                  <TableCell><DevicePrinterLink device={device} /></TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+      <p className="border-t border-pf-border px-4 py-2 text-xs text-pf-text-secondary">
+        Newly added printers start with auto-dispatch off.
+      </p>
+    </section>
+  );
+}

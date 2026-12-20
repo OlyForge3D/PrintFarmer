@@ -5614,3 +5614,91 @@ export interface FarmIdentitySettings {
   farmName: string;
   timeZone: string;
 }
+
+// ── Prusa Connect Local servers (issue #4242, #4266) ─────────────────────
+
+export type PrusaConnectLocalDeviceState =
+  | 'Discovered'
+  | 'Enrolled'
+  | 'MigrationCandidate'
+  | 'AlreadyEnrolledElsewhere'
+  | 'IdentityUnverified'
+  | 'Removed'
+  | 'EnrollmentFailed';
+
+export interface PrusaConnectLocalServer {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  isEnabled: boolean;
+  autoEnrollEnabled: boolean;
+  createdAtUtc: string;
+  updatedAtUtc: string;
+  lastSyncAttemptAtUtc: string | null;
+  lastSyncSucceededAtUtc: string | null;
+  lastSyncError: string | null;
+  deviceCount: number;
+  enrolledCount: number;
+  attentionCount: number;
+  missingCount: number;
+}
+
+export interface PrusaConnectLocalDevice {
+  id: string;
+  deviceId: string;
+  name: string | null;
+  model: string | null;
+  serial: string | null;
+  firmware: string | null;
+  connected: boolean;
+  presentOnServer: boolean;
+  firstSeenAtUtc: string;
+  lastSeenAtUtc: string;
+  state: PrusaConnectLocalDeviceState;
+  stateDetail: string | null;
+  printerId: string | null;
+  conflictPrinterId: string | null;
+  printerName: string | null;
+  conflictPrinterName: string | null;
+  conflictServerName: string | null;
+}
+
+export interface CreatePrusaConnectLocalServerRequest {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  isEnabled: boolean;
+  autoEnrollEnabled: boolean;
+}
+
+/** Partial update; omitted properties are unchanged and an omitted key keeps the stored key. */
+export interface UpdatePrusaConnectLocalServerRequest {
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  isEnabled?: boolean;
+  autoEnrollEnabled?: boolean;
+}
+
+export interface PrusaConnectLocalSyncResult {
+  serverId: string;
+  succeeded: boolean;
+  error: string | null;
+  devicesSeen: number;
+  enrolled: number;
+  adopted: number;
+  conflicts: number;
+}
+
+export interface PrusaConnectLocalConnectionTestRequest {
+  serverId?: string;
+  baseUrl: string;
+  apiKey?: string;
+}
+
+export interface PrusaConnectLocalConnectionTestResult {
+  succeeded: boolean;
+  error: string | null;
+  devicesFound: number;
+}
