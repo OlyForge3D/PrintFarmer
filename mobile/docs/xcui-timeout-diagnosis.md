@@ -991,13 +991,13 @@ any stall on a host below twice its CPU count. Under heavy load a busy main
 thread cannot be told apart from a starved one, so it is deferred too. Every
 stall still aborts by 45s, before XCTest's 60s snapshot timeout, with a
 backtrace, and the abort text says when a stall was deferred. A starved
-watchdog can itself tick late: during a deferred stall, a gap longer than 3s is
-counted toward the 45s when the main thread kept at least the starved minimum
-share of CPU across it (the lower bound above), so late ticks cannot push the
-abort past XCTest's timeout. A thread that turned busy across the gap is
-counted too, and then aborts on that tick because it is no longer starved. A
-gap with less main-thread CPU than that means the whole process was suspended
-for at least part of it, and the stall restarts as before.
+watchdog can itself tick late. A gap longer than 3s still counts toward the
+stall when the main thread kept at least 0.3% of a CPU across it, whether or
+not the stall was already deferred, so late ticks cannot push the 20s or 45s
+abort past XCTest's timeout. The usual checks then run on that tick: if the
+host recovered or the thread turned busy across the gap, the stall aborts
+then. A gap with less main-thread CPU than that means the whole process was
+suspended for at least part of it, and the stall restarts as before.
 
 #### Runner self-test shutdown scheduling
 

@@ -621,6 +621,14 @@ final class LifecycleStateObserver: @unchecked Sendable {
     var last: SignalRConnectionState? { snapshot().last }
     func contains(_ s: SignalRConnectionState) -> Bool { snapshot().contains(s) }
 
+    /// Waiters parked and not yet matched. `append` removes matched waiters
+    /// under the lock before resuming them, so this proves synchronously which
+    /// states satisfied a wait.
+    var pendingWaiterCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return waiters.count
+    }
+
     /// Current number of recorded states. Callers capture this as a
     /// "watermark" *before* an action, then pass it to
     /// `waitFor(state:afterCount:)` so the wait can only be
@@ -5790,12 +5798,14 @@ final class LifecycleStateObserverWatermarkTests: XCTestCase {
         }
 
         await settled.wait()
+        XCTAssertEqual(observer.pendingWaiterCount, 1, "the seeded state must not satisfy the wait")
         observer.append(.connecting)
-        XCTAssertEqual(events.snapshot(), ["parked"],
-                       "wait must not be satisfied by the seeded or a non-matching state")
+        XCTAssertEqual(observer.pendingWaiterCount, 1, "a non-matching state must not satisfy the wait")
+        XCTAssertEqual(events.snapshot(), ["parked"])
 
         events.append("appended")
         observer.append(.disconnected)
+        XCTAssertEqual(observer.pendingWaiterCount, 0, "the matching post-watermark state must satisfy the wait")
         await waiter.value
         XCTAssertEqual(events.snapshot(), ["parked", "appended", "returned"])
     }

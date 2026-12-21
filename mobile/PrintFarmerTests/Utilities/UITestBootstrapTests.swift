@@ -269,6 +269,35 @@ final class UITestBootstrapTests: XCTestCase {
         XCTAssertEqual(fired, 26)
     }
 
+    func test_stallProbe_keepsTheDeadlineAcrossALateTickBeforeTheFirstDeferral() {
+        // A tick gap at 19-23s, before the stall reaches 20s, must not restart
+        // timing for a thread still progressing at 0.6% of a CPU.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...19) + Array(23...90)
+        let fired = seconds.first { second in
+            probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: 0.006 * Double(second),
+                loadAverage: { [600, 600, 600] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 45)
+    }
+
+    func test_stallProbe_abortsWhenTheHostRecoversAcrossALateTick() {
+        // Deferred at load 600, then load falls to 1 across a 22-42s gap while
+        // the main thread keeps 1% of a CPU: the stall aborts at 42s.
+        var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
+        let seconds = Array(0...22) + Array(42...90)
+        let fired = seconds.first { second in
+            let load: Double = second <= 22 ? 600 : 1
+            return probe.tick(
+                beat: 1, at: TimeInterval(second), mainThreadCPU: 0.01 * Double(second),
+                loadAverage: { [load, load, load] }, processorCount: 3
+            ) != nil
+        }
+        XCTAssertEqual(fired, 42)
+    }
+
     func test_stallProbe_doesNotDeferAThreadThatBurstThenBlocked() {
         // 0.2s of CPU early, then none: 1% over the stall, but 0% recently.
         var probe = UITestMainThreadStallProbe(limit: 20, starvedLimit: 45)
