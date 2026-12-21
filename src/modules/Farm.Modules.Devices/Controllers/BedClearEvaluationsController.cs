@@ -2,6 +2,7 @@
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.StorageManagement;
 using Microsoft.AspNetCore.Authorization;
@@ -32,14 +33,13 @@ public sealed class BedClearEvaluationsController(
         }
 
         Printer? printer = await db.Printers.AsNoTracking()
-            .Include(candidate => candidate.CameraLinks)
             .FirstOrDefaultAsync(candidate => candidate.Id == printerId, ct);
         if (printer is null)
         {
             return NotFound();
         }
 
-        if (printer.CameraLinks.Count == 0)
+        if (!await BedClearCameraLinks.AnyAsync(db, printerId, ct))
         {
             return Problem(
                 statusCode: StatusCodes.Status409Conflict,
