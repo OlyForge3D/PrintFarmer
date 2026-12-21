@@ -557,7 +557,10 @@ jobs:
       - name: Snapshot host load before XCUI
         timeout-minutes: 3
         continue-on-error: true
-        run: python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label before
+        # The shell records the crash-report window even if Python never starts.
+        run: |
+          mkdir -p "build-${{ matrix.key }}/diagnostics" && date +%s > "build-${{ matrix.key }}/diagnostics/started-epoch"
+          python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label before
 
       # XCTest launch handshakes and AX queries starve at host load in the
       # hundreds right after boot; start XCUI once the host settles (#4248, #4268).

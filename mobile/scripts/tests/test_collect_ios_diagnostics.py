@@ -92,7 +92,10 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
         text = (self.output / "host-before.txt").read_text()
         self.assertLess(elapsed, 10)
         self.assertIn("## first:", text)
-        self.assertEqual(text.count("skipped: host command budget exhausted"), 2)
+        # At least the last two are skipped; a starved host may also exhaust
+        # the budget before the second sleeper starts.
+        self.assertGreaterEqual(text.count("skipped: host command budget exhausted"), 2)
+        self.assertTrue(text.rstrip().endswith("skipped: host command budget exhausted"))
         self.assertNotIn("\nhost ok\n", text)
 
     def test_after_without_before_collects_nothing_older_than_itself(self):
@@ -175,6 +178,9 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
                 self.assertIn("if: always()", steps[after[0]])
                 # Diagnostics must never fail the job they describe (#4308).
                 self.assertIn("continue-on-error: true", steps[before[0]])
+                self.assertIn('date +%s > "', steps[before[0]])
+                self.assertLess(steps[before[0]].index("started-epoch"),
+                                steps[before[0]].index("collect-ios-diagnostics.py"))
                 self.assertIn("continue-on-error: true", steps[after[0]])
                 self.assertIn("if: always()", steps[upload[0]])
                 self.assertIn(upload_path, steps[upload[0]])

@@ -141,7 +141,10 @@ jobs:
       - name: Snapshot host load before capture
         timeout-minutes: 3
         continue-on-error: true
-        run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
+        # The shell records the crash-report window even if Python never starts.
+        run: |
+          mkdir -p "build/ui-coverage/diagnostics" && date +%s > "build/ui-coverage/diagnostics/started-epoch"
+          python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
 
       # XCTest launch handshakes and AX queries starve at host load in the
       # hundreds right after boot; start capture once the host settles (#4248, #4268).
