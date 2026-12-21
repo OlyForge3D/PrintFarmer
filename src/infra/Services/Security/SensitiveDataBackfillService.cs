@@ -134,7 +134,8 @@ public sealed class SensitiveDataBackfillService(
             logger.LogWarning("Sensitive data backfill did not finish within {Deadline}", Deadline);
             return null;
         }
-        catch (Exception ex) when (ex is DbException or InvalidOperationException or NotSupportedException or CryptographicException or TimeoutException)
+        catch (Exception ex) when (ex is DbException or InvalidOperationException or NotSupportedException
+            or CryptographicException or TimeoutException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             // Startup continues; the credential-encryption health check reports the failure.
             status.RecordFailed();

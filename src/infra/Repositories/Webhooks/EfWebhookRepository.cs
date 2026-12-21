@@ -70,7 +70,7 @@ public class EfWebhookRepository(AppDbContext db, ISensitiveDataProtector sensit
         {
             if (entry.State is EntityState.Added or EntityState.Modified
                 && !string.IsNullOrEmpty(entry.Entity.Secret)
-                && !SensitiveDataEncryptionInterceptor.IsAlreadyEncrypted(entry.Entity.Secret))
+                && !IsProtected(entry.Entity.Secret))
             {
                 entry.Entity.Secret = _sensitiveDataProtector.Protect(entry.Entity.Secret);
             }
@@ -78,4 +78,10 @@ public class EfWebhookRepository(AppDbContext db, ISensitiveDataProtector sensit
 
         return _db.SaveChangesAsync(ct);
     }
+
+    // The prefix/length heuristic alone would let a "CfDJ..." plaintext secret skip encryption,
+    // so only a value that actually unprotects counts as already protected.
+    private bool IsProtected(string value) =>
+        SensitiveDataEncryptionInterceptor.IsAlreadyEncrypted(value)
+        && !string.Equals(_sensitiveDataProtector.Unprotect(value), value, StringComparison.Ordinal);
 }

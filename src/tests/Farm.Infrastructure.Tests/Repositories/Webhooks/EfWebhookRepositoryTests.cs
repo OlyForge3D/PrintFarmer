@@ -76,6 +76,58 @@ public sealed class EfWebhookRepositoryTests : IAsyncLifetime, IDisposable
         _protector.Unprotect(rotated).Should().Be("rotated-secret");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProtectedLookingPlaintextSecret_IsStillEncrypted(bool rotate)
+    {
+        string lookalike = "CfDJ" + new string('x', 120);
+        WebhookSubscription webhook = new() { Name = "hook", Url = "http://hook.local/", Secret = rotate ? "initial" : lookalike };
+        await using (AppDbContext db = new(_options))
+        {
+            await new EfWebhookRepository(db, _protector).AddAsync(webhook);
+        }
+
+        if (rotate)
+        {
+            await using AppDbContext db = new(_options);
+            EfWebhookRepository repository = new(db, _protector);
+            WebhookSubscription loaded = (await repository.GetByIdAsync(webhook.Id))!;
+            loaded.Secret = lookalike;
+            await repository.UpdateAsync(loaded);
+        }
+
+        string stored = await ReadRawSecretAsync(webhook.Id);
+        stored.Should().NotBe(lookalike);
+        _protector.Unprotect(stored).Should().Be(lookalike);
+    }
+
+    [Fact]
+    public async Task Add_GenuineCiphertext_IsNotProtectedTwice()
+    {
+        string ciphertext = _protector.Protect("imported-secret")!;
+        WebhookSubscription webhook = new() { Name = "hook", Url = "http://hook.local/", Secret = ciphertext };
+        await using (AppDbContext db = new(_options))
+        {
+            await new EfWebhookRepository(db, _protector).AddAsync(webhook);
+        }
+
+        (await ReadRawSecretAsync(webhook.Id)).Should().Be(ciphertext);
+    }
+
+    [Fact]
+    public async Task MaximumLengthMultiByteSecret_FitsTheColumnOnceProtected()
+    {
+        string secret = new('界', WebhookSubscription.MaxSecretLength);
+        WebhookSubscription webhook = new() { Name = "hook", Url = "http://hook.local/", Secret = secret };
+        await using AppDbContext db = new(_options);
+        int? maxLength = db.Model.FindEntityType(typeof(WebhookSubscription))!.FindProperty(nameof(WebhookSubscription.Secret))!.GetMaxLength();
+
+        await new EfWebhookRepository(db, _protector).AddAsync(webhook);
+
+        (await ReadRawSecretAsync(webhook.Id)).Length.Should().BeLessThanOrEqualTo(maxLength!.Value);
+    }
+
     private async Task<string> ReadRawSecretAsync(Guid id)
     {
         await using AppDbContext db = new(_options);

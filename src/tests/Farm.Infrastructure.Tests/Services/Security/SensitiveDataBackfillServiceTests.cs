@@ -107,8 +107,8 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
     [Fact]
     public async Task RunAsync_ValueTooLongOnceProtected_IsReportedAndRemainingValuesAreStillProtected()
     {
-        // Fits the 1024-character column as plaintext but not once protected.
-        string tooLong = new('s', 800);
+        // Fits the 2048-character column as plaintext but not once protected.
+        string tooLong = new('s', 1600);
         WebhookSubscription first = new() { Name = "long", Url = "http://hook.local/a", Secret = tooLong };
         WebhookSubscription second = new() { Name = "short", Url = "http://hook.local/b", Secret = "short-secret" };
         await using (AppDbContext seed = new(_options))
@@ -189,6 +189,20 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
     }
 
     [Fact]
+    public async Task RunAsync_KeyStoreFailure_RecordsFailureWithoutThrowing()
+    {
+        _ = await SeedAsync("legacy-key", null, null);
+        SensitiveDataBackfillStatus status = new();
+        await using AppDbContext db = new(_options);
+        SensitiveDataBackfillService service = new(db, new FailingKeyStoreProvider(), status, NullLogger<SensitiveDataBackfillService>.Instance);
+
+        SensitiveDataBackfillResult? result = await service.RunAsync();
+
+        result.Should().BeNull("an unwritable key ring must not abort application startup");
+        status.Current.Should().Be(new SensitiveDataBackfillSnapshot(null, Failed: true));
+    }
+
+    [Fact]
     public async Task RunAsync_CallerCancellation_Propagates()
     {
         using CancellationTokenSource cancelled = new();
@@ -258,6 +272,16 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
         Printer printer = await db.Printers.AsNoTracking().SingleAsync(p => p.Id == printerId);
         WebhookSubscription webhook = await db.WebhookSubscriptions.AsNoTracking().SingleAsync(w => w.Id == webhookId);
         return (printer.ApiKey, printer.Password, webhook.Secret);
+    }
+
+    /// <summary>Simulates a key ring that cannot be written, as on a read-only key volume.</summary>
+    private sealed class FailingKeyStoreProvider : IDataProtector
+    {
+        public IDataProtector CreateProtector(string purpose) => this;
+
+        public byte[] Protect(byte[] plaintext) => throw new IOException("Key ring is read-only.");
+
+        public byte[] Unprotect(byte[] protectedData) => throw new IOException("Key ring is read-only.");
     }
 
     /// <summary>Simulates an edit that lands between the backfill read and its conditional update.</summary>

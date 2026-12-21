@@ -98,7 +98,7 @@ public sealed class DatabaseMigrationTests
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
             "20261220232255_AddPrusaConnectLocalDeviceResolution",
-            "20261221042437_WidenWebhookSecretForEncryption");
+            "20261221045656_WidenWebhookSecretForEncryption");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1063,7 +1063,7 @@ public sealed class DatabaseMigrationTests
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
             "20261220232255_AddPrusaConnectLocalDeviceResolution",
-            "20261221042437_WidenWebhookSecretForEncryption");
+            "20261221045656_WidenWebhookSecretForEncryption");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1653,7 +1653,7 @@ public sealed class DatabaseMigrationTests
                 "20261219201125_AddPrusaConnectLocalServers",
                 "20261220155452_AddPrusaConnectLocalSyncLease",
                 "20261220232238_AddPrusaConnectLocalDeviceResolution",
-                "20261221042341_WidenWebhookSecretForEncryption",
+                "20261221045600_WidenWebhookSecretForEncryption",
             ]
             :
             [
@@ -1718,7 +1718,7 @@ public sealed class DatabaseMigrationTests
                 "20261219201132_AddPrusaConnectLocalServers",
                 "20261220155500_AddPrusaConnectLocalSyncLease",
                 "20261220232247_AddPrusaConnectLocalDeviceResolution",
-                "20261221042410_WidenWebhookSecretForEncryption",
+                "20261221045629_WidenWebhookSecretForEncryption",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

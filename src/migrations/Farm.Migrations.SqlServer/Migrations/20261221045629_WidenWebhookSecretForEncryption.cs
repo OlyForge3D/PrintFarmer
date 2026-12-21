@@ -13,8 +13,8 @@ namespace Farm.Migrations.SqlServer.Migrations
             migrationBuilder.AlterColumn<string>(
                 name: "Secret",
                 table: "WebhookSubscriptions",
-                type: "nvarchar(1024)",
-                maxLength: 1024,
+                type: "nvarchar(2048)",
+                maxLength: 2048,
                 nullable: true,
                 oldClrType: typeof(string),
                 oldType: "nvarchar(256)",
@@ -32,8 +32,8 @@ namespace Farm.Migrations.SqlServer.Migrations
                 maxLength: 256,
                 nullable: true,
                 oldClrType: typeof(string),
-                oldType: "nvarchar(1024)",
-                oldMaxLength: 1024,
+                oldType: "nvarchar(2048)",
+                oldMaxLength: 2048,
                 oldNullable: true);
         }
     }

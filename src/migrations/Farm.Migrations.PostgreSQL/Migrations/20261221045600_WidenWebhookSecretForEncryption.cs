@@ -13,8 +13,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
             migrationBuilder.AlterColumn<string>(
                 name: "Secret",
                 table: "WebhookSubscriptions",
-                type: "character varying(1024)",
-                maxLength: 1024,
+                type: "character varying(2048)",
+                maxLength: 2048,
                 nullable: true,
                 oldClrType: typeof(string),
                 oldType: "character varying(256)",
@@ -32,8 +32,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                 maxLength: 256,
                 nullable: true,
                 oldClrType: typeof(string),
-                oldType: "character varying(1024)",
-                oldMaxLength: 1024,
+                oldType: "character varying(2048)",
+                oldMaxLength: 2048,
                 oldNullable: true);
         }
     }

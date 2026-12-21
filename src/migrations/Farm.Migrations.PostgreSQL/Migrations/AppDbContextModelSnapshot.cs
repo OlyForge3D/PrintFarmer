@@ -9295,8 +9295,8 @@ namespace Farm.Migrations.PostgreSQL.Migrations
                         .HasColumnType("character varying(128)");
 
                     b.Property<string>("Secret")
-                        .HasMaxLength(1024)
-                        .HasColumnType("character varying(1024)");
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
 
                     b.Property<string>("Url")
                         .IsRequired()

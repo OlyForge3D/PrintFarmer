@@ -12,8 +12,9 @@ public class WebhookSubscriptionConfiguration : IEntityTypeConfiguration<Webhook
         _ = builder.Property(w => w.Name).IsRequired().HasMaxLength(128);
         _ = builder.Property(w => w.Url).IsRequired().HasMaxLength(2048);
 
-        // Stores Data Protection ciphertext of a secret of up to WebhookSubscription.MaxSecretLength characters.
-        _ = builder.Property(w => w.Secret).HasMaxLength(1024);
+        // Stores Data Protection ciphertext of a secret of up to WebhookSubscription.MaxSecretLength characters,
+        // including multi-byte characters (up to 3 UTF-8 bytes each).
+        _ = builder.Property(w => w.Secret).HasMaxLength(2048);
         _ = builder.Property(w => w.EventTypes).IsRequired().HasMaxLength(1024);
         _ = builder.Property(w => w.IsActive).IsRequired().HasDefaultValue(true);
         _ = builder.Property(w => w.ConsecutiveFailures).IsRequired().HasDefaultValue(0);
