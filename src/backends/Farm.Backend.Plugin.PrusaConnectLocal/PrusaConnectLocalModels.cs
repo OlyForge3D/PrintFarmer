@@ -42,6 +42,9 @@ internal sealed class PclDevice
     /// <summary>Verbs this caller may send; a capability missing here is refused for this credential. Null on servers that omit it.</summary>
     public List<string>? Verbs { get; set; }
 
+    /// <summary>Changes whenever the printer reconnects to the server.</summary>
+    public ulong? CapabilityEpoch { get; set; }
+
     /// <summary>Flat pointer-keyed state map (for example <c>/temperature/bed</c>).</summary>
     public Dictionary<string, JsonElement>? State { get; set; }
 }

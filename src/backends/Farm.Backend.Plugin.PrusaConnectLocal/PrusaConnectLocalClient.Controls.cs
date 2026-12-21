@@ -145,12 +145,14 @@ public sealed partial class PrusaConnectLocalClient
         catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
         {
             _logger.LogWarning("Prusa Connect Local {Verb} delivery is unknown ({Failure})", verb, ex.GetType().Name);
+            RecordHomingEvidence(origin, deviceId, verb, args, BackendControlStatus.Unknown);
             BackendControlOutcome lost = BackendControlOutcome.Unknown(
                 "Prusa Connect Local did not answer; check the printer before retrying.");
             return new(lost, null, false);
         }
 
         PrusaConnectLocalCommandSubmission submission = MapCommandResponse(response);
+        RecordHomingEvidence(origin, deviceId, verb, args, submission.Outcome.Status);
         if (submission.Outcome.Status != BackendControlStatus.Accepted)
         {
             _logger.LogInformation(
@@ -161,6 +163,35 @@ public sealed partial class PrusaConnectLocalClient
         }
 
         return submission;
+    }
+
+    /// <summary>Homing evidence store; tests substitute an isolated instance.</summary>
+    internal PrusaConnectLocalHomingEvidence HomingEvidence { get; init; } = PrusaConnectLocalHomingEvidence.Shared;
+
+    private void RecordHomingEvidence(
+        Uri origin,
+        Guid deviceId,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        BackendControlStatus status)
+    {
+        bool accepted = status == BackendControlStatus.Accepted;
+        switch (verb)
+        {
+            case PrusaConnectLocalControlVerb.Home when accepted:
+                HomingEvidence.RecordHomed(
+                    origin,
+                    deviceId,
+                    args is not null && args.TryGetValue("axis", out string? axis) ? axis : "xyz");
+                break;
+            case PrusaConnectLocalControlVerb.Home:
+                // A refused or lost home may have left the axes in any state.
+                HomingEvidence.Invalidate(origin, deviceId);
+                break;
+            case PrusaConnectLocalControlVerb.Move or PrusaConnectLocalControlVerb.MoveZ or PrusaConnectLocalControlVerb.MoveE when accepted:
+                HomingEvidence.RecordMotion(origin, deviceId);
+                break;
+        }
     }
 
     /// <inheritdoc />

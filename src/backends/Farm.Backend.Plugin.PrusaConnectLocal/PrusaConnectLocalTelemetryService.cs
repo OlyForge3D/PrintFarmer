@@ -95,6 +95,9 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// <summary>Test hook observing each scheduled stream reconnect delay.</summary>
     internal Action<TimeSpan>? StreamReconnectScheduled { get; init; }
 
+    /// <summary>Homing evidence shared with the client; tests substitute an isolated instance.</summary>
+    internal PrusaConnectLocalHomingEvidence HomingEvidence { get; init; } = PrusaConnectLocalHomingEvidence.Shared;
+
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -470,6 +473,7 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// <param name="stateObservedStartedUtc">
     /// When the device read behind an online status was issued; offline statuses use the publish time.
     /// </param>
+    /// <param name="homedAxes">Homing evidence for the interactive jog controls; published only while online.</param>
     /// <returns>The update last sent to clients.</returns>
     private async Task<PrinterStatusUpdate?> PublishLockedAsync(
         Guid printerId,
@@ -477,7 +481,8 @@ public sealed class PrusaConnectLocalTelemetryService(
         PrinterSpoolInfoDto? spoolInfo,
         PrinterStatusUpdate? lastBroadcast,
         CancellationToken ct,
-        DateTime? stateObservedStartedUtc = null)
+        DateTime? stateObservedStartedUtc = null,
+        string? homedAxes = null)
     {
         DateTime observationStartedAtUtc = stateObservedStartedUtc ?? DateTime.UtcNow;
         long? originWatermark = await OriginWatermark
@@ -506,7 +511,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             BedTemp: status.BedTemp,
             HotendTarget: status.HotendTarget,
             BedTarget: status.BedTarget,
-            HomedAxes: null,
+            HomedAxes: status.IsOnline ? homedAxes : null,
             SpoolInfo: spoolInfo,
             FileName: status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
             SpeedFactorPercent: status.SpeedFactorPercent,
@@ -576,7 +581,8 @@ public sealed class PrusaConnectLocalTelemetryService(
                     spoolInfo,
                     state.LastBroadcastUpdate,
                     ct,
-                    status.IsOnline ? state.StateObservedStartedUtc : null)
+                    status.IsOnline ? state.StateObservedStartedUtc : null,
+                    state.HomedAxes)
                 .ConfigureAwait(false);
         }
         finally
@@ -639,6 +645,12 @@ public sealed class PrusaConnectLocalTelemetryService(
         /// advance it: the server can drop telemetry patches while still reporting connected.
         /// </summary>
         public DateTime? StateObservedStartedUtc { get; set; }
+
+        /// <summary>The capability epoch last read; a change means the printer reconnected.</summary>
+        public ulong? CapabilityEpoch { get; set; }
+
+        /// <summary>Homing evidence to publish, refreshed every tick.</summary>
+        public string? HomedAxes { get; set; }
     }
 
     /// <summary>One event stream plus polling loop for a server origin and credential.</summary>
@@ -941,6 +953,7 @@ public sealed class PrusaConnectLocalTelemetryService(
 
             if (delta.Path == PrusaConnectLocalStateMapper.StatePath)
             {
+                ObserveHoming(delta.DeviceId, state);
                 string? newState = PrusaConnectLocalStateMapper.MapState(
                     PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath));
                 if (!string.Equals(previousState, newState, StringComparison.Ordinal))
@@ -967,6 +980,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                     // New device, or a different printer now owns it: start from a clean snapshot.
                     state = new DeviceState(printer.Id);
                     _states[deviceId] = state;
+                    _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
                 }
 
                 bool deviceDue = now >= state.NextDeviceRefreshUtc;
@@ -985,6 +999,14 @@ public sealed class PrusaConnectLocalTelemetryService(
                             PrusaConnectLocalApi.DeviceUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
                         state.StateObservedStartedUtc = fetchStartedUtc;
                         state.Connected = device.Connected == true;
+                        if (!state.Connected ||
+                            (state.CapabilityEpoch is { } previousEpoch && device.CapabilityEpoch != previousEpoch))
+                        {
+                            // A disconnect or reconnect may have reset the printer's axes.
+                            _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
+                        }
+
+                        state.CapabilityEpoch = device.CapabilityEpoch;
                         state.State = device.State is null
                             ? null
                             : new Dictionary<string, JsonElement>(
@@ -1049,8 +1071,26 @@ public sealed class PrusaConnectLocalTelemetryService(
                         state.Connected = false;
                         state.CurrentJob = null;
                         state.Dirty = true;
+                        _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
                     }
                 }
+            }
+        }
+
+        /// <summary>Drops stale homing evidence and marks the device dirty when what to publish changed.</summary>
+        private void ObserveHoming(Guid deviceId, DeviceState state)
+        {
+            PrusaConnectLocalHomingEvidence evidence = _owner.HomingEvidence;
+            string? mappedState = state.Connected && state.State is not null
+                ? PrusaConnectLocalStateMapper.MapState(
+                    PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath))
+                : null;
+            evidence.ObserveState(_key.Origin, deviceId, mappedState);
+            string? homed = evidence.GetHomedAxes(_key.Origin, deviceId);
+            if (!string.Equals(homed, state.HomedAxes, StringComparison.Ordinal))
+            {
+                state.HomedAxes = homed;
+                state.Dirty = true;
             }
         }
 
@@ -1059,6 +1099,11 @@ public sealed class PrusaConnectLocalTelemetryService(
             IReadOnlyDictionary<Guid, Printer> devices = _devices;
             foreach ((Guid deviceId, DeviceState state) in _states)
             {
+                if (devices.TryGetValue(deviceId, out Printer? owner) && owner.Id == state.PrinterId)
+                {
+                    ObserveHoming(deviceId, state);
+                }
+
                 if (!state.Dirty || !devices.TryGetValue(deviceId, out Printer? printer) || printer.Id != state.PrinterId)
                 {
                     continue;
