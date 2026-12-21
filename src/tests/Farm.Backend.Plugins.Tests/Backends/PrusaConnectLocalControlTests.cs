@@ -344,9 +344,10 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
-    public async Task Capabilities_AdvertiseEveryControl_WhenDeviceListsEveryVerb()
+    public async Task Capabilities_AdvertiseEveryControl_ForPublishedCoreOneRecord()
     {
-        using var handler = new RecordingHandler(_ => Json(DeviceJson(AllControlVerbs)));
+        using var handler = new RecordingHandler(_ => Json(PrusaConnectLocalControlFixtures.DeviceRecord(
+            PrusaConnectLocalControlFixtures.CoreOneCapabilities, PrusaConnectLocalControlFixtures.CoreOneCapabilities.Where(c => !c.Contains('#')))));
         using var client = CreateClient(handler);
 
         PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
@@ -372,8 +373,16 @@ public sealed class PrusaConnectLocalControlTests
     [Fact]
     public async Task Capabilities_AdvertiseOnlyListedVerbs()
     {
-        using var handler = new RecordingHandler(_ => Json(DeviceJson(
-            ["core.command.pause_print", "core.command.set_nozzle_temperature", "core.command.set_flow", "core.command.send_gcode"])));
+        using var handler = new RecordingHandler(_ => Json(PrusaConnectLocalControlFixtures.DeviceRecord(
+        [
+            "core.command.pause_print",
+            "core.command.set_nozzle_temperature",
+            "core.command.set_nozzle_temperature#nozzle_temperature",
+            "core.command.set_flow",
+            "core.command.set_flow#flow",
+            "core.command.send_gcode",
+            "core.command.send_gcode#gcode",
+        ])));
         using var client = CreateClient(handler);
 
         PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
@@ -407,7 +416,7 @@ public sealed class PrusaConnectLocalControlTests
     [Fact]
     public async Task Discovery_WithEmptyCapabilities_OffersNothing()
     {
-        using var handler = new RecordingHandler(_ => Json(DeviceJson([])));
+        using var handler = new RecordingHandler(_ => Json(PrusaConnectLocalControlFixtures.DeviceRecord([])));
         using var client = CreateClient(handler);
 
         PrinterControlCapabilities? discovered = await client.DiscoverControlCapabilitiesAsync(
@@ -569,25 +578,61 @@ public sealed class PrusaConnectLocalControlTests
             .Should().Equal("core.command.set_nozzle_temperature", "core.command.set_bed_temperature");
     }
 
-    private static readonly string[] AllControlVerbs =
-    [
-        "core.command.home",
-        "core.command.move",
-        "core.command.move_z",
-        "core.command.move_e",
-        "core.command.set_nozzle_temperature",
-        "core.command.set_bed_temperature",
-        "core.command.set_speed",
-        "core.command.set_flow",
-    ];
+    [Fact]
+    public async Task ControlRequests_MatchWireSnapshot()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true}"""));
+        using var client = CreateClient(handler);
+        List<string> lines = [];
 
-    private static string DeviceJson(IEnumerable<string> capabilities) =>
-        $$$"""
-        {"kind":"printer","id":"{{{DeviceId}}}","name":"Synthetic MK","vendor":"Prusa","model":"MK4S",
-         "firmware":"9.9.9","serial":"SYNTHETIC0001","connected":true,
-         "capabilities":{{{JsonSerializer.Serialize(capabilities)}}},
-         "state":{"/state":"IDLE"}}
-        """;
+        foreach (object[] row in ControlWireContract)
+        {
+            string control = (string)row[0];
+            (await InvokeControlAsync(client, control, new PrinterCredential())).Should().BeTrue();
+            string body = System.Text.RegularExpressions.Regex.Replace(
+                handler.Requests[^1].Body!, "\"key\":\"[0-9a-f]{32}\"", "\"key\":\"<key>\"");
+            lines.Add($"{control}: {body}");
+        }
+
+        string.Join("\n", lines).Should().Be(PrusaConnectLocalControlFixtures.ControlWireSnapshot.ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public void Mapping_WithholdsVerbsTheCallerMayNotSend()
+    {
+        string[] callerVerbs = ["core.command.pause_print", "core.command.set_bed_temperature", "core.command.home"];
+
+        PrinterControlCapabilities controls = PrusaConnectLocalClient.MapControlCapabilities(
+            PrusaConnectLocalControlFixtures.CoreOneCapabilities, callerVerbs);
+
+        controls.Should().BeEquivalentTo(new PrinterControlCapabilities
+        {
+            SupportsHoming = true,
+            SupportsHomingXY = true,
+            SupportsHomingZ = true,
+            SupportsBedTemperature = true,
+        });
+    }
+
+    [Fact]
+    public void Mapping_RequiresEveryArgumentAControlSends()
+    {
+        string[] withoutArguments = PrusaConnectLocalControlFixtures.CoreOneCapabilities
+            .Where(c => c is not "core.command.home#axis" and not "core.command.move#y" and not "core.command.move_z#feedrate"
+                and not "core.command.move_e#length" and not "core.command.set_speed#speed")
+            .ToArray();
+
+        PrinterControlCapabilities controls = PrusaConnectLocalClient.MapControlCapabilities(withoutArguments);
+
+        controls.SupportsHoming.Should().BeTrue("home without an axis takes no argument");
+        controls.SupportsHomingXY.Should().BeFalse();
+        controls.SupportsHomingZ.Should().BeFalse();
+        controls.SupportedAxes.Should().Equal("x");
+        controls.SupportsExtrusion.Should().BeFalse();
+        controls.SupportsSpeedFactor.Should().BeFalse();
+        controls.SupportsFlowFactor.Should().BeTrue();
+        controls.SupportsHotendTemperature.Should().BeTrue();
+    }
 
     private static async Task<PrinterBackendCapabilitiesDto> GetCapabilitiesAsync(PrusaConnectLocalClient client)
     {

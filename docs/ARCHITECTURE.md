@@ -781,8 +781,8 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - Motion and temperature control capabilities report `false`. G-code and live camera view
-     are deferred to later phases. Printers are added by registering their
+   - Motion, heater, speed and flow controls follow the per-device `capabilities` list (above).
+     G-code and live camera view are deferred to later phases. Printers are added by registering their
      server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with
      `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL

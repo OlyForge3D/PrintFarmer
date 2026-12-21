@@ -51,27 +51,43 @@ public sealed partial class PrusaConnectLocalClient
             return null;
         }
 
-        return MapControlCapabilities(device.Capabilities);
+        return MapControlCapabilities(device.Capabilities, device.Verbs);
     }
 
-    /// <summary>Maps the verbs a device accepts to the controls PrintFarmer can offer for it.</summary>
-    internal static PrinterControlCapabilities MapControlCapabilities(IEnumerable<string?> verbs)
+    /// <summary>
+    /// Maps the device's resolved capability set (verbs plus <c>verb#argument</c> entries) to the
+    /// controls PrintFarmer can offer. A control needs its verb and every argument it sends; when
+    /// the server reports the caller's <paramref name="callerVerbs"/>, a verb missing there is also
+    /// withheld because the server would refuse it for this credential.
+    /// </summary>
+    internal static PrinterControlCapabilities MapControlCapabilities(
+        IEnumerable<string?> capabilities,
+        IEnumerable<string?>? callerVerbs = null)
     {
-        var accepted = new HashSet<string>(
-            verbs.Where(v => v is not null).Select(v => v!.Trim()),
-            StringComparer.Ordinal);
-        bool Has(PrusaConnectLocalControlVerb verb) => accepted.Contains(PrusaConnectLocalApi.ControlVerbName(verb));
-
-        bool home = Has(PrusaConnectLocalControlVerb.Home);
-        bool xy = Has(PrusaConnectLocalControlVerb.Move);
-        bool z = Has(PrusaConnectLocalControlVerb.MoveZ);
-        List<string> axes = [];
-        if (xy)
+        HashSet<string> accepted = ToSet(capabilities);
+        HashSet<string>? permitted = callerVerbs is null ? null : ToSet(callerVerbs);
+        bool Has(PrusaConnectLocalControlVerb verb, params string[] arguments)
         {
-            axes.AddRange(["x", "y"]);
+            string name = PrusaConnectLocalApi.ControlVerbName(verb);
+            return accepted.Contains(name) &&
+                (permitted is null || permitted.Contains(name)) &&
+                arguments.All(argument => accepted.Contains(name + "#" + argument));
         }
 
-        if (z)
+        bool home = Has(PrusaConnectLocalControlVerb.Home);
+        bool homeAxis = Has(PrusaConnectLocalControlVerb.Home, "axis");
+        List<string> axes = [];
+        if (Has(PrusaConnectLocalControlVerb.Move, "feedrate", "x"))
+        {
+            axes.Add("x");
+        }
+
+        if (Has(PrusaConnectLocalControlVerb.Move, "feedrate", "y"))
+        {
+            axes.Add("y");
+        }
+
+        if (Has(PrusaConnectLocalControlVerb.MoveZ, "distance", "feedrate"))
         {
             axes.Add("z");
         }
@@ -79,15 +95,18 @@ public sealed partial class PrusaConnectLocalClient
         return new PrinterControlCapabilities
         {
             SupportsHoming = home,
-            SupportsHomingXY = home,
-            SupportsHomingZ = home,
-            SupportsExtrusion = Has(PrusaConnectLocalControlVerb.MoveE),
-            SupportsHotendTemperature = Has(PrusaConnectLocalControlVerb.SetNozzleTemperature),
-            SupportsBedTemperature = Has(PrusaConnectLocalControlVerb.SetBedTemperature),
-            SupportsSpeedFactor = Has(PrusaConnectLocalControlVerb.SetSpeed),
-            SupportsFlowFactor = Has(PrusaConnectLocalControlVerb.SetFlow),
+            SupportsHomingXY = homeAxis,
+            SupportsHomingZ = homeAxis,
+            SupportsExtrusion = Has(PrusaConnectLocalControlVerb.MoveE, "feedrate", "length"),
+            SupportsHotendTemperature = Has(PrusaConnectLocalControlVerb.SetNozzleTemperature, "nozzle_temperature"),
+            SupportsBedTemperature = Has(PrusaConnectLocalControlVerb.SetBedTemperature, "bed_temperature"),
+            SupportsSpeedFactor = Has(PrusaConnectLocalControlVerb.SetSpeed, "speed"),
+            SupportsFlowFactor = Has(PrusaConnectLocalControlVerb.SetFlow, "flow"),
             SupportedAxes = axes.Count == 0 ? NoAxes : axes.AsReadOnly(),
         };
+
+        static HashSet<string> ToSet(IEnumerable<string?> values) =>
+            new(values.Where(v => v is not null).Select(v => v!.Trim()), StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
