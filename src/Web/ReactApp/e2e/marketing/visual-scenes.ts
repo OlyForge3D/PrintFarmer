@@ -13,6 +13,7 @@ export type VisualScene = {
   headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
   marker?: string;
   contentMarkers?: string[];
+  rowMarkers?: { table: string; row: string; text: string }[];
   tab?: string | RegExp;
   tabId?: string;
   subTabId?: string;
@@ -33,6 +34,7 @@ export type VisualScene = {
   printQueue?: boolean;
   printerMaintenance?: boolean;
   printerGroupsPopulated?: boolean;
+  prusaConnectLocal?: boolean;
   filesLibrary?: boolean;
   filesLibraryPopulated?: boolean;
   filesLibraryGcode?: boolean;
@@ -195,6 +197,35 @@ const toolbarAdminScenes: VisualScene[] = toolbarAdminStates.map(state => ({
     ? state.name.startsWith('analytics-') ? new RegExp(`${state.tab}$`) : state.tab
     : undefined,
 }));
+
+const prusaConnectLocalScenes: VisualScene[] = (['dark', 'light'] as const).flatMap(scheme =>
+  ([
+    ['desktop', { width: 1440, height: 1000 }],
+    ['mobile', { width: 390, height: 844 }],
+  ] as const).map(([form, viewport]) => ({
+    id: `web.admin.settings.prusa-connect-local.populated.${scheme}.${form}`,
+    surface: 'app' as const,
+    path: '/admin/settings?tab=integrations&sub=prusa-connect-local',
+    theme: scheme,
+    colorScheme: scheme,
+    viewport,
+    heading: 'Integrations',
+    headingLevel: 1 as const,
+    marker: 'Added via another PCL server',
+    rowMarkers: [
+      { table: 'Servers', row: 'Alpha workshop PCL', text: 'Warning' },
+      { table: 'Servers', row: 'Bravo annex PCL', text: 'Failed' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MK4S A', text: 'Added' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture Core One', text: 'Already in PrintFarmer via PrusaLink' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture XL', text: 'Added via another PCL server' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture XL', text: 'Bravo annex PCL' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MINI', text: 'Identity unverified' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MINI', text: 'Unknown' },
+      { table: 'Devices from Alpha workshop PCL', row: 'Fixture MK4S B', text: 'Missing' },
+    ],
+    prusaConnectLocal: true,
+  })),
+);
 
 const responsiveScenes: VisualScene[] = (
   [
@@ -1429,5 +1460,6 @@ export const visualScenes: VisualScene[] = [
   },
   ...inventoryScenes,
   ...toolbarAdminScenes,
+  ...prusaConnectLocalScenes,
   ...responsiveScenes,
 ];

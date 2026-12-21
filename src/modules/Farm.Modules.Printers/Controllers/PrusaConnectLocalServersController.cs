@@ -89,8 +89,18 @@ public sealed class PrusaConnectLocalServersController(
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DeleteAsync(Guid id, CancellationToken ct) =>
-        await serverService.DeleteAsync(id, ct) ? NoContent() : NotFound(new { error = "Server not found" });
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DeleteAsync(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            return await serverService.DeleteAsync(id, ct) ? NoContent() : NotFound(new { error = "Server not found" });
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
 
     /// <summary>Enumerates the server now and enrols new devices.</summary>
     [HttpPost("{id:guid}/sync")]
@@ -139,9 +149,17 @@ public sealed class PrusaConnectLocalServersController(
     [HttpPost("{id:guid}/devices/{deviceId:guid}/retry")]
     [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<PrusaConnectLocalDeviceDto>> RetryDeviceAsync(Guid id, Guid deviceId, CancellationToken ct)
     {
-        PrusaConnectLocalDeviceDto? device = await serverService.RetryDeviceAsync(id, deviceId, ct);
-        return device is null ? NotFound(new { error = "Device not found" }) : Ok(device);
+        try
+        {
+            PrusaConnectLocalDeviceDto? device = await serverService.RetryDeviceAsync(id, deviceId, ct);
+            return device is null ? NotFound(new { error = "Device not found" }) : Ok(device);
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
 }

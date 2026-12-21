@@ -22,6 +22,20 @@ public class PrusaConnectLocalServerConfiguration : IEntityTypeConfiguration<Pru
     }
 }
 
+public class PrusaConnectLocalSyncLeaseConfiguration : IEntityTypeConfiguration<PrusaConnectLocalSyncLease>
+{
+    public void Configure(EntityTypeBuilder<PrusaConnectLocalSyncLease> builder)
+    {
+        _ = builder.ToTable("PrusaConnectLocalSyncLeases");
+        _ = builder.HasKey(l => l.Id);
+        _ = builder.Property(l => l.Id).ValueGeneratedNever();
+        _ = builder.Property(l => l.OwnerName).HasMaxLength(200);
+
+        // Acquisition only ever updates this row, so it must exist before the first sync.
+        _ = builder.HasData(new PrusaConnectLocalSyncLease { Id = PrusaConnectLocalSyncLease.SingletonId });
+    }
+}
+
 public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<PrusaConnectLocalDevice>
 {
     public void Configure(EntityTypeBuilder<PrusaConnectLocalDevice> builder)

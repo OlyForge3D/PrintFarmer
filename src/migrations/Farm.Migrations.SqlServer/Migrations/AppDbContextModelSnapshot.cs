@@ -7614,6 +7614,35 @@ namespace Farm.Migrations.SqlServer.Migrations
                     b.ToTable("PrusaConnectLocalServers", (string)null);
                 });
 
+            modelBuilder.Entity("Farm.Infrastructure.Domain.PrusaConnectLocalSyncLease", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("AcquiredAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("OwnerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("OwnerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PrusaConnectLocalSyncLeases", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1
+                        });
+                });
+
             modelBuilder.Entity("Farm.Infrastructure.Domain.QueueDispatchAttempt", b =>
                 {
                     b.Property<Guid>("Id")

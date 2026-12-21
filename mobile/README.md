@@ -312,6 +312,18 @@ pending destination. If you leave Filament during an inventory NFC lookup,
 the result waits for your return unless a newer scan or link replaces it.
 A new inventory scan also replaces a spool link still loading or awaiting retry.
 
+On iOS 27.2 and later, at accessibility text sizes in compact width, Farm search
+uses an app-owned field above the Scan dock instead of the system floating
+search bar. The system bar keeps intercepting taps at its keyboard-up position
+after Return ([#4240](https://github.com/OlyForge3D/PrintFarmer/issues/4240)).
+Return keeps the query, Clear empties it and keeps editing, and Cancel (or the
+VoiceOver escape gesture) clears it and closes search. Dismissing the keyboard
+with an empty query also closes search.
+The workaround is `FarmInlineSearchWorkaround` in `PrinterListView.swift`. The
+`FarmSearchTapUITests` canary turns it off with `--uitesting-native-farm-search`
+and fails once iOS stops reproducing the dead band. When it fails, remove the
+workaround ([#4255](https://github.com/OlyForge3D/PrintFarmer/issues/4255)).
+
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
 submitting the authenticated rerun; it is unavailable offline and in Demo mode.
@@ -794,12 +806,18 @@ system-dark variants, VoiceOver traversal or physical-keyboard behavior.
 
 The check retains screenshots, hashed JSON receipts, host/Xcode/runtime/device
 metadata, `.xcresult`, build/test logs and runner timing/events for three days.
-The operator capture invocation has a 2700-second ceiling inside a 46-minute
-step. Root capture retains the default 1440-second invocation ceiling and
-25-minute step. The 141-minute family job reserves at least 20 minutes
+The operator capture invocation has a 3300-second ceiling inside a 56-minute
+step. It needs about 2330 seconds on a fast hosted runner, and every test ran
+14-18% slower on slow runners, which overran the former 2700-second ceiling
+(#4227). Root capture retains the default 1440-second invocation ceiling and
+25-minute step. The 151-minute family job reserves at least 20 minutes
 beyond the explicit setup/build/capture step budgets for checkout, simulator
 startup, exports, reporting and artifact upload. Audit, settling and failure
-rules are unchanged.
+rules are unchanged. If the operator bundle is never finalized (no
+`Candidates.xcresult/Info.plist`), its blocked rows say so as an
+infrastructure failure rather than a generic missing receipt. The artifact's
+`diagnostics/` folder holds host load before and after capture and any
+`PrintFarmer*` crash reports written meanwhile.
 `report.json` separates blocked rows, partially exercised rows and native
 scenarios with passed or failed audits. Valid temporary image/receipt pairs
 with passing audits are `captured-audit-passed`, not visual-regression

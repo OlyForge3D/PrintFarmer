@@ -5,7 +5,24 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 
+/// <summary>Outcome of a server's last sync attempt.</summary>
+public enum PrusaConnectLocalSyncStatus
+{
+    /// <summary>The server has never been synchronized.</summary>
+    Never = 0,
+
+    /// <summary>The last sync listed every device.</summary>
+    Succeeded = 1,
+
+    /// <summary>The last sync succeeded, but the device list was incomplete; <c>LastSyncError</c> holds the warning.</summary>
+    Warning = 2,
+
+    /// <summary>The last sync failed; <c>LastSyncError</c> holds the failure.</summary>
+    Failed = 3,
+}
+
 /// <summary>A registered Prusa Connect Local server. The API key is never returned.</summary>
+/// <remarks><c>LastSyncError</c> is a warning when <c>LastSyncStatus</c> is <see cref="PrusaConnectLocalSyncStatus.Warning"/>.</remarks>
 public sealed record PrusaConnectLocalServerDto(
     Guid Id,
     string Name,
@@ -18,6 +35,7 @@ public sealed record PrusaConnectLocalServerDto(
     DateTime? LastSyncAttemptAtUtc,
     DateTime? LastSyncSucceededAtUtc,
     string? LastSyncError,
+    PrusaConnectLocalSyncStatus LastSyncStatus,
     int DeviceCount,
     int EnrolledCount,
     int AttentionCount,
@@ -26,7 +44,8 @@ public sealed record PrusaConnectLocalServerDto(
 /// <summary>
 /// A device in a server's enrolment ledger. <c>PrinterName</c> and <c>ConflictPrinterName</c> name the linked and
 /// blocking printers when they still exist; <c>ConflictServerName</c> names another Prusa Connect Local server
-/// through which the blocking printer is enrolled, if any.
+/// through which the blocking printer is enrolled, if any. <c>ListedByLastSync</c> is false when the server's last
+/// sync attempt did not list the device (a partial listing or a failed sync), so <c>Connected</c> is not current.
 /// </summary>
 public sealed record PrusaConnectLocalDeviceDto(
     Guid Id,
@@ -43,6 +62,7 @@ public sealed record PrusaConnectLocalDeviceDto(
     string? StateDetail,
     Guid? PrinterId,
     Guid? ConflictPrinterId,
+    bool ListedByLastSync,
     string? PrinterName = null,
     string? ConflictPrinterName = null,
     string? ConflictServerName = null);
@@ -98,11 +118,13 @@ public interface IPrusaConnectLocalServerService
     Task<PrusaConnectLocalServerDto?> UpdateAsync(Guid id, UpdatePrusaConnectLocalServerRequest request, CancellationToken ct);
 
     /// <summary>Removes the server and its ledger. Enrolled printers are kept.</summary>
+    /// <exception cref="PrusaConnectLocalSyncBusyException">A synchronization held the sync lease too long.</exception>
     Task<bool> DeleteAsync(Guid id, CancellationToken ct);
 
     Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct);
 
     /// <summary>Clears a device's conflict or removed state so the next sync re-evaluates it.</summary>
+    /// <exception cref="PrusaConnectLocalSyncBusyException">A synchronization held the sync lease too long.</exception>
     Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
 }
 
@@ -110,6 +132,7 @@ public interface IPrusaConnectLocalServerService
 public sealed class PrusaConnectLocalServerService(
     AppDbContext db,
     ISensitiveDataProtector protector,
+    IPrusaConnectLocalSyncCoordinator coordinator,
     TimeProvider? timeProvider = null) : IPrusaConnectLocalServerService
 {
     private const int MaxNameLength = 200;
@@ -121,6 +144,8 @@ public sealed class PrusaConnectLocalServerService(
     /// <summary>Keeps the derived device URL (origin + 52-character device path) within the printer URL limit.</summary>
     internal const int MaxBaseUrlLength = 200;
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    internal TimeSpan LeaseWait { get; init; } = PrusaConnectLocalServerSyncService.InteractiveLeaseWait;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrusaConnectLocalServerDto>> ListAsync(CancellationToken ct)
@@ -229,75 +254,110 @@ public sealed class PrusaConnectLocalServerService(
     /// <inheritdoc />
     public async Task<bool> DeleteAsync(Guid id, CancellationToken ct)
     {
-        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
+        await using IPrusaConnectLocalSyncLease lease = await AcquireLeaseAsync(ct).ConfigureAwait(false);
+        PrusaConnectLocalServer? server = await db.PrusaConnectLocalServers
                 .Include(s => s.Devices)
                 .FirstOrDefaultAsync(s => s.Id == id, ct)
                 .ConfigureAwait(false);
-            if (server is null)
-            {
-                return false;
-            }
-
-            db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
-            _ = db.PrusaConnectLocalServers.Remove(server);
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            return true;
-        }
-        finally
+        if (server is null)
         {
-            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
+            return false;
         }
+
+        db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
+        _ = db.PrusaConnectLocalServers.Remove(server);
+        await SaveFencedAsync(lease, ct).ConfigureAwait(false);
+        return true;
     }
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>?> ListDevicesAsync(Guid serverId, CancellationToken ct)
     {
-        if (!await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == serverId, ct).ConfigureAwait(false))
+        (bool found, DateTime? before) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+        if (!found)
         {
             return null;
         }
 
-        List<PrusaConnectLocalDevice> devices = await db.PrusaConnectLocalDevices
+        // A sync finishing between the reads could make a row it omitted look listed, so re-read until both agree.
+        // If syncs keep landing, the later attempt can only show rows as Unknown, never stale as current.
+        List<PrusaConnectLocalDevice> devices;
+        DateTime? after;
+        int reads = 0;
+        do
+        {
+            devices = await db.PrusaConnectLocalDevices
+                .AsNoTracking()
+                .Where(d => d.ServerId == serverId)
+                .OrderBy(d => d.Name)
+                .ThenBy(d => d.DeviceId)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+            (found, after) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+            if (!found)
+            {
+                return null;
+            }
+
+            if (after == before)
+            {
+                break;
+            }
+
+            before = after;
+        }
+        while (++reads < 3);
+
+        return await ToDtosAsync(serverId, devices, after, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(bool Found, DateTime? LastSyncAttemptAtUtc)> ReadLastSyncAttemptAsync(Guid serverId, CancellationToken ct)
+    {
+        var server = await db.PrusaConnectLocalServers
             .AsNoTracking()
-            .Where(d => d.ServerId == serverId)
-            .OrderBy(d => d.Name)
-            .ThenBy(d => d.DeviceId)
-            .ToListAsync(ct)
+            .Where(s => s.Id == serverId)
+            .Select(s => new { s.LastSyncAttemptAtUtc })
+            .FirstOrDefaultAsync(ct)
             .ConfigureAwait(false);
-        return await ToDtosAsync(serverId, devices, ct).ConfigureAwait(false);
+        return (server is not null, server?.LastSyncAttemptAtUtc);
     }
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct)
     {
-        await PrusaConnectLocalServerSyncService.SyncGate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        await using IPrusaConnectLocalSyncLease lease = await AcquireLeaseAsync(ct).ConfigureAwait(false);
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        if (device is null)
         {
-            PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
-                .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
-                .ConfigureAwait(false);
-            if (device is null)
-            {
-                return null;
-            }
-
-            if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.PrinterId is null)
-            {
-                device.State = PrusaConnectLocalDeviceState.Discovered;
-                device.StateDetail = "Will be re-evaluated on the next sync.";
-                device.ConflictPrinterId = null;
-                device.PrinterId = null;
-                _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            }
-
-            return (await ToDtosAsync(serverId, [device], ct).ConfigureAwait(false))[0];
+            return null;
         }
-        finally
+
+        if (device.State != PrusaConnectLocalDeviceState.Enrolled || device.PrinterId is null)
         {
-            _ = PrusaConnectLocalServerSyncService.SyncGate.Release();
+            device.State = PrusaConnectLocalDeviceState.Discovered;
+            device.StateDetail = "Will be re-evaluated on the next sync.";
+            device.ConflictPrinterId = null;
+            device.PrinterId = null;
+            await SaveFencedAsync(lease, ct).ConfigureAwait(false);
+        }
+
+        (_, DateTime? lastSyncAttemptAtUtc) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+        return (await ToDtosAsync(serverId, [device], lastSyncAttemptAtUtc, ct).ConfigureAwait(false))[0];
+    }
+
+    /// <summary>Ledger edits hold the same cluster-wide lease as synchronization (issue #4265).</summary>
+    private async Task<IPrusaConnectLocalSyncLease> AcquireLeaseAsync(CancellationToken ct) =>
+        await coordinator.TryAcquireAsync(LeaseWait, ct).ConfigureAwait(false)
+            ?? throw new PrusaConnectLocalSyncBusyException();
+
+    private async Task SaveFencedAsync(IPrusaConnectLocalSyncLease lease, CancellationToken ct)
+    {
+        if (!await lease.SaveChangesAsync(db, ct).ConfigureAwait(false))
+        {
+            db.ChangeTracker.Clear();
+            throw new PrusaConnectLocalSyncBusyException();
         }
     }
 
@@ -365,6 +425,7 @@ public sealed class PrusaConnectLocalServerService(
     private async Task<IReadOnlyList<PrusaConnectLocalDeviceDto>> ToDtosAsync(
         Guid serverId,
         IReadOnlyList<PrusaConnectLocalDevice> devices,
+        DateTime? lastSyncAttemptAtUtc,
         CancellationToken ct)
     {
         List<Guid> printerIds = devices
@@ -399,7 +460,7 @@ public sealed class PrusaConnectLocalServerService(
             }
         }
 
-        return devices.Select(d => ToDto(d) with
+        return devices.Select(d => ToDto(d, lastSyncAttemptAtUtc) with
         {
             PrinterName = d.PrinterId is Guid p ? printerNames.GetValueOrDefault(p) : null,
             ConflictPrinterName = d.ConflictPrinterId is Guid c ? printerNames.GetValueOrDefault(c) : null,
@@ -430,6 +491,7 @@ public sealed class PrusaConnectLocalServerService(
         s.LastSyncAttemptAtUtc,
         s.LastSyncSucceededAtUtc,
         s.LastSyncError,
+        DescribeLastSync(s),
         s.Devices.Count,
         s.Devices.Count(d => d.State == PrusaConnectLocalDeviceState.Enrolled && d.PrinterId != null),
         s.Devices.Count(d => d.PresentOnServer && d.State is
@@ -439,7 +501,29 @@ public sealed class PrusaConnectLocalServerService(
             PrusaConnectLocalDeviceState.EnrollmentFailed),
         s.Devices.Count(d => !d.PresentOnServer));
 
-    private static PrusaConnectLocalDeviceDto ToDto(PrusaConnectLocalDevice d) => new(
+    /// <summary>
+    /// A sync records its attempt time only when it finishes, stamping <c>LastSyncSucceededAtUtc</c> with the same
+    /// value only on success, so a running sync still reports the previous outcome. Each attempt time is strictly
+    /// later than every earlier stamp, so a failure never matches an earlier success. A success that still recorded
+    /// <c>LastSyncError</c> is the partial-listing warning (issue #4281).
+    /// </summary>
+    internal static PrusaConnectLocalSyncStatus DescribeLastSync(PrusaConnectLocalServer s)
+    {
+        if (s.LastSyncAttemptAtUtc is null)
+        {
+            return PrusaConnectLocalSyncStatus.Never;
+        }
+
+        if (s.LastSyncSucceededAtUtc != s.LastSyncAttemptAtUtc)
+        {
+            return PrusaConnectLocalSyncStatus.Failed;
+        }
+
+        return s.LastSyncError is null ? PrusaConnectLocalSyncStatus.Succeeded : PrusaConnectLocalSyncStatus.Warning;
+    }
+
+    /// <summary>Rows are only stamped by syncs, so a row seen before the last attempt was not listed by it.</summary>
+    private static PrusaConnectLocalDeviceDto ToDto(PrusaConnectLocalDevice d, DateTime? lastSyncAttemptAtUtc) => new(
         d.Id,
         d.DeviceId,
         d.Name,
@@ -453,5 +537,6 @@ public sealed class PrusaConnectLocalServerService(
         d.State,
         d.StateDetail,
         d.PrinterId,
-        d.ConflictPrinterId);
+        d.ConflictPrinterId,
+        lastSyncAttemptAtUtc is not DateTime attempt || d.LastSeenAtUtc >= attempt);
 }

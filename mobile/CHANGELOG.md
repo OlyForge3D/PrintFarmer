@@ -16,6 +16,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Scan and server editor (#4160)** — Done in Scan and Cancel in the server
+  editor sit on their own opaque, outlined adaptive background with a
+  44-point target, so they stay readable in the navigation bar in light and
+  dark mode.
+
 - **Certificate Trust (#4224)** — The warning heading uses higher-contrast
   text on iOS 27 and keeps its amber warning icon.
 

@@ -458,18 +458,28 @@ public sealed class PrusaConnectLocalTelemetryService(
             FlowFactorPercent: status.FlowFactorPercent)
         {
             RawActivityState = status.RawActivityState,
+            FileName = status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
         };
 
     /// <summary>Writes the cache and broadcasts; the caller must hold <see cref="_publishLock"/>.</summary>
+    /// <param name="printerId">The printer.</param>
+    /// <param name="status">The status to publish.</param>
+    /// <param name="spoolInfo">Managed spool information, when online.</param>
+    /// <param name="lastBroadcast">The previous client broadcast, used to suppress duplicates.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="stateObservedStartedUtc">
+    /// When the device read behind an online status was issued; offline statuses use the publish time.
+    /// </param>
     /// <returns>The update last sent to clients.</returns>
     private async Task<PrinterStatusUpdate?> PublishLockedAsync(
         Guid printerId,
         PrinterCompositeStatus status,
         PrinterSpoolInfoDto? spoolInfo,
         PrinterStatusUpdate? lastBroadcast,
-        CancellationToken ct)
+        CancellationToken ct,
+        DateTime? stateObservedStartedUtc = null)
     {
-        DateTime observationStartedAtUtc = DateTime.UtcNow;
+        DateTime observationStartedAtUtc = stateObservedStartedUtc ?? DateTime.UtcNow;
         long? originWatermark = await OriginWatermark
             .CaptureAsync(watermarkReader, _logger, "PrusaConnectLocal status", ct)
             .ConfigureAwait(false);
@@ -498,7 +508,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             BedTarget: status.BedTarget,
             HomedAxes: null,
             SpoolInfo: spoolInfo,
-            FileName: PrinterStatusDto.ExtractFileName(status.JobName),
+            FileName: status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
             SpeedFactorPercent: status.SpeedFactorPercent,
             FlowFactorPercent: status.FlowFactorPercent)
         {
@@ -560,7 +570,13 @@ public sealed class PrusaConnectLocalTelemetryService(
                 return;
             }
 
-            state.LastBroadcastUpdate = await PublishLockedAsync(printerId, status, spoolInfo, state.LastBroadcastUpdate, ct)
+            state.LastBroadcastUpdate = await PublishLockedAsync(
+                    printerId,
+                    status,
+                    spoolInfo,
+                    state.LastBroadcastUpdate,
+                    ct,
+                    status.IsOnline ? state.StateObservedStartedUtc : null)
                 .ConfigureAwait(false);
         }
         finally
@@ -617,6 +633,12 @@ public sealed class PrusaConnectLocalTelemetryService(
         public DateTime NextJobRefreshUtc { get; set; }
 
         public PrinterStatusUpdate? LastBroadcastUpdate { get; set; }
+
+        /// <summary>
+        /// When the device GET behind <see cref="State"/> was issued. Event-stream deltas never
+        /// advance it: the server can drop telemetry patches while still reporting connected.
+        /// </summary>
+        public DateTime? StateObservedStartedUtc { get; set; }
     }
 
     /// <summary>One event stream plus polling loop for a server origin and credential.</summary>
@@ -958,8 +980,10 @@ public sealed class PrusaConnectLocalTelemetryService(
                 {
                     if (deviceDue || state.State is null)
                     {
+                        DateTime fetchStartedUtc = DateTime.UtcNow;
                         PclDevice device = await _pollingApi.GetJsonAsync<PclDevice>(
                             PrusaConnectLocalApi.DeviceUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
+                        state.StateObservedStartedUtc = fetchStartedUtc;
                         state.Connected = device.Connected == true;
                         state.State = device.State is null
                             ? null
