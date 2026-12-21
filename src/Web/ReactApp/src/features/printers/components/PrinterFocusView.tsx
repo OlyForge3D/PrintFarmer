@@ -191,10 +191,6 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
               onClick={() => { if (stopAllowed) void actions.onControlAction('stop'); }}>
               Emergency Stop
             </Button>}
-            {!actions.showEmergencyStop && <p className="pf-focus-stop-note text-xs text-pf-text-secondary">
-              {small ? 'No emergency stop on this printer.'
-                : `This printer has no emergency stop. ${isActive ? 'Cancel the print or use' : 'Use'} the printer's power switch.`}
-            </p>}
             {small && menuButton}
           </div>
           {!claim && isActive && <div className="pf-focus-extra">
