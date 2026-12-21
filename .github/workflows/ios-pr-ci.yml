@@ -192,7 +192,7 @@ jobs:
 
       - name: Retain unsigned distribution evidence
         if: always() && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ios-distribution-qualification
           path: |
