@@ -1,6 +1,8 @@
-﻿using Farm.Backend.Plugin.Moonraker;
+﻿using System.Net;
+using Farm.Backend.Plugin.Moonraker;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Network;
 using Farm.Infrastructure.Repositories.Cameras;
 using Farm.Infrastructure.Repositories.Printers;
 using Farm.Infrastructure.Repositories.UnitOfWork;
@@ -115,44 +117,32 @@ public class PrintersServiceSnapmakerU1CameraTests
     }
 
     [Theory]
-    [InlineData("http://voron.local:7125/webcam/?action=snapshot", true)]
-    [InlineData("HTTP://VORON.LOCAL:7125/webcam/?action=snapshot", true)]
-    [InlineData("http://camera.local/snapshot.jpg", false)]
-    [InlineData("http://voron.local/webcam/?action=snapshot", false)]
-    [InlineData("https://voron.local:7125/webcam/?action=snapshot", false)]
-    [InlineData("http://voron.local.attacker.example:7125/snapshot.jpg", false)]
-    public async Task GetCameraSnapshotAsync_ConfiguredCamera_SendsBackendApiKeyOnlyToBackendOrigin(string snapshotUrl, bool expectKey)
+    [InlineData(7125, "http://voron.local:7125/webcam/?action=snapshot", true)]
+    [InlineData(7125, "HTTP://VORON.LOCAL:7125/webcam/?action=snapshot", true)]
+    [InlineData(7125, "http://user@voron.local:7125/webcam/?action=snapshot", true)]
+    [InlineData(80, "http://voron.local:80/webcam/?action=snapshot", true)]
+    [InlineData(80, "http://voron.local/webcam/?action=snapshot", true)]
+    [InlineData(7125, "http://camera.local/snapshot.jpg", false)]
+    [InlineData(7125, "http://voron.local/webcam/?action=snapshot", false)]
+    [InlineData(7125, "https://voron.local:7125/webcam/?action=snapshot", false)]
+    [InlineData(7125, "http://voron.local.:7125/webcam/?action=snapshot", false)]
+    [InlineData(7125, "http://voron.local.attacker.example:7125/snapshot.jpg", false)]
+    public async Task GetCameraSnapshotAsync_ConfiguredCamera_SendsBackendApiKeyOnlyToBackendOrigin(int backendPort, string snapshotUrl, bool expectKey)
     {
         Printer printer = CreatePrinter("Voron", "V2.4");
+        printer.BackendPort = backendPort;
         printer.ApiKey = "synthetic-backend-key";
-        byte[] image = [0xff, 0xd8, 0xff, 0xd9];
-        List<Camera> cameras =
-        [
-            new Camera
-            {
-                Id = Guid.NewGuid(),
-                PrinterLinks = { new CameraPrinter { PrinterId = printer.Id, IsPrimary = true } },
-                Name = "camera",
-                IsEnabled = true,
-                Source = CameraSource.Standalone,
-                SnapshotUrl = snapshotUrl,
-            },
-        ];
-        var backendClients = new Mock<IBackendClientFactory>();
-        backendClients.Setup(factory => factory.GetClient(PrinterBackend.Moonraker))
-            .Throws(new InvalidOperationException("plugin unavailable"));
-        using var handler = new SnapshotHandler(image);
-        using var http = new HttpClient(handler);
-        var httpClients = new Mock<IHttpClientFactory>();
-        httpClients.Setup(factory => factory.CreateClient("VettedEgress")).Returns(http);
+        using var handler = new SnapshotHandler(Image);
+        ConfiguredCameraFixture fixture = new(handler);
         await using AppDbContext db = CreateDbContext();
-        PrintersService service = await CreateServiceAsync(
-            db, printer, cameras, CreateDetectionClient((null, null)).Object, backendClients.Object, httpClients.Object);
+        PrintersService service = await fixture.CreateAsync(db, printer, snapshotUrl);
 
         byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
 
-        result.Should().Equal(image);
-        httpClients.Verify(factory => factory.CreateClient("VettedEgress"), Times.Once);
+        result.Should().Equal(Image);
+        fixture.HttpClients.Verify(factory => factory.CreateClient("VettedEgress"), Times.Once);
+        handler.RequestCount.Should().Be(1);
+        handler.PinnedHost.Should().Be(FakeEgressGuard.PinnedAddress.ToString(), "the request must connect to the vetted address");
         if (expectKey)
         {
             handler.ApiKey.Should().Be("synthetic-backend-key");
@@ -163,6 +153,66 @@ public class PrintersServiceSnapmakerU1CameraTests
         }
     }
 
+    [Fact]
+    public async Task GetCameraSnapshotAsync_ConfiguredCameraDeniedByEgressGuard_SendsNoRequest()
+    {
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        printer.ApiKey = "synthetic-backend-key";
+        using var handler = new SnapshotHandler(Image);
+        ConfiguredCameraFixture fixture = new(handler, new FakeEgressGuard(allow: false));
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await fixture.CreateAsync(db, printer, "http://voron.local:7125/webcam/?action=snapshot");
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().BeNull();
+        handler.RequestCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetCameraSnapshotAsync_ConfiguredCameraRedirect_IsNotFollowed()
+    {
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        printer.ApiKey = "synthetic-backend-key";
+        using var handler = new SnapshotHandler(Image, System.Net.HttpStatusCode.Found, "http://camera.local/elsewhere.jpg");
+        ConfiguredCameraFixture fixture = new(handler);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await fixture.CreateAsync(db, printer, "http://voron.local:7125/webcam/?action=snapshot");
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().BeNull();
+        handler.RequestCount.Should().Be(1, "a redirect must not be followed with the backend credential");
+    }
+
+    [Fact]
+    public async Task GetCameraSnapshotAsync_ConfiguredCameraOversizedBody_ReturnsNull()
+    {
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        using var handler = new SnapshotHandler(new byte[(32 * 1024 * 1024) + 1]);
+        ConfiguredCameraFixture fixture = new(handler);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await fixture.CreateAsync(db, printer, "http://camera.local/snapshot.jpg");
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetCameraSnapshotAsync_NoEgressGuard_FailsClosed()
+    {
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        using var handler = new SnapshotHandler(Image);
+        ConfiguredCameraFixture fixture = new(handler, egressGuardPresent: false);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await fixture.CreateAsync(db, printer, "http://camera.local/snapshot.jpg");
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().BeNull();
+        handler.RequestCount.Should().Be(0);
+    }
     private static Mock<ISupportsConfiguredCameraDetection> CreateDetectionClient((string? StreamUrl, string? SnapshotUrl) urls)
     {
         var detection = new Mock<ISupportsConfiguredCameraDetection>();
@@ -199,7 +249,9 @@ public class PrintersServiceSnapmakerU1CameraTests
         IBackendClientFactory? backendClients = null,
         IHttpClientFactory? httpClients = null,
         IGo2RtcService? relay = null,
-        ILogger<PrintersService>? logger = null)
+        ILogger<PrintersService>? logger = null,
+        bool withEgressGuard = true,
+        IEgressGuard? egressGuard = null)
     {
         db.Printers.Add(printer);
         await db.SaveChangesAsync();
@@ -263,26 +315,85 @@ public class PrintersServiceSnapmakerU1CameraTests
             Mock.Of<Farm.Infrastructure.Services.Interfaces.ISpoolmanService>(),
             relay ?? Mock.Of<IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
-            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>());
+            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>(),
+            egressGuard: withEgressGuard ? egressGuard ?? new FakeEgressGuard() : null);
     }
 
-    private sealed class SnapshotHandler(byte[] image) : HttpMessageHandler
+    private static readonly byte[] Image = [0xff, 0xd8, 0xff, 0xd9];
+
+    private sealed class ConfiguredCameraFixture(SnapshotHandler handler, IEgressGuard? egressGuard = null, bool egressGuardPresent = true)
     {
-        public string? RequestUrl { get; private set; }
+        public Mock<IHttpClientFactory> HttpClients { get; } = new();
 
-        public string? ApiKey { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public async Task<PrintersService> CreateAsync(AppDbContext db, Printer printer, string snapshotUrl)
         {
-            RequestUrl = request.RequestUri?.ToString();
-            ApiKey = request.Headers.TryGetValues("X-Api-Key", out IEnumerable<string>? values) ? string.Join(",", values) : null;
-            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(image),
-            });
+            List<Camera> cameras =
+            [
+                new Camera
+                {
+                    Id = Guid.NewGuid(),
+                    PrinterLinks = { new CameraPrinter { PrinterId = printer.Id, IsPrimary = true } },
+                    Name = "camera",
+                    IsEnabled = true,
+                    Source = CameraSource.Standalone,
+                    SnapshotUrl = snapshotUrl,
+                },
+            ];
+            var backendClients = new Mock<IBackendClientFactory>();
+            backendClients.Setup(factory => factory.GetClient(PrinterBackend.Moonraker))
+                .Throws(new InvalidOperationException("plugin unavailable"));
+            HttpClients.Setup(factory => factory.CreateClient("VettedEgress")).Returns(() => new HttpClient(handler, disposeHandler: false));
+            return await CreateServiceAsync(
+                db,
+                printer,
+                cameras,
+                CreateDetectionClient((null, null)).Object,
+                backendClients.Object,
+                HttpClients.Object,
+                withEgressGuard: egressGuardPresent,
+                egressGuard: egressGuard);
         }
     }
 
+    private sealed class FakeEgressGuard(bool allow = true) : IEgressGuard
+    {
+        public static readonly IPAddress PinnedAddress = IPAddress.Parse("192.0.2.10");
+
+        public Task<EgressCheckResult> CheckAsync(string url, CancellationToken ct = default) =>
+            Task.FromResult(allow
+                ? EgressCheckResult.Allow(new Uri(url), PinnedAddress)
+                : EgressCheckResult.Deny("synthetic deny"));
+    }
+
+    private sealed class SnapshotHandler(
+        byte[] image,
+        System.Net.HttpStatusCode status = System.Net.HttpStatusCode.OK,
+        string? location = null) : HttpMessageHandler
+    {
+        public string? RequestUrl { get; private set; }
+
+        public string? PinnedHost { get; private set; }
+
+        public string? ApiKey { get; private set; }
+
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            Uri uri = request.RequestUri!;
+            PinnedHost = uri.Host;
+            RequestUrl = $"{uri.Scheme}://{request.Headers.Host ?? uri.Authority}{uri.PathAndQuery}";
+            ApiKey = request.Headers.TryGetValues("X-Api-Key", out IEnumerable<string>? values) ? string.Join(",", values) : null;
+            HttpResponseMessage response = new(status) { Content = new ByteArrayContent(image) };
+            if (location is not null)
+            {
+                response.Headers.Location = new Uri(location);
+            }
+
+            return Task.FromResult(response);
+        }
+    }
     private static AppDbContext CreateDbContext()
     {
         DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()

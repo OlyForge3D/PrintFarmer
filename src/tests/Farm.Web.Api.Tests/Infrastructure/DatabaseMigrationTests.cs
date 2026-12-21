@@ -7,6 +7,7 @@ using Farm.Infrastructure.Services.Startup;
 using Farm.Slicer.Module.Data;
 using Farm.Slicer.Module.Domain;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -1088,11 +1089,17 @@ public sealed class DatabaseMigrationTests
         _ = builder.Services.AddScoped(_ => initializer.Object);
         var startupStatus = new StartupStatus();
         _ = builder.Services.AddSingleton<IStartupStatus>(startupStatus);
+        _ = builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        var backfillStatus = new Farm.Infrastructure.Services.Security.SensitiveDataBackfillStatus();
+        _ = builder.Services.AddSingleton(backfillStatus);
+        _ = builder.Services.AddScoped<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>();
         await using WebApplication app = builder.Build();
 
         Func<Task> initialize = async () => await ProgramHelpers.InitializeDatabaseAsync(app);
 
         _ = await initialize.Should().NotThrowAsync();
+        backfillStatus.Current?.Result.Should().NotBeNull(
+            "legacy plaintext credentials must be protected even when reference-data seeding fails");
         initializer.Verify(
             service => service.InitializeAsync(
                 It.IsAny<string>(),

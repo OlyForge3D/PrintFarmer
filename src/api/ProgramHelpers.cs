@@ -364,6 +364,24 @@ internal static class ProgramHelpers
         await context.Response.WriteAsync(result);
     }
 
+    internal static async Task RunSensitiveDataBackfillAsync(IServiceProvider services, ILogger logger, CancellationToken ct)
+    {
+        // Failures are reported through the credential-encryption health check and never block startup.
+        try
+        {
+            _ = await services.GetRequiredService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>()
+                .RunAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            logger.LogInformation("[Startup] Sensitive data backfill cancelled by shutdown");
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("[Startup] Sensitive data backfill did not complete (non-fatal)");
+        }
+    }
+
     internal static async Task InitializeDatabaseAsync(WebApplication app)
     {
         // Initialize settings and ensure DB schema exists. This runs post-build using app.Services to avoid building a separate provider.
@@ -378,6 +396,11 @@ internal static class ProgramHelpers
 
         DatabaseInitializationOutcome initializationOutcome =
             await app.InitializeDatabaseAsync(logger, db, dbInitializer, startupStatusResolved);
+
+        // The schema exists even when reference-data seeding failed, so legacy plaintext credentials
+        // are protected before requests are served regardless of the seeding outcome.
+        await RunSensitiveDataBackfillAsync(sp, app.Logger, app.Lifetime.ApplicationStopping);
+
         if (initializationOutcome == DatabaseInitializationOutcome.ReferenceDataSeedingFailed)
         {
             return;
@@ -385,17 +408,6 @@ internal static class ProgramHelpers
 
         // SlicerDbContext initialization is handled by SlicerDbInitializationHostedService
         // registered in AddSlicerModule().
-
-        // Protect legacy plaintext credentials before requests are served. Failures are reported
-        // through the credential-encryption health check and never block startup.
-        try
-        {
-            await sp.GetRequiredService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>().RunAsync();
-        }
-        catch (Exception)
-        {
-            app.Logger.LogWarning("[Startup] Sensitive data backfill did not complete (non-fatal)");
-        }
 
         // After the DB schema exists and seeding has completed, apply environment-based settings initialization.
         try

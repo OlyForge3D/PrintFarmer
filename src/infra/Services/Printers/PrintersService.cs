@@ -66,6 +66,7 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <param name="spoolmanStatusCache">Optional shared status-path spool cache (issue #2338) used by <see cref="GetAllCompleteDtosAsync"/>'s DB fallback to coalesce repeated spool lookups and bound their concurrency/timeout; null falls back to direct (uncached) <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/> reads</param>
 /// <param name="cameraSyncTrigger">Optional trigger that queues plugin camera discovery for newly created printers (issue #3328)</param>
 /// <param name="spoolBindingMutationGate">Optional coordination with central spool deletion.</param>
+/// <param name="egressGuard">Vets configured camera snapshot destinations; snapshot fetches fail closed without it.</param>
 /// <exception cref="ArgumentNullException">Thrown if any dependency is null</exception>
 public class PrintersService(
     IUnitOfWork unitOfWork,
@@ -91,7 +92,8 @@ public class PrintersService(
     Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
     Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache? spoolmanStatusCache = null,
     Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
-    SpoolBindingMutationGate? spoolBindingMutationGate = null) : IPrintersService
+    SpoolBindingMutationGate? spoolBindingMutationGate = null,
+    Farm.Infrastructure.Network.IEgressGuard? egressGuard = null) : IPrintersService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -3658,20 +3660,52 @@ public class PrintersService(
         return null;
     }
 
+    private const int MaximumConfiguredSnapshotBytes = 32 * 1024 * 1024;
+
+    private static readonly TimeSpan ConfiguredSnapshotTimeout = TimeSpan.FromSeconds(15);
+
     private async Task<byte[]?> FetchBytesFromUrlAsync(string url, string? apiKey, CancellationToken ct)
     {
+        if (egressGuard is null)
+        {
+            // Without destination vetting the fetch fails closed.
+            return null;
+        }
+
         try
         {
+            Farm.Infrastructure.Network.EgressCheckResult egress = await egressGuard.CheckAsync(url, ct).ConfigureAwait(false);
+            if (!egress.IsAllowed || egress.Uri is null || egress.ResolvedAddress is null)
+            {
+                _logger.LogDebug("Configured camera snapshot destination was not allowed");
+                return null;
+            }
+
             HttpClient client = _httpClientFactory.CreateClient("VettedEgress");
-            using HttpRequestMessage req = new(HttpMethod.Get, url);
+            using HttpRequestMessage req = new(
+                HttpMethod.Get,
+                Farm.Infrastructure.Network.EgressGuard.CreatePinnedUri(egress.Uri, egress.ResolvedAddress));
+            req.Headers.Host = egress.Uri.Authority;
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
                 // Typical servers expect the API key in X-Api-Key header
                 _ = req.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
             }
 
-            using HttpResponseMessage resp = await client.SendAsync(req, ct).ConfigureAwait(false);
-            return !resp.IsSuccessStatusCode ? null : await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(ConfiguredSnapshotTimeout);
+            using HttpResponseMessage resp = await client
+                .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            return !resp.IsSuccessStatusCode
+                ? null
+                : await Farm.Infrastructure.Services.FailureDetection.BoundedHttpContentReader
+                    .ReadAsByteArrayAsync(resp.Content, MaximumConfiguredSnapshotBytes, timeout.Token)
+                    .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
