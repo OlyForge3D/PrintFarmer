@@ -99,17 +99,6 @@ public sealed class NativePushDispatcher : INativePushDispatcher, IDisposable
     /// <summary>Test-only: live count of AttentionLifecycle entries.</summary>
     internal int AttentionLifecycleCountForTests => _attentionLifecycles.Count;
 
-    /// <summary>
-    /// Test-only: drives <see cref="PruneCaches"/> with the current settings.
-    /// The internal 30-second rate limit is respected; tests advance the
-    /// injected <see cref="TimeProvider"/> to observe reclamation.
-    /// </summary>
-    internal void PruneCachesForTests()
-    {
-        NativePushSettings settings = _optionsMonitor.CurrentValue;
-        PruneCaches(UtcNow, EffectiveRateLimitWindow(settings));
-    }
-
     /// <summary>Constructs the dispatcher.</summary>
     public NativePushDispatcher(
         IServiceScopeFactory scopeFactory,

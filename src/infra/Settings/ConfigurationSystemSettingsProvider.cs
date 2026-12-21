@@ -59,16 +59,3 @@ public class ConfigurationSystemSettingsProvider(IConfiguration config) : ISyste
         return instance;
     }
 }
-
-internal static class ReflectionExtensions
-{
-    public static bool IsStatic(this MemberInfo mi)
-    {
-        return mi switch
-        {
-            FieldInfo fi => fi.IsStatic,
-            PropertyInfo pi => (pi.GetMethod ?? pi.SetMethod)?.IsStatic ?? false,
-            _ => false
-        };
-    }
-}
