@@ -178,7 +178,8 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
                 self.assertIn("if: always()", steps[after[0]])
                 # Diagnostics must never fail the job they describe (#4308).
                 self.assertIn("continue-on-error: true", steps[before[0]])
-                self.assertIn('date +%s > "', steps[before[0]])
+                output_dir = command.split("--output ", 1)[1].strip('"')
+                self.assertIn(f'date +%s > "{output_dir}/started-epoch"', steps[before[0]])
                 self.assertLess(steps[before[0]].index("started-epoch"),
                                 steps[before[0]].index("collect-ios-diagnostics.py"))
                 self.assertIn("continue-on-error: true", steps[after[0]])
