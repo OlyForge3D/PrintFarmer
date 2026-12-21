@@ -386,6 +386,7 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
 
         List<Printer> printers = await db.Printers
+            .Include(p => p.Model)
             .Where(p => p.Backend == (int)PrinterBackend.PrusaConnectLocal || p.Backend == (int)PrinterBackend.PrusaLink)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -485,6 +486,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             }
 
             device.PrinterId = null;
+            device.RollbackSnapshot = null;
         }
 
         if (device.State is PrusaConnectLocalDeviceState.Enrolled or PrusaConnectLocalDeviceState.Removed)
@@ -551,7 +553,12 @@ public sealed class PrusaConnectLocalServerSyncService(
             string? serial = await context.ReadSerialAsync(candidate, serialReader, ct).ConfigureAwait(false);
             if (serial is null)
             {
-                unreadable.Add(candidate);
+                // A disabled printer cannot answer; it must not block enrolment forever.
+                if (candidate.IsEnabled)
+                {
+                    unreadable.Add(candidate);
+                }
+
                 continue;
             }
 
@@ -569,6 +576,21 @@ public sealed class PrusaConnectLocalServerSyncService(
 
                 return Outcome.None;
             }
+        }
+
+        // PrusaLink and Prusa Connect Local report serials in different formats, so a mismatch never rules a
+        // PrusaLink printer out. Any same-model PrusaLink printer may be this device and needs an operator.
+        List<Printer> possiblySame = candidates
+            .Where(p => p.Backend == (int)PrinterBackend.PrusaLink && MayBeSameModel(device.Model, p, includeUpgrades: true))
+            .OrderByDescending(p => p.IsEnabled)
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (possiblySame.Count > 0)
+        {
+            device.ConflictPrinterId = possiblySame[0].Id;
+            string detail = $"The serial number of {DescribeBlockers(possiblySame)} (PrusaLink) cannot be compared with this device, so duplicates cannot be ruled out.";
+            SetState(device, PrusaConnectLocalDeviceState.IdentityUnverified, Truncate(detail, 500));
+            return Outcome.None;
         }
 
         if (candidates.Count > 0 && (unreadable.Count > 0 || device.Serial is null))
@@ -776,6 +798,76 @@ public sealed class PrusaConnectLocalServerSyncService(
         return PrusaConnectLocalDeviceUrl.TryParse(printer.OriginalServerUrl, out Uri? original, out Guid originalId) &&
             originalId == deviceId && SameOrigin(original, origin);
     }
+
+    /// <summary>Prusa Connect Local model codes and the PrintFarmer catalog model each one denotes.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> CatalogModelByDeviceModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["COREONE"] = "Prusa CORE One",
+            ["COREONEL"] = "Prusa CORE One L",
+            ["MK3.5"] = "Prusa MK3.5",
+            ["MK4"] = "Prusa MK4",
+            ["MK4S"] = "Prusa MK4S",
+            ["MINI"] = "Prusa MINI",
+            ["XL"] = "Prusa XL",
+        };
+
+    private static readonly HashSet<string> MappedCatalogModels =
+        new(CatalogModelByDeviceModel.Values, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Models a printer can be upgraded between in place (MK4 to MK4S to CORE One kits), so a printer catalogued
+    /// under one may now report another. Models absent here form their own family.
+    /// </summary>
+    private static readonly Dictionary<string, string> UpgradeFamilyByCatalogModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Prusa MK4"] = "MK4",
+            ["Prusa MK4S"] = "MK4",
+            ["Prusa CORE One"] = "MK4",
+        };
+
+    private static string UpgradeFamily(string catalogModel) =>
+        UpgradeFamilyByCatalogModel.TryGetValue(catalogModel, out string? family) ? family : catalogModel;
+
+    /// <summary>
+    /// Whether a printer could be the same physical model as a device. Unknown device models, and printers whose
+    /// catalog model is not one the table maps to, are never ruled out. With <paramref name="includeUpgrades"/>,
+    /// models a printer can be upgraded between in place also match: sync uses this so an upgraded PrusaLink printer
+    /// still holds its device, while resolution candidates stay exact so a switch never keeps another model's
+    /// build envelope.
+    /// </summary>
+    internal static bool MayBeSameModel(string? deviceModel, Printer printer, bool includeUpgrades = false)
+    {
+        string? printerModel = printer.Model?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(deviceModel) ||
+            !CatalogModelByDeviceModel.TryGetValue(deviceModel.Trim(), out string? catalogModel) ||
+            string.IsNullOrEmpty(printerModel) ||
+            !MappedCatalogModels.Contains(printerModel))
+        {
+            return true;
+        }
+
+        return includeUpgrades
+            ? string.Equals(UpgradeFamily(catalogModel), UpgradeFamily(printerModel), StringComparison.OrdinalIgnoreCase)
+            : string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The catalog model a device reports when a printer is a different model of its upgrade family (so it holds
+    /// the device during sync but cannot be switched to it until its model is updated); otherwise null.
+    /// </summary>
+    internal static string? UpgradeOnlyCatalogModel(string? deviceModel, Printer printer) =>
+        MayBeSameModel(deviceModel, printer, includeUpgrades: true) && !MayBeSameModel(deviceModel, printer)
+            ? CatalogModelByDeviceModel[deviceModel!.Trim()]
+            : null;
+
+    /// <summary>Whether both models are mapped, so <see cref="MayBeSameModel"/> compared them rather than assuming a match.</summary>
+    internal static bool ModelsComparable(string? deviceModel, Printer printer) =>
+        !string.IsNullOrWhiteSpace(deviceModel) &&
+        CatalogModelByDeviceModel.ContainsKey(deviceModel.Trim()) &&
+        printer.Model?.Name?.Trim() is { Length: > 0 } printerModel &&
+        MappedCatalogModels.Contains(printerModel);
 
     private static string DescribeBlockers(List<Printer> printers)
     {

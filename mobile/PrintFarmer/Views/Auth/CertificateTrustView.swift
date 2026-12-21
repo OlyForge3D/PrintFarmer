@@ -7,7 +7,6 @@ import SwiftUI
 struct CertificateTrustView: View {
   let request: CertificateTrustRequest
   let onDecision: (Bool) -> Void
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     NavigationStack {
@@ -15,7 +14,7 @@ struct CertificateTrustView: View {
         Section {
           Label {
             Text("Untrusted Certificate")
-              .foregroundStyle(warningTitleColor)
+              .foregroundStyle(warningTextColor)
           } icon: {
             Image(systemName: "exclamationmark.triangle.fill")
               .foregroundStyle(Color.pfWarning)
@@ -76,10 +75,11 @@ struct CertificateTrustView: View {
         if let warning = request.warning {
           Section {
             HStack(alignment: .top) {
+              // Now that the text is neutral, the icon names the warning for VoiceOver.
               Image(systemName: "exclamationmark.shield.fill")
                 .foregroundStyle(Color.pfWarning)
-                .accessibilityHidden(true)
-              DynamicTypeText(text: warning, textColor: UIColor(Color.pfWarning))
+                .accessibilityLabel("Warning")
+              DynamicTypeText(text: warning, textColor: UIColor(warningTextColor))
             }
             .accessibilityIdentifier("certificateTrustWarningText")
           }
@@ -92,7 +92,7 @@ struct CertificateTrustView: View {
       .scrollContentBackground(.hidden)
       .background(Color.pfBackground)
       .navigationTitle("Verify Server")
-      .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+      .accessibilitySizedTitleDisplayMode()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button { onDecision(false) } label: {
@@ -108,8 +108,9 @@ struct CertificateTrustView: View {
     .accessibilityIdentifier("certificateTrustSheet")
   }
 
-  private var warningTitleColor: Color {
-    // Use primary text starting with iOS 27, where the shortfall was measured.
+  private var warningTextColor: Color {
+    // Use primary text starting with iOS 27, where the heading (#4249) and the
+    // optional warning row (#4251) measured below 4.5:1; the icons stay amber.
     if #available(iOS 27.0, *) {
       return .pfTextPrimary
     }

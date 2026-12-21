@@ -151,11 +151,7 @@ public sealed class BedClearEvaluationProcessor(
             return;
         }
 
-        bool hasCamera = await db.Printers
-            .AsNoTracking()
-            .Where(candidate => candidate.Id == sample.PrinterId)
-            .SelectMany(candidate => candidate.CameraLinks)
-            .AnyAsync(ct);
+        bool hasCamera = await BedClearCameraLinks.AnyAsync(db, sample.PrinterId, ct);
         if (!hasCamera)
         {
             SetUnknown(sample, BedClearEvaluationReasons.NoCameraAttached);

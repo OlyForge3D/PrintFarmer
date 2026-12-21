@@ -394,6 +394,47 @@ final class OperatorShellUITests: QueueUITestBase {
         XCTAssertTrue(firstRow.isHittable)
     }
 
+    /// #4224: the same live text-size round trip must leave Offline Queue,
+    /// Barcode Intake and Scan content in place for the native contrast audit.
+    func testShellSheetsRestoreContentAfterLiveTextSizeChanges() throws {
+        continueAfterFailure = true
+        let base = app.launchArguments
+        for screen in ["offlineQueue", "barcodeIntake", "scan"] {
+            app.launchArguments = base
+            relaunchAppForTest(additionalArguments: [
+                "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+            ])
+            let content: XCUIElement
+            if screen == "offlineQueue" {
+                app.buttons["navigation.account"].tap()
+                app.buttons["account.destination.offlineQueue"].tap()
+                content = app.descendants(matching: .any)["offlineQueue.empty"]
+            } else if screen == "scan" {
+                app.buttons["navigation.scan"].tap()
+                content = app.buttons["scan.nfc"]
+            } else {
+                shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8).tap()
+                app.buttons["inventory.actions"].tap()
+                let intake = app.buttons["inventory.scan.barcodeIntake"]
+                XCTAssertTrue(intake.waitForExistence(timeout: 5))
+                intake.tap()
+                content = app.staticTexts["No Imports Yet"]
+            }
+            XCTAssertTrue(content.wait(for: \.isHittable, toEqual: true, timeout: 8), screen)
+            let originalFrame = content.frame
+            XCTAssertFalse(originalFrame.isEmpty, screen)
+
+            try app.performAccessibilityAudit(for: .dynamicType)
+
+            XCTAssertTrue(
+                content.wait(for: \.frame, toEqual: originalFrame, timeout: 5),
+                "\(screen) moved from \(originalFrame) to \(content.frame)"
+            )
+        }
+    }
+
     func testTabletAccountWithFilamentSelectedPassesNativeAudit() throws {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         relaunchAppForTest(additionalArguments: [

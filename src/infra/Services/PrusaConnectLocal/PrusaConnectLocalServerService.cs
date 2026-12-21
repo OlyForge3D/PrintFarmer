@@ -2,6 +2,7 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 
@@ -65,7 +66,8 @@ public sealed record PrusaConnectLocalDeviceDto(
     bool ListedByLastSync,
     string? PrinterName = null,
     string? ConflictPrinterName = null,
-    string? ConflictServerName = null);
+    string? ConflictServerName = null,
+    bool CanUndoResolution = false);
 
 /// <summary>Request to register a server.</summary>
 public sealed class CreatePrusaConnectLocalServerRequest
@@ -126,6 +128,9 @@ public interface IPrusaConnectLocalServerService
     /// <summary>Clears a device's conflict or removed state so the next sync re-evaluates it.</summary>
     /// <exception cref="PrusaConnectLocalSyncBusyException">A synchronization held the sync lease too long.</exception>
     Task<PrusaConnectLocalDeviceDto?> RetryDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
+
+    /// <summary>Reads one ledger row with its printer and server names.</summary>
+    Task<PrusaConnectLocalDeviceDto?> GetDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct);
 }
 
 /// <inheritdoc />
@@ -133,7 +138,8 @@ public sealed class PrusaConnectLocalServerService(
     AppDbContext db,
     ISensitiveDataProtector protector,
     IPrusaConnectLocalSyncCoordinator coordinator,
-    TimeProvider? timeProvider = null) : IPrusaConnectLocalServerService
+    TimeProvider? timeProvider = null,
+    ILogger<PrusaConnectLocalServerService>? logger = null) : IPrusaConnectLocalServerService
 {
     private const int MaxNameLength = 200;
     private const int MaxApiKeyLength = 512;
@@ -264,6 +270,19 @@ public sealed class PrusaConnectLocalServerService(
             return false;
         }
 
+        List<Guid?> switchedPrinters = server.Devices
+            .Where(d => d.RollbackSnapshot is not null)
+            .Select(d => d.PrinterId)
+            .ToList();
+        if (switchedPrinters.Count > 0)
+        {
+            // The switched printers stay on this connection; only their way back is lost.
+            logger?.LogWarning(
+                "Deleting Prusa Connect Local server {ServerId} discards the earlier connections of switched printers {PrinterIds}",
+                id,
+                switchedPrinters);
+        }
+
         db.PrusaConnectLocalDevices.RemoveRange(server.Devices);
         _ = db.PrusaConnectLocalServers.Remove(server);
         await SaveFencedAsync(lease, ct).ConfigureAwait(false);
@@ -359,6 +378,22 @@ public sealed class PrusaConnectLocalServerService(
             db.ChangeTracker.Clear();
             throw new PrusaConnectLocalSyncBusyException();
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalDeviceDto?> GetDeviceAsync(Guid serverId, Guid deviceRowId, CancellationToken ct)
+    {
+        PrusaConnectLocalDevice? device = await db.PrusaConnectLocalDevices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(d => d.ServerId == serverId && d.Id == deviceRowId, ct)
+            .ConfigureAwait(false);
+        if (device is null)
+        {
+            return null;
+        }
+
+        (_, DateTime? lastSyncAttemptAtUtc) = await ReadLastSyncAttemptAsync(serverId, ct).ConfigureAwait(false);
+        return (await ToDtosAsync(serverId, [device], lastSyncAttemptAtUtc, ct).ConfigureAwait(false))[0];
     }
 
     /// <summary>Normalizes a server URL to its origin, rejecting anything but a plain http(s) origin.</summary>
@@ -538,5 +573,6 @@ public sealed class PrusaConnectLocalServerService(
         d.StateDetail,
         d.PrinterId,
         d.ConflictPrinterId,
-        lastSyncAttemptAtUtc is not DateTime attempt || d.LastSeenAtUtc >= attempt);
+        lastSyncAttemptAtUtc is not DateTime attempt || d.LastSeenAtUtc >= attempt,
+        CanUndoResolution: d.RollbackSnapshot is not null && d.State == PrusaConnectLocalDeviceState.Enrolled && d.PrinterId is not null);
 }

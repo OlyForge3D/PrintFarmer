@@ -49,7 +49,7 @@ struct ScanFlowView: View {
             }
             .navigationTitle("Scan")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+            .accessibilitySizedTitleDisplayMode()
             #endif
             .opaqueDismissToolbarItem("Done", isPresented: !dynamicTypeSize.isAccessibilitySize) { dismiss() }
             .overlay {
@@ -354,13 +354,7 @@ private struct UnrecognizedScanView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { dismiss() }
-                    }
-                }
-            }
+            .opaqueDismissToolbarItem("Done", isPresented: !dynamicTypeSize.isAccessibilitySize) { dismiss() }
         }
     }
 }

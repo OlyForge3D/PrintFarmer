@@ -81,6 +81,65 @@ public class PrusaConnectLocalDevice
 
     /// <summary>The existing printer that blocked enrolment, for conflict states.</summary>
     public Guid? ConflictPrinterId { get; set; }
+
+    /// <summary>
+    /// The linked printer's previous connection (backend, address and credentials) as protected JSON, kept so an
+    /// administrator can undo a manual resolution. Null when there is nothing to undo.
+    /// </summary>
+    public string? RollbackSnapshot { get; set; }
+
+    /// <summary>When an administrator last resolved or undid this device manually.</summary>
+    public DateTime? ResolvedAtUtc { get; set; }
+
+    /// <summary>Who last resolved or undid this device manually.</summary>
+    public string? ResolvedBy { get; set; }
+}
+
+/// <summary>
+/// An append-only record of one manual resolution or undo. It has no foreign keys, so it outlives the server,
+/// device row and printer it describes.
+/// </summary>
+public class PrusaConnectLocalResolutionAuditEntry
+{
+    public Guid Id { get; set; }
+
+    public DateTime OccurredAtUtc { get; set; }
+
+    public string Actor { get; set; } = string.Empty;
+
+    public PrusaConnectLocalResolutionAction Action { get; set; }
+
+    public Guid ServerId { get; set; }
+
+    public string? ServerName { get; set; }
+
+    /// <summary>The device UUID reported by the server.</summary>
+    public Guid DeviceId { get; set; }
+
+    public string? DeviceName { get; set; }
+
+    public Guid PrinterId { get; set; }
+
+    public string? PrinterName { get; set; }
+
+    /// <summary>The printer's backend before the action.</summary>
+    public PrinterBackend? PreviousBackend { get; set; }
+
+    /// <summary>The printer's backend after the action.</summary>
+    public PrinterBackend NewBackend { get; set; }
+}
+
+/// <summary>What a manual resolution did.</summary>
+public enum PrusaConnectLocalResolutionAction
+{
+    /// <summary>An existing printer was switched to the device in place.</summary>
+    SwitchedInPlace = 0,
+
+    /// <summary>The device was added as a new printer.</summary>
+    AddedAsNew = 1,
+
+    /// <summary>A switched printer was restored to its earlier connection.</summary>
+    SwitchedBack = 2,
 }
 
 /// <summary>Enrolment state of a Prusa Connect Local device.</summary>

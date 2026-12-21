@@ -860,6 +860,15 @@ export async function prepareVisualScene(context: BrowserContext, page: Page, sc
     for (const { table, row, text } of scene.rowMarkers ?? []) {
       await expect(page.getByRole('table', { name: table }).getByRole('row').filter({ hasText: row })).toContainText(text);
     }
+    for (const { table, row, names } of scene.rowActions ?? []) {
+      const tableRow = page.getByRole('table', { name: table }).getByRole('row').filter({ hasText: row });
+      for (const name of names) {
+        const action = tableRow.getByRole('button', { name, exact: true });
+        await expect(action).toBeVisible();
+        await expect(action).toBeInViewport({ ratio: 1 });
+        await expect(action).toHaveAttribute('title', name);
+      }
+    }
     if (
       scene.overlay !== 'capability-loading' &&
       scene.overlay !== 'lazy-route-loading' &&

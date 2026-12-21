@@ -50,7 +50,7 @@ PrintFarmer stands on two things together:
   - The web and iOS apps must stay functionally compatible.
 - **Real-time updates:** SignalR, with lowercase event names.
 - **Printer backends:** plugins with discovery probes, covering Moonraker and PrusaLink plus others.
-- **Motion controls:** Guided (the default) and Expert presentation. The mode is a per-user preference stored on the backend. Neither mode changes permissions or safety protections, and emergency stop is always reachable on printers that support it. Printers without a native emergency stop say so in place of the control.
+- **Motion controls:** Guided (the default) and Expert presentation. The mode is a per-user preference stored on the backend. Neither mode changes permissions or safety protections, and emergency stop is always reachable on printers that support it.
 - **Settings:** a URL-driven shell with three scopes (`/settings`, `/admin/settings`, `/admin/manage`). Settings save per group; there is no "Save All".
 - **Slicing data sources:** worker profiles (used to select a profile for a new slice job) and user-owned database profiles (on the Slicer Profiles management pages) are distinct and must not be merged.
 - **Terminology:** *printer*, *fleet*, *job*, *queue*, *auto-dispatch*, *bed clear / Pending Ready*, *location*, *worker*, *profile*.

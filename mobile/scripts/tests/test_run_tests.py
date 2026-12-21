@@ -269,6 +269,7 @@ class EventTests(unittest.TestCase):
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType",
             "PrintFarmerUITests/FilamentCoverageUITests",
             "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
+            "PrintFarmerUITests/ToolbarContrastUITests",
             "PrintFarmerUITests/ColdOfflineShellUITests",
             "PrintFarmerUITests/UIWaitBudgetTests",
             "PrintFarmerUITests/PrinterDetailHeaderUITests",

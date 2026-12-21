@@ -14,6 +14,8 @@ export type VisualScene = {
   marker?: string;
   contentMarkers?: string[];
   rowMarkers?: { table: string; row: string; text: string }[];
+  /** Row-scoped buttons that must be visible without scrolling the table. */
+  rowActions?: { table: string; row: string; names: string[] }[];
   tab?: string | RegExp;
   tabId?: string;
   subTabId?: string;
@@ -222,6 +224,10 @@ const prusaConnectLocalScenes: VisualScene[] = (['dark', 'light'] as const).flat
       { table: 'Devices from Alpha workshop PCL', row: 'Fixture MINI', text: 'Identity unverified' },
       { table: 'Devices from Alpha workshop PCL', row: 'Fixture MINI', text: 'Unknown' },
       { table: 'Devices from Alpha workshop PCL', row: 'Fixture MK4S B', text: 'Missing' },
+    ],
+    rowActions: [
+      { table: 'Servers', row: 'Alpha workshop PCL', names: ['Edit Alpha workshop PCL', 'Sync Alpha workshop PCL'] },
+      { table: 'Servers', row: 'Bravo annex PCL', names: ['Edit Bravo annex PCL', 'Sync Bravo annex PCL'] },
     ],
     prusaConnectLocal: true,
   })),

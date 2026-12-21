@@ -169,6 +169,7 @@ public static class ServiceCollectionExtensions
         _ = services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.DispatchConcurrencyCoordinator>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IDispatchScorer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IJobCompatibilitySummarizer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IBedClearConfirmedDispatchScorer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IJobDispatchService, Farm.Infrastructure.Services.Queue.Dispatch.JobDispatchService>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IBatchDispatchService, Farm.Infrastructure.Services.Queue.Dispatch.BatchDispatchService>();
 
@@ -765,6 +766,7 @@ public static class ServiceCollectionExtensions
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalSyncCoordinator, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalSyncCoordinator>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrinterSerialReader, Farm.Infrastructure.Services.PrusaConnectLocal.BackendPrinterSerialReader>();
         _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalPrinterEnroller, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalPrinterEnroller>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceResolutionService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceResolutionService>();
 
         // Guided filament swap validation (per-tool material requirement check against a scanned spool).
         _ = services.AddScoped<

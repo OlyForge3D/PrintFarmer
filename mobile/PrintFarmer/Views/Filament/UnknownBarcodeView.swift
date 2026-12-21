@@ -221,13 +221,8 @@ struct UnknownBarcodeView: View {
             .onChange(of: selection.material) { _, _ in clearFailedSelection() }
             .onChange(of: selection.vendor) { _, _ in clearFailedSelection() }
             .onChange(of: selection.filamentId) { _, _ in clearFailedSelection() }
-            .toolbar {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Skip") { dismiss() }
-                            .disabled(isSaving)
-                    }
-                }
+            .opaqueDismissToolbarItem("Skip", isPresented: !dynamicTypeSize.isAccessibilitySize, isEnabled: !isSaving) {
+                dismiss()
             }
             .task {
                 guard !isLoading else { return }

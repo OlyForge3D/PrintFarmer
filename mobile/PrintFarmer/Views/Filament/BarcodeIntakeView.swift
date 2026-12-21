@@ -146,7 +146,7 @@ struct BarcodeIntakeView: View {
             .accessibilityIdentifier("barcodeIntake.list")
             .navigationTitle("Barcode Intake")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+            .accessibilitySizedTitleDisplayMode()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

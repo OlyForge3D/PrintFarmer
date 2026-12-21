@@ -230,7 +230,7 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     const caps = { ...capabilities, supportsEmergencyStop };
     const { rerender } = render(content(printer, caps), { wrapper: Wrapper });
     expect(screen.queryAllByRole('button', { name: 'Emergency Stop' })).toHaveLength(visible ? 1 : 0);
-    expect(screen.queryAllByText('No emergency stop on this printer')).toHaveLength(visible ? 0 : 1);
+    expect(screen.queryByText('No emergency stop on this printer')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: surface === 'card' ? 'Pause' : 'Pause print' })).toBeEnabled();
     expect(cancelButton()).toBeEnabled();
     // Firmware Restart shares the pad and is not gated on emergency-stop support.

@@ -38,20 +38,27 @@ public sealed class PrinterFileCopyService(
         PrinterFileOperation[] recent = await db.PrinterFileOperations.Include(x => x.Jobs).AsNoTracking()
             .Where(x => x.ActorId == actorId && (x.Action == PrinterFileAction.Copy || x.Action == PrinterFileAction.Queue))
             .OrderByDescending(x => x.CreatedAtUtc).Take(100).ToArrayAsync(ct);
-        List<PrinterFileCopyOperation> visible = [];
-        foreach (PrinterFileOperation operation in recent)
+        if (recent.Length == 0)
         {
-            bool permitted = operation.Action == PrinterFileAction.Queue
-                ? await access.CanActAsync(actorId, operation.SourcePrinterId, operation.Action, operation.DestinationPrinterId, ct)
-                : await access.CanReadAsync(actorId, operation.SourcePrinterId, ct);
-            if (permitted && await CanRevealLocalBindingAsync(operation, ct))
+            return [];
+        }
+
+        PrinterFileHistoryCandidate[] candidates = recent.Select(HistoryCandidate).ToArray();
+        PrinterFileHistoryAuthority authority = await access.GetHistoryAuthorityAsync(actorId, candidates, ct);
+        List<PrinterFileCopyOperation> visible = [];
+        for (int i = 0; i < recent.Length; i++)
+        {
+            if (authority.Allows(candidates[i]) && (recent[i].GcodeFileId is not null || CanRevealUnboundLocal(recent[i])))
             {
-                visible.Add(View(operation));
+                visible.Add(View(recent[i]));
             }
         }
 
         return visible;
     }
+
+    private static PrinterFileHistoryCandidate HistoryCandidate(PrinterFileOperation operation) =>
+        new(operation.Action, operation.SourcePrinterId, operation.DestinationPrinterId, operation.GcodeFileId);
 
     public async Task<PrinterFileCopyOperation> CreateAsync(
         Guid actorId, string idempotencyKey, PrinterFileCopyCommand command, CancellationToken ct = default)
@@ -354,7 +361,10 @@ public sealed class PrinterFileCopyService(
             ? access.CanAccessLocalAsync(
                 operation.ActorId, assetId,
                 operation.Action == PrinterFileAction.Queue ? PrinterGroupAccessLevel.Submit : PrinterGroupAccessLevel.View, ct)
-            : Task.FromResult(operation.ContentSha256 is null);
+            : Task.FromResult(CanRevealUnboundLocal(operation));
+
+    // Captured bytes whose local asset is gone (binding nulled on delete) stay hidden.
+    private static bool CanRevealUnboundLocal(PrinterFileOperation operation) => operation.ContentSha256 is null;
 
     internal async Task ValidateExtensionAsync(string path, CancellationToken ct)
     {
