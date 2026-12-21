@@ -299,6 +299,28 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Sync_KeepsFrontendPortSoALegacyUndoSnapshotCanRestoreIt()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync("new-key");
+        Printer switched = await AddPrinterAsync(
+            PrinterBackend.PrusaConnectLocal,
+            $"http://192.0.2.10/api/v1/devices/{DeviceA:D}",
+            port: 8080,
+            apiKey: _protector.Protect("old-key"));
+        _ = await _db.Printers.Where(p => p.Id == switched.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.FrontendPort, 80));
+        _directory.Devices = [Device(DeviceA, "SN-A")];
+
+        _ = await CreateSync().SyncAsync(server.Id, default);
+
+        Printer stored = await _db.Printers.AsNoTracking().SingleAsync();
+        stored.FrontendPort.Should().Be(
+            80,
+            "a snapshot taken before the port was captured leaves it unchanged on undo, so sync must not erase it");
+        stored.FrontendUrl.Should().EndWith($"/printers/{DeviceA:D}", "the port does not affect the printer page");
+    }
+
+    [Fact]
     public async Task Sync_SameDeviceUnderDifferentOrigin_IsConflictNotDuplicate()
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);

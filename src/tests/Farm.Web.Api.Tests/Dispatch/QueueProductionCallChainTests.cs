@@ -18043,6 +18043,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 errorDetail,
                 ct);
 
+        public Task<bool> ReleaseClaimOnBackendRejectionAsync(
+            Guid attemptId,
+            UploadAndPrintStage failedStage,
+            UploadAndPrintFailureReason failureReason,
+            CancellationToken ct = default) =>
+            inner.ReleaseClaimOnBackendRejectionAsync(attemptId, failedStage, failureReason, ct);
+
         public Task<bool> RecordBackendAcceptedAsync(
             Guid attemptId,
             string? backendJobId,

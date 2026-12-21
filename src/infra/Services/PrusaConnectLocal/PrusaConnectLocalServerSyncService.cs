@@ -719,6 +719,8 @@ public sealed class PrusaConnectLocalServerSyncService(
                 printer.BackendPort = context.Origin.Port;
             }
 
+            // FrontendPort is left alone: FrontendUrl ignores it for Prusa Connect Local printers, and a
+            // legacy rollback snapshot (taken before the port was captured) relies on it to restore the port.
             string? printerKey = string.IsNullOrEmpty(printer.ApiKey) ? null : protector.Unprotect(printer.ApiKey) ?? printer.ApiKey;
             if (!string.Equals(printerKey, context.ApiKey, StringComparison.Ordinal))
             {

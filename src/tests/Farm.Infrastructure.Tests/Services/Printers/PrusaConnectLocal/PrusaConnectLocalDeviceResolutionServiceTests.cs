@@ -72,6 +72,8 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         stored.Backend.Should().Be((int)PrinterBackend.PrusaConnectLocal);
         stored.ServerUrl.Should().Be(PrusaConnectLocalDeviceUrl.Build(new Uri(Origin), DeviceId));
         stored.BackendPort.Should().Be(8080);
+        stored.FrontendPort.Should().BeNull("PrusaLink's web UI port does not address Prusa Connect Local");
+        stored.FrontendUrl.Should().Be($"http://192.0.2.10:8080/printers/{DeviceId}");
         stored.ApiKey.Should().Be("protected:server-key");
         stored.Username.Should().BeNull();
         stored.Password.Should().BeNull();
@@ -86,6 +88,26 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         _invalidator.Verify(i => i.Invalidate(printer.Id), Times.Once);
         _membership.Calls.Should().Be(0, "a switch keeps the printer's identity, so queue membership is unchanged");
         _cameras.Requests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("http://192.0.2.10:8080", 8080, null, "http://192.0.2.10:8080/printers/")]
+    [InlineData("http://192.0.2.10:8080", 8080, 80, "http://192.0.2.10:8080/printers/")]
+    [InlineData("https://pcl.example.test", 443, null, "https://pcl.example.test/printers/")]
+    [InlineData("https://pcl.example.test:8443", 8443, 80, "https://pcl.example.test:8443/printers/")]
+    public void FrontendUrl_OfPrusaConnectLocalPrinter_IsTheServersPrinterPage(
+        string origin, int backendPort, int? frontendPort, string expectedPrefix)
+    {
+        // Shape written by auto-enrolment and by a switch; a stale PrusaLink port must not redirect it.
+        Printer printer = new()
+        {
+            Backend = (int)PrinterBackend.PrusaConnectLocal,
+            ServerUrl = PrusaConnectLocalDeviceUrl.Build(new Uri(origin), DeviceId),
+            BackendPort = backendPort,
+            FrontendPort = frontendPort,
+        };
+
+        printer.FrontendUrl.Should().Be(expectedPrefix + DeviceId.ToString("D"));
     }
 
     [Fact]
@@ -106,6 +128,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
         stored.ServerUrl.Should().Be(printer.ServerUrl);
         stored.OriginalServerUrl.Should().Be(printer.OriginalServerUrl);
         stored.BackendPort.Should().Be(80);
+        stored.FrontendPort.Should().Be(80);
         stored.ApiKey.Should().Be(printer.ApiKey);
         stored.Username.Should().Be("maker");
         stored.Password.Should().Be(printer.Password);
@@ -700,6 +723,7 @@ public sealed class PrusaConnectLocalDeviceResolutionServiceTests : IDisposable
             ServerUrl = $"http://{host}",
             OriginalServerUrl = $"http://{host}",
             BackendPort = 80,
+            FrontendPort = 80,
             Backend = (int)backend,
             ApiKey = _protector.Protect("printer-key"),
             Username = "maker",
