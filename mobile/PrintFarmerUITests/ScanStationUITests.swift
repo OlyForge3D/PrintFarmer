@@ -736,6 +736,7 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
                 "--uitesting-scan-code", "printfarmer://printer/00000000-0000-0000-0000-000000000001/ready"
             ], "Unrecognized", ["Done"]),
             ("map-barcode-skip", ["--uitesting-scan-code", "4006381333931"], "Map Barcode", ["Skip"]),
+            ("remember-code-skip", ["--uitesting-scan-code", "X0022Z40I1"], "Remember Code", ["Skip"]),
             ("link-nfc-tag-cancel", [
                 "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
             ], "Link NFC Tag", ["Cancel", "Create spool"]),
@@ -743,8 +744,11 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         for site in sites {
             for appearance in ["dark", "light"] {
                 app.launchArguments = base
-                relaunchAppForTest(additionalArguments: [
-                    "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+                // Remember Code needs the demo intake service, which the
+                // App Store screenshot fixture replaces.
+                let fixture = site.bar == "Remember Code"
+                    ? [] : ["--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"]
+                relaunchAppForTest(additionalArguments: fixture + [
                     "-pf_theme_mode", appearance,
                     "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
                 ] + site.arguments)
