@@ -104,10 +104,10 @@ struct DashboardView: View {
                     )
                     .accessibilityIdentifier("farm-cached-empty-state")
                 } else {
-                    farmCardsGrid
+                    // On the grid alone: on the Group it overrides the identifier above.
+                    farmCardsGrid.accessibilityIdentifier("cold-offline-shell")
                 }
             }
-            .accessibilityIdentifier("cold-offline-shell")
         }
     }
 

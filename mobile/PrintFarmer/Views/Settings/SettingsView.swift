@@ -42,6 +42,8 @@ struct SettingsView: View {
         } label: {
             DynamicTypeText(text: "Theme")
         }
+        .accessibilityLabel("Theme")
+        .accessibilityValue(themeManager.themeMode.displayName)
         let formatPicker = Picker(selection: $nfcTagFormat) {
             ForEach(NFCTagFormat.allCases) { format in
                 Text(format.rawValue).tag(format)
@@ -49,6 +51,8 @@ struct SettingsView: View {
         } label: {
             DynamicTypeText(text: "Write Format")
         }
+        .accessibilityLabel("Write Format")
+        .accessibilityValue(nfcTagFormat.rawValue)
         return List {
                 Section {
                     if dynamicTypeSize.isAccessibilitySize {

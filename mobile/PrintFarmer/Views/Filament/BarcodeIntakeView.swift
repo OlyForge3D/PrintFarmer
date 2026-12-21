@@ -138,9 +138,9 @@ struct BarcodeIntakeView: View {
                     DynamicTypeText(
                         text: "Imported This Session (\(viewModel.importedCount))",
                         weight: .semibold,
-                        textColor: UIColor(Color.pfTextPrimary)
+                        textColor: UIColor(Color.pfTextPrimary),
+                        accessibilityTraits: [.staticText, .header]
                     )
-                        .accessibilityAddTraits(.isHeader)
                 }
             }
             .accessibilityIdentifier("barcodeIntake.list")

@@ -19,6 +19,7 @@
 		F25190000000000000000102 /* PrinterFilamentSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F25190000000000000000002 /* PrinterFilamentSection.swift */; };
 		F25190000000000000000103 /* PrinterFilamentPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F25190000000000000000003 /* PrinterFilamentPresentationTests.swift */; };
 		F25190000000000000000104 /* PrinterFilamentSectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F25190000000000000000004 /* PrinterFilamentSectionTests.swift */; };
+		C4165000000000000000000E /* DynamicTypeTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4165000000000000000000D /* DynamicTypeTextTests.swift */; };
 		3259A1010000000000000001 /* PrinterDetailSpoolLookup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3259A0010000000000000001 /* PrinterDetailSpoolLookup.swift */; };
 		3259A1020000000000000001 /* PrinterDetailSpoolLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3259A0020000000000000001 /* PrinterDetailSpoolLookupTests.swift */; };
 		F24530000000000000000006 /* ScanViewModelPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F24530000000000000000005 /* ScanViewModelPresentationTests.swift */; };
@@ -550,6 +551,7 @@
 		F25190000000000000000002 /* PrinterFilamentSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterFilamentSection.swift; sourceTree = "<group>"; };
 		F25190000000000000000003 /* PrinterFilamentPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterFilamentPresentationTests.swift; sourceTree = "<group>"; };
 		F25190000000000000000004 /* PrinterFilamentSectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterFilamentSectionTests.swift; sourceTree = "<group>"; };
+		C4165000000000000000000D /* DynamicTypeTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicTypeTextTests.swift; sourceTree = "<group>"; };
 		3259A0010000000000000001 /* PrinterDetailSpoolLookup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterDetailSpoolLookup.swift; sourceTree = "<group>"; };
 		3259A0020000000000000001 /* PrinterDetailSpoolLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterDetailSpoolLookupTests.swift; sourceTree = "<group>"; };
 		F24530000000000000000005 /* ScanViewModelPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanViewModelPresentationTests.swift; sourceTree = "<group>"; };
@@ -1368,6 +1370,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				D1A6C200000000000000F011 /* PrinterSensorsSnapshotTests.swift */,
 				E8C3A6B10000000000000002 /* NFCTagLinkViewSnapshotTests.swift */,
 				F25190000000000000000004 /* PrinterFilamentSectionTests.swift */,
+				C4165000000000000000000D /* DynamicTypeTextTests.swift */,
 				F25220000000000000000002 /* PrinterDetailPanelsTests.swift */,
 				A78220000000000000000005 /* ShiftTaskViewPresentationTests.swift */,
 				25200000000000000000004A /* PrinterRunActionBarTests.swift */,
@@ -1916,6 +1919,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				D1A6C200000000000000F010 /* PrinterSensorsSnapshotTests.swift in Sources */,
 				E8C3A6B10000000000000001 /* NFCTagLinkViewSnapshotTests.swift in Sources */,
 				F25190000000000000000104 /* PrinterFilamentSectionTests.swift in Sources */,
+				C4165000000000000000000E /* DynamicTypeTextTests.swift in Sources */,
 				F25190000000000000000103 /* PrinterFilamentPresentationTests.swift in Sources */,
 				3259A1020000000000000001 /* PrinterDetailSpoolLookupTests.swift in Sources */,
 				709F2758FA2B8BF406D1813C /* PrinterListViewModelTests.swift in Sources */,

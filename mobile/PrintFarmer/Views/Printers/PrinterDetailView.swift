@@ -571,10 +571,10 @@ struct PrinterDetailView: View {
                         Text(error)
                     } actions: {
                         Button("Retry") {
-                            let task = Task { await viewModel.loadPrinter() }
-                            activeTasks.append(task)
+                            activeTasks.append(Task { await viewModel.loadPrinter() })
                         }
                     }
+                    .unavailableContentScrollHost()
                 } else {
                     ProgressView("Loading printer…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

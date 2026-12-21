@@ -155,6 +155,7 @@ struct PrinterListView: View {
                                 retryTask = Task { await farmViewModel.loadDashboard() }
                             }
                         }
+                        .unavailableContentScrollHost()
                     } else if viewModel.printers.isEmpty {
                         EmptyStateView(
                             icon: "printer",

@@ -140,6 +140,7 @@ The shipped cases are:
 | Primary scanner action | `scan.primary` |
 | Scanner NFC hint | `scan.nfc.hint` |
 | Unrecognized scan Add Spool action | `scan.unrecognized.addSpool` |
+| Unrecognized scan Done at accessibility text sizes | `scan.unrecognized.done` |
 | Remembered-code Add Spool confirmation | `barcodeIntake.aliasAddSpool` |
 | Remembered-code Not Now | `barcodeIntake.aliasCancel` |
 | Map/Remember Code scanned value | `mapBarcode.code` |
@@ -156,3 +157,4 @@ The shipped cases are:
 | Map/Remember Code save error message | `mapBarcode.error` |
 | Map/Remember Code retry after a definite failure | `mapBarcode.retry` |
 | Map/Remember Code done after an uncertain spool outcome | `mapBarcode.uncertainDone` |
+| Map/Remember Code Skip at accessibility text sizes | `mapBarcode.skip` |

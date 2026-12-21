@@ -357,6 +357,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             previous = row
         }
         attachInventoryScreen("4165-more-\(capture)-last-choice")
+        assertSilentSeparator(between: rows[rows.count - 1], and: noNFC)
         XCTAssertEqual(more.value as? String ?? "", "", "Reaching No NFC must not choose it")
         if noNFC.exists {
             // Dismiss outside the menu so No NFC is never used to close it.

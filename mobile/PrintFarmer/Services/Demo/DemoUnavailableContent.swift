@@ -1,4 +1,6 @@
 import Foundation
+import os
+import UIKit
 
 /// Empty and failed results the demo services can return so UI tests reach
 /// every ContentUnavailableView state. UI tests pass a comma-separated list
@@ -14,16 +16,22 @@ enum DemoUnavailableContent: String, CaseIterable, Sendable {
     case materialsEmpty = "materials-empty"
     case materialsFail = "materials-fail"
     case filamentsEmpty = "filaments-empty"
+    case printersEmpty = "printers-empty"
+    case printersRefreshFail = "printers-refresh-fail"
     case printersFail = "printers-fail"
     case fleetAbsent = "fleet-absent"
+    case fleetEmpty = "fleet-empty"
 
-    /// Whether UI tests asked the cold-offline shell for no cached fleet;
-    /// always false outside DEBUG builds.
-    static func absentFleet(in arguments: [String]) -> Bool {
+    /// The fleet the cold-offline shell's cached snapshot holds: nil for
+    /// `fleet-absent` (nothing cached), none for `fleet-empty`, otherwise the
+    /// demo fleet. Always the demo fleet outside DEBUG builds.
+    static func cachedFleet(in arguments: [String]) -> [Printer]? {
         #if DEBUG
-        facets(in: arguments).contains(.fleetAbsent)
+        let facets = facets(in: arguments)
+        if facets.contains(.fleetAbsent) { return nil }
+        return facets.contains(.fleetEmpty) ? [] : DemoData.printers
         #else
-        false
+        DemoData.printers
         #endif
     }
 }
@@ -57,9 +65,32 @@ extension ServiceContainer {
         spoolService = DemoSpoolService(unavailableContent: facets)
         if facets.contains(.printersFail) {
             printerService = DemoPrinterService(offlineError: DemoUnavailableContentError())
+        } else if facets.contains(.printersEmpty) {
+            printerService = DemoPrinterService(printers: [])
+        } else if facets.contains(.printersRefreshFail) {
+            // The Farm loads live and empty; its refresh after the app returns
+            // from the background fails.
+            let backgrounded = BackgroundMark()
+            printerService = DemoPrinterService(printers: []) {
+                backgrounded.isSet ? DemoUnavailableContentError() : nil
+            }
         }
         return self
     }
+}
+
+/// Becomes set once the app has entered the background.
+private final class BackgroundMark: @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: false)
+    private var observer: NSObjectProtocol?
+
+    init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+        ) { [state] _ in state.withLock { $0 = true } }
+    }
+
+    var isSet: Bool { state.withLock { $0 } }
 }
 #endif
 

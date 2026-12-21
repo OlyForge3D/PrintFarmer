@@ -87,15 +87,54 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         scanStubbedCode()
         XCTAssertTrue(app.staticTexts["Unrecognized Code"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["scan.unrecognized.addSpool"].exists)
+        XCTAssertTrue(app.navigationBars["Unrecognized"].buttons["Done"].exists, "Done stays in the toolbar")
+        XCTAssertFalse(app.buttons["scan.unrecognized.done"].exists, "The inline Done is for accessibility sizes")
 
         try assertSupportsDynamicType("The unrecognized-code sheet")
+    }
+
+    /// At accessibility sizes Done leaves the toolbar, so the inline Done is
+    /// the only way out of an unrecognized code.
+    func testUnrecognizedCodeDoneDismissesAtLargestText() {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "12-34-56", contentSize, largestText])
+        scanStubbedCode()
+        let title = app.staticTexts["Unrecognized Code"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        tapSoleInlineAction("scan.unrecognized.done", replacing: "Done", in: app.navigationBars["Unrecognized"])
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Done must dismiss the unrecognized code")
+        XCTAssertTrue(app.buttons["scan.primary"].waitForExistence(timeout: 5), "Done must return to Scan")
     }
 
     func testRememberCodeSupportsDynamicType() throws {
         relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "X0022Z40I1"])
         scanStubbedCode()
         XCTAssertTrue(app.buttons["mapBarcode.selectMaterial"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Remember Code"].buttons["Skip"].exists, "Skip stays in the toolbar")
+        XCTAssertFalse(app.buttons["mapBarcode.skip"].exists, "The inline Skip is for accessibility sizes")
+        assertRememberCodePickersNamed()
         try assertSupportsDynamicType("Remember Code")
+        assertRememberCodePickersFollowSelection()
+    }
+
+    /// The pickers' visible labels are DynamicTypeText views, which SwiftUI
+    /// cannot read as their names, so each picker is named explicitly.
+    func testRememberCodePickersKeepNamesAtLargestText() {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "X0022Z40I1", contentSize, largestText])
+        scanStubbedCode()
+        XCTAssertTrue(app.staticTexts["mapBarcode.code"].waitForExistence(timeout: 10))
+        assertRememberCodePickersNamed()
+    }
+
+    /// At accessibility sizes Skip leaves the toolbar, so the inline Skip is
+    /// the only way out of Remember Code.
+    func testRememberCodeSkipDismissesAtLargestText() {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "X0022Z40I1", contentSize, largestText])
+        scanStubbedCode()
+        let code = app.staticTexts["mapBarcode.code"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        tapSoleInlineAction("mapBarcode.skip", replacing: "Skip", in: app.navigationBars["Remember Code"])
+        XCTAssertTrue(code.waitForNonExistence(timeout: 5), "Skip must dismiss Remember Code")
+        XCTAssertTrue(app.navigationBars["Barcode Intake"].waitForExistence(timeout: 5), "Skip must return to intake")
     }
 
     func testFarmErrorSupportsDynamicType() throws {
@@ -106,6 +145,30 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         try assertSupportsDynamicType("The Farm error state")
     }
 
+    /// A live Farm with no printers whose refresh fails shows its error in
+    /// PrinterListView rather than the Dashboard's own error state.
+    func testLiveFarmRefreshErrorSupportsDynamicType() throws {
+        relaunchAppForTest(additionalArguments: [unavailableContentArgument, "printers-refresh-fail"])
+        failLiveFarmRefresh()
+
+        try assertSupportsDynamicType("The live Farm refresh error")
+    }
+
+    func testLiveFarmRefreshErrorKeepsRetryReachableAtLargestText() {
+        relaunchAppForTest(additionalArguments: [
+            unavailableContentArgument, "printers-refresh-fail", contentSize, largestText,
+        ])
+        failLiveFarmRefresh()
+        let retry = app.buttons["Retry"]
+        let scan = app.buttons["navigation.scan"]
+        // The opaque Scan footer is not part of isHittable; Retry must clear it.
+        func reachable() -> Bool {
+            retry.isHittable && (!scan.exists || retry.frame.maxY <= scan.frame.minY)
+        }
+        for _ in 0..<6 where !reachable() { app.swipeUp() }
+        XCTAssertTrue(reachable(), "Retry must be reachable above the Scan footer: \(retry.frame)")
+    }
+
     func testNoCachedFleetSupportsDynamicType() throws {
         relaunchAppForTest(additionalArguments: [
             "--uitesting-cold-offline-shell", unavailableContentArgument, "fleet-absent",
@@ -113,8 +176,32 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         openTab("tab.farm")
         XCTAssertTrue(app.staticTexts["No Cached Fleet"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Retry"].exists)
+        XCTAssertTrue(identified("farm-absent-state").exists, "The absent fleet must keep its identifier")
 
         try assertSupportsDynamicType("The no-cached-fleet state")
+    }
+
+    /// EmptyStateView hosts its content in a scroll view, so both Farm empty
+    /// states that use it pass the audit and keep their identifiers.
+    func testNoPrintersSupportsDynamicType() throws {
+        relaunchAppForTest(additionalArguments: [unavailableContentArgument, "printers-empty"])
+        openTab("tab.farm")
+        XCTAssertTrue(app.staticTexts["No Printers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No printers are registered yet."].exists)
+
+        try assertSupportsDynamicType("The empty Farm")
+    }
+
+    func testCachedEmptyFleetSupportsDynamicType() throws {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-cold-offline-shell", unavailableContentArgument, "fleet-empty",
+        ])
+        openTab("tab.farm")
+        XCTAssertTrue(app.staticTexts["No Printers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["The last saved snapshot for this server had no printers."].exists)
+        XCTAssertTrue(identified("farm-cached-empty-state").exists, "The cached empty fleet must keep its identifier")
+
+        try assertSupportsDynamicType("The cached empty Farm")
     }
 
     func testJobDetailErrorSupportsDynamicType() throws {
@@ -218,6 +305,8 @@ final class FailedContentDynamicTypeUITests: PrintFarmerUITestCase {
 }
 
 private let unavailableContentArgument = "--uitesting-unavailable-content"
+private let contentSize = "-UIPreferredContentSizeCategoryName"
+private let largestText = "UICTContentSizeCategoryAccessibilityXXXL"
 private let printerID = "10000000-0001-0000-0000-000000000001"
 private let longErrorMessage = "The server took too long to respond, so PrintFarmer couldn't load this data. "
     + "Check that the server is running and reachable from this device, then try again."
@@ -272,6 +361,57 @@ private extension PrintFarmerUITestCase {
         }
         XCTAssertTrue(changeIsTappable(), "The spool change action must be tappable")
         change.tap()
+    }
+
+    /// Asserts `title` has left the toolbar and exactly one inline control
+    /// `identifier` replaces it, then scrolls that control into view and taps it.
+    func tapSoleInlineAction(_ identifier: String, replacing title: String, in bar: XCUIElement) {
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "The screen must keep its navigation bar")
+        XCTAssertFalse(bar.buttons[title].exists, "\(title) must leave the toolbar at accessibility sizes")
+        let controls = app.buttons.matching(identifier: identifier)
+        XCTAssertTrue(controls.firstMatch.waitForExistence(timeout: 5), "\(identifier) must exist")
+        XCTAssertEqual(controls.count, 1, "Exactly one \(identifier) must replace the toolbar \(title)")
+        let action = controls.firstMatch
+        for _ in 0..<6 where !action.isHittable { app.swipeUp() }
+        XCTAssertTrue(action.isHittable, "\(identifier) must be hittable")
+        XCTAssertEqual(action.label, title)
+        action.tap()
+    }
+
+    func identified(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    /// Opens the live, empty Farm, then sends the app to the background and
+    /// back, so its foreground refresh fails (`printers-refresh-fail`).
+    func failLiveFarmRefresh() {
+        openTab("tab.farm")
+        XCTAssertTrue(app.staticTexts["No Printers"].waitForExistence(timeout: 10), "The live Farm starts empty")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        assertErrorState()
+    }
+
+    /// Each Remember Code picker is named for its field and reads its
+    /// selection, scrolling to it at accessibility sizes.
+    func assertRememberCodePickersNamed() {
+        for (identifier, name) in [("selectMaterial", "Material"), ("selectVendor", "Vendor"), ("selectFilament", "Filament name")] {
+            let picker = app.buttons["mapBarcode.\(identifier)"]
+            for _ in 0..<6 where !picker.exists { app.swipeUp() }
+            XCTAssertTrue(picker.exists, "The \(name) picker must be reachable")
+            XCTAssertEqual(picker.label, name, "The \(name) picker must be named for its field")
+            XCTAssertEqual(picker.value as? String, "Select…", "The \(name) picker must read its selection")
+        }
+    }
+
+    /// Each picker reads its new selection, as a system-labelled picker would.
+    func assertRememberCodePickersFollowSelection() {
+        for (identifier, choice) in [("selectMaterial", "PLA"), ("selectVendor", "Prusa Research"), ("selectFilament", "Prusament PLA (#1)")] {
+            let picker = app.buttons["mapBarcode.\(identifier)"]
+            picker.tap()
+            app.buttons[choice].firstMatch.tap()
+            XCTAssertEqual(picker.value as? String, choice, "The \(identifier) picker must read its new selection")
+        }
     }
 
     func assertErrorState() {

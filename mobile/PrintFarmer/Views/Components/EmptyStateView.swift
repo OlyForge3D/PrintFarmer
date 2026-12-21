@@ -21,6 +21,8 @@ extension View {
     /// bounded container it drops its image at the largest text sizes, which the
     /// Dynamic Type audit reports as partially unsupported. A scroll view offers
     /// it the full height it needs; smaller sizes still fill and centre as before.
+    /// Use it only where the parent bounds the height, never inside a List row
+    /// or another ScrollView: the host takes its minimum height from the parent.
     func unavailableContentScrollHost() -> some View {
         modifier(UnavailableContentScrollHost())
     }

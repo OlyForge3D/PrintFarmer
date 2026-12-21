@@ -434,6 +434,11 @@ final class OperatorShellUITests: QueueUITestBase {
         try app.performAccessibilityAudit(for: .all)
         XCTAssertTrue(app.staticTexts["Theme"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Write Format"].exists)
+        // DR-4277D-02: each picker keeps its name, not only its visible label.
+        XCTAssertTrue(app.buttons["Theme"].exists, "The Theme picker must be named")
+        XCTAssertTrue(app.buttons["Write Format"].exists, "The Write Format picker must be named")
+        XCTAssertEqual(app.buttons["Theme"].value as? String, "Light", "The Theme picker must read its selection")
+        XCTAssertTrue(["OpenSpool", "OpenPrintTag", "OpenTag3D"].contains(app.buttons["Write Format"].value as? String ?? ""))
     }
 
     private func capture(_ name: String) {

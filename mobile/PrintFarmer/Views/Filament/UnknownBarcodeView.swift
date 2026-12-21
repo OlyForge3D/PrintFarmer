@@ -165,6 +165,8 @@ struct UnknownBarcodeView: View {
                                 DynamicTypeText(text: "Material")
                             }
                             .tint(selectionTint)
+                            .accessibilityLabel("Material")
+                            .accessibilityValue(selection.material?.label ?? "Select…")
                             .accessibilityIdentifier("mapBarcode.selectMaterial")
                             Picker(selection: $selection.vendor) {
                                 Text("Select…").tag(Optional<FilamentCatalogSelection.Option>.none)
@@ -175,18 +177,21 @@ struct UnknownBarcodeView: View {
                                 DynamicTypeText(text: "Vendor")
                             }
                             .tint(selectionTint)
+                            .accessibilityLabel("Vendor")
+                            .accessibilityValue(selection.vendor?.label ?? "Select…")
                             .disabled(selection.material == nil)
                             .accessibilityIdentifier("mapBarcode.selectVendor")
                             Picker(selection: $selection.filamentId) {
                                 Text("Select…").tag(Optional<Int>.none)
                                 ForEach(selection.matchingFilaments) { filament in
-                                    Text("\(filament.name ?? "Not specified") (#\(filament.id))")
-                                        .tag(Optional(filament.id))
+                                    Text(filamentChoiceTitle(filament)).tag(Optional(filament.id))
                                 }
                             } label: {
                                 DynamicTypeText(text: "Filament name")
                             }
                             .tint(selectionTint)
+                            .accessibilityLabel("Filament name")
+                            .accessibilityValue(selection.selectedFilament.map(filamentChoiceTitle) ?? "Select…")
                             .disabled(selection.vendor == nil)
                             .accessibilityIdentifier("mapBarcode.selectFilament")
                             if let filament = selection.selectedFilament {
@@ -203,16 +208,7 @@ struct UnknownBarcodeView: View {
                             }
                         }
                     } header: {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            DynamicTypeText(
-                                text: "Choose Existing Filament",
-                                weight: .semibold,
-                                textColor: UIColor(Color.pfTextSecondary)
-                            )
-                            .accessibilityAddTraits(.isHeader)
-                        } else {
-                            Text("Choose Existing Filament")
-                        }
+                        sectionHeader("Choose Existing Filament")
                     }
                     .disabled(isSaving)
                 }
@@ -246,6 +242,7 @@ struct UnknownBarcodeView: View {
             Group {
                 if dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: "tray")
+                        .font(.headline)
                         .accessibilityHidden(true)
                     Text("No Filaments")
                         .font(.headline)
@@ -262,7 +259,7 @@ struct UnknownBarcodeView: View {
     }
 
     private var createFilamentSection: some View {
-        Section("New Filament") {
+        Section {
             if materials.isEmpty {
                 TextField("Material (e.g. PLA, PETG)", text: $selectedMaterial)
                     .accessibilityIdentifier("mapBarcode.material")
@@ -375,7 +372,29 @@ struct UnknownBarcodeView: View {
                 showCreateForm = false
             }
             .disabled(isSaving)
+        } header: {
+            sectionHeader("New Filament")
         }
+    }
+
+    /// At accessibility sizes a List header's Text misses live Dynamic Type
+    /// changes, so headers use DynamicTypeText there.
+    @ViewBuilder
+    private func sectionHeader(_ title: String) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            DynamicTypeText(
+                text: title,
+                weight: .semibold,
+                textColor: UIColor(Color.pfTextSecondary),
+                accessibilityTraits: [.staticText, .header]
+            )
+        } else {
+            Text(title)
+        }
+    }
+
+    private func filamentChoiceTitle(_ filament: SpoolmanFilament) -> String {
+        "\(filament.name ?? "Not specified") (#\(filament.id))"
     }
 
     private var createButtonTitle: String {
