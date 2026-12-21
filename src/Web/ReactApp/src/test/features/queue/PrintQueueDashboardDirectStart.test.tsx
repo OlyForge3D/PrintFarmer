@@ -511,8 +511,8 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
   });
 
   it('shows a backend rejection sentence as is, without the error code', async () => {
-    const sentence = "Upload to Voron 2.4 failed: its server did not accept the printer's API token. " +
-      "Update the API token in the printer's settings, then start the job again.";
+    const sentence = "Upload to Voron 2.4 failed: its Prusa Connect Local server did not accept the API token. " +
+      "Update the token under Edit server, then start the job again.";
     dispatchPrintQueueJob.mockResolvedValue({
       kind: 'conflict', httpStatus: 409, errorCode: 'backend_rejected', detail: sentence,
     });

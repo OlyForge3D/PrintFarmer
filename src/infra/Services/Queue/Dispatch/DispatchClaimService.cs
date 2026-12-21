@@ -1486,11 +1486,10 @@ public sealed class DispatchClaimService(
         string detail = rejection.FailureReason switch
         {
             UploadAndPrintFailureReason.CredentialRejected =>
-                $"Upload to {printer} failed: its server did not accept the printer's API token. " +
-                "Update the API token in the printer's settings, then start the job again.",
+                $"Upload to {printer} failed: its Prusa Connect Local server did not accept the API token. " +
+                "Update the token under Edit server, then start the job again.",
             UploadAndPrintFailureReason.NotPermitted =>
-                $"Upload to {printer} failed: its server did not allow the API token to upload to this printer. " +
-                "Check that the token's scope is Operate or higher and that its account's role allows printing.",
+                $"Upload to {printer} failed: its Prusa Connect Local server refused the upload.",
             UploadAndPrintFailureReason.PrinterStorageFull =>
                 $"Upload to {printer} failed: the printer's storage has no room for the file. " +
                 "Free space on the printer's storage, then start the job again.",

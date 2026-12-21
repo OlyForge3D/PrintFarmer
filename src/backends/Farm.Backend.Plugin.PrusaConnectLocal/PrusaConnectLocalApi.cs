@@ -63,6 +63,9 @@ internal sealed class PrusaConnectLocalApiException : HttpRequestException
 
     /// <summary>The RFC 9457 problem detail, when supplied.</summary>
     public string? ProblemDetail { get; }
+
+    /// <summary>The Prusa Connect Local problem code, when supplied.</summary>
+    public string? ProblemCode { get; init; }
 }
 
 /// <summary>The only command verbs this backend may send. There is deliberately no raw G-code verb.</summary>
@@ -578,15 +581,18 @@ internal sealed class PrusaConnectLocalApi
             return;
         }
 
-        (string? title, string? detail) = await TryReadProblemAsync(response, ct).ConfigureAwait(false);
+        PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
         HttpStatusCode status = response.StatusCode;
         PrusaConnectLocalFailureKind kind = Classify(status);
         throw new PrusaConnectLocalApiException(
             kind,
             status,
             string.Create(CultureInfo.InvariantCulture, $"Prusa Connect Local returned HTTP {(int)status}."),
-            title,
-            detail);
+            problem?.Title,
+            problem?.Detail)
+        {
+            ProblemCode = problem?.Code,
+        };
     }
 
     /// <summary>Maps an HTTP status to a failure kind.</summary>
@@ -632,14 +638,6 @@ internal sealed class PrusaConnectLocalApi
 
             return buffer.ToArray();
         }
-    }
-
-    private static async Task<(string? Title, string? Detail)> TryReadProblemAsync(
-        HttpResponseMessage response,
-        CancellationToken ct)
-    {
-        PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
-        return (problem?.Title, problem?.Detail);
     }
 
     private static async Task<PclProblem?> TryReadProblemDocumentAsync(

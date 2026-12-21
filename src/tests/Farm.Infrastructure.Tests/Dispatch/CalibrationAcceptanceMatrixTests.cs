@@ -1669,13 +1669,12 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
         attempt.Outcome.Should().Be(DispatchAttemptOutcome.FailedBeforeStart);
         attempt.ErrorCode.Should().Be("backend_rejected");
         attempt.ErrorDetail.Should().Be(
-            $"Upload to {printerName} failed: its server did not allow the API token to upload to this printer. " +
-            "Check that the token's scope is Operate or higher and that its account's role allows printing.");
+            $"Upload to {printerName} failed: its Prusa Connect Local server refused the upload.");
         (await verifyCtx.PrintJobs.FindAsync(jobId))!.Status.Should().Be(PrintJobStatus.Assigned);
     }
 
     [Theory]
-    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.CredentialRejected, "Upload to col1 failed: its server did not accept the printer's API token.")]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.CredentialRejected, "Upload to col1 failed: its Prusa Connect Local server did not accept the API token. Update the token under Edit server")]
     [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.PrinterStorageFull, "Upload to col1 failed: the printer's storage has no room for the file.")]
     [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.PrinterStorageUnavailable, "Upload to col1 failed: the printer reports no writable storage.")]
     [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.NoStagingStorage, "Upload to col1 failed: its Prusa Connect Local server has no writable storage")]

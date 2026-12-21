@@ -719,19 +719,20 @@ App
         `TRANSFER_REFUSED`/too little space, no printer storage, no staging storage,
         `CAPABILITY_NOT_SUPPORTED`). `IDispatchClaimService.ReleaseClaimOnBackendRejectionAsync`
         records a fixed sentence for it that names the printer and the failed step, for example
-        *"Upload to col1 failed: its server did not allow the API token to upload to this
-        printer. Check that the token's scope is Operate or higher and that its account's role
-        allows printing."* No backend text is persisted or shown, and the queue and *Queue &
-        Start* errors show that sentence without the `backend_rejected` code.
+        *"Upload to col1 failed: its Prusa Connect Local server did not accept the API token.
+        Update the token under Edit server, then start the job again."* No backend text is
+        persisted or shown, and the queue and *Queue & Start* errors show that sentence without
+        the `backend_rejected` code. A 403 says only that the server refused the upload.
+        Refused storage and device reads (`GET /api/v1/storages`, the device GET) are mapped and
+        logged the same way.
 
-        **Token permissions.** Use a PCL API token with Operate scope or higher, from an
-        account whose role allows printing; PCL's web UI has no per-storage grants. Upstream
-        source requires `operate` on the printer plus `write_storage` (uploads) and
-        `read_storage` (sending a staged copy) on the storage kind, which an Operate token
-        normally carries. The cause of the 403 observed in issue #4299 with an Admin account
-        and an Operate token is **unconfirmed**; the logged problem document should identify
-        it. The token travels as `Authorization: Bearer`; PCL also accepts its own
-        `pcl_` tokens in `X-Api-Key`, which PrintFarmer does not use.
+        **Token permissions.** The PCL API token is configured on the server (*Edit server*).
+        Upstream source requires `operate` on the printer plus `write_storage` (uploads) and
+        `read_storage` (sending a staged copy) on the storage kind. The cause of the 403
+        observed in issue #4299 with an Admin account and an Operate token is **unconfirmed**;
+        the logged problem document should identify it. The token travels as
+        `Authorization: Bearer`; PCL also accepts its own `pcl_` tokens in `X-Api-Key`, which
+        PrintFarmer does not use.
      3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
         and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
         **Accepted** and reports the landed path as the backend file identity (the command id is

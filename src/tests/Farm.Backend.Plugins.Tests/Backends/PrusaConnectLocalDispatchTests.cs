@@ -151,8 +151,8 @@ public sealed class PrusaConnectLocalDispatchTests
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN", "not allow the API token to upload to this printer", UploadAndPrintFailureReason.NotPermitted)]
-    [InlineData(HttpStatusCode.Unauthorized, "core.auth/UNAUTHENTICATED", "did not accept the printer's API token", UploadAndPrintFailureReason.CredentialRejected)]
+    [InlineData(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN", "refused the upload", UploadAndPrintFailureReason.NotPermitted)]
+    [InlineData(HttpStatusCode.Unauthorized, "core.auth/UNAUTHENTICATED", "update the token under Edit server", UploadAndPrintFailureReason.CredentialRejected)]
     [InlineData(HttpStatusCode.Conflict, "core.printer/TRANSFER_REFUSED", "check that its storage has room", UploadAndPrintFailureReason.PrinterStorageFull)]
     public async Task StagingRefusal_FailsBeforeStart_WithoutSendingOrStarting(HttpStatusCode status, string code, string wording, UploadAndPrintFailureReason reason)
     {
@@ -181,8 +181,68 @@ public sealed class PrusaConnectLocalDispatchTests
         UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
 
         result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
-        result.ErrorMessage.Should().Contain("core.auth/FORBIDDEN").And.Contain("Operate or higher");
+        result.ErrorMessage.Should().Contain("core.auth/FORBIDDEN").And.Contain("refused the upload");
         result.FailureReason.Should().Be(UploadAndPrintFailureReason.NotPermitted);
+        handler.CommandCount.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, UploadAndPrintFailureReason.NotPermitted)]
+    [InlineData(HttpStatusCode.Unauthorized, UploadAndPrintFailureReason.CredentialRejected)]
+    public async Task ServerStorageListRefusal_FailsBeforeStart_WithPermissionReason(
+        HttpStatusCode status, UploadAndPrintFailureReason reason)
+    {
+        using var handler = new PclHandler
+        {
+            TakesFileStraight = false,
+            ServerStorageList = _ => Problem(status, "core.auth/FORBIDDEN"),
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailureReason.Should().Be(reason);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task DeviceReadFailure_FailsBeforeStart_WithoutUploadOrStart()
+    {
+        using var handler = new PclHandler { Device = _ => new HttpResponseMessage(HttpStatusCode.BadGateway) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
+    }
+
+    [Theory]
+    [InlineData("""{"bytes":22,"path":".incoming/01J0/part.gcode","sha256":"00"}""")]
+    [InlineData("""{"bytes":23,"sha256":"00"}""")]
+    public async Task UnreadableStagingAnswer_FailsBeforeStart_WithoutSendingOrStarting(string answer)
+    {
+        using var handler = new PclHandler { TakesFileStraight = false, StagingUpload = _ => Json(answer) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailedStage.Should().Be(UploadAndPrintStage.Processing);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task SendFileDeadline_FailsBeforeStart_WithoutStartCommand()
+    {
+        using var handler = new PclHandler { TakesFileStraight = false, HangOnSendFile = true };
+        using var client = CreateClient(handler, new BackendTimeoutSettings { FileUploadTimeoutSeconds = 1 });
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.ErrorMessage.Should().Contain("timed out");
         handler.CommandCount.Should().Be(0);
     }
 
@@ -636,6 +696,12 @@ public sealed class PrusaConnectLocalDispatchTests
 
         public Func<HttpRequestMessage, HttpResponseMessage>? SendFile { get; init; }
 
+        public Func<HttpRequestMessage, HttpResponseMessage>? ServerStorageList { get; init; }
+
+        public Func<HttpRequestMessage, HttpResponseMessage>? Device { get; init; }
+
+        public bool HangOnSendFile { get; init; }
+
         public bool TakesFileStraight { get; init; } = true;
 
         public string ServerStoragesJson { get; init; } =
@@ -665,6 +731,11 @@ public sealed class PrusaConnectLocalDispatchTests
             string path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Get && path == DevicePath)
             {
+                if (Device is not null)
+                {
+                    return Device(request);
+                }
+
                 string capabilities = TakesFileStraight
                     ? """["core.feature.file_upload","core.feature.file_upload_sequential","core.command.start_print"]"""
                     : """["core.feature.file_upload","core.command.start_print"]""";
@@ -673,7 +744,7 @@ public sealed class PrusaConnectLocalDispatchTests
 
             if (request.Method == HttpMethod.Get && path == "/api/v1/storages")
             {
-                return Json(ServerStoragesJson);
+                return ServerStorageList?.Invoke(request) ?? Json(ServerStoragesJson);
             }
 
             if (request.Method == HttpMethod.Put && path.StartsWith("/api/v1/storages/", StringComparison.Ordinal))
@@ -684,6 +755,11 @@ public sealed class PrusaConnectLocalDispatchTests
 
             if (request.Method == HttpMethod.Post && path == DevicePath + "/files")
             {
+                if (HangOnSendFile)
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+
                 return SendFile?.Invoke(request) ?? Json(
                     $$$"""{"path":"{{{UploadedPath}}}","transfer":{"transfer_id":"t-2","state":"done","bytes_total":{{{Gcode.Length}}},"bytes_sent":{{{Gcode.Length}}}}}""");
             }

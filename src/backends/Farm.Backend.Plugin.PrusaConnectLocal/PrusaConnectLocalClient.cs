@@ -673,10 +673,11 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             bool timedOut = ex is PrusaConnectLocalApiException { InnerException: OperationCanceledException } or OperationCanceledException;
             PrusaConnectLocalApiException? apiFailure = ex as PrusaConnectLocalApiException;
             _logger.LogWarning(
-                "Prusa Connect Local upload failed before the print was started ({Failure}, {PclFailureKind}, HTTP {PclStatus}): {PclTitle} {PclDetail}",
+                "Prusa Connect Local upload failed before the print was started ({Failure}, {PclFailureKind}, HTTP {PclStatus}, {PclCode}): {PclTitle} {PclDetail}",
                 ex.GetType().Name,
                 apiFailure?.Kind,
                 (int?)apiFailure?.StatusCode,
+                Bound(apiFailure?.ProblemCode),
                 Bound(apiFailure?.ProblemTitle),
                 Bound(apiFailure?.ProblemDetail));
             progress?.Report(UploadAndPrintStage.Failed);
@@ -983,11 +984,11 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         {
             HttpStatusCode.Unauthorized => new(
                 UploadAndPrintStage.Uploading,
-                $"Prusa Connect Local did not accept the printer's API token ({code}); update the token on the printer. The print was not started.",
+                $"Prusa Connect Local did not accept the API token ({code}); update the token under Edit server. The print was not started.",
                 UploadAndPrintFailureReason.CredentialRejected),
             HttpStatusCode.Forbidden => new(
                 UploadAndPrintStage.Uploading,
-                $"Prusa Connect Local did not allow the API token to upload to this printer ({code}); check that the token's scope is Operate or higher and that its account's role allows printing. The print was not started.",
+                $"Prusa Connect Local refused the upload ({code}); the print was not started.",
                 UploadAndPrintFailureReason.NotPermitted),
             _ when code == "core.printer/TRANSFER_REFUSED" => new(
                 UploadAndPrintStage.Uploading,
@@ -1094,7 +1095,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             return null;
         }
 
-        string trimmed = value.Trim();
+        string trimmed = string.Concat(value.Select(ch => char.IsControl(ch) ? ' ' : ch)).Trim();
         return trimmed.Length <= MaxLength ? trimmed : trimmed[..MaxLength];
     }
 
