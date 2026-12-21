@@ -2380,7 +2380,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
         // The pager appears when the canonical load publishes the printer, before
         // that load necessarily sends its own printer status read. On a starved
         // host that read can land after an early baseline, so wait for the
-        // canonical pass to finish first.
+        // canonical pass to finish first. `>= 1` rather than `== 1`: the barrier
+        // holds every capability request, so no safety read can be sent in this
+        // window and every printer status read here belongs to a canonical pass.
         try await waitForHost(
             "The canonical detail load must finish before the safety baseline", in: controller.view,
             timeout: .seconds(15)
@@ -2441,8 +2443,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 }
             }
         }
-        let readsBeforeForeground = safetyStatusReads(fixture.api)
-        let discoveryReadsBeforeForeground = capabilityRequests(fixture.api).count
+        let requestsBeforeForeground = fixture.api.capturedRequests.count
         controller.rootView = try host(
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .background
         )
@@ -2455,12 +2456,17 @@ final class PrinterDetailPanelsTests: XCTestCase {
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .active
         )
         // A restarted observer reads discovery first; the 5s status cadence
-        // does not, so this cannot be satisfied by a cadence tick.
+        // does not, so this cannot be satisfied by a cadence tick. The status
+        // read must follow that discovery request: the canonical foreground
+        // reload reads the same status endpoint but never reads discovery.
         try await waitForHost(
             "Foreground Filament must restart safety observation", in: controller.view, timeout: .seconds(15)
         ) {
-            self.capabilityRequests(fixture.api).count > discoveryReadsBeforeForeground
-                && self.safetyStatusReads(fixture.api) > readsBeforeForeground
+            let requests = Array(fixture.api.capturedRequests.dropFirst(requestsBeforeForeground))
+            guard let discovery = requests.firstIndex(where: {
+                $0.url?.path.hasSuffix("/backend-capabilities") == true
+            }) else { return false }
+            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > 0
         }
         XCTAssertGreaterThanOrEqual(safetyStatusReads(fixture.api), 2)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
