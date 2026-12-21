@@ -13,6 +13,17 @@ const MISSING_HELP = 'Not reported by this server on the latest sync. The PrintF
 const MIGRATION_HELP = 'This printer can be migrated separately. Sync does not change its existing connection.';
 const UNVERIFIED_HELP = 'The device could not be matched safely to a printer.';
 
+const RESOLVABLE_STATES: ReadonlySet<PrusaConnectLocalDevice['state']> = new Set([
+  'IdentityUnverified',
+  'MigrationCandidate',
+  'AlreadyEnrolledElsewhere',
+]);
+
+/** Whether an administrator can identify this device manually. */
+export function canResolveDevice(device: PrusaConnectLocalDevice): boolean {
+  return device.presentOnServer && !device.printerId && RESOLVABLE_STATES.has(device.state);
+}
+
 export function describeDeviceStatus(device: PrusaConnectLocalDevice): StatusPresentation {
   if (!device.presentOnServer) {
     return { label: 'Missing', variant: 'default', help: MISSING_HELP, canRetry: false };

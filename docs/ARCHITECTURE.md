@@ -765,8 +765,8 @@ App
      - `Enrolled`: a printer was created (In Service, auto-dispatch off, detached from model
        dispatch defaults) or an existing printer for the same device UUID and server origin was
        linked. The server's address and key are copied to linked printers on each sync.
-     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
-       in-place backend switch is a follow-up.
+     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added until an
+       administrator resolves the device (below).
      - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
        server, another PCL address, or (same serial) another device identifier on the same
        server. Serials are compared trimmed and upper-cased.
@@ -774,6 +774,15 @@ App
        enrolled printer whose ledger row has no serial) could not be read, or the device has no
        serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
        blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
+       PrusaLink and PCL report serials in different formats, so a serial mismatch never rules
+       out a PrusaLink printer (issue #4272): a device is also held here while any unlinked
+       PrusaLink printer of the same model exists (PCL model codes such as `COREONEL` are mapped
+       to catalog models; MK4, MK4S and CORE One count as one family here because they can be
+       upgraded in place, so an upgraded PrusaLink printer still holds its device), or while any
+       unlinked PrusaLink printer exists when either model is unknown.
+       Disabled printers count as possible matches but never block because their serial cannot
+       be read. Even a disabled or retired PrusaLink printer therefore holds every device of its
+       model until each device is resolved by hand (below) or the printer is deleted.
      - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
        printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
      A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
@@ -828,6 +837,40 @@ App
      a different URL requires the key to be re-entered, so a stored key is never sent to a new
      origin. `PUT .../servers/{id}` enforces the same rule: changing the URL of a server with a
      stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
+   - **Manual resolution (issue #4272).** For `IdentityUnverified`, `MigrationCandidate` and
+     `AlreadyEnrolledElsewhere` rows, `GET .../devices/{rowId}/resolution-candidates` lists
+     same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
+     (busy, or already linked to another device). When both models are known, only an exact
+     model can be picked, so a switch never keeps another model's build envelope; a printer of
+     another model in the same upgrade family (the kind that holds the device during sync) is
+     listed as unavailable with "Different model (…). Update its model to … first." When either
+     model is unknown or unmapped it is not ruled out and `modelKnown` is false ("model
+     unknown"). `POST .../devices/{rowId}/resolve` with
+     `{ printerId }` switches that printer to the device in place, keeping its ID, history,
+     stats and settings, or with `{ addAsNew: true }` creates a new printer. Adding as new is
+     refused unless the device is `IdentityUnverified`, because the other states are an exact
+     serial or device match. Resolving requires the server to be enabled. A printer with an
+     active or assigned job, a cached active print or an unresolved dispatch attempt is refused
+     by name, as is an address already used by another printer. The switch advances the
+     printer's configuration revision, clears its reported backend version and invalidates the
+     printer and verified-safety caches; its earlier backend, address and credentials are kept
+     as a protected `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve`
+     restores that connection when `canUndoResolution` is true, and the device needs resolving
+     again. Undo is refused if the printer was changed after the switch or another printer now
+     uses its earlier address. Each resolve and undo appends a row to
+     `PrusaConnectLocalResolutionAuditEntries` (actor, time, action, server, device, printer,
+     previous and new backend). Switch and undo write it in the same save as the change. Adding
+     as new creates the printer first, then saves the link and audit row together; if that save
+     fails, the refusal (409 with `code: "addedButUnlinked"`) names the created printer, and the
+     dialog returns to the choice without the add-as-new option so it is resolved rather than
+     added twice.
+     The table has no foreign keys, so the trail outlives deleted servers and printers. The
+     ledger row also keeps `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted
+     concurrently after a committed change, the endpoints return 204 instead of the device.
+     Deleting a server discards its rollback snapshots (logged as a warning), so
+     switched printers can no longer be switched back. The admin page shows
+     *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
+     "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.
 
 ### Catalog Integration
 

@@ -56,6 +56,7 @@ function device(overrides: Partial<PrusaConnectLocalDevice>): PrusaConnectLocalD
     printerName: null,
     conflictPrinterName: null,
     conflictServerName: null,
+    canUndoResolution: false,
     ...overrides,
   };
 }
@@ -69,8 +70,11 @@ const servers = [
 const devices = [
   device({ id: 'b1', name: 'Bench 01', printerId: 'p1', printerName: 'Bench 01' }),
   device({ id: 'b3', name: 'Bench 03', state: 'AlreadyEnrolledElsewhere', conflictPrinterId: 'p3', conflictPrinterName: 'Overflow 03', conflictServerName: 'Overflow lab' }),
+  device({ id: 'b4', name: 'Bench 04', state: 'IdentityUnverified', conflictPrinterId: 'p4', conflictPrinterName: 'Retired 04', stateDetail: 'The serial number of printer "Retired 04" could not be read.' }),
   device({ id: 'b5', name: 'Bench 05', presentOnServer: false, printerId: 'p5', printerName: 'Bench 05' }),
   device({ id: 'b6', name: 'Bench 06', state: 'EnrollmentFailed', stateDetail: 'Creating the printer failed.' }),
+  device({ id: 'b7', name: 'Bench 07', state: 'MigrationCandidate', conflictPrinterId: 'p7', conflictPrinterName: 'Link 07' }),
+  device({ id: 'b8', name: 'Bench 08', presentOnServer: false, state: 'IdentityUnverified', conflictPrinterId: 'p8', conflictPrinterName: 'Retired 08' }),
 ];
 
 function renderPage() {
@@ -109,6 +113,14 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(row('Bench 03')).toHaveTextContent('Added via another PCL server');
     expect(row('Bench 03')).toHaveTextContent('Overflow lab');
     expect(within(row('Bench 03')).getByRole('link', { name: /Overflow 03/ })).toHaveAttribute('href', '/printers/p3');
+    expect(within(row('Bench 03')).getByText(/Duplicate of/)).toHaveTextContent('Duplicate of Overflow 03');
+    expect(row('Bench 04')).toHaveTextContent('Identity unverified');
+    expect(within(row('Bench 04')).getByText(/Blocked by/)).toHaveTextContent('Blocked by Retired 04');
+    expect(within(row('Bench 04')).getByRole('link', { name: /Retired 04/ })).toHaveAttribute('href', '/printers/p4');
+    expect(within(row('Bench 07')).getByText(/Managed by/)).toHaveTextContent(/^Managed by Link 07\W*\(PrusaLink\)$/);
+    expect(within(row('Bench 08')).queryByRole('link')).not.toBeInTheDocument();
+    expect(row('Bench 08')).not.toHaveTextContent('Blocked by');
+    expect(within(row('Bench 01')).queryByText(/Blocked by|Managed by|Duplicate of/)).not.toBeInTheDocument();
     expect(row('Bench 05')).toHaveTextContent('Missing');
     expect(row('Bench 05')).not.toHaveTextContent('Added');
     expect(row('Bench 06')).toHaveTextContent('Add failed');
@@ -270,6 +282,162 @@ describe('PrusaConnectLocalServersPage', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to sync North lab: Authentication failed. Check the API key.'));
     expect(api.post).toHaveBeenCalledWith(`${BASE}/north/sync`);
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('resolves a device by switching a same-model printer after confirmation', async () => {
+    const candidates = [
+      { printerId: 'p4', name: 'Link 04', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.36', unavailableReason: null },
+      { printerId: 'p9', name: 'Busy 09', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.37', unavailableReason: 'It has an active or assigned print job.' },
+    ];
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: candidates } : baseGet(url));
+    api.post.mockResolvedValue({ data: devices[1] });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('radio', { name: /Busy 09/ })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
+    await user.click(within(dialog).getByRole('radio', { name: /Link 04/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+
+    const confirm = await screen.findByRole('dialog', { name: 'Switch Link 04 to Prusa Connect Local?' });
+    expect(api.post).not.toHaveBeenCalled();
+    await user.click(within(confirm).getByRole('button', { name: 'Switch printer' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${BASE}/north/devices/b4/resolve`, { printerId: 'p4' }));
+  });
+
+  it('moves focus into the confirmation so a second Enter cannot commit, and Back returns to the choice', async () => {
+    const candidates = [
+      { printerId: 'p4', name: 'Link 04', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.36', unavailableReason: null },
+      { printerId: 'p9', name: 'Busy 09', backend: 'PrusaLink', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: '192.0.2.37', unavailableReason: 'It has an active or assigned print job.' },
+    ];
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: candidates } : baseGet(url));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('radiogroup')).toHaveAccessibleDescription(/Busy 09: It has an active or assigned print job\./);
+    await user.click(within(dialog).getByRole('radio', { name: /Link 04/ }));
+    within(dialog).getByRole('button', { name: 'Continue' }).focus();
+    await user.keyboard('{Enter}');
+
+    await screen.findByRole('dialog', { name: 'Switch Link 04 to Prusa Connect Local?' });
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(/keeps its history/));
+    expect(document.activeElement).toHaveRole('group');
+    expect(document.activeElement).toHaveAccessibleName('Switch Link 04 to Prusa Connect Local?');
+    expect(document.activeElement).toHaveAccessibleDescription(/keeps its history, stats and settings/);
+    await user.keyboard('{Enter}');
+    expect(api.post).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Link 04/ })).toHaveFocus());
+  });
+
+  it('does not offer adding an exact match as a new printer', async () => {
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b7/resolution-candidates` ? { data: [] } : baseGet(url));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 07' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Resolve Bench 07' });
+    await waitFor(() => expect(within(dialog).queryByRole('status')).not.toBeInTheDocument());
+    expect(within(dialog).queryByRole('radio', { name: /add as a new printer/ })).not.toBeInTheDocument();
+  });
+
+  it('describes moving a Prusa Connect Local printer to this server', async () => {
+    const candidates = [
+      { printerId: 'p5', name: 'Remote 05', backend: 'PrusaConnectLocal', modelName: 'Prusa MK4S', modelKnown: true, isEnabled: true, host: null, unavailableReason: null },
+    ];
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: candidates } : baseGet(url));
+    api.post.mockResolvedValue({ data: devices[1] });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /Remote 05/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Move Remote 05 to North lab?' });
+    expect(within(confirm).queryByRole('button', { name: 'Switch printer' })).not.toBeInTheDocument();
+    await user.click(within(confirm).getByRole('button', { name: 'Move printer' }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Remote 05 now connects through North lab.'));
+  });
+
+  it('keeps the dialog open and shows a refusal from the server', async () => {
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: [] } : baseGet(url));
+    api.post.mockRejectedValue({ isAxiosError: true, response: { status: 409, data: { error: 'Creating the printer failed. Try again.' } } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /add as a new printer/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Add Bench 04 as a new printer?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Add printer' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${BASE}/north/devices/b4/resolve`, { addAsNew: true }));
+    expect(await within(confirm).findByRole('alert')).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('returns to the choice without add-as-new when the added printer could not be linked', async () => {
+    const baseGet = api.get.getMockImplementation()!;
+    api.get.mockImplementation(async (url: string) =>
+      url === `${BASE}/north/devices/b4/resolution-candidates` ? { data: [] } : baseGet(url));
+    const refusal = '"Bench 04" was added but could not be linked to this device. Resolve the device to "Bench 04" instead of adding it again.';
+    // apiClient rejects with the interceptor's ApiError shape.
+    api.post.mockRejectedValue({ message: refusal, statusCode: 409, data: { error: refusal, code: 'addedButUnlinked' } });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Resolve Bench 04' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('radio', { name: /add as a new printer/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Add Bench 04 as a new printer?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Add printer' }));
+
+    const choice = await screen.findByRole('dialog', { name: 'Resolve Bench 04' });
+    const alert = await within(choice).findByRole('alert');
+    expect(alert).toHaveTextContent(refusal);
+    await waitFor(() => expect(document.activeElement).toContainElement(alert));
+    expect(within(choice).queryByRole('radio', { name: /add as a new printer/ })).not.toBeInTheDocument();
+    expect(within(choice).getByRole('button', { name: 'Continue' })).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches a manually linked printer back after confirmation', async () => {
+    const linked = device({ id: 'b2', name: 'Bench 02', printerId: 'p2', printerName: 'Link 02', canUndoResolution: true });
+    api.get.mockImplementation(async (url: string) => {
+      if (url === BASE) return { data: servers };
+      if (url === `${BASE}/north/devices`) return { data: [linked] };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    api.post.mockResolvedValue({ data: linked });
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole('button', { name: 'Undo linking Bench 02' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Switch Link 02 back?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Switch back' }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${BASE}/north/devices/b2/undo-resolve`));
+    expect(screen.queryByRole('button', { name: /Resolve/ })).not.toBeInTheDocument();
   });
 
   it('reports a partial sync only through the persistent Warning cell, without a toast', async () => {

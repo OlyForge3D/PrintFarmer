@@ -5,8 +5,10 @@ import type {
   PrusaConnectLocalConnectionTestRequest,
   PrusaConnectLocalConnectionTestResult,
   PrusaConnectLocalDevice,
+  PrusaConnectLocalResolutionCandidate,
   PrusaConnectLocalServer,
   PrusaConnectLocalSyncResult,
+  ResolvePrusaConnectLocalDeviceRequest,
   UpdatePrusaConnectLocalServerRequest,
 } from '@/types/api';
 
@@ -17,6 +19,8 @@ export const prusaConnectLocalKeys = {
   all: ['prusa-connect-local-servers'] as const,
   list: () => [...prusaConnectLocalKeys.all, 'list'] as const,
   devices: (serverId: string) => [...prusaConnectLocalKeys.all, serverId, 'devices'] as const,
+  candidates: (serverId: string, deviceRowId: string) =>
+    [...prusaConnectLocalKeys.all, serverId, 'devices', deviceRowId, 'candidates'] as const,
 };
 
 export function usePrusaConnectLocalServers() {
@@ -76,5 +80,36 @@ export function useRetryPrusaConnectLocalDevice() {
     mutationFn: async ({ serverId, deviceRowId }: { serverId: string; deviceRowId: string }) =>
       (await apiClient.post<PrusaConnectLocalDevice>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/retry`)).data,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
+  });
+}
+
+export function usePrusaConnectLocalResolutionCandidates(serverId: string, deviceRowId: string) {
+  return useQuery<PrusaConnectLocalResolutionCandidate[]>({
+    queryKey: prusaConnectLocalKeys.candidates(serverId, deviceRowId),
+    queryFn: async () =>
+      (await apiClient.get<PrusaConnectLocalResolutionCandidate[]>(
+        `${BASE_PATH}/${serverId}/devices/${deviceRowId}/resolution-candidates`,
+      )).data,
+    // Busy state changes quickly; always read it fresh when the dialog opens.
+    staleTime: 0,
+  });
+}
+
+export function useResolvePrusaConnectLocalDevice() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ serverId, deviceRowId, request }: { serverId: string; deviceRowId: string; request: ResolvePrusaConnectLocalDeviceRequest }) =>
+      // 204 when the change committed but the device row was deleted concurrently; callers refetch either way.
+      (await apiClient.post<PrusaConnectLocalDevice | ''>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/resolve`, request)).data || null,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
+  });
+}
+
+export function useUndoPrusaConnectLocalResolution() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ serverId, deviceRowId }: { serverId: string; deviceRowId: string }) =>
+      (await apiClient.post<PrusaConnectLocalDevice | ''>(`${BASE_PATH}/${serverId}/devices/${deviceRowId}/undo-resolve`)).data || null,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: prusaConnectLocalKeys.all }),
   });
 }

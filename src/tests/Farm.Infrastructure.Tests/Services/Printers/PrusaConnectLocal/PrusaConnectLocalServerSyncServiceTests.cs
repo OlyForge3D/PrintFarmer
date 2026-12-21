@@ -178,20 +178,87 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
     public async Task Sync_UnreadableCandidateSerial_FailsClosedThenEnrolsOnceVerified()
     {
         PrusaConnectLocalServer server = await AddServerAsync(null);
-        Printer prusaLink = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.50");
+        Printer other = await AddPrinterAsync(PrinterBackend.PrusaConnectLocal, "http://192.0.2.50");
         _directory.Devices = [Device(DeviceA, "SN-A")];
 
         _ = await CreateSync().SyncAsync(server.Id, default);
         PrusaConnectLocalDevice unverified = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
-        _serials.Serials[prusaLink.Id] = "SN-OTHER";
+        _serials.Serials[other.Id] = "SN-OTHER";
         _ = await CreateSync().SyncAsync(server.Id, default);
 
         unverified.State.Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
-        unverified.ConflictPrinterId.Should().Be(prusaLink.Id);
-        unverified.StateDetail.Should().Contain(prusaLink.Name, "operators need to know which printer blocks enrolment");
+        unverified.ConflictPrinterId.Should().Be(other.Id);
+        unverified.StateDetail.Should().Contain(other.Name, "operators need to know which printer blocks enrolment");
         PrusaConnectLocalDevice enrolled = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
         enrolled.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
         _enroller.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Sync_SameModelPrusaLinkPrinters_BlockDevicesDespiteSerialMismatch_AndDisabledPrintersNeverBlock()
+    {
+        // Mirrors a farm whose PrusaLink printers report serials in a different format from the server.
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        Printer retired = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.57", modelName: "Prusa CORE One", enabled: false, name: "co-01");
+        Printer coreOneL = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.36", modelName: "Prusa CORE One L", name: "col1");
+        Printer mk35 = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.86", modelName: "Prusa MK3.5", name: "mk35-01");
+        _serials.Serials[coreOneL.Id] = "13052-0000000000000001";
+        _serials.Serials[mk35.Id] = "10589-0000000000000002";
+        _directory.Devices =
+        [
+            new(DeviceA, "col-1", "COREONEL", "SYNTHETICSERIAL1", "6.4.0", true),
+            new(DeviceB, "mk35-1", "MK3.5", "SYNTHETICSERIAL2", "6.4.0", true),
+        ];
+
+        _ = await CreateSync().SyncAsync(server.Id, default);
+
+        List<PrusaConnectLocalDevice> rows = await _db.PrusaConnectLocalDevices.AsNoTracking().ToListAsync();
+        PrusaConnectLocalDevice coreRow = rows.Single(r => r.DeviceId == DeviceA);
+        PrusaConnectLocalDevice mkRow = rows.Single(r => r.DeviceId == DeviceB);
+        coreRow.State.Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
+        coreRow.ConflictPrinterId.Should().Be(coreOneL.Id);
+        coreRow.StateDetail.Should().Contain("col1").And.NotContain("co-01");
+        mkRow.State.Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
+        mkRow.ConflictPrinterId.Should().Be(mk35.Id);
+        rows.Should().NotContain(r => r.ConflictPrinterId == retired.Id, "a disabled printer that cannot answer must not block enrolment");
+        _enroller.Requests.Should().BeEmpty("one physical printer must never become two PrintFarmer printers");
+    }
+
+    [Fact]
+    public async Task Sync_OnlyOtherModelPrusaLinkPrinters_EnrolsTheDevice()
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        Printer coreOneL = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.36", modelName: "Prusa CORE One L");
+        _ = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.57", modelName: "Prusa CORE One", enabled: false);
+        _serials.Serials[coreOneL.Id] = "13052-0000000000000001";
+        _directory.Devices = [new(DeviceA, "mk35-1", "MK3.5", "SYNTHETICSERIAL2", "6.4.0", true)];
+
+        _ = await CreateSync().SyncAsync(server.Id, default);
+
+        PrusaConnectLocalDevice row = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
+        row.State.Should().Be(PrusaConnectLocalDeviceState.Enrolled);
+        _enroller.Requests.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("SOMEFUTUREMODEL", "Prusa CORE One L")]
+    [InlineData(null, "Prusa CORE One L")]
+    [InlineData("MK4", "Unmapped catalog model")]
+    [InlineData("MK4S", "Prusa MK4")]
+    [InlineData("COREONE", "Prusa MK4S")]
+    public async Task Sync_UnknownModelOrUpgradeFamily_IsBlockedByPrusaLinkPrinter(string? deviceModel, string printerModel)
+    {
+        PrusaConnectLocalServer server = await AddServerAsync(null);
+        Printer prusaLink = await AddPrinterAsync(PrinterBackend.PrusaLink, "http://192.0.2.36", modelName: printerModel);
+        _serials.Serials[prusaLink.Id] = "13052-0000000000000001";
+        _directory.Devices = [new(DeviceA, "new", deviceModel, "SYNTHETICSERIAL1", "6.4.0", true)];
+
+        _ = await CreateSync().SyncAsync(server.Id, default);
+
+        PrusaConnectLocalDevice row = await _db.PrusaConnectLocalDevices.AsNoTracking().SingleAsync();
+        row.State.Should().Be(PrusaConnectLocalDeviceState.IdentityUnverified);
+        row.ConflictPrinterId.Should().Be(prusaLink.Id);
+        _enroller.Requests.Should().BeEmpty();
     }
 
     [Fact]
@@ -784,20 +851,34 @@ public sealed class PrusaConnectLocalServerSyncServiceTests : IDisposable
         }
     }
 
-    private async Task<Printer> AddPrinterAsync(PrinterBackend backend, string serverUrl, int port = 80, string? apiKey = null, string? originalServerUrl = null)
+    private async Task<Printer> AddPrinterAsync(PrinterBackend backend, string serverUrl, int port = 80, string? apiKey = null, string? originalServerUrl = null, string? modelName = null, bool enabled = true, string? name = null)
     {
         await EnsureCatalogAsync();
+        Guid modelId = _modelId;
+        if (modelName is not null)
+        {
+            PrinterModel? model = await _db.PrinterModels.FirstOrDefaultAsync(m => m.Name == modelName);
+            if (model is null)
+            {
+                model = new PrinterModel { Id = Guid.NewGuid(), Name = modelName, ManufacturerId = _manufacturerId };
+                _ = _db.PrinterModels.Add(model);
+            }
+
+            modelId = model.Id;
+        }
+
         Printer printer = new()
         {
             Id = Guid.NewGuid(),
-            Name = $"{backend} {serverUrl}",
+            Name = name ?? $"{backend} {serverUrl}",
             ServerUrl = serverUrl,
             OriginalServerUrl = originalServerUrl,
             BackendPort = port,
             Backend = (int)backend,
             ApiKey = apiKey,
+            IsEnabled = enabled,
             ManufacturerId = _manufacturerId,
-            ModelId = _modelId,
+            ModelId = modelId,
         };
         _ = _db.Printers.Add(printer);
         _ = await _db.SaveChangesAsync();
