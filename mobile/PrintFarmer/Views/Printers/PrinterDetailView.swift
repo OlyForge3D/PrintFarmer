@@ -175,6 +175,7 @@ struct PrinterDetailView: View {
     // `.status` whenever this view is (re)constructed for a printer/server,
     // matching `viewModel`/`coverageViewModel`'s own per-identity lifetime.
     @State private var selectedPanel: PrinterDetailPanel = .status
+    @State private var emergencyStopFeedbackHeight: CGFloat = 0
     // The command owner outlives page visibility and access changes.
     @State private var controlsViewModel: PrinterControlsViewModel?
     @State private var controlsComposition: PrinterControlsComposition?
@@ -223,11 +224,50 @@ struct PrinterDetailView: View {
                 emergencyStopFillsAvailableWidth: fillsWidth,
                 onSelect: { kind in handleRunAction(kind) }
             )
-            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
+            emergencyStopFeedback(viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
         }
         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
         .padding(.horizontal)
         .padding(.vertical, 6)
+    }
+
+    /// The bottom inset shrinks the pager and header. Unbounded feedback at
+    /// accessibility sizes left the pager no height, which removed Emergency
+    /// Stop (#4162). At those sizes one line keeps the outcome legible and the
+    /// selected panel on short phones; longer feedback scrolls.
+    private var emergencyStopFeedbackMaximumHeight: CGFloat {
+        guard dynamicTypeSize.isAccessibilitySize else { return 96 }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return ceil(UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).lineHeight)
+    }
+
+    @ViewBuilder
+    private func emergencyStopFeedback(_ feedback: [PrintControlFeedback<PrinterRunActionKind>]) -> some View {
+        if !feedback.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(feedback, id: \.kind) { response in
+                        Label(
+                            response.outcomeFirstMessage,
+                            systemImage: response.accepted ? "info.circle" : "exclamationmark.triangle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(response.accepted ? Color.pfTextPrimary : Color.pfError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(response.message)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { emergencyStopFeedbackHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.visible)
+            .scrollIndicatorsFlash(trigger: feedback.map(\.message))
+            .frame(height: min(emergencyStopFeedbackHeight, emergencyStopFeedbackMaximumHeight))
+            .accessibilityIdentifier("printer.detail.emergencyStop.feedback")
+            .onDisappear { emergencyStopFeedbackHeight = 0 }
+        }
     }
 
     /// Pager neighbors stay mounted; camera work requires visible Status
@@ -488,11 +528,11 @@ struct PrinterDetailView: View {
             }
     }
 
+    /// One row at every text size: at accessibility sizes the web link is an
+    /// icon, so the printer identity and panel selector keep their height on
+    /// short phones (#4162).
     private var detailHeader: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        HStack(spacing: 12) {
             Button {
                 Self.returnToFarm(router: router)
             } label: {
@@ -519,20 +559,14 @@ struct PrinterDetailView: View {
             }
             #endif
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
 
             if let nativeWebURL = viewModel.nativeWebURL {
                 Link(destination: nativeWebURL) {
-                    Text("Open in web ↗")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.pfTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    PrinterDetailWebLinkLabel()
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open in web")
                 .accessibilityIdentifier("printer.detail.web")
                 .accessibilityHint("Opens the printer's native web interface.")
             }
@@ -2115,5 +2149,29 @@ struct PrinterDetailControlsUnavailable: View {
             .accessibilityLabel("Controls")
             .accessibilityHint("Available when the printer is online.")
             .accessibilityIdentifier("printer.detail.control.unavailable")
+    }
+}
+
+/// The detail header's web link. At accessibility sizes it is an icon so the
+/// header stays one row and the identity and panel selector keep their height
+/// on short phones (#4162). Callers supply the "Open in web" label.
+struct PrinterDetailWebLinkLabel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.body.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+            } else {
+                Text("Open in web ↗")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+            }
+        }
+        .foregroundStyle(Color.pfTextSecondary)
+        .contentShape(Rectangle())
     }
 }

@@ -46,8 +46,11 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     @ViewBuilder let filament: () -> Filament
     @ViewBuilder let queue: () -> Queue
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var compactIdentityHeight: CGFloat = 0
     @State private var selectorRowHeight: CGFloat = 0
+    @State private var pagerHeight: CGFloat = 0
+    @State private var revealGeneration = 0
 
     /// Discoverability is independent of command authorization. The Controls
     /// page explains unavailable access instead of removing the destination.
@@ -77,7 +80,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                     )
                 }
 
-                TabView(selection: $selection) {
+                TabView(selection: pagerSelection) {
                     page(status(), panel: .status).tag(PrinterDetailPanel.status)
                     page(control(), panel: .control).tag(PrinterDetailPanel.control)
                     page(filament(), panel: .filament).tag(PrinterDetailPanel.filament)
@@ -86,6 +89,7 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 #if os(iOS)
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 #endif
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pagerHeight = $0 }
             }
         }
         .onChange(of: controlsAvailable) { _, newValue in
@@ -94,6 +98,22 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     }
 
     static var minimumPageHeight: CGFloat { 100 }
+
+    /// A collapsed page `TabView` falls back to its first page and writes that
+    /// into `selection`. Emergency Stop exists only while Control is selected,
+    /// so only a pager tall enough to swipe may change the selection (#4162).
+    static func acceptsPagerSelection(pagerHeight: CGFloat) -> Bool {
+        pagerHeight >= 44
+    }
+
+    private var pagerSelection: Binding<PrinterDetailPanel> {
+        Binding {
+            selection
+        } set: { newValue in
+            guard Self.acceptsPagerSelection(pagerHeight: pagerHeight) else { return }
+            selection = newValue
+        }
+    }
 
     /// Gives the header its ideal height, capped so the page keeps
     /// `minimumPageHeight`, and gives the page all remaining height. A plain
@@ -175,13 +195,28 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
                 .accessibilityIdentifier("printer.detail.panel.header.scroll")
                 .onChange(of: selection, initial: true) { previous, selected in
                     // Land on the retained selection without animating on first layout.
-                    Self.scrollToSelection(selected, animated: previous != selected, proxy: proxy)
+                    // A superseded reveal leaves settling to the newest one, so a quick
+                    // re-selection (even back to the same panel) never cuts it short.
+                    revealGeneration += 1
+                    let generation = revealGeneration
+                    let latest = $revealGeneration
+                    Self.scrollToSelection(
+                        selected, animated: previous != selected && !reduceMotion, proxy: proxy
+                    ) { latest.wrappedValue == generation }
                 }
                 .onChange(of: pinsIdentity) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
                 }
                 .onChange(of: selectorRowHeight) { _, _ in
                     Self.scrollToSelection(selection, proxy: proxy)
+                }
+                // A shrinking viewport can clip the revealed selection, e.g. when
+                // Emergency Stop feedback grows the bottom inset (#4162). Growth
+                // cannot clip it, so it keeps any position the user scrolled to.
+                .onChange(of: height) { previous, current in
+                    if current < previous {
+                        Self.scrollToSelection(selection, proxy: proxy)
+                    }
                 }
             }
             .frame(height: height, alignment: .top)
@@ -194,13 +229,28 @@ struct PrinterDetailPanelsHost<Status: View, Control: View, Filament: View, Queu
     /// Runs after the current layout pass: on first appearance and when the
     /// identity moves into the scroll content, targets are not yet positioned.
     private static func scrollToSelection(
-        _ selected: PrinterDetailPanel, animated: Bool = false, proxy: ScrollViewProxy
+        _ selected: PrinterDetailPanel,
+        animated: Bool = false,
+        proxy: ScrollViewProxy,
+        isLatestReveal: (() -> Bool)? = nil
     ) {
-        let transaction = Transaction(animation: animated ? .default : nil)
+        func reveal(_ panel: PrinterDetailPanel) {
+            proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
+            proxy.scrollTo(panel, anchor: .bottom)
+        }
         DispatchQueue.main.async {
-            withTransaction(transaction) {
-                proxy.scrollTo(PrinterDetailPanelPicker.scrollID, anchor: .bottom)
-                proxy.scrollTo(selected, anchor: .bottom)
+            guard animated else {
+                withTransaction(Transaction(animation: nil)) { reveal(selected) }
+                return
+            }
+            // Selecting Control adds the Emergency Stop inset in the same update,
+            // and on iOS 27.2 that resize drops the animated scroll (#4162). Settle
+            // on the selection once the animation ends, without moving it again.
+            withAnimation(.default, completionCriteria: .logicallyComplete) {
+                reveal(selected)
+            } completion: {
+                guard isLatestReveal?() ?? true else { return }
+                withTransaction(Transaction(animation: nil)) { reveal(selected) }
             }
         }
     }
