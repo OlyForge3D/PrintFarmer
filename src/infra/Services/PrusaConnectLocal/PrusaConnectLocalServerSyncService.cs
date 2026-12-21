@@ -719,6 +719,12 @@ public sealed class PrusaConnectLocalServerSyncService(
                 printer.BackendPort = context.Origin.Port;
             }
 
+            // The web UI is the server's own printer page; a port left from another backend would misdirect it.
+            if (printer.FrontendPort is not null)
+            {
+                printer.FrontendPort = null;
+            }
+
             string? printerKey = string.IsNullOrEmpty(printer.ApiKey) ? null : protector.Unprotect(printer.ApiKey) ?? printer.ApiKey;
             if (!string.Equals(printerKey, context.ApiKey, StringComparison.Ordinal))
             {

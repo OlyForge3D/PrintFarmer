@@ -89,7 +89,8 @@ public class Printer : IRevisionedEntity
     /// <summary>
     /// Constructs the frontend URL by combining ServerUrl with FrontendPort.
     /// For Moonraker, this typically points to the web UI on port 80.
-    /// Returns BackendUrl if FrontendPort is not set.
+    /// For Prusa Connect Local it is the server's printer page, <c>{origin}/printers/{device-id}</c>,
+    /// on the server's own port. Returns BackendUrl if FrontendPort is not set.
     /// </summary>
     [NotMapped]
     [JsonIgnore]
@@ -97,6 +98,12 @@ public class Printer : IRevisionedEntity
     {
         get
         {
+            if (Backend == (int)PrinterBackend.PrusaConnectLocal &&
+                Services.Printers.PrusaConnectLocalDeviceUrl.TryParse(BackendUrl, out Uri? origin, out Guid deviceId))
+            {
+                return new Uri(origin, "printers/" + deviceId.ToString("D")).ToString();
+            }
+
             if (!FrontendPort.HasValue || FrontendPort.Value == 0)
             {
                 return BackendUrl; // Fall back to backend URL if no frontend port specified
