@@ -214,6 +214,19 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
 
         try assertSupportsDynamicType("The job detail error state")
     }
+
+    /// A printer link with nothing cached shows PrinterDetailView's own error.
+    func testPrinterDetailErrorSupportsDynamicType() throws {
+        relaunchAppForTest(additionalArguments: [unavailableContentArgument, "printer-detail-fail"])
+        openTab("tab.farm")
+        XCTAssertTrue(app.staticTexts["No Printers"].waitForExistence(timeout: 10), "Nothing may be cached for the printer")
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "printfarmer://printer/10000000-0001-0000-0000-000000000001")))
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Open"]
+        if open.waitForExistence(timeout: 2) { open.tap() }
+        assertErrorState()
+
+        try assertSupportsDynamicType("The printer detail error state")
+    }
 }
 
 /// Every empty state the demo services can serve at once.

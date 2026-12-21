@@ -19,6 +19,7 @@ enum DemoUnavailableContent: String, CaseIterable, Sendable {
     case printersEmpty = "printers-empty"
     case printersRefreshFail = "printers-refresh-fail"
     case printersFail = "printers-fail"
+    case printerDetailFail = "printer-detail-fail"
     case fleetAbsent = "fleet-absent"
     case fleetEmpty = "fleet-empty"
 
@@ -74,6 +75,10 @@ extension ServiceContainer {
             printerService = DemoPrinterService(printers: []) {
                 backgrounded.isSet ? DemoUnavailableContentError() : nil
             }
+        } else if facets.contains(.printerDetailFail) {
+            // The Farm is empty, so nothing is cached and a printer link's
+            // detail shows its load error.
+            printerService = DemoPrinterService(printers: [], detailError: DemoUnavailableContentError())
         }
         return self
     }

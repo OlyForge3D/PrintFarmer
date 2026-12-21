@@ -10,6 +10,8 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
     private let listError: Error?
     /// UI tests only: asked on every `list(...)`; an error it returns is thrown.
     private var listFailure: (@Sendable () -> Error?)?
+    /// UI tests only: when set, `get(id:)` throws it.
+    private var detailError: Error?
     private let snapshots: [UUID: Data]
     private let statusOverrides: [UUID: PrinterStatusDetail]
     private let currentJobThumbnails: [UUID: Data]
@@ -65,6 +67,12 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
         self.listFailure = listFailure
     }
 
+    /// UI-test constructor: `get(id:)` throws `detailError`.
+    convenience init(printers: [Printer], detailError: Error) {
+        self.init(printers: printers)
+        self.detailError = detailError
+    }
+
     /// UI-test offline constructor (#817): `list(...)` throws `offlineError`
     /// so `DashboardViewModel.loadDashboard()` fails and the cold-offline
     /// cached shell stays read-only/stale.
@@ -83,6 +91,7 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
     }
 
     func get(id: UUID) async throws -> Printer {
+        if let detailError { throw detailError }
         guard let printer = printers.first(where: { $0.id == id }) else {
             throw ServiceError.notImplemented("Printer not found in demo data")
         }

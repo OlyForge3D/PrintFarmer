@@ -421,6 +421,42 @@ final class OperatorShellUITests: QueueUITestBase {
         try verifyLightSettings(landscape: true)
     }
 
+    /// #4277: a real contrast failure at the screen edge is re-measured fully in
+    /// view and still fails; only the measurement position changes.
+    func testEdgeContrastRemeasureStillFailsALowContrastRow() throws {
+        relaunchAppForTest(additionalArguments: ["-pf_theme_mode", "light", "--uitesting-edge-contrast-fixture"])
+        app.buttons["navigation.account"].tap()
+        app.buttons["account.destination.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let list = app.collectionViews["settings.list"]
+        let fixture = app.staticTexts["settings.edgeContrastFixture"]
+        for _ in 0..<8 where !fixture.exists { list.swipeUp() }
+        XCTAssertTrue(fixture.waitForExistence(timeout: 5), "The fixture row must render")
+        let screen = app.frame
+        // Like the Account header, its frame runs just past the bottom edge. Its glyphs stay on screen: the audit
+        // reports text cut by the edge only intermittently and text wholly off screen never.
+        dragContent(list, moving: fixture, by: screen.maxY + 4 - fixture.frame.maxY)
+        let top = app.navigationBars["Settings"].frame.maxY
+        XCTAssertEqual(
+            EdgeContrastRemeasure.reason(isContrast: true, frame: fixture.frame, screen: screen, top: top), .pastScreenEdge,
+            "The fixture must straddle the bottom screen edge: \(fixture.frame)"
+        )
+        XCTAssertLessThan(fixture.frame.maxY, screen.maxY + 8, "Its glyphs must stay on screen: \(fixture.frame)")
+
+        let outcome = try edgeAwareAccessibilityAudit(app, for: .contrast, scrolling: list)
+        let record = outcome.remeasurements.first { $0.element.contains("settings.edgeContrastFixture") }
+        XCTAssertEqual(
+            record?.reason, .pastScreenEdge,
+            "The edge issue must take the re-measure path: \(outcome.remeasurements) \(outcome.failures)"
+        )
+        XCTAssertNotNil(record?.inViewFrame, "The fixture must be measured fully in view")
+        XCTAssertFalse(record?.reproduced.isEmpty ?? true, "The low contrast must reproduce in view")
+        XCTAssertTrue(
+            outcome.failures.contains { $0.contains("settings.edgeContrastFixture") && $0.contains("reproduces fully in view") },
+            "A real contrast failure at the edge must still fail: \(outcome.failures)"
+        )
+    }
+
     private func verifyLightSettings(landscape: Bool) throws {
         relaunchAppForTest(additionalArguments: ["-pf_theme_mode", "light"])
         if landscape { XCUIDevice.shared.orientation = .landscapeLeft }
@@ -431,7 +467,8 @@ final class OperatorShellUITests: QueueUITestBase {
         app.buttons["account.destination.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         capture(landscape ? "settings-light-landscape" : "settings-light")
-        try app.performAccessibilityAudit(for: .all)
+        // #4277: a header straddling the bottom edge is re-measured in view, not waived.
+        try assertEdgeAwareAccessibilityAudit(app, scrolling: app.collectionViews["settings.list"])
         XCTAssertTrue(app.staticTexts["Theme"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Write Format"].exists)
         // DR-4277D-02: each picker keeps its name, not only its visible label.

@@ -456,6 +456,10 @@
 		C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000001 /* RootTitleAlignmentUITests.swift */; };
 		C41650000000000000000006 /* ContentUnavailableDynamicTypeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */; };
 		C41650000000000000000008 /* QueueRecentFailuresAccessibilityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */; };
+		C41650000000000000000010 /* EdgeContrastRemeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4165000000000000000000F /* EdgeContrastRemeasure.swift */; };
+		C41650000000000000000011 /* EdgeContrastRemeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4165000000000000000000F /* EdgeContrastRemeasure.swift */; };
+		C41650000000000000000013 /* EdgeAwareAccessibilityAudit.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000012 /* EdgeAwareAccessibilityAudit.swift */; };
+		C41650000000000000000015 /* EdgeContrastRemeasureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000014 /* EdgeContrastRemeasureTests.swift */; };
 		F7060002000000000000C042 /* OperatorShellUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C041 /* OperatorShellUITests.swift */; };
 		F7060003000000000000A002 /* UITestBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060003000000000000A001 /* UITestBootstrap.swift */; };
 		F7060003000000000000B002 /* UITestBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060003000000000000B001 /* UITestBootstrapTests.swift */; };
@@ -876,6 +880,9 @@
 		C41650000000000000000001 /* RootTitleAlignmentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTitleAlignmentUITests.swift; sourceTree = "<group>"; };
 		C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentUnavailableDynamicTypeUITests.swift; sourceTree = "<group>"; };
 		C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueRecentFailuresAccessibilityUITests.swift; sourceTree = "<group>"; };
+		C4165000000000000000000F /* EdgeContrastRemeasure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EdgeContrastRemeasure.swift; sourceTree = "<group>"; };
+		C41650000000000000000012 /* EdgeAwareAccessibilityAudit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EdgeAwareAccessibilityAudit.swift; sourceTree = "<group>"; };
+		C41650000000000000000014 /* EdgeContrastRemeasureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EdgeContrastRemeasureTests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C041 /* OperatorShellUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperatorShellUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C0F1 /* PrintFarmerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PrintFarmerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7060003000000000000A001 /* UITestBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestBootstrap.swift; sourceTree = "<group>"; };
@@ -1616,6 +1623,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F1B2C3D4E5F6A7B8C9D0E1F2 /* QRCodeParserTests.swift */,
 				F1D4E5F6A7B8C9D0E1F2A3B4 /* NFCTagParserTests.swift */,
 				F7060003000000000000B001 /* UITestBootstrapTests.swift */,
+				C41650000000000000000014 /* EdgeContrastRemeasureTests.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -1662,6 +1670,8 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				C41650000000000000000001 /* RootTitleAlignmentUITests.swift */,
 				C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */,
 				C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */,
+				C4165000000000000000000F /* EdgeContrastRemeasure.swift */,
+				C41650000000000000000012 /* EdgeAwareAccessibilityAudit.swift */,
 				F7060002000000000000C041 /* OperatorShellUITests.swift */,
 				F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */,
 				3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */,
@@ -1936,6 +1946,8 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				F1A1B2C3D4E5F6A7B8C9D0E1 /* QRCodeParserTests.swift in Sources */,
 				F1C3D4E5F6A7B8C9D0E1F2A3 /* NFCTagParserTests.swift in Sources */,
 				F7060003000000000000B002 /* UITestBootstrapTests.swift in Sources */,
+				C41650000000000000000011 /* EdgeContrastRemeasure.swift in Sources */,
+				C41650000000000000000015 /* EdgeContrastRemeasureTests.swift in Sources */,
 				F82413000000000000000002 /* ThemeColorsTests.swift in Sources */,
 				F1E5F6A7B8C9D0E1F2A3B4C5 /* MockScannerService.swift in Sources */,
 				F1A7B8C9D0E1F2A3B4C5D6E7 /* SpoolPickerViewModelScanTests.swift in Sources */,
@@ -2203,6 +2215,8 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */,
 				C41650000000000000000006 /* ContentUnavailableDynamicTypeUITests.swift in Sources */,
 				C41650000000000000000008 /* QueueRecentFailuresAccessibilityUITests.swift in Sources */,
+				C41650000000000000000010 /* EdgeContrastRemeasure.swift in Sources */,
+				C41650000000000000000013 /* EdgeAwareAccessibilityAudit.swift in Sources */,
 				F7060002000000000000C042 /* OperatorShellUITests.swift in Sources */,
 				7C577362C4221D29A187CCD3 /* ScanStationUITests.swift in Sources */,
 				F7940002000000000000C001 /* JobDetailIPadNavigationUITests.swift in Sources */,

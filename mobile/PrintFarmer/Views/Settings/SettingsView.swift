@@ -115,6 +115,18 @@ struct SettingsView: View {
                     Text("About").foregroundStyle(Color.pfTextSecondary)
                 }
 
+                #if DEBUG
+                if CommandLine.arguments.contains("--uitesting-edge-contrast-fixture") {
+                    // UI tests only (#4277): a deliberately low-contrast row the edge-aware audit must
+                    // still fail, below a spacer so it can straddle the screen edge on every device.
+                    Section {
+                        Color.clear.frame(height: 1_200).accessibilityHidden(true)
+                        Text("Edge contrast fixture").foregroundStyle(Color(white: 0.85))
+                            .accessibilityIdentifier("settings.edgeContrastFixture")
+                    }
+                }
+                #endif
+
                 if DemoMode.shared.isActive {
                     Section {
                         Button(role: .destructive) {
@@ -127,6 +139,7 @@ struct SettingsView: View {
                     }
                 }
         }
+        .accessibilityIdentifier("settings.list")
         .font(.body)
         .tint(Color.pfTabSelected)
         .navigationTitle("Settings")
