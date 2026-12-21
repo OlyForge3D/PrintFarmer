@@ -527,7 +527,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
             readyDispatchHandoffWindow: handoffWindow);
     }
 
-    private JobDispatchService CreateJobDispatchService(IDispatchScorer scorer)
+    private JobDispatchService CreateJobDispatchService(DispatchScorer scorer)
     {
         Mock<IPartOutputSnapshotService> snapshots = new();
         snapshots
@@ -536,6 +536,7 @@ public sealed class AutoDispatchBedClearReviewedDispatchTests : IDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         return new JobDispatchService(
+            scorer,
             scorer,
             _management.Object,
             _spoolman.Object,
