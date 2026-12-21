@@ -2727,8 +2727,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                     CREATE TRIGGER fail_terminal BEFORE UPDATE ON PrintJobs
                     BEGIN SELECT RAISE(ABORT, 'terminal write rejected'); END;
                     """);
-                Func<Task> reconcile = async () => await ReconcileControlCommandsAsync(printers.Object);
-                (await reconcile.Should().ThrowAsync<DbUpdateException>()).Which.InnerException!.Message.Should().Contain("terminal write rejected");
+                // The failed settlement is logged and isolated rather than escaping the scan.
+                await ReconcileControlCommandsAsync(printers.Object);
                 await before.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_terminal");
                 (await before.PrintJobs.AsNoTracking().SingleAsync()).Status.Should().Be(PrintJobStatus.Paused);
                 var pending = await before.QueueDispatchOutbox.AsNoTracking().SingleAsync(c => c.EventType == BackendControlCommandConsumerService.EventType);
@@ -17484,6 +17484,144 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 NullLogger<BackendControlCommandConsumerService>.Instance);
             await consumer.ProcessPendingAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task RunCycle_StaleSettlementFailure_DoesNotStarveOtherPrinters()
+    {
+        Guid poisonedPrinterId;
+        Guid stalePrinterId;
+        Guid pendingPrinterId;
+        Guid poisonedCommandId = Guid.NewGuid();
+        Guid staleCommandId = Guid.NewGuid();
+        Guid pendingCommandId = Guid.NewGuid();
+        await using (AppDbContext seed = CreateContext())
+        {
+            poisonedPrinterId = (await SeedCalibrationArtifactOnlyAsync(seed)).PrinterId;
+            Printer template = await seed.Printers.SingleAsync();
+            Printer stalePrinter = BuildPrinter(template.ManufacturerId, template.ModelId);
+            stalePrinter.Name = "Stale Printer";
+            Printer pendingPrinter = BuildPrinter(template.ManufacturerId, template.ModelId);
+            pendingPrinter.Name = "Pending Printer";
+            stalePrinterId = stalePrinter.Id;
+            pendingPrinterId = pendingPrinter.Id;
+            seed.Printers.AddRange(stalePrinter, pendingPrinter);
+
+            Guid poisonedAttemptId = Guid.NewGuid();
+            Guid staleAttemptId = Guid.NewGuid();
+            Guid pendingAttemptId = Guid.NewGuid();
+            Guid pendingJobId = Guid.NewGuid();
+            PrinterDispatchState poisonedState = await seed.PrinterDispatchStates.SingleAsync(s => s.PrinterId == poisonedPrinterId);
+            poisonedState.PhysicalControlCommandId = poisonedCommandId;
+            poisonedState.PhysicalControlAttemptId = poisonedAttemptId;
+            seed.PrinterDispatchStates.AddRange(
+                new PrinterDispatchState
+                {
+                    PrinterId = stalePrinterId,
+                    PhysicalControlCommandId = staleCommandId,
+                    PhysicalControlAttemptId = staleAttemptId,
+                },
+                new PrinterDispatchState
+                {
+                    PrinterId = pendingPrinterId,
+                    ActiveJobId = pendingJobId,
+                    ActiveDispatchAttemptId = pendingAttemptId,
+                });
+            await seed.SaveChangesAsync();
+
+            DateTime staleAt = DateTime.UtcNow.AddHours(-1);
+            await using var transaction = await seed.Database.BeginTransactionAsync();
+            async Task AddCommandAsync(
+                Guid id, Guid printerId, Guid attemptId, QueueOutboxEventStatus status,
+                DateTime? lastAttempted, string? failureCode = null, string? lastError = null)
+            {
+                Guid jobId = printerId == pendingPrinterId ? pendingJobId : Guid.NewGuid();
+                seed.QueueDispatchOutbox.Add(new QueueDispatchOutbox
+                {
+                    Id = id,
+                    Sequence = await new DbOutboxSequenceAllocator().AllocateAsync(seed),
+                    AggregateType = nameof(PrintJob),
+                    AggregateId = jobId,
+                    PrinterId = printerId,
+                    AttemptId = attemptId,
+                    EventType = BackendControlCommandConsumerService.EventType,
+                    SchemaVersion = "1",
+                    PayloadJson = JsonSerializer.Serialize(new
+                    {
+                        jobId,
+                        printerId,
+                        attemptId,
+                        operation = "pause",
+                        actorSubject = "operator-1",
+                    }),
+                    Status = status,
+                    FailureCode = failureCode,
+                    LastError = lastError,
+                    LastAttemptedAtUtc = lastAttempted,
+                    CreatedAtUtc = staleAt,
+                });
+            }
+
+            // "abort_in_flight" sorts the poisoned command first in the stale scan.
+            await AddCommandAsync(poisonedCommandId, poisonedPrinterId, poisonedAttemptId,
+                QueueOutboxEventStatus.Processing, staleAt, "abort_in_flight", "poison");
+            await AddCommandAsync(staleCommandId, stalePrinterId, staleAttemptId,
+                QueueOutboxEventStatus.Processing, staleAt);
+            await AddCommandAsync(pendingCommandId, pendingPrinterId, pendingAttemptId,
+                QueueOutboxEventStatus.Pending, null);
+            await seed.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            await seed.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER poison_settlement BEFORE UPDATE ON QueueDispatchOutbox
+                WHEN OLD.LastError = 'poison'
+                BEGIN SELECT RAISE(ABORT, 'settlement rejected'); END;
+                """);
+        }
+
+        var printers = new Mock<IPrintersService>(MockBehavior.Strict);
+        printers.Setup(p => p.ExecuteControlAsync(pendingPrinterId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BackendControlOutcome.Accepted());
+        ServiceProvider provider = new ServiceCollection()
+            .AddDbContext<AppDbContext>(options => options.UseSqlite(
+                _connectionString,
+                sqlite => sqlite.MigrationsAssembly("Farm.Migrations.Sqlite")))
+            .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
+            .AddScoped<IPrintJobCompletionService>(s => CreateCompletionService(s.GetRequiredService<AppDbContext>()))
+            .AddSingleton(printers.Object)
+            .BuildServiceProvider();
+        await using (provider)
+        {
+            var consumer = new BackendControlCommandConsumerService(
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<BackendControlCommandConsumerService>.Instance);
+            await consumer.RunCycleAsync(CancellationToken.None);
+            await consumer.RunCycleAsync(CancellationToken.None);
+
+            using var cancelled = new CancellationTokenSource();
+            await cancelled.CancelAsync();
+            await consumer.Invoking(c => c.RunCycleAsync(cancelled.Token))
+                .Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        await using AppDbContext after = CreateContext();
+        QueueDispatchOutbox poisoned = await after.QueueDispatchOutbox.AsNoTracking().SingleAsync(c => c.Id == poisonedCommandId);
+        poisoned.Status.Should().Be(QueueOutboxEventStatus.Processing);
+        poisoned.LastError.Should().Be("poison");
+        (await after.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == poisonedPrinterId))
+            .PhysicalControlCommandId.Should().Be(poisonedCommandId);
+
+        QueueDispatchOutbox stale = await after.QueueDispatchOutbox.AsNoTracking().SingleAsync(c => c.Id == staleCommandId);
+        stale.Status.Should().Be(QueueOutboxEventStatus.DeadLettered);
+        stale.FailureCode.Should().Be("control_attempt_fence_conflict");
+        (await after.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == stalePrinterId))
+            .PhysicalControlCommandId.Should().BeNull();
+
+        (await after.QueueDispatchOutbox.AsNoTracking().SingleAsync(c => c.Id == pendingCommandId))
+            .Status.Should().NotBe(QueueOutboxEventStatus.Pending);
+        printers.Verify(p => p.ExecuteControlAsync(pendingPrinterId, BackendControlOperation.Pause, It.IsAny<CancellationToken>()), Times.Once);
+        printers.VerifyNoOtherCalls();
     }
 
     private async Task ReconcileControlCommandsAsync(IPrintersService printers)

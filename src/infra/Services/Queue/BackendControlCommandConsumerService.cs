@@ -723,19 +723,45 @@ public sealed class BackendControlCommandConsumerService(
         {
             try
             {
-                await RecoverStaleLeasesAsync(stoppingToken);
-                await ProcessPendingAsync(stoppingToken);
+                await RunCycleAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "Backend control command scan failed.");
-            }
 
             await Task.Delay(PollInterval, _timeProvider, stoppingToken);
+        }
+    }
+
+    // Each stage is isolated so a failed stale-command scan never skips pending work
+    // for other printers. Only shutdown cancellation propagates.
+    internal async Task RunCycleAsync(CancellationToken ct)
+    {
+        try
+        {
+            await RecoverStaleLeasesAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Backend control stale-command recovery scan failed; continuing with pending commands.");
+        }
+
+        try
+        {
+            await ProcessPendingAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Backend control pending-command scan failed.");
         }
     }
 
@@ -756,7 +782,23 @@ public sealed class BackendControlCommandConsumerService(
 
         foreach (Guid commandId in stale)
         {
-            await ReconcileProcessingCommandAsync(commandId, ct);
+            try
+            {
+                await ReconcileProcessingCommandAsync(commandId, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // Reconciliation only probes and settles; it never resends. A failed settlement
+                // rolls back, leaving the receipt and barrier for the next scan to retry.
+                logger.LogError(
+                    exception,
+                    "Stale backend control command {CommandId} could not be reconciled; continuing the recovery scan.",
+                    commandId);
+            }
         }
     }
 
