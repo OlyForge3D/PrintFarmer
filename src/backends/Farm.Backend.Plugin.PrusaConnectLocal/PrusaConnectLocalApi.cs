@@ -87,6 +87,7 @@ public enum PrusaConnectLocalControlVerb
     SetBedTemperature,
     SetSpeed,
     SetFlow,
+    SetChamberTargetTemperature,
 }
 
 /// <summary>The status and parsed body of a command submission.</summary>
@@ -252,6 +253,7 @@ internal sealed class PrusaConnectLocalApi
         PrusaConnectLocalControlVerb.SetBedTemperature => "core.command.set_bed_temperature",
         PrusaConnectLocalControlVerb.SetSpeed => "core.command.set_speed",
         PrusaConnectLocalControlVerb.SetFlow => "core.command.set_flow",
+        PrusaConnectLocalControlVerb.SetChamberTargetTemperature => "core.command.set_chamber_target_temp",
         _ => throw new ArgumentOutOfRangeException(nameof(verb)),
     };
 

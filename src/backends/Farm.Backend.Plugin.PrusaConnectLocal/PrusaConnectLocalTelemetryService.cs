@@ -474,6 +474,9 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// When the device read behind an online status was issued; offline statuses use the publish time.
     /// </param>
     /// <param name="homedAxes">Homing evidence for the interactive jog controls; published only while online.</param>
+    /// <param name="sensors">
+    /// The complete sensor snapshot while online; null leaves cached sensors in place to be marked unavailable.
+    /// </param>
     /// <returns>The update last sent to clients.</returns>
     private async Task<PrinterStatusUpdate?> PublishLockedAsync(
         Guid printerId,
@@ -482,7 +485,8 @@ public sealed class PrusaConnectLocalTelemetryService(
         PrinterStatusUpdate? lastBroadcast,
         CancellationToken ct,
         DateTime? stateObservedStartedUtc = null,
-        string? homedAxes = null)
+        string? homedAxes = null,
+        IReadOnlyList<PrinterSensorDto>? sensors = null)
     {
         DateTime observationStartedAtUtc = stateObservedStartedUtc ?? DateTime.UtcNow;
         long? originWatermark = await OriginWatermark
@@ -493,8 +497,16 @@ public sealed class PrusaConnectLocalTelemetryService(
         string? normalizedState = status.IsOnline && status.State is not null
             ? PrinterStateNormalizer.NormalizeState(status.State)
             : null;
-        PrinterStatusDto cacheUpdate = BuildCacheStatus(printerId, status, normalizedState, spoolInfo);
-        statusCacheWriter.UpdateStatus(cacheUpdate with { ObservationStartedAtUtc = observationStartedAtUtc }, originWatermark);
+        PrinterStatusDto cacheUpdate = BuildCacheStatus(printerId, status, normalizedState, spoolInfo) with
+        {
+            ObservationStartedAtUtc = observationStartedAtUtc,
+        };
+        if (sensors is not null)
+        {
+            cacheUpdate = cacheUpdate with { Sensors = sensors };
+        }
+
+        statusCacheWriter.UpdateStatus(cacheUpdate, originWatermark);
 
         PrinterStatusUpdate signalRUpdate = new(
             Id: printerId,
@@ -517,8 +529,8 @@ public sealed class PrusaConnectLocalTelemetryService(
             SpeedFactorPercent: status.SpeedFactorPercent,
             FlowFactorPercent: status.FlowFactorPercent)
         {
-            // The cache marks its sensors unavailable itself; clients need the same view.
-            Sensors = PrinterSensorNormalizer.MarkUnavailable(lastBroadcast?.Sensors ?? []),
+            // Offline: the cache marks its sensors unavailable itself; clients need the same view.
+            Sensors = sensors ?? PrinterSensorNormalizer.MarkUnavailable(lastBroadcast?.Sensors ?? []),
         };
 
         if (!PrinterStatusBroadcastGate.ShouldBroadcast(lastBroadcast, signalRUpdate))
@@ -575,6 +587,9 @@ public sealed class PrusaConnectLocalTelemetryService(
                 return;
             }
 
+            IReadOnlyList<PrinterSensorDto>? sensors = status.IsOnline
+                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.StateObservedStartedUtc)
+                : null;
             state.LastBroadcastUpdate = await PublishLockedAsync(
                     printerId,
                     status,
@@ -582,7 +597,8 @@ public sealed class PrusaConnectLocalTelemetryService(
                     state.LastBroadcastUpdate,
                     ct,
                     status.IsOnline ? state.StateObservedStartedUtc : null,
-                    state.HomedAxes)
+                    state.HomedAxes,
+                    sensors)
                 .ConfigureAwait(false);
         }
         finally
@@ -651,6 +667,12 @@ public sealed class PrusaConnectLocalTelemetryService(
 
         /// <summary>Homing evidence to publish, refreshed every tick.</summary>
         public string? HomedAxes { get; set; }
+
+        /// <summary>The device's resolved capability set from the last device read.</summary>
+        public List<string>? Capabilities { get; set; }
+
+        /// <summary>Verbs the caller may send, from the last device read; null when the server omits them.</summary>
+        public List<string>? Verbs { get; set; }
     }
 
     /// <summary>One event stream plus polling loop for a server origin and credential.</summary>
@@ -1007,6 +1029,8 @@ public sealed class PrusaConnectLocalTelemetryService(
                         }
 
                         state.CapabilityEpoch = device.CapabilityEpoch;
+                        state.Capabilities = device.Capabilities;
+                        state.Verbs = device.Verbs;
                         state.State = device.State is null
                             ? null
                             : new Dictionary<string, JsonElement>(

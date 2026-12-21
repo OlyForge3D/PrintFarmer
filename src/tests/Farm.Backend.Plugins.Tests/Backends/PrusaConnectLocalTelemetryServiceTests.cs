@@ -47,6 +47,8 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     };
 
     private readonly ConcurrentQueue<PrinterStatusDto> _published = new();
+    private readonly ConcurrentQueue<PrinterStatusUpdate> _broadcasts = new();
+    private readonly PrusaConnectLocalHomingEvidence _homing = new(TimeProvider.System);
     private readonly RoutingHandler _handler = new();
     private List<Printer> _printers = [];
     private PrusaConnectLocalTelemetryService? _service;
@@ -282,6 +284,71 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             "event-stream deltas republish the cached state without making it look newer");
     }
 
+    [Fact]
+    public async Task ChamberState_IsPublishedAsSensor_WritableOnlyWhenTheDeviceAndCallerAcceptTheTarget()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        string[] chamberCapabilities = ["core.command.set_chamber_target_temp", "core.command.set_chamber_target_temp#chamber.target_temp"];
+        int phase = 0;
+        _handler.Device = (id, _) => Json(Volatile.Read(ref phase) == 0
+            ? ChamberDeviceJson(id, chamberCapabilities, callerVerbs: null)
+            : ChamberDeviceJson(id, chamberCapabilities, callerVerbs: ["core.command.pause_print"]));
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.SensorsReported));
+        PrinterStatusDto first = _published.First(s => s.Id == printer.Id && s.IsOnline && s.SensorsReported);
+        PrinterSensorDto chamber = first.Sensors.Should().ContainSingle().Subject;
+        chamber.Id.Should().Be("chamber");
+        chamber.Kind.Should().Be(PrinterSensorKind.Chamber);
+        chamber.Readings.Should().Equal(
+            new PrinterSensorReadingDto(PrinterSensorQuantity.Temperature, PrinterSensorValue.FromNumber(31.5), PrinterSensorUnit.Celsius),
+            new PrinterSensorReadingDto(PrinterSensorQuantity.TargetTemperature, PrinterSensorValue.FromNumber(40), PrinterSensorUnit.Celsius));
+        chamber.Writable.Should().Equal(new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 80, 1, PrinterSensorUnit.Celsius));
+        chamber.LastUpdated.Should().Be(first.ObservationStartedAtUtc);
+        await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.Sensors.Count == 1));
+
+        Volatile.Write(ref phase, 1);
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.SensorsReported && s.Sensors.Count == 1 && s.Sensors[0].Writable.Count == 0));
+    }
+
+    [Fact]
+    public async Task OfflinePrinter_LeavesCachedSensorsToBeMarkedUnavailable()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => throw new HttpRequestException("synthetic unreachable");
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).Count > 0);
+        _published.Where(s => s.Id == printer.Id).Should().OnlyContain(s => !s.SensorsReported);
+    }
+
+    [Fact]
+    public async Task HomingEvidence_IsBroadcastWhileIdle_AndDroppedWhenThePrinterStartsPrinting()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        string state = "IDLE";
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, Volatile.Read(ref state)));
+
+        await StartAsync(FastTimings);
+        await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
+        PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
+        _homing.RecordHomed(origin!, device, "XY");
+
+        await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.HomedAxes == "xy"));
+        _published.Should().OnlyContain(s => s.HomedAxes == null && s.SafetyTelemetry == null,
+            "homing evidence enables jogs only and is never cached as verified safety telemetry");
+
+        Volatile.Write(ref state, "PRINTING");
+        await WaitUntilAsync(() => _broadcasts.Last(u => u.Id == printer.Id).HomedAxes == null &&
+            string.Equals(_broadcasts.Last(u => u.Id == printer.Id).State, "printing", StringComparison.OrdinalIgnoreCase));
+        _homing.GetHomedAxes(origin!, device).Should().BeNull();
+    }
+
     private static Printer CreatePrinter(int ordinal, string deviceId) => new()
     {
         Id = new Guid($"00000000-0000-0000-0000-{ordinal:D12}"),
@@ -294,6 +361,22 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         $$$"""
         {"kind":"printer","id":"{{{id}}}","connected":{{{(connected ? "true" : "false")}}},"state":{"/state":"{{{state}}}","/temperature/bed":24.0}}
         """;
+
+    private static string ChamberDeviceJson(string id, string[] capabilities, string[]? callerVerbs) =>
+        System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["kind"] = "printer",
+            ["id"] = id,
+            ["connected"] = true,
+            ["capabilities"] = capabilities,
+            ["verbs"] = callerVerbs,
+            ["state"] = new Dictionary<string, object>
+            {
+                ["/state"] = "IDLE",
+                ["/temperature/chamber"] = 31.5,
+                ["/temperature/chamber_target"] = 40,
+            },
+        });
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
@@ -331,7 +414,18 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         scopeFactory.Setup(f => f.CreateScope()).Returns(scope.Object);
 
         Mock<IHubClients> clients = new();
-        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(new Mock<IClientProxy>(MockBehavior.Loose).Object);
+        Mock<IClientProxy> proxy = new(MockBehavior.Loose);
+        proxy
+            .Setup(p => p.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, object?[], CancellationToken>((_, args, _) =>
+            {
+                if (args is [PrinterStatusUpdate update])
+                {
+                    _broadcasts.Enqueue(update);
+                }
+            })
+            .Returns(Task.CompletedTask);
+        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(proxy.Object);
         Mock<IHubContext<PrinterHub>> hub = new();
         hub.Setup(h => h.Clients).Returns(clients.Object);
 
@@ -354,6 +448,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         {
             Timings = timings,
             StreamReconnectScheduled = reconnectScheduled,
+            HomingEvidence = _homing,
         };
         return _service.StartAsync(CancellationToken.None);
     }

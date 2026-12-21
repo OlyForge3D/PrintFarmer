@@ -442,6 +442,7 @@ public sealed class PrusaConnectLocalControlTests
         { "bed", "core.command.set_bed_temperature", """{"bed_temperature":"60"}""" },
         { "speed", "core.command.set_speed", """{"speed":"150"}""" },
         { "flow", "core.command.set_flow", """{"flow":"95"}""" },
+        { "chamber", "core.command.set_chamber_target_temp", """{"chamber.target_temp":"45"}""" },
     };
 
     [Theory]
@@ -549,7 +550,173 @@ public sealed class PrusaConnectLocalControlTests
         (await client.SetFlowFactorAsync(DeviceUrl, double.PositiveInfinity, null)).Should().BeFalse();
         (await client.ExtrudeAsync(DeviceUrl, 5, 0, null)).Should().BeFalse();
         (await client.HomeAsync("http://192.0.2.10:8080/")).Should().BeFalse();
+        (await client.SetSensorValueAsync(DeviceUrl, "fan", PrinterSensorQuantity.TargetTemperature, 40, null)).Should().BeFalse();
+        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.FanSpeed, 40, null)).Should().BeFalse();
+        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 40.5, null)).Should().BeFalse();
+        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 81, null)).Should().BeFalse();
+        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, -1, null)).Should().BeFalse();
         handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Capabilities_AdvertiseSensorControl_ForTheChamberTarget()
+    {
+        using var handler = new RecordingHandler(_ => Json(PrusaConnectLocalControlFixtures.DeviceRecord([])));
+        using var client = CreateClient(handler);
+
+        PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
+
+        dto.SupportsSensorTelemetry.Should().BeTrue();
+        dto.SupportsSensorControl.Should().BeTrue("per-sensor writability is decided by the published chamber descriptor");
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(true, "core.command.pause_print")]
+    public void ChamberSensor_IsWritable_OnlyWhenTheDeviceAndCallerAcceptTheTargetArgument(bool withArgument, string? onlyCallerVerb)
+    {
+        string[] capabilities = PrusaConnectLocalControlFixtures.CoreOneCapabilities
+            .Where(c => withArgument || c != "core.command.set_chamber_target_temp#chamber.target_temp")
+            .ToArray();
+        DateTime observedAt = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+
+        IReadOnlyList<PrinterSensorDto> sensors = PrusaConnectLocalSensors.Build(
+            ChamberState(31.5, 40), capabilities, onlyCallerVerb is null ? null : [onlyCallerVerb], observedAt);
+
+        PrinterSensorDto chamber = sensors.Should().ContainSingle().Subject;
+        chamber.Should().BeEquivalentTo(new PrinterSensorDto("chamber", "Chamber", PrinterSensorKind.Chamber)
+        {
+            Readings =
+            [
+                new(PrinterSensorQuantity.Temperature, PrinterSensorValue.FromNumber(31.5), PrinterSensorUnit.Celsius),
+                new(PrinterSensorQuantity.TargetTemperature, PrinterSensorValue.FromNumber(40), PrinterSensorUnit.Celsius),
+            ],
+            LastUpdated = observedAt,
+            Writable = withArgument && onlyCallerVerb is null
+                ? [new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 80, 1, PrinterSensorUnit.Celsius)]
+                : [],
+        });
+    }
+
+    [Fact]
+    public void ChamberSensor_IsAbsent_WhenTheDeviceReportsNoChamber()
+    {
+        PrusaConnectLocalSensors.Build(
+                new Dictionary<string, JsonElement> { ["/temperature/bed"] = JsonSerializer.SerializeToElement(60) },
+                PrusaConnectLocalControlFixtures.CoreOneCapabilities,
+                null,
+                DateTime.UtcNow)
+            .Should().BeEmpty();
+        PrusaConnectLocalSensors.Build(null, PrusaConnectLocalControlFixtures.CoreOneCapabilities, null, DateTime.UtcNow)
+            .Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AcceptedHome_RecordsHomingEvidence_ForThatDeviceOnly_AndARefusedHomeDropsIt()
+    {
+        var clock = new ManualTimeProvider();
+        var evidence = new PrusaConnectLocalHomingEvidence(clock);
+        bool accept = true;
+        using var handler = new RecordingHandler(_ => Json(accept ? """{"ok":true}""" : """{"ok":false}"""));
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+
+        (await client.HomeZAsync(DeviceUrl)).Should().BeTrue();
+        evidence.GetHomedAxes(origin, device).Should().Be("z");
+        (await client.HomeXYAsync(DeviceUrl)).Should().BeTrue();
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz");
+        evidence.GetHomedAxes(origin, Guid.NewGuid()).Should().BeNull("evidence is scoped to the homed device");
+        evidence.GetHomedAxes(new Uri("http://192.0.2.11:8080/"), device).Should().BeNull("evidence is scoped to the server origin");
+
+        accept = false;
+        (await client.HomeAsync(DeviceUrl)).Should().BeFalse();
+        evidence.GetHomedAxes(origin, device).Should().BeNull("a refused home may have left the axes in any state");
+    }
+
+    [Fact]
+    public async Task HomingEvidence_IsDroppedWhenHomeDeliveryIsUnknown()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        using var handler = new RecordingHandler(_ => throw new HttpRequestException("synthetic"));
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        evidence.RecordHomed(new Uri(Origin), Guid.Parse(DeviceId), "xyz");
+
+        (await client.HomeAsync(DeviceUrl)).Should().BeFalse();
+
+        evidence.GetHomedAxes(new Uri(Origin), Guid.Parse(DeviceId)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("idle", true)]
+    [InlineData("ready", true)]
+    [InlineData("finished", true)]
+    [InlineData("stopped", true)]
+    [InlineData("printing", false)]
+    [InlineData("paused", false)]
+    [InlineData("error", false)]
+    [InlineData("attention", false)]
+    [InlineData(null, false)]
+    public void HomingEvidence_SurvivesOnlyQuiescentStates(string? state, bool kept)
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        evidence.RecordHomed(origin, device, "xyz");
+
+        evidence.ObserveState(origin, device, state);
+
+        evidence.GetHomedAxes(origin, device).Should().Be(kept ? "xyz" : null);
+    }
+
+    [Fact]
+    public void HomingEvidence_ToleratesBusyOnlyWithinTheGraceOfOwnMotion_AndExpiresAfterItsLifetime()
+    {
+        var clock = new ManualTimeProvider();
+        var evidence = new PrusaConnectLocalHomingEvidence(clock);
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        evidence.RecordHomed(origin, device, "xyz");
+
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace - TimeSpan.FromSeconds(1));
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz", "the home itself makes the printer busy");
+
+        evidence.RecordMotion(origin, device);
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace - TimeSpan.FromSeconds(1));
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz", "a jog PrintFarmer sent explains the busy state");
+
+        clock.Advance(PrusaConnectLocalHomingEvidence.Lifetime);
+        evidence.GetHomedAxes(origin, device).Should().BeNull("evidence is bounded because PCL reports no motors-off signal");
+
+        evidence.RecordHomed(origin, device, "xyz");
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().BeNull("an unexplained busy state may be motion PrintFarmer did not send");
+    }
+
+    private static Dictionary<string, JsonElement> ChamberState(double temperature, double target) => new(StringComparer.Ordinal)
+    {
+        ["/state"] = JsonSerializer.SerializeToElement("IDLE"),
+        ["/temperature/chamber"] = JsonSerializer.SerializeToElement(temperature),
+        ["/temperature/chamber_target"] = JsonSerializer.SerializeToElement(target),
+    };
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan by) => _now += by;
     }
 
     [Fact]
@@ -666,6 +833,7 @@ public sealed class PrusaConnectLocalControlTests
             "bed" => client.SetTemperaturesAsync(DeviceUrl, bedTemp: 60, credential: credential),
             "speed" => client.SetSpeedFactorAsync(DeviceUrl, 150, credential),
             "flow" => client.SetFlowFactorAsync(DeviceUrl, 95, credential),
+            "chamber" => client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 45, credential),
             _ => throw new ArgumentOutOfRangeException(nameof(control)),
         };
 

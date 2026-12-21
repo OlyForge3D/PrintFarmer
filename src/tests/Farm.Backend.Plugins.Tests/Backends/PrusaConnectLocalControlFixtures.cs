@@ -120,6 +120,7 @@ internal static class PrusaConnectLocalControlFixtures
         bed: {"verb":"core.command.set_bed_temperature","key":"<key>","args":{"bed_temperature":"60"}}
         speed: {"verb":"core.command.set_speed","key":"<key>","args":{"speed":"150"}}
         flow: {"verb":"core.command.set_flow","key":"<key>","args":{"flow":"95"}}
+        chamber: {"verb":"core.command.set_chamber_target_temp","key":"<key>","args":{"chamber.target_temp":"45"}}
         """;
 
     /// <summary>A sanitized device record; <paramref name="callerVerbs"/> is omitted when null.</summary>

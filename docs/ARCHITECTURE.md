@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; per-device home, jog, extrude, heater, speed and flow commands; upload-and-start dispatch)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; per-device home, jog, extrude, heater, speed and flow commands; chamber sensor and target; upload-and-start dispatch)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -709,9 +709,18 @@ App
      (separate verbs could half-complete), absolute moves (no verb), fractional temperatures or
      percentages, and non-finite values. When both heater targets are set, the bed target is sent
      only after the nozzle target is accepted. There is no raw G-code verb, emergency stop or
-     motor disable. Chamber targets (`core.command.set_chamber_target_temp`) are not exposed:
-     PrintFarmer has no chamber-target control to reuse. PCL reports no homed-axes state, so the
-     web jog buttons, which require homing evidence, stay disabled; Home is available.
+     motor disable. The chamber (CORE One) is published through the shared Sensors panel as a
+     `chamber` sensor carrying `/temperature/chamber` and `/temperature/chamber_target`; its
+     target is writable (whole degrees, 0–80 °C, 0 turns heating off) only when the device lists
+     `core.command.set_chamber_target_temp` with its `chamber.target_temp` argument and the caller
+     may send that verb. PCL reports no homed-axes state, so an Accepted `core.command.home`
+     sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
+     only, and published as `homedAxes` on SignalR updates (never cached as safety telemetry) so
+     the web jog buttons enable. The evidence is dropped after 10 minutes, on a refused or lost
+     home, on disconnect, reconnect (capability epoch change) or unreachability, when the device
+     enters any state other than idle, ready, finished or stopped (busy is tolerated within two
+     minutes of a home or jog PrintFarmer sent), and on API restart. PCL reports no motors-off
+     signal, so a stepper disable done at the printer is bounded only by the 10-minute lifetime.
      Hardware behavior has not been verified on a physical printer.
    - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
      never uses the server's queue, slicer or `/print` route. The existing dispatch readiness

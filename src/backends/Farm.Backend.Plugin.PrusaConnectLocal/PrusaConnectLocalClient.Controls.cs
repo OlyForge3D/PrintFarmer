@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Microsoft.Extensions.Logging;
@@ -64,15 +65,10 @@ public sealed partial class PrusaConnectLocalClient
         IEnumerable<string?> capabilities,
         IEnumerable<string?>? callerVerbs = null)
     {
-        HashSet<string> accepted = ToSet(capabilities);
-        HashSet<string>? permitted = callerVerbs is null ? null : ToSet(callerVerbs);
-        bool Has(PrusaConnectLocalControlVerb verb, params string[] arguments)
-        {
-            string name = PrusaConnectLocalApi.ControlVerbName(verb);
-            return accepted.Contains(name) &&
-                (permitted is null || permitted.Contains(name)) &&
-                arguments.All(argument => accepted.Contains(name + "#" + argument));
-        }
+        HashSet<string> accepted = ToCapabilitySet(capabilities);
+        HashSet<string>? permitted = callerVerbs is null ? null : ToCapabilitySet(callerVerbs);
+        bool Has(PrusaConnectLocalControlVerb verb, params string[] arguments) =>
+            IsControlOffered(accepted, permitted, verb, arguments);
 
         bool home = Has(PrusaConnectLocalControlVerb.Home);
         bool homeAxis = Has(PrusaConnectLocalControlVerb.Home, "axis");
@@ -104,9 +100,54 @@ public sealed partial class PrusaConnectLocalClient
             SupportsFlowFactor = Has(PrusaConnectLocalControlVerb.SetFlow, "flow"),
             SupportedAxes = axes.Count == 0 ? NoAxes : axes.AsReadOnly(),
         };
+    }
 
-        static HashSet<string> ToSet(IEnumerable<string?> values) =>
-            new(values.Where(v => v is not null).Select(v => v!.Trim()), StringComparer.Ordinal);
+    /// <summary>
+    /// Whether the device accepts <paramref name="verb"/> with every one of <paramref name="arguments"/>
+    /// and, when the caller's verbs are known, the caller may send it.
+    /// </summary>
+    internal static bool IsControlOffered(
+        IReadOnlySet<string> accepted,
+        IReadOnlySet<string>? permitted,
+        PrusaConnectLocalControlVerb verb,
+        params string[] arguments)
+    {
+        string name = PrusaConnectLocalApi.ControlVerbName(verb);
+        return accepted.Contains(name) &&
+            (permitted is null || permitted.Contains(name)) &&
+            arguments.All(argument => accepted.Contains(name + "#" + argument));
+    }
+
+    internal static HashSet<string> ToCapabilitySet(IEnumerable<string?> values) =>
+        new(values.Where(v => v is not null).Select(v => v!.Trim()), StringComparer.Ordinal);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Only the chamber target is settable. The server has already checked the request against the
+    /// advertised descriptor; whole degrees are re-checked here because the printer accepts integers only.
+    /// </remarks>
+    public Task<bool> SetSensorValueAsync(
+        string baseUrl,
+        string sensorId,
+        PrinterSensorQuantity quantity,
+        double value,
+        PrinterCredential? credential,
+        CancellationToken ct = default)
+    {
+        if (!string.Equals(sensorId, PrusaConnectLocalSensors.ChamberSensorId, StringComparison.Ordinal) ||
+            quantity != PrinterSensorQuantity.TargetTemperature ||
+            !double.IsInteger(value) ||
+            value is < PrusaConnectLocalSensors.MinChamberTarget or > PrusaConnectLocalSensors.MaxChamberTarget)
+        {
+            return Task.FromResult(false);
+        }
+
+        return SendAcceptedAsync(
+            baseUrl,
+            PrusaConnectLocalControlVerb.SetChamberTargetTemperature,
+            Args((PrusaConnectLocalSensors.ChamberTargetArgument, Number(value))),
+            credential,
+            ct);
     }
 
     /// <inheritdoc />

@@ -56,7 +56,7 @@ public sealed record PrusaConnectLocalDeviceList(
 /// <remarks>
 /// Reads are GET-only. The writes are the pause, resume and stop lifecycle verbs, the printer-control
 /// verbs of <see cref="PrusaConnectLocalControlVerb"/> (home, relative XY/Z moves, extrusion, nozzle and
-/// bed targets, speed and flow) and dispatch (<see cref="ISupportsUploadAndPrint"/>: an upload to
+/// bed targets, speed and flow, and the chamber target through <see cref="ISupportsSensorControl"/>) and dispatch (<see cref="ISupportsUploadAndPrint"/>: an upload to
 /// printer storage then one start command), each submitted once with no retry. Each printer control is
 /// advertised only when the device record lists its verb (<see cref="ISupportsControlCapabilityDiscovery"/>).
 /// It implements no standalone upload, G-code, absolute-move, emergency-stop or delete capability.
@@ -80,6 +80,7 @@ public interface IPrusaConnectLocalClient :
     ISupportsTemperatureControl,
     ISupportsExtrusionControl,
     ISupportsRuntimeFactorControl,
+    ISupportsSensorControl,
     ISupportsPrinterCameraProfile,
     ISupportsTriggeredCameraSnapshot,
     ISupportsUploadAndPrint,
