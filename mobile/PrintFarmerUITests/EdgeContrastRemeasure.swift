@@ -7,7 +7,9 @@ import CoreGraphics
 /// or the bar rather than only the app's text. Every issue gets one outcome:
 /// it fails as reported, or its element is measured again fully in view and
 /// fails if the issue reproduces there. Issues seen during a re-measure get the
-/// same rule; nothing is set aside.
+/// same rule; nothing is set aside. An issue's element is known only by its
+/// type, identifier and label, so when two elements share them, every issue on
+/// either fails rather than one being measured for the other.
 enum EdgeContrastRemeasure {
     enum Reason: String, Equatable {
         case pastScreenEdge = "extends past the screen edge"
@@ -20,6 +22,10 @@ enum EdgeContrastRemeasure {
     static let bottomBandHeight: CGFloat = 34
     /// Re-measures one audit may make before every remaining one fails.
     static let maximumRemeasures = 24
+    /// How far apart, with the scroll removed, two frames under one key may be
+    /// and still be the same element: the restore check's allowance.
+    static let identityTolerance: CGFloat = 2
+    static let sharedIdentity = "another element has the same type, identifier and label, so neither can be re-measured"
 
     /// Why a contrast issue on an element with `frame` must be re-measured, or
     /// nil when the reported issue stands. Only contrast issues qualify, and an
@@ -120,8 +126,30 @@ extension EdgeContrastRemeasure {
     static func audit(_ surface: some EdgeContrastSurface, limit: Int = maximumRemeasures) throws -> EdgeAwareAuditOutcome {
         var outcome = EdgeAwareAuditOutcome()
         var pending: [EdgeContrastRemeasurement] = []
-        var clean: [String: CGRect] = [:]
+        var clean: [String: (element: String, frame: CGRect)] = [:]
         var failed: Set<String> = []
+        // Where each key's element sits with the scroll since the first audit
+        // removed, the keys seen at two places, and the current scroll.
+        var homes: [String: CGPoint] = [:]
+        var shared: Set<String> = []
+        var shift: CGFloat = 0
+
+        // False once the finding's key has named elements at two places; a clean
+        // result already recorded under it can no longer be attributed and fails.
+        func isDistinct(_ finding: EdgeAuditFinding, scrolledBy offset: CGFloat) -> Bool {
+            if let frame = finding.frame, !frame.isNull, !frame.isEmpty {
+                let home = CGPoint(x: frame.minX, y: frame.minY - offset)
+                if let known = homes[finding.key] {
+                    if !isSamePlace(known, home), shared.insert(finding.key).inserted,
+                       let measured = clean.removeValue(forKey: finding.key) {
+                        outcome.failures.append("\(measured.element): \(sharedIdentity)")
+                    }
+                } else {
+                    homes[finding.key] = home
+                }
+            }
+            return !shared.contains(finding.key)
+        }
 
         func queue(_ finding: EdgeAuditFinding, _ reason: Reason, foundWhile origin: String?) -> String {
             if let index = pending.firstIndex(where: { $0.key == finding.key }) {
@@ -137,8 +165,13 @@ extension EdgeContrastRemeasure {
 
         let top = surface.top()
         for finding in try surface.audit(contrastOnly: false) {
+            let distinct = isDistinct(finding, scrolledBy: 0)
             if let why = Self.reason(isContrast: finding.isContrast, frame: finding.frame, screen: surface.screen, top: top) {
-                _ = queue(finding, why, foundWhile: nil)
+                if distinct {
+                    _ = queue(finding, why, foundWhile: nil)
+                } else {
+                    outcome.failures.append("\(finding.summary): \(sharedIdentity)")
+                }
             } else {
                 outcome.failures.append(finding.summary)
             }
@@ -146,38 +179,53 @@ extension EdgeContrastRemeasure {
 
         while !pending.isEmpty {
             var record = pending.removeFirst()
-            if outcome.remeasurements.count >= limit {
+            if shared.contains(record.key) {
+                record.failure = sharedIdentity
+            } else if outcome.remeasurements.count >= limit {
                 record.failure = "not re-measured: the audit reached \(limit) re-measures"
             } else {
                 let name = record.element
-                try remeasure(&record, on: surface) { finding, inViewTop in
+                let base = shift
+                try remeasure(&record, on: surface) { finding, inViewTop, shifted in
+                    guard isDistinct(finding, scrolledBy: base + shifted) else {
+                        outcome.failures.append("\(finding.summary): \(sharedIdentity) (seen while re-measuring \(name))")
+                        return "fails: \(sharedIdentity)"
+                    }
                     guard let why = Self.reason(
                         isContrast: finding.isContrast, frame: finding.frame, screen: surface.screen, top: inViewTop
                     ) else {
                         outcome.failures.append("\(finding.summary): reported fully in view while re-measuring \(name)")
                         return "fails: reported fully in view"
                     }
-                    if let frame = clean[finding.key] { return "already measured clean fully in view at \(frame)" }
+                    if let measured = clean[finding.key] { return "already measured clean fully in view at \(measured.frame)" }
                     if failed.contains(finding.key) { return "already failing" }
                     return queue(finding, why, foundWhile: name)
                 }
+                if let start = record.startFrame, let restored = record.restoredFrame { shift += restored.minY - start.minY }
+                if record.failure == nil, shared.contains(record.key) { record.failure = sharedIdentity }
             }
             if let failure = record.failure {
                 failed.insert(record.key)
                 outcome.failures.append("\(record.element): \(failure)")
             } else if let inView = record.inViewFrame {
-                clean[record.key] = inView
+                clean[record.key] = (record.element, inView)
             }
             outcome.remeasurements.append(record)
         }
         return outcome
     }
 
+    private static func isSamePlace(_ one: CGPoint, _ other: CGPoint) -> Bool {
+        abs(one.x - other.x) <= identityTolerance && abs(one.y - other.y) <= identityTolerance
+    }
+
+    /// `other` gets each issue on another element while this one is in view,
+    /// the bar's bottom edge then, and how far the content has moved.
     @MainActor
     private static func remeasure(
         _ record: inout EdgeContrastRemeasurement,
         on surface: some EdgeContrastSurface,
-        other: (EdgeAuditFinding, CGFloat) -> String
+        other: (EdgeAuditFinding, CGFloat, CGFloat) -> String
     ) throws {
         let top = surface.top()
         record.top = top
@@ -194,11 +242,12 @@ extension EdgeContrastRemeasure {
         let inViewTop = surface.top()
         if let inView = surface.frame(of: record.key), isFullyInView(inView, screen: surface.screen, top: inViewTop) {
             record.inViewFrame = inView
+            let shifted = inView.minY - start.minY
             for finding in try surface.audit(contrastOnly: true) {
-                if finding.key == record.key {
+                if finding.key == record.key, finding.frame.map({ isSamePlace($0.origin, inView.origin) }) ?? true {
                     record.reproduced.append(finding.summary)
                 } else {
-                    record.others.append("\(finding.summary) -> \(other(finding, inViewTop))")
+                    record.others.append("\(finding.summary) -> \(other(finding, inViewTop, shifted))")
                 }
             }
             if !record.reproduced.isEmpty {

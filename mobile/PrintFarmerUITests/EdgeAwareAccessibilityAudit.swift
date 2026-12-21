@@ -49,6 +49,8 @@ final class XCUIEdgeContrastSurface: EdgeContrastSurface {
         return dragContent(list, moving: element, by: delta)
     }
 
+    /// Not unique: elements of one type with the same identifier and label get
+    /// one key, and `EdgeContrastRemeasure` fails every issue on them.
     private static func key(_ element: XCUIElement) -> String {
         "\(element.elementType.rawValue)|\(element.identifier)|\(element.label)"
     }

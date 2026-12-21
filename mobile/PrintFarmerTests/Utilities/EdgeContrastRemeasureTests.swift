@@ -145,6 +145,56 @@ final class EdgeContrastRemeasureTests: XCTestCase {
         XCTAssertEqual(outcome.failures, ["Account: cannot be brought fully into view to re-measure (reached nowhere)"])
     }
 
+    /// H4277R2-01: "A twin" shares Account's type, identifier and label and
+    /// really fails contrast. Treated as one element, Account would be measured
+    /// clean in view while the twin is off screen, and the twin would then pass
+    /// as already measured. Both must fail instead.
+    func test_elementsSharingAnIdentityBothFail() throws {
+        let surface = settings()
+        surface.rows["A twin"] = FakeList.Row(
+            frame: CGRect(x: 75, y: 0, width: 702, height: 40.33), failsContrast: true, key: "Account"
+        )
+
+        let outcome = try EdgeContrastRemeasure.audit(surface)
+
+        let shared = EdgeContrastRemeasure.sharedIdentity
+        XCTAssertEqual(outcome.failures, ["Contrast nearly passed: Account: \(shared)", "A twin: \(shared)"])
+        XCTAssertEqual(outcome.remeasurements.map(\.inViewFrame), [nil], "Neither may be measured for the other")
+    }
+
+    /// The twin shares Account's identity but stays off screen until Theme's
+    /// re-measure, after Account was measured clean. It must not pass as
+    /// already measured, and Account's clean result can no longer stand.
+    func test_elementSharingAMeasuredElementsIdentityRevokesItsCleanResult() throws {
+        let surface = settings()
+        surface.rows["Theme"] = FakeList.Row(frame: CGRect(x: 75, y: 410, width: 702, height: 40))
+        surface.rows["Z twin"] = FakeList.Row(
+            frame: CGRect(x: 75, y: 460, width: 702, height: 40.33), failsContrast: true, key: "Account"
+        )
+
+        let outcome = try EdgeContrastRemeasure.audit(surface)
+
+        let shared = EdgeContrastRemeasure.sharedIdentity
+        XCTAssertEqual(outcome.failures, [
+            "Account: \(shared)", "Contrast nearly passed: Z twin: \(shared) (seen while re-measuring Theme)",
+        ])
+        XCTAssertEqual(outcome.remeasurements.map(\.element), ["Account", "Appearance", "Theme"])
+    }
+
+    /// Appearance is first seen while Account is in view, 59 points up, and
+    /// again while Theme is in view, 99 points up. It is still one element.
+    func test_elementSeenAtAnotherScrollPositionKeepsItsIdentity() throws {
+        let surface = settings()
+        surface.rows["Theme"] = FakeList.Row(frame: CGRect(x: 75, y: 410, width: 702, height: 40))
+
+        let outcome = try EdgeContrastRemeasure.audit(surface)
+
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.remeasurements.map(\.element), ["Account", "Appearance", "Theme"])
+        let theme = try XCTUnwrap(outcome.remeasurements.last)
+        XCTAssertTrue(theme.others.contains { $0.contains("Appearance") && $0.contains("already measured clean") }, "\(theme.others)")
+    }
+
     func test_scrollThatIsNotRestoredFails() throws {
         let surface = settings()
         surface.restores = false
@@ -184,6 +234,8 @@ private final class FakeList: EdgeContrastSurface {
         var frame: CGRect
         var failsContrast = false
         var otherIssue: String?
+        /// Another row's key, for a row whose type, identifier and label match it.
+        var key: String?
     }
 
     let screen: CGRect
@@ -196,6 +248,9 @@ private final class FakeList: EdgeContrastSurface {
     /// A row that leaves the accessibility tree on the first drag.
     var vanishes: String?
     private var dragged = false
+    /// The row each key last named in an audit, as the live surface keeps
+    /// the last element it was given for a key.
+    private var named: [String: String] = [:]
 
     init(screen: CGRect, top: CGFloat, rows: [String: Row]) {
         self.screen = screen
@@ -206,14 +261,18 @@ private final class FakeList: EdgeContrastSurface {
     func top() -> CGFloat { bar }
 
     func audit(contrastOnly: Bool) throws -> [EdgeAuditFinding] {
-        rows.keys.sorted().compactMap { key -> [EdgeAuditFinding]? in
-            guard let row = rows[key], let frame = frame(of: key), frame.intersects(screen) else { return nil }
+        rows.keys.sorted().compactMap { name -> [EdgeAuditFinding]? in
+            let key = rows[name]?.key ?? name
+            guard let row = rows[name], !(dragged && key == vanishes), let frame = place(row), frame.intersects(screen) else {
+                return nil
+            }
             var findings: [EdgeAuditFinding] = []
+            defer { if !findings.isEmpty { named[key] = name } }
             if !contrastOnly, let issue = row.otherIssue {
-                findings.append(EdgeAuditFinding(key: key, name: key, frame: frame, isContrast: false, summary: "\(issue): \(key)"))
+                findings.append(EdgeAuditFinding(key: key, name: name, frame: frame, isContrast: false, summary: "\(issue): \(name)"))
             }
             if row.failsContrast || !EdgeContrastRemeasure.isFullyInView(frame, screen: screen, top: bar) {
-                findings.append(EdgeAuditFinding(key: key, name: key, frame: frame, isContrast: true, summary: "Contrast nearly passed: \(key)"))
+                findings.append(EdgeAuditFinding(key: key, name: name, frame: frame, isContrast: true, summary: "Contrast nearly passed: \(name)"))
             }
             return findings
         }.flatMap { $0 }
@@ -221,7 +280,11 @@ private final class FakeList: EdgeContrastSurface {
 
     func frame(of key: String) -> CGRect? {
         guard !(dragged && key == vanishes) else { return nil }
-        return rows[key].map { $0.frame.offsetBy(dx: 0, dy: offset) }
+        return rows[named[key] ?? key].flatMap(place)
+    }
+
+    private func place(_ row: Row) -> CGRect? {
+        row.frame.offsetBy(dx: 0, dy: offset)
     }
 
     func scroll(_ key: String, by delta: CGFloat) -> CGFloat {
