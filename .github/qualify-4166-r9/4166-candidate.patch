@@ -1,0 +1,194 @@
+diff --git a/mobile/CHANGELOG.md b/mobile/CHANGELOG.md
+index 24ae08522baa2457f90474dd4ac96c364606feef..0e324728ac17f703f190762f101f213b06d2e392 100644
+--- a/mobile/CHANGELOG.md
++++ b/mobile/CHANGELOG.md
+@@ -16,6 +16,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
+ 
+ ### Fixed
+ 
++- **Job History Done (#4166)** — Done now stays in one place at the top of
++  Job History at every text size, with its full 44-point target. It used to
++  sit in the navigation bar at standard text sizes and move to a row above
++  the list at accessibility sizes.
++
+ - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
+   without a second full-width Abort below the row.
+ 
+diff --git a/mobile/PRODUCT.md b/mobile/PRODUCT.md
+index 008d8e897b709e989dfcef838874a12423aa97f7..b76cab2d3bb91b2665222629037a031eb14c12f4 100644
+--- a/mobile/PRODUCT.md
++++ b/mobile/PRODUCT.md
+@@ -29,6 +29,8 @@ The mobile app is not a second web console.
+ - **Queue**: print jobs and their actionable detail.
+   Job History opens full-screen on iPad and remains a sheet on iPhone;
+   its detail navigation stays inside that presentation.
++  Job History's Done button sits in a fixed trailing row at the top of
++  its content at every text size, not in the navigation bar.
+   Job Detail keeps its wrapping job title in the scroll content at every
+   text size, with native back navigation above it.
+ - **Filament**: spool inventory, add spool and assignment. Printed-parts
+diff --git a/mobile/PrintFarmer/Views/Jobs/JobListView.swift b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+index 9ce5b44c46a9dcb3ef7808ec77616507c5b8de25..d988e56f158aa376db4df0b7050f31dcaa5a3993 100644
+--- a/mobile/PrintFarmer/Views/Jobs/JobListView.swift
++++ b/mobile/PrintFarmer/Views/Jobs/JobListView.swift
+@@ -148,19 +148,17 @@ struct JobListView: View {
+         }
+         .tabFullScreenSheet(isPresented: $showsJobHistory) {
+             NavigationStack(path: $historyNavigationPath) {
+-                Group {
+-                    if dynamicTypeSize.isAccessibilitySize {
+-                        VStack(spacing: 0) {
+-                            HStack {
+-                                Spacer()
+-                                jobHistoryDoneButton
+-                            }
+-                            .padding(.horizontal)
+-                            jobHistoryContent
+-                        }
+-                    } else {
+-                        jobHistoryContent
++                // Done stays in the content at every size (#4166). As a toolbar
++                // item on iOS 27.2 it either reports only its title's bounds or,
++                // when the whole 44 pt button is hosted, its frame takes in the
++                // glass bar-item background and the contrast audit reports Done.
++                VStack(spacing: 0) {
++                    HStack {
++                        Spacer()
++                        jobHistoryDoneButton
+                     }
++                    .padding(.horizontal)
++                    jobHistoryContent
+                 }
+                 .navigationTitle("Job History")
+                 .navigationBarTitleDisplayMode(.inline)
+@@ -168,13 +166,6 @@ struct JobListView: View {
+                     destinationView(for: destination)
+                         .environment(\.compactSheetRouter, compactSheetRouter)
+                 }
+-                .toolbar {
+-                    if !dynamicTypeSize.isAccessibilitySize {
+-                        ToolbarItem(placement: .confirmationAction) {
+-                            jobHistoryDoneButton
+-                        }
+-                    }
+-                }
+             }
+             .accessibilityIdentifier("jobList.history")
+             .onChange(of: router.canDismissHistoryForRoute, initial: true) { _, dismiss in
+@@ -211,6 +202,7 @@ struct JobListView: View {
+                 .font(.body)
+                 .foregroundStyle(Color.pfTextPrimary)
+                 .frame(minWidth: 44, minHeight: 44)
++                .contentShape(Rectangle())
+         }
+         .buttonStyle(ActionButtonStyle())
+         .accessibilityIdentifier("jobList.history.done")
+diff --git a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+index 2937bd8f265021f58a771da75d81ee21f2b7beca..dca9d37e414b1918cf0fd6e8110db91af80685f4 100644
+--- a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
++++ b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+@@ -1691,6 +1691,104 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
+         XCTAssertGreaterThan(accessibilityDone.frame.height, normalDoneHeight + 10)
+     }
+ 
++    /// #4166: at default and accessibility sizes History exposes one Done with
++    /// its stable ID and a 44 × 44 pt frame, and a tap at its centre and near
++    /// each corner dismisses History back to Queue. After every tap, including
++    /// the last at each size, Queue reopens History at its list in the same
++    /// process. Each activation records the settled frame, its normalized
++    /// point and the screen point it resolved to. That proves activation at
++    /// those points only, not the full hit extent or which handler ran.
++    func testJobHistoryDoneFrameDismissesFromEachCorner() throws {
++        let points: [(name: String, offset: CGVector)] = [
++            ("centre", CGVector(dx: 0.5, dy: 0.5)),
++            ("top-leading", CGVector(dx: 0.1, dy: 0.1)), ("top-trailing", CGVector(dx: 0.9, dy: 0.1)),
++            ("bottom-leading", CGVector(dx: 0.1, dy: 0.9)), ("bottom-trailing", CGVector(dx: 0.9, dy: 0.9)),
++        ]
++        for size in [
++            "UICTContentSizeCategoryL", "UICTContentSizeCategoryXXXL", "UICTContentSizeCategoryAccessibilityXXXL",
++        ] {
++            captureContentSize = size
++            app.launchArguments = ["--uitesting"] + additionalLaunchArguments
++            relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
++            XCUIDevice.shared.orientation = .portrait
++            let history = app.descendants(matching: .any)["jobList.history"]
++            let job = app.buttons["job.row.30000000-0003-0000-0000-000000000007"]
++            let queue = app.descendants(matching: .any)["jobList.root"]
++            let reopen = app.buttons["jobList.history.open"]
++            var activations = ["size\tpoint\tnormalized\tframe\tscreenPoint"]
++            defer {
++                let record = XCTAttachment(string: activations.joined(separator: "\n"))
++                record.name = "4166-history-done-activations-\(size)"
++                record.lifetime = .keepAlways
++                add(record)
++            }
++            let select = app.buttons["jobList.history.select"]
++            openJobHistoryMenuAndSelect()
++            for point in points {
++                try require(history)
++                let matches = app.buttons.matching(identifier: "jobList.history.done")
++                XCTAssertEqual(matches.count, 1, "History must expose one Done at \(size)")
++                let done = matches.element
++                try require(done)
++                let jobFrame = try settledFrame(of: job, "\(size) \(point.name): the History job")
++                let frame = try settledFrame(of: done, "\(size) \(point.name): Done")
++                XCTAssertEqual(job.frame, jobFrame, "\(size) \(point.name): the History job must stay put")
++                XCTAssertEqual(done.label, "Done")
++                XCTAssertGreaterThanOrEqual(frame.width, 44, "Done width at \(size): \(frame)")
++                XCTAssertGreaterThanOrEqual(frame.height, 44, "Done height at \(size): \(frame)")
++                if point.name == "centre" {
++                    let screenshot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
++                    screenshot.name = "4166-history-done-\(size)"
++                    screenshot.lifetime = .keepAlways
++                    add(screenshot)
++                }
++                let target = done.coordinate(withNormalizedOffset: point.offset)
++                let screenPoint = target.screenPoint
++                activations.append("\(size)\t\(point.name)\t\(point.offset.dx),\(point.offset.dy)\t\(frame)\t\(screenPoint)")
++                target.tap()
++                XCTAssertTrue(
++                    history.waitForNonExistence(timeout: 10),
++                    "A tap at \(point.name) \(screenPoint) inside Done \(frame) must dismiss History at \(size)"
++                )
++                try require(queue)
++                XCTAssertFalse(history.exists, "History must stay dismissed at \(size) after \(point.name)")
++                // Queue must be interactive again: reopen History at its list from Queue, in this process,
++                // after every activation including the last.
++                let ready = XCTNSPredicateExpectation(
++                    predicate: NSPredicate(format: "isEnabled == true AND isHittable == true"), object: reopen
++                )
++                XCTAssertEqual(
++                    XCTWaiter().wait(for: [ready], timeout: 5), .completed,
++                    "Queue's History control must be enabled and hittable after \(point.name) at \(size)"
++                )
++                reopen.tap()
++                XCTAssertTrue(
++                    select.waitForExistence(timeout: 5),
++                    "Queue's History menu must open after \(point.name) at \(size)"
++                )
++                select.tap()
++                XCTAssertTrue(
++                    history.waitForExistence(timeout: 8), "History must reopen after \(point.name) at \(size)"
++                )
++                try require(job)
++            }
++        }
++    }
++
++    /// Waits for two equal, non-empty frames 0.25 s apart.
++    private func settledFrame(of element: XCUIElement, _ context: String) throws -> CGRect {
++        try require(element)
++        var previous = element.frame
++        for _ in 0..<20 {
++            Thread.sleep(forTimeInterval: 0.25)
++            let current = element.frame
++            if current == previous, !current.isEmpty { return current }
++            previous = current
++        }
++        XCTFail("\(context) never settled; last frame \(previous)")
++        throw CatalogNavigationError.missingElement
++    }
++
+     func testJobDetailsAtLargestText() throws {
+         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+         app.launchArguments = ["--uitesting"] + additionalLaunchArguments

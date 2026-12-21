@@ -1,0 +1,198 @@
+diff --git a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+index dca9d37e414b1918cf0fd6e8110db91af80685f4..75ecd794352f41e80fd4a9fe03edf1bfa72e90a7 100644
+--- a/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
++++ b/mobile/PrintFarmerUITests/AppStoreScreenshotUITests.swift
+@@ -1789,6 +1789,193 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
+         throw CatalogNavigationError.missingElement
+     }
+ 
++    // MARK: #4166 O-R1R4 capture overlay (OA-1 listing). Capture lanes only, never a strict lane.
++    // Every PNG and record is attached before any assertion; Before-leg failures stay recorded negatives.
++
++    func testOriginalHistoryLarge() throws { try observeHistory("L") }
++    func testOriginalHistoryXXXL() throws { try observeHistory("XXXL") }
++    func testOriginalHistoryAX5() throws { try observeHistory("AccessibilityXXXL") }
++    func testOriginalHistoryLightLarge() throws { try observeHistory("L", theme: "light") }
++    func testOriginalHistoryLightXXXL() throws { try observeHistory("XXXL", theme: "light") }
++    func testOriginalHistoryLightAX5() throws { try observeHistory("AccessibilityXXXL", theme: "light") }
++    func testOriginalHistoryLandscapeDragAX5() throws {
++        try observeHistory("AccessibilityXXXL", landscape: true, drag: true)
++    }
++
++    private struct HistoryGeometry: Codable, Equatable {
++        var window, sheet, bar, list, done: CGRect?
++        var doneCount = 0
++        var doneLabel = ""
++        var menus = 0
++        var ids: [String] = []
++        var rows: [CGRect] = []
++    }
++
++    private struct HistoryRecord: Encodable {
++        let variant, state, orientation, deviceOrientation, zone, gmtBefore, gmtAfter: String
++        let arguments: [String]
++        let before, after: HistoryGeometry
++        let pngBytes, comparisons: Int
++        let seconds: Double
++        let confirmed: Bool
++        let gesture: [CGPoint]
++    }
++
++    // Reads frames from one accessibility snapshot without asserting, so capture always precedes checks.
++    private func historyGeometry() -> HistoryGeometry {
++        func nodes(_ node: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
++            [node] + node.children.flatMap { nodes($0) }
++        }
++        var result = HistoryGeometry()
++        guard let root = try? app.snapshot() else { return result }
++        let all = nodes(root)
++        let done = all.filter { $0.elementType == .button && $0.identifier == "jobList.history.done" }
++        result.doneCount = done.count
++        result.doneLabel = done.first?.label ?? ""
++        result.done = done.count == 1 ? done[0].frame : nil
++        result.menus = all.filter { $0.elementType == .menu || $0.elementType == .menuItem }.count
++        let window = all.first { node in
++            node.elementType == .window && nodes(node).contains { $0.identifier == "jobList.history" }
++        }
++        result.window = window?.frame
++        guard let sheet = all.first(where: { $0.identifier == "jobList.history" }) else { return result }
++        result.sheet = sheet.frame
++        let content = nodes(sheet)
++        result.bar = content.first { $0.elementType == .navigationBar && $0.identifier == "Job History" }?.frame
++        guard let list = content.first(where: { $0.elementType == .collectionView }) else { return result }
++        result.list = list.frame
++        let rows = nodes(list).filter { $0.elementType == .button && $0.identifier.hasPrefix("job.row.") }
++        result.ids = rows.map { $0.identifier }
++        result.rows = rows.map { $0.frame }
++        return result
++    }
++
++    /// Three consecutive equal screenshots, then a byte-identical confirmation with equal bracketing frames,
++    /// all within 20 s. The original and its record are attached either way; on timeout the last two images too.
++    private func captureHistoryState(
++        _ name: String, variant: String, state: String, landscape: Bool, gesture: [CGPoint]
++    ) -> (confirmed: Bool, geometry: HistoryGeometry) {
++        let day = ISO8601DateFormatter()
++        day.timeZone = TimeZone(secondsFromGMT: 0)
++        day.formatOptions = [.withFullDate]
++        let start = ProcessInfo.processInfo.systemUptime
++        var firstCapture: Date?
++        var previous: Data?
++        var last: Data?
++        var matches = 0
++        func keep(_ data: Data, _ suffix: String, _ type: String = "public.png") {
++            let item = XCTAttachment(data: data, uniformTypeIdentifier: type)
++            item.name = name + suffix
++            item.lifetime = .keepAlways
++            add(item)
++        }
++        func record(_ before: HistoryGeometry, _ after: HistoryGeometry, _ image: Data?, _ confirmed: Bool,
++                    _ lastCapture: Date) {
++            let value = HistoryRecord(
++                variant: variant, state: state, orientation: landscape ? "landscapeLeft" : "portrait",
++                deviceOrientation: "\(XCUIDevice.shared.orientation.rawValue)", zone: TimeZone.current.identifier,
++                gmtBefore: day.string(from: firstCapture ?? lastCapture), gmtAfter: day.string(from: lastCapture),
++                arguments: app.launchArguments, before: before, after: after, pngBytes: image?.count ?? 0,
++                comparisons: matches, seconds: ProcessInfo.processInfo.systemUptime - start,
++                confirmed: confirmed, gesture: gesture
++            )
++            keep((try? JSONEncoder().encode(value)) ?? Data("unencodable".utf8), "-record", "public.plain-text")
++            keep(Data(app.debugDescription.utf8), "-hierarchy", "public.plain-text")
++        }
++        var latest = historyGeometry()
++        while ProcessInfo.processInfo.systemUptime - start < 20 {
++            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
++            let first = historyGeometry()
++            latest = first
++            if firstCapture == nil { firstCapture = Date() }
++            let image = XCUIScreen.main.screenshot().pngRepresentation
++            previous = last
++            last = image
++            matches = image == previous ? matches + 1 : 0
++            guard matches >= 3 else { continue }
++            let confirmation = XCUIScreen.main.screenshot().pngRepresentation
++            let lastCapture = Date()
++            let second = historyGeometry()
++            latest = second
++            guard confirmation == image, first == second,
++                  ProcessInfo.processInfo.systemUptime - start <= 20 else {
++                previous = image
++                last = confirmation
++                matches = 0
++                continue
++            }
++            keep(confirmation, "")
++            record(first, second, confirmation, true, lastCapture)
++            return (true, second)
++        }
++        if let previous { keep(previous, "-previous") }
++        if let last { keep(last, "-last") }
++        record(latest, latest, last, false, Date())
++        return (false, latest)
++    }
++
++    private func observeHistory(
++        _ size: String, theme: String = "dark", landscape: Bool = false, drag: Bool = false
++    ) throws {
++        captureContentSize = "UICTContentSizeCategory" + size
++        captureThemeMode = theme
++        app.launchArguments = ["--uitesting"] + additionalLaunchArguments
++        relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
++        let target: UIDeviceOrientation = landscape ? .landscapeLeft : .portrait
++        XCUIDevice.shared.orientation = target
++        defer { XCUIDevice.shared.orientation = .portrait }
++        var rotated = false
++        var previousWindow = CGRect.zero
++        let deadline = ProcessInfo.processInfo.systemUptime + 10
++        while ProcessInfo.processInfo.systemUptime < deadline {
++            let frame = app.windows.firstMatch.frame
++            if (frame.width > frame.height) == landscape, frame == previousWindow,
++               XCUIDevice.shared.orientation == target {
++                rotated = true
++                break
++            }
++            previousWindow = frame
++            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
++        }
++        openJobHistoryMenuAndSelect()
++        let reached = app.buttons["jobList.history.done"].waitForExistence(timeout: 8)
++            && app.navigationBars["Job History"].waitForExistence(timeout: 8)
++        let variant = (theme == "light" ? "light-" : "") + (landscape ? "landscape-" : "")
++            + (drag ? "drag-" : "") + size
++        let name = "4166-original-" + variant
++        let initial = captureHistoryState(name, variant: variant, state: "initial", landscape: landscape, gesture: [])
++        var dragged: (confirmed: Bool, geometry: HistoryGeometry)?
++        if drag, let list = initial.geometry.list, let done = initial.geometry.done {
++            // One bounded upward drag wholly inside the list and below Done; minimal press, no taps.
++            let top = max(list.minY, done.maxY) + 8
++            let from = CGPoint(x: list.midX, y: list.maxY - 0.15 * list.height)
++            let to = CGPoint(x: list.midX, y: max(top, from.y - 0.4 * list.height))
++            let origin = app.coordinate(withNormalizedOffset: .zero)
++            origin.withOffset(CGVector(dx: from.x, dy: from.y))
++                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: to.x, dy: to.y)))
++            dragged = captureHistoryState(
++                name + "-dragged", variant: variant, state: "dragged", landscape: landscape, gesture: [from, to]
++            )
++        }
++        // Assertions only after every attachment above.
++        XCTAssertTrue(rotated, "\(variant) never settled in the requested orientation")
++        XCTAssertTrue(reached, "\(variant) never reached Job History")
++        XCTAssertTrue(initial.confirmed, "\(variant) initial state never settled")
++        let geometry = initial.geometry
++        XCTAssertEqual(geometry.doneCount, 1)
++        XCTAssertEqual(geometry.doneLabel, "Done")
++        XCTAssertGreaterThanOrEqual(geometry.done?.width ?? 0, 44)
++        XCTAssertGreaterThanOrEqual(geometry.done?.height ?? 0, 44)
++        XCTAssertEqual(geometry.ids.first, "job.row.30000000-0003-0000-0000-000000000007")
++        if let dragged {
++            XCTAssertTrue(dragged.confirmed, "\(variant) dragged state never settled")
++            XCTAssertEqual(dragged.geometry.menus, 0, "The drag must not open a menu or row action")
++            XCTAssertEqual(dragged.geometry.done, geometry.done, "Done must stay stationary")
++        } else if drag {
++            XCTFail("\(variant) had no list or Done frame to bound the drag")
++        }
++    }
++
+     func testJobDetailsAtLargestText() throws {
+         captureContentSize = "UICTContentSizeCategoryAccessibilityXXXL"
+         app.launchArguments = ["--uitesting"] + additionalLaunchArguments
