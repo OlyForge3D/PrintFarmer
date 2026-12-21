@@ -137,8 +137,10 @@ jobs:
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             build-for-testing 2>&1 | tee build/ui-coverage/build.log
+      # Diagnostics never fail the job: a starved host may outlast the step (#4308).
       - name: Snapshot host load before capture
         timeout-minutes: 3
+        continue-on-error: true
         run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
 
       # XCTest launch handshakes and AX queries starve at host load in the
@@ -239,6 +241,7 @@ jobs:
       - name: Retain simulator crash reports and host load
         if: always()
         timeout-minutes: 3
+        continue-on-error: true
         run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label after --collect-reports
       - name: Retain evidence and blockers
         if: always()
