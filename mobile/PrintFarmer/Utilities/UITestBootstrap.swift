@@ -443,7 +443,9 @@ enum UITestBootstrap {
            arguments.indices.contains(index + 1),
            arguments[index + 1] == "filament-create-then-alias-unreachable" {
             services.spoolService = DemoSpoolService(createsFilaments: true)
-            services.barcodeIntakeService = DemoBarcodeIntakeService(fault: .aliasSaveUnreachable)
+            services.barcodeIntakeService = DemoBarcodeIntakeService(
+                fault: .aliasSaveUnreachable, requiredFilamentId: DemoSpoolService.createdFilamentId
+            )
         }
         if let rawURL = ProcessInfo.processInfo.environment["PRINTFARMER_UITEST_INTAKE_URL"] {
             guard let url = URL(string: rawURL),

@@ -973,6 +973,8 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         XCTAssertTrue(create.isEnabled, "Locked entries keep Retry available.")
         attachScreenshot(named: "barcode-intake-locked-retry-button-standard")
         create.tap()
+        // The fixture fails a second filament creation, and any remember or spool request
+        // for another filament, so this count proves Retry reused the created filament.
         XCTAssertTrue(app.staticTexts["Imported This Session (1)"].waitForExistence(timeout: 8),
                       "Retry reuses the created filament and adds one spool.")
     }

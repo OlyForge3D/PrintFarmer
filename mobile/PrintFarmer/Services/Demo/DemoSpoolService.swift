@@ -11,6 +11,7 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var filamentLoadFailed = false
     private var vendorLoadFailed = false
+    private var createdFilamentCount = 0
 
     init(
         spoolOverrides: [SpoolmanSpool] = [],
@@ -91,13 +92,24 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
         guard createsFilaments else {
             throw ServiceError.notImplemented("createFilament — read-only in demo mode")
         }
-        return SpoolmanFilament(id: 100, name: request.name ?? request.material, material: request.material,
+        // A retry must reuse the created filament, so a second creation fails visibly.
+        let isFirst = lock.withLock {
+            createdFilamentCount += 1
+            return createdFilamentCount == 1
+        }
+        guard isFirst else {
+            throw ServiceError.notImplemented("createFilament — duplicate filament in UI-test fixture")
+        }
+        return SpoolmanFilament(id: Self.createdFilamentId, name: request.name ?? request.material, material: request.material,
                                 colorHex: request.colorHex, vendor: nil, density: request.density,
                                 diameter: request.diameter, weight: request.weight,
                                 spoolWeight: request.spoolWeight, price: nil, settingsExtruderTemp: nil,
                                 settingsBedTemp: nil, articleNumber: nil, gtin: request.gtin, comment: nil,
                                 multiColorHexes: nil, externalId: nil)
     }
+
+    /// The id of the one filament `createsFilaments` allows.
+    static let createdFilamentId = 100
 
     func listVendors() async throws -> [SpoolmanVendor] {
         let failNow = lock.withLock {
