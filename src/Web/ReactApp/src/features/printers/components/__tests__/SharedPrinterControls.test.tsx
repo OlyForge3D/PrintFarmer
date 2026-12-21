@@ -222,6 +222,29 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     expect(successToast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['supported', true, true],
+    ['unknown (field absent)', undefined, true],
+    ['unsupported', false, false],
+  ] as const)('shows Emergency Stop unless explicitly unsupported: %s', (_label, supportsEmergencyStop, visible) => {
+    const caps = { ...capabilities, supportsEmergencyStop };
+    const { rerender } = render(content(printer, caps), { wrapper: Wrapper });
+    expect(screen.queryAllByRole('button', { name: 'Emergency Stop' })).toHaveLength(visible ? 1 : 0);
+    expect(screen.queryByText('No emergency stop on this printer')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: surface === 'card' ? 'Pause' : 'Pause print' })).toBeEnabled();
+    expect(cancelButton()).toBeEnabled();
+    // Firmware Restart shares the pad and is not gated on emergency-stop support.
+    rerender(content({ ...printer, state: 'Shutdown' }, caps));
+    expect(screen.getByRole('button', { name: 'Firmware Restart' })).toBeInTheDocument();
+    expect(screen.queryByText('No emergency stop on this printer')).not.toBeInTheDocument();
+    expect(commands.emergencyStop).not.toHaveBeenCalled();
+  });
+
+  it('keeps Emergency Stop while capabilities are loading', () => {
+    render(content(printer, undefined as unknown as PrinterBackendCapabilitiesDto), { wrapper: Wrapper });
+    expect(screen.getByRole('button', { name: 'Emergency Stop' })).toBeInTheDocument();
+  });
+
   it('keeps pause, resume, emergency stop and firmware restart immediate', async () => {
     const { rerender } = render(content(printer), { wrapper: Wrapper });
     fireEvent.click(screen.getByRole('button', { name: surface === 'card' ? 'Pause' : 'Pause print' }));

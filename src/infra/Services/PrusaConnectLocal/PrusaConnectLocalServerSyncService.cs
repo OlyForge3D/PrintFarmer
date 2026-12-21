@@ -4,6 +4,7 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.PrusaConnectLocal;
@@ -11,7 +12,8 @@ namespace Farm.Infrastructure.Services.PrusaConnectLocal;
 /// <summary>Outcome of one server synchronization.</summary>
 /// <param name="ServerId">The server identifier.</param>
 /// <param name="Succeeded">Whether the server could be enumerated.</param>
-/// <param name="Error">The sanitized failure, when not succeeded.</param>
+/// <param name="Error">The sanitized failure when not succeeded, or the partial-listing warning when
+/// the server's device list could not be proven complete.</param>
 /// <param name="DevicesSeen">Devices listed by the server.</param>
 /// <param name="Enrolled">Printers created in this run.</param>
 /// <param name="Adopted">Existing printers linked in this run.</param>
@@ -73,26 +75,41 @@ public sealed record PrusaConnectLocalConnectionTestResult(bool Succeeded, strin
 /// <list type="bullet">
 /// <item>A failed enumeration only records the error on the server; the ledger and printers are untouched,
 /// and printer status keeps coming from the per-printer telemetry, which reports offline.</item>
-/// <item>Devices missing from a successful enumeration are flagged not present; printers are never deleted.</item>
+/// <item>Devices missing from a successful enumeration are flagged not present only when the listing is
+/// proven complete (issue #4264). A partial listing upserts and enrols the devices it lists, leaves unlisted
+/// ledger rows unchanged, and records <see cref="PartialListing"/> as the server's last sync error.
+/// Printers are never deleted.</item>
 /// <item>An existing Prusa Connect Local printer for the same device and server origin is adopted, not duplicated.</item>
 /// <item>A serial match with a printer on another backend makes the device a migration candidate; a match with
 /// another Prusa Connect Local enrolment is a conflict. Neither is auto-added.</item>
 /// <item>When a candidate printer's serial cannot be read, enrolment fails closed and is retried next sync.</item>
 /// <item>New printers are In Service with auto-dispatch off.</item>
 /// </list>
-/// Syncs are serialized in-process so cross-server serial checks see each other's enrolments.
+/// <para>Syncs and ledger edits hold the cluster-wide <see cref="IPrusaConnectLocalSyncCoordinator"/> lease
+/// (issue #4265), so instances never enrol the same device or serial twice. Every write of a pass is fenced
+/// by that lease; a pass that loses it stops without writing.</para>
 /// </remarks>
 public sealed class PrusaConnectLocalServerSyncService(
     AppDbContext db,
     ISensitiveDataProtector protector,
     IPrinterSerialReader serialReader,
     IPrusaConnectLocalPrinterEnroller enroller,
+    IPrusaConnectLocalSyncCoordinator coordinator,
     ILogger<PrusaConnectLocalServerSyncService> logger,
     IPrusaConnectLocalDeviceDirectory? directory = null,
-    TimeProvider? timeProvider = null) : IPrusaConnectLocalServerSyncService
+    TimeProvider? timeProvider = null,
+    Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
+    Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null) : IPrusaConnectLocalServerSyncService
 {
-    /// <summary>Serializes syncs and ledger edits in-process.</summary>
-    internal static readonly SemaphoreSlim SyncGate = new(1, 1);
+    /// <summary>How long an administrator-requested sync or ledger edit waits for the lease.</summary>
+    internal static readonly TimeSpan InteractiveLeaseWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a background pass waits for the lease before skipping a server.</summary>
+    internal static readonly TimeSpan BackgroundLeaseWait = TimeSpan.FromSeconds(5);
+
+    internal const string SyncBusy = "Another synchronization is in progress. Try again shortly.";
+
+    internal const string SyncInterrupted = "Synchronization stopped because another instance took over. It will be retried.";
 
     internal const string UnexpectedFailure = "Synchronization failed unexpectedly. Check the server logs.";
 
@@ -100,7 +117,16 @@ public sealed class PrusaConnectLocalServerSyncService(
 
     internal const string KeyRequiredForNewUrl = PrusaConnectLocalServerService.KeyRequiredForNewUrl;
 
+    internal const string PartialListing =
+        "The server's device list was incomplete, so devices it did not list were left unchanged.";
+
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+    private IPrusaConnectLocalSyncLease? _lease;
+
+    internal TimeSpan InteractiveWait { get; init; } = InteractiveLeaseWait;
+
+    internal TimeSpan BackgroundWait { get; init; } = BackgroundLeaseWait;
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalConnectionTestResult?> TestConnectionAsync(
@@ -149,10 +175,10 @@ public sealed class PrusaConnectLocalServerSyncService(
 
         try
         {
-            IReadOnlyList<PrusaConnectLocalDeviceInfo> listed = await directory
+            PrusaConnectLocalDeviceListing listed = await directory
                 .ListDevicesAsync(new Uri(baseUrl), apiKey, ct)
                 .ConfigureAwait(false);
-            return new PrusaConnectLocalConnectionTestResult(true, null, listed.Count);
+            return new PrusaConnectLocalConnectionTestResult(true, null, listed.Devices.Count);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -178,7 +204,18 @@ public sealed class PrusaConnectLocalServerSyncService(
         List<PrusaConnectLocalSyncResult> results = [];
         foreach (Guid id in ids)
         {
-            PrusaConnectLocalSyncResult? result = await SyncAsync(id, ct).ConfigureAwait(false);
+            await using IPrusaConnectLocalSyncLease? lease = await coordinator
+                .TryAcquireAsync(BackgroundWait, ct)
+                .ConfigureAwait(false);
+            if (lease is null)
+            {
+                logger.LogInformation(
+                    "Skipped Prusa Connect Local server {ServerId} this pass because another synchronization holds the lease",
+                    id);
+                continue;
+            }
+
+            PrusaConnectLocalSyncResult? result = await SyncUnderLeaseAsync(id, lease, ct).ConfigureAwait(false);
             if (result is not null)
             {
                 results.Add(result);
@@ -191,7 +228,21 @@ public sealed class PrusaConnectLocalServerSyncService(
     /// <inheritdoc />
     public async Task<PrusaConnectLocalSyncResult?> SyncAsync(Guid serverId, CancellationToken ct)
     {
-        await SyncGate.WaitAsync(ct).ConfigureAwait(false);
+        await using IPrusaConnectLocalSyncLease? lease = await coordinator
+            .TryAcquireAsync(InteractiveWait, ct)
+            .ConfigureAwait(false);
+        if (lease is null)
+        {
+            bool exists = await db.PrusaConnectLocalServers.AnyAsync(s => s.Id == serverId, ct).ConfigureAwait(false);
+            return exists ? new PrusaConnectLocalSyncResult(serverId, false, SyncBusy, 0, 0, 0, 0) : null;
+        }
+
+        return await SyncUnderLeaseAsync(serverId, lease, ct).ConfigureAwait(false);
+    }
+
+    private async Task<PrusaConnectLocalSyncResult?> SyncUnderLeaseAsync(Guid serverId, IPrusaConnectLocalSyncLease lease, CancellationToken ct)
+    {
+        _lease = lease;
         try
         {
             return await SyncCoreAsync(serverId, ct).ConfigureAwait(false);
@@ -200,6 +251,10 @@ public sealed class PrusaConnectLocalServerSyncService(
         {
             throw;
         }
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            return Interrupted(serverId);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Prusa Connect Local server {ServerId} synchronization failed", serverId);
@@ -207,7 +262,24 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
         finally
         {
-            _ = SyncGate.Release();
+            _lease = null;
+        }
+    }
+
+    private PrusaConnectLocalSyncResult Interrupted(Guid serverId)
+    {
+        logger.LogWarning("Prusa Connect Local server {ServerId} synchronization stopped after losing the sync lease", serverId);
+        db.ChangeTracker.Clear();
+        return new PrusaConnectLocalSyncResult(serverId, false, SyncInterrupted, 0, 0, 0, 0);
+    }
+
+    /// <summary>Saves pending changes fenced by the pass's lease.</summary>
+    /// <exception cref="PrusaConnectLocalSyncLeaseLostException">The lease was lost; nothing was saved.</exception>
+    private async Task SaveFencedAsync(CancellationToken ct)
+    {
+        if (_lease is null || !await _lease.SaveChangesAsync(db, ct).ConfigureAwait(false))
+        {
+            throw new PrusaConnectLocalSyncLeaseLostException();
         }
     }
 
@@ -223,11 +295,23 @@ public sealed class PrusaConnectLocalServerSyncService(
             return null;
         }
 
-        server.LastSyncAttemptAtUtc = _time.GetUtcNow().UtcDateTime;
+        DateTime? latestDeviceStamp = await db.PrusaConnectLocalDevices
+            .Where(d => d.ServerId == serverId)
+            .OrderByDescending(d => d.LastSeenAtUtc)
+            .Select(d => (DateTime?)d.LastSeenAtUtc)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+
+        // Later than any row the failed pass already saved, so those rows read as not listed by this attempt.
+        server.LastSyncAttemptAtUtc = NextAttemptTime(Latest(server.LastSyncAttemptAtUtc, latestDeviceStamp));
         server.LastSyncError = UnexpectedFailure;
         try
         {
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await SaveFencedAsync(ct).ConfigureAwait(false);
+        }
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            return Interrupted(serverId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -249,29 +333,29 @@ public sealed class PrusaConnectLocalServerSyncService(
             return null;
         }
 
-        DateTime now = _time.GetUtcNow().UtcDateTime;
-        server.LastSyncAttemptAtUtc = now;
+        // Recorded only when the sync finishes, so readers see the previous outcome while it runs (issue #4281).
+        DateTime now = NextAttemptTime(Latest(server.LastSyncAttemptAtUtc, server.Devices.Count == 0 ? null : server.Devices.Max(d => d.LastSeenAtUtc)));
         if (!server.IsEnabled)
         {
-            return await FailAsync(server, "Server is disabled.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "Server is disabled.", ct).ConfigureAwait(false);
         }
 
         if (directory is null)
         {
-            return await FailAsync(server, "The Prusa Connect Local backend is not available.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "The Prusa Connect Local backend is not available.", ct).ConfigureAwait(false);
         }
 
         if (!Uri.TryCreate(server.BaseUrl, UriKind.Absolute, out Uri? origin))
         {
-            return await FailAsync(server, "Server URL is invalid.", ct).ConfigureAwait(false);
+            return await FailAsync(server, now, "Server URL is invalid.", ct).ConfigureAwait(false);
         }
 
         if (!TryDecryptKey(server.EncryptedApiKey, out string? apiKey))
         {
-            return await FailAsync(server, KeyUnreadable, ct).ConfigureAwait(false);
+            return await FailAsync(server, now, KeyUnreadable, ct).ConfigureAwait(false);
         }
 
-        IReadOnlyList<PrusaConnectLocalDeviceInfo> listed;
+        PrusaConnectLocalDeviceListing listed;
         try
         {
             listed = await directory.ListDevicesAsync(origin, apiKey, ct).ConfigureAwait(false);
@@ -283,12 +367,26 @@ public sealed class PrusaConnectLocalServerSyncService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Prusa Connect Local server {ServerId} could not be enumerated", server.Id);
-            return await FailAsync(server, DescribeFailure(ex), ct).ConfigureAwait(false);
+            return await FailAsync(server, now, DescribeFailure(ex), ct).ConfigureAwait(false);
         }
 
-        UpsertLedger(server, listed, now);
+        HashSet<Guid> seen = UpsertLedger(server, listed, now);
+
+        // Persist the listing first so a rolled-back enrolment can never take new ledger rows with it.
+        await SaveFencedAsync(ct).ConfigureAwait(false);
+        string? partialWarning = null;
+        if (!listed.IsComplete)
+        {
+            logger.LogWarning(
+                "Prusa Connect Local server {ServerId} returned an incomplete device listing ({Completeness}, {DeviceCount} devices); unlisted devices were left unchanged",
+                server.Id,
+                listed.Completeness,
+                listed.Devices.Count);
+            partialWarning = PartialListing;
+        }
 
         List<Printer> printers = await db.Printers
+            .Include(p => p.Model)
             .Where(p => p.Backend == (int)PrinterBackend.PrusaConnectLocal || p.Backend == (int)PrinterBackend.PrusaLink)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -300,34 +398,37 @@ public sealed class PrusaConnectLocalServerSyncService(
         SyncContext context = new(server, origin, apiKey, printers, linkedByPrinter);
         int enrolled = 0;
         int adopted = 0;
-        foreach (PrusaConnectLocalDevice device in server.Devices.Where(d => d.PresentOnServer).OrderBy(d => d.FirstSeenAtUtc).ToList())
+
+        // Only devices in this listing are resolved; rows a partial listing left unchanged keep their last decision.
+        foreach (PrusaConnectLocalDevice device in server.Devices.Where(d => seen.Contains(d.DeviceId)).OrderBy(d => d.FirstSeenAtUtc).ToList())
         {
             Outcome outcome = await ResolveAsync(context, device, ct).ConfigureAwait(false);
             enrolled += outcome == Outcome.Enrolled ? 1 : 0;
             adopted += outcome == Outcome.Adopted ? 1 : 0;
 
             // Persist each decision so a later failure cannot lose an enrolment already created.
-            _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await SaveFencedAsync(ct).ConfigureAwait(false);
         }
 
         PropagateServerSettings(context);
+        server.LastSyncAttemptAtUtc = now;
         server.LastSyncSucceededAtUtc = now;
-        server.LastSyncError = null;
-        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        server.LastSyncError = partialWarning;
+        await SaveFencedAsync(ct).ConfigureAwait(false);
 
         int conflicts = server.Devices.Count(d => d.PresentOnServer && d.State is
             PrusaConnectLocalDeviceState.MigrationCandidate or
             PrusaConnectLocalDeviceState.AlreadyEnrolledElsewhere or
             PrusaConnectLocalDeviceState.IdentityUnverified or
             PrusaConnectLocalDeviceState.EnrollmentFailed);
-        return new PrusaConnectLocalSyncResult(server.Id, true, null, listed.Count, enrolled, adopted, conflicts);
+        return new PrusaConnectLocalSyncResult(server.Id, true, partialWarning, listed.Devices.Count, enrolled, adopted, conflicts);
     }
 
-    private void UpsertLedger(PrusaConnectLocalServer server, IReadOnlyList<PrusaConnectLocalDeviceInfo> listed, DateTime now)
+    private HashSet<Guid> UpsertLedger(PrusaConnectLocalServer server, PrusaConnectLocalDeviceListing listing, DateTime now)
     {
         Dictionary<Guid, PrusaConnectLocalDevice> existing = server.Devices.ToDictionary(d => d.DeviceId);
         HashSet<Guid> seen = [];
-        foreach (PrusaConnectLocalDeviceInfo info in listed)
+        foreach (PrusaConnectLocalDeviceInfo info in listing.Devices)
         {
             if (info.DeviceId == Guid.Empty || !seen.Add(info.DeviceId))
             {
@@ -359,11 +460,19 @@ public sealed class PrusaConnectLocalServerSyncService(
             row.LastSeenAtUtc = now;
         }
 
+        // A device absent from a listing not proven complete may still be on the server (issue #4264).
+        if (!listing.IsComplete)
+        {
+            return seen;
+        }
+
         foreach (PrusaConnectLocalDevice row in server.Devices.Where(d => !seen.Contains(d.DeviceId)))
         {
             row.PresentOnServer = false;
             row.Connected = false;
         }
+
+        return seen;
     }
 
     private async Task<Outcome> ResolveAsync(SyncContext context, PrusaConnectLocalDevice device, CancellationToken ct)
@@ -377,6 +486,7 @@ public sealed class PrusaConnectLocalServerSyncService(
             }
 
             device.PrinterId = null;
+            device.RollbackSnapshot = null;
         }
 
         if (device.State is PrusaConnectLocalDeviceState.Enrolled or PrusaConnectLocalDeviceState.Removed)
@@ -443,7 +553,12 @@ public sealed class PrusaConnectLocalServerSyncService(
             string? serial = await context.ReadSerialAsync(candidate, serialReader, ct).ConfigureAwait(false);
             if (serial is null)
             {
-                unreadable.Add(candidate);
+                // A disabled printer cannot answer; it must not block enrolment forever.
+                if (candidate.IsEnabled)
+                {
+                    unreadable.Add(candidate);
+                }
+
                 continue;
             }
 
@@ -463,6 +578,21 @@ public sealed class PrusaConnectLocalServerSyncService(
             }
         }
 
+        // PrusaLink and Prusa Connect Local report serials in different formats, so a mismatch never rules a
+        // PrusaLink printer out. Any same-model PrusaLink printer may be this device and needs an operator.
+        List<Printer> possiblySame = candidates
+            .Where(p => p.Backend == (int)PrinterBackend.PrusaLink && MayBeSameModel(device.Model, p, includeUpgrades: true))
+            .OrderByDescending(p => p.IsEnabled)
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (possiblySame.Count > 0)
+        {
+            device.ConflictPrinterId = possiblySame[0].Id;
+            string detail = $"The serial number of {DescribeBlockers(possiblySame)} (PrusaLink) cannot be compared with this device, so duplicates cannot be ruled out.";
+            SetState(device, PrusaConnectLocalDeviceState.IdentityUnverified, Truncate(detail, 500));
+            return Outcome.None;
+        }
+
         if (candidates.Count > 0 && (unreadable.Count > 0 || device.Serial is null))
         {
             device.ConflictPrinterId = device.Serial is null ? null : unreadable[0].Id;
@@ -480,8 +610,18 @@ public sealed class PrusaConnectLocalServerSyncService(
             return Outcome.None;
         }
 
+        // Settle this device's pending decision so the enrolment transaction holds only the enrolment.
+        await SaveFencedAsync(ct).ConfigureAwait(false);
+        HashSet<object> trackedBefore = db.ChangeTracker.Entries().Select(e => e.Entity).ToHashSet(ReferenceEqualityComparer.Instance);
+        await using IDbContextTransaction transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
+            // The fence locks the lease row until commit, so no other instance can enrol concurrently.
+            if (!await _lease!.FenceAsync(db, ct).ConfigureAwait(false))
+            {
+                throw new PrusaConnectLocalSyncLeaseLostException();
+            }
+
             Guid printerId = await enroller.EnrollAsync(
                 new PrusaConnectLocalEnrollmentRequest(
                     context.Origin,
@@ -494,6 +634,8 @@ public sealed class PrusaConnectLocalServerSyncService(
 
             // Save inside the try so a failing insert is contained to this device.
             _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            await NotifyEnrolledAsync(printerId, ct).ConfigureAwait(false);
             logger.LogInformation("Enrolled Prusa Connect Local device {DeviceId} from server {ServerId} as printer {PrinterId}", device.DeviceId, device.ServerId, printerId);
             return Outcome.Enrolled;
         }
@@ -501,26 +643,59 @@ public sealed class PrusaConnectLocalServerSyncService(
         {
             throw;
         }
-        catch (Exception ex)
+        catch (PrusaConnectLocalSyncLeaseLostException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Failed to enrol Prusa Connect Local device {DeviceId} from server {ServerId}", device.DeviceId, device.ServerId);
-
-            // A failed insert stays tracked and would poison every later save in this pass.
-            foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in db.ChangeTracker.Entries()
-                .Where(e => e.State == EntityState.Added && e.Entity is not PrusaConnectLocalDevice)
-                .ToList())
+            try
             {
-                entry.State = EntityState.Detached;
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
             }
-
-            if (device.PrinterId is Guid failedId)
+            finally
             {
-                _ = context.LinkedByPrinter.Remove(failedId);
-                device.PrinterId = null;
+                // Rows the enrolment created were rolled back; tracking them would poison every later save in this pass.
+                foreach (Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry in db.ChangeTracker.Entries()
+                    .Where(e => !trackedBefore.Contains(e.Entity))
+                    .ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+
+                if (device.PrinterId is Guid failedId)
+                {
+                    _ = context.LinkedByPrinter.Remove(failedId);
+                    device.PrinterId = null;
+                }
             }
 
             SetState(device, PrusaConnectLocalDeviceState.EnrollmentFailed, "Creating the printer failed. Retrying on the next sync.");
             return Outcome.None;
+        }
+    }
+
+    /// <summary>
+    /// Sends the printer-created notifications that printer creation skips inside the enrolment transaction,
+    /// now that the printer is committed and visible to other connections.
+    /// </summary>
+    private async Task NotifyEnrolledAsync(Guid printerId, CancellationToken ct)
+    {
+        cameraSyncTrigger?.RequestSync(printerId);
+        if (membershipNotifier is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await membershipNotifier.NotifyMembershipChangedAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The printer is committed; a missed hint only delays clients until their next refresh.
+            logger.LogWarning(ex, "Could not announce enrolled printer {PrinterId} to queue clients", printerId);
         }
     }
 
@@ -544,6 +719,8 @@ public sealed class PrusaConnectLocalServerSyncService(
                 printer.BackendPort = context.Origin.Port;
             }
 
+            // FrontendPort is left alone: FrontendUrl ignores it for Prusa Connect Local printers, and a
+            // legacy rollback snapshot (taken before the port was captured) relies on it to restore the port.
             string? printerKey = string.IsNullOrEmpty(printer.ApiKey) ? null : protector.Unprotect(printer.ApiKey) ?? printer.ApiKey;
             if (!string.Equals(printerKey, context.ApiKey, StringComparison.Ordinal))
             {
@@ -552,11 +729,31 @@ public sealed class PrusaConnectLocalServerSyncService(
         }
     }
 
-    private async Task<PrusaConnectLocalSyncResult> FailAsync(PrusaConnectLocalServer server, string error, CancellationToken ct)
+    private async Task<PrusaConnectLocalSyncResult> FailAsync(PrusaConnectLocalServer server, DateTime attemptAtUtc, string error, CancellationToken ct)
     {
+        server.LastSyncAttemptAtUtc = attemptAtUtc;
         server.LastSyncError = error;
-        _ = await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await SaveFencedAsync(ct).ConfigureAwait(false);
         return new PrusaConnectLocalSyncResult(server.Id, false, error, 0, 0, 0, 0);
+    }
+
+    private static DateTime? Latest(DateTime? a, DateTime? b) => a is null ? b : b is null || a >= b ? a : b;
+
+    /// <summary>
+    /// An attempt time strictly later than every earlier attempt and device sighting, so a repeated or backward
+    /// clock reading cannot make a failure match an earlier success or an old sighting look listed (issue #4281).
+    /// The step is one millisecond so it survives every database's timestamp precision.
+    /// </summary>
+    private DateTime NextAttemptTime(DateTime? latestStamp)
+    {
+        DateTime now = _time.GetUtcNow().UtcDateTime;
+        if (latestStamp is not DateTime latest)
+        {
+            return now;
+        }
+
+        DateTime floor = DateTime.SpecifyKind(latest, DateTimeKind.Utc).AddMilliseconds(1);
+        return now < floor ? floor : now;
     }
 
     private bool TryDecryptKey(string? encrypted, out string? key)
@@ -603,6 +800,76 @@ public sealed class PrusaConnectLocalServerSyncService(
         return PrusaConnectLocalDeviceUrl.TryParse(printer.OriginalServerUrl, out Uri? original, out Guid originalId) &&
             originalId == deviceId && SameOrigin(original, origin);
     }
+
+    /// <summary>Prusa Connect Local model codes and the PrintFarmer catalog model each one denotes.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> CatalogModelByDeviceModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["COREONE"] = "Prusa CORE One",
+            ["COREONEL"] = "Prusa CORE One L",
+            ["MK3.5"] = "Prusa MK3.5",
+            ["MK4"] = "Prusa MK4",
+            ["MK4S"] = "Prusa MK4S",
+            ["MINI"] = "Prusa MINI",
+            ["XL"] = "Prusa XL",
+        };
+
+    private static readonly HashSet<string> MappedCatalogModels =
+        new(CatalogModelByDeviceModel.Values, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Models a printer can be upgraded between in place (MK4 to MK4S to CORE One kits), so a printer catalogued
+    /// under one may now report another. Models absent here form their own family.
+    /// </summary>
+    private static readonly Dictionary<string, string> UpgradeFamilyByCatalogModel =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Prusa MK4"] = "MK4",
+            ["Prusa MK4S"] = "MK4",
+            ["Prusa CORE One"] = "MK4",
+        };
+
+    private static string UpgradeFamily(string catalogModel) =>
+        UpgradeFamilyByCatalogModel.TryGetValue(catalogModel, out string? family) ? family : catalogModel;
+
+    /// <summary>
+    /// Whether a printer could be the same physical model as a device. Unknown device models, and printers whose
+    /// catalog model is not one the table maps to, are never ruled out. With <paramref name="includeUpgrades"/>,
+    /// models a printer can be upgraded between in place also match: sync uses this so an upgraded PrusaLink printer
+    /// still holds its device, while resolution candidates stay exact so a switch never keeps another model's
+    /// build envelope.
+    /// </summary>
+    internal static bool MayBeSameModel(string? deviceModel, Printer printer, bool includeUpgrades = false)
+    {
+        string? printerModel = printer.Model?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(deviceModel) ||
+            !CatalogModelByDeviceModel.TryGetValue(deviceModel.Trim(), out string? catalogModel) ||
+            string.IsNullOrEmpty(printerModel) ||
+            !MappedCatalogModels.Contains(printerModel))
+        {
+            return true;
+        }
+
+        return includeUpgrades
+            ? string.Equals(UpgradeFamily(catalogModel), UpgradeFamily(printerModel), StringComparison.OrdinalIgnoreCase)
+            : string.Equals(catalogModel, printerModel, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The catalog model a device reports when a printer is a different model of its upgrade family (so it holds
+    /// the device during sync but cannot be switched to it until its model is updated); otherwise null.
+    /// </summary>
+    internal static string? UpgradeOnlyCatalogModel(string? deviceModel, Printer printer) =>
+        MayBeSameModel(deviceModel, printer, includeUpgrades: true) && !MayBeSameModel(deviceModel, printer)
+            ? CatalogModelByDeviceModel[deviceModel!.Trim()]
+            : null;
+
+    /// <summary>Whether both models are mapped, so <see cref="MayBeSameModel"/> compared them rather than assuming a match.</summary>
+    internal static bool ModelsComparable(string? deviceModel, Printer printer) =>
+        !string.IsNullOrWhiteSpace(deviceModel) &&
+        CatalogModelByDeviceModel.ContainsKey(deviceModel.Trim()) &&
+        printer.Model?.Name?.Trim() is { Length: > 0 } printerModel &&
+        MappedCatalogModels.Contains(printerModel);
 
     private static string DescribeBlockers(List<Printer> printers)
     {

@@ -6047,6 +6047,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             ]);
         var dispatch = new JobDispatchService(
             scorer.Object,
+            Mock.Of<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict),
             Mock.Of<IPrintJobManagementService>(),
             Mock.Of<ISpoolmanService>(),
             context,
@@ -6149,6 +6150,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         await using AppDbContext loserContext = CreateContext();
         var winnerDispatch = new JobDispatchService(
             scorer.Object,
+            Mock.Of<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict),
             management.Object,
             winnerSpoolman.Object,
             winnerContext,
@@ -6157,6 +6159,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
             Mock.Of<Farm.Infrastructure.Services.PartsInventory.IPartOutputSnapshotService>());
         var loserDispatch = new JobDispatchService(
             scorer.Object,
+            Mock.Of<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict),
             management.Object,
             loserSpoolman.Object,
             loserContext,
@@ -12249,7 +12252,7 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                     AppDbContext workerDb = sp.GetRequiredService<AppDbContext>();
                     var management = CreateManagementService(workerDb, printers.Object, storage.Object, idle);
                     selected.SetResult();
-                    return new JobDispatchService(scorer.Object, management, Mock.Of<ISpoolmanService>(), workerDb,
+                    return new JobDispatchService(scorer.Object, Mock.Of<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict), management, Mock.Of<ISpoolmanService>(), workerDb,
                         NullLogger<JobDispatchService>.Instance,
                         coverage.Object,
                         Mock.Of<Farm.Infrastructure.Services.PartsInventory.IPartOutputSnapshotService>());
@@ -18039,6 +18042,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 errorCode,
                 errorDetail,
                 ct);
+
+        public Task<bool> ReleaseClaimOnBackendRejectionAsync(
+            Guid attemptId,
+            UploadAndPrintStage failedStage,
+            UploadAndPrintFailureReason failureReason,
+            CancellationToken ct = default) =>
+            inner.ReleaseClaimOnBackendRejectionAsync(attemptId, failedStage, failureReason, ct);
 
         public Task<bool> RecordBackendAcceptedAsync(
             Guid attemptId,

@@ -24,7 +24,7 @@ PrintFarmer uses a **two-tier client-server architecture** with real-time commun
 │    • OctoPrint                         │
 │    • SDCP (Generic printers)           │
 │    • FlashForge (FlashForge printers)  │
-│    • Prusa Connect Local (read-only)   │
+│    • Prusa Connect Local (monitoring)  │
 │    • Core (base interfaces)            │
 │  - Background services                 │
 │  - Job queue management                │
@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (read-only, GET-only)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; upload-and-start dispatch)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -656,14 +656,108 @@ App
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
 
-4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phase 1, read-only)
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch)
    - One PrintFarmer printer per PCL device. The printer URL includes the device path:
      `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
    - Authentication: when the server requires it, store the bearer token in the printer's
      API key field. It is sent as `Authorization: Bearer <token>` and is never logged.
-   - HTTP is GET-only through the vetted egress client. The plugin reads devices, jobs, job
+   - *Open printer* links to the server's printer page, `<origin>/printers/<device-uuid>`, on
+     the server's own scheme and port. Switching a printer to PCL clears the earlier backend's
+     web UI port; undoing the switch restores it.
+   - Reads are GET-only through the vetted egress client. The plugin reads devices, jobs, job
      history, storages, files and thumbnails. It never requests a file-list refresh.
+   - Lifecycle controls (pinned to the PCL v0.1.0-beta.4 command contract): Pause, Resume and
+     Cancel send `POST /api/v1/devices/<device-uuid>/commands` with only the verb
+     `core.command.pause_print`, `core.command.resume_print` or `core.command.stop_print` and a
+     fresh idempotency key. Each command is submitted once and never retried or replayed.
+     The typed outcome (`ISupportsControlOutcomes`) is:
+     - **Accepted**: HTTP 200 with `ok: true`. The printer took the command; physical completion
+       is not confirmed.
+     - **Rejected**: HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it
+       sends to the printer, so these prove the command was not delivered. An invalid device URL is
+       rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
+       refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
+       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
+     - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
+       Check the printer before retrying.
+
+     A single read of `GET /api/v1/commands/<command_id>` reports physical completion as open,
+     succeeded, failed (`failed`, `refused`, `unauthorized`) or unknown (`timed_out`,
+     `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
+     does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
+     Cancel confirmation and Out of Service eligibility are unchanged.
+   - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
+     never uses the server's queue, slicer or `/print` route. The existing dispatch readiness
+     gates (online, idle, bed clear, fresh telemetry) run unchanged; the plugin advertises a
+     30-second telemetry cadence with a 60-second freshness limit so those gates can pass. One
+     dispatch is:
+     1. `GET .../storages` picks the printer's writable `usb` storage, else the first other
+        writable storage. No writable storage, too little reported free space or a failed read
+        fails before start.
+     2. `GET .../devices/<id>` reads the printer's capabilities. A printer that declares both
+        `core.feature.file_upload` and `core.feature.file_upload_sequential` takes the file
+        straight: `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code
+        with an exact `Content-Length` (non-seekable content is buffered first). Buddy firmware
+        never declares the sequential feature (upstream ADR-20261202-jw7), and PCL
+        refuses that route for it with 409 `core.printer/CAPABILITY_NOT_SUPPORTED` (issue #4299),
+        so for such printers the file is staged like the PCL web UI does:
+        `GET /api/v1/storages` picks the first server storage with `write: true` whose
+        `allowed_extensions` is empty or contains the file's extension (none fails before start),
+        `PUT /api/v1/storages/<storage>/content?path=<name>&temporary=true` uploads a temporary
+        copy, and `POST .../files` (`send-device-file`, `{ path, source, storage, replace: true }`)
+        asks the server once to send it to the printer. The server deletes the temporary copy
+        after the transfer. `replace` matches the
+        same-name overwrite of the other backends, so the landed path equals the name the
+        dispatch attempt persisted. The upload cannot start a print, so any refusal, timeout or
+        transport loss here is **FailedBeforeStart**, and so is a transfer that did not end
+        `done` with every byte relayed at the requested path. A `warning` is logged, not failed.
+        Refusals are logged at warning level with structured fields: HTTP status and the PCL
+        problem `code`, `title`, `detail` and `status` (and `fault_code`/`machine_reason` for a
+        refused start); the token is never logged. The client sets a PrintFarmer-authored
+        `UploadAndPrintFailureReason` (401 token rejected, 403 not permitted,
+        `TRANSFER_REFUSED`/too little space, no printer storage, no staging storage,
+        `CAPABILITY_NOT_SUPPORTED`). `IDispatchClaimService.ReleaseClaimOnBackendRejectionAsync`
+        records a fixed sentence for it that names the printer and the failed step, for example
+        *"Upload to col1 failed: its Prusa Connect Local server did not accept the API token.
+        Update the token under Edit server, then start the job again."* No backend text is
+        persisted or shown, and the queue and *Queue & Start* errors show that sentence without
+        the `backend_rejected` code. A 403 says only that the server refused the upload.
+        Refused storage and device reads (`GET /api/v1/storages`, the device GET) are mapped and
+        logged the same way.
+
+        **Token permissions.** The PCL API token is configured on the server (*Edit server*).
+        Upstream source requires `operate` on the printer plus `write_storage` (uploads) and
+        `read_storage` (sending a staged copy) on the storage kind. The cause of the 403
+        observed in issue #4299 with an Admin account and an Operate token is **unconfirmed**;
+        the logged problem document should identify it. The token travels as
+        `Authorization: Bearer`; PCL also accepts its own `pcl_` tokens in `X-Api-Key`, which
+        PrintFarmer does not use.
+     3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
+        and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
+        **Accepted** and reports the landed path as the backend file identity (the command id is
+        not a job id). Only a proven refusal is **Rejected** and releases the claim: HTTP
+        400/401/403/404/409/422 (even when the problem body cannot be read in time), or HTTP 200
+        `ok: false` whose `fault_code` is present and is `core.printer/COMMAND_REFUSED`,
+        `core.printer/COMMAND_REFUSED_WITHOUT_REASON` or `core.printer/CAPABILITY_NOT_SUPPORTED`
+        and is not contradicted by `pending` or `duplicate`. Everything else after the request
+        may have left (any other status including 504, a timeout, transport loss, cancellation,
+        an unreadable or contradictory answer, or any other fault code, since the registry is
+        open) is **Unknown**: the claim is kept and queue reconciliation decides from printer
+        telemetry. Nothing re-dispatches automatically.
+
+     File names are sanitized for PCL path rules (no leading or trailing white space, no
+     trailing dot, no control characters, and `_` for the characters PrusaLink names avoid)
+     when the attempt is claimed; the client refuses an invalid name before sending anything.
+     Because the upload uses `replace=true`, a file already on the printer storage under the
+     same name is overwritten, as with the other backends.
+
+     Reconciliation compares a job's file name with the persisted identity but never adopts on
+     a name match alone; it also needs telemetry proving the job started after the claim.
+     Buddy firmware reports a long name as an 8.3 alias in the job path, so a `display_name`
+     that is itself a print file name is used, otherwise the last path segment; a title-only
+     `display_name` is never the identity. Freshness uses the time the device read was issued,
+     and SSE deltas do not advance it.
    - Telemetry: `PrusaConnectLocalTelemetryService` opens one SSE stream per server origin
      (`/api/v1/events`) and applies device telemetry deltas. It honours `retry:` and
      `Last-Event-ID`, and seeds and refreshes each device with periodic GETs. When the stream
@@ -693,8 +787,8 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - All printer control capabilities report `false`. Upload, dispatch, controls, G-code and
-     live camera view are deferred to later phases. Printers are added by registering their
+   - Motion and temperature control capabilities report `false`. G-code and live camera view
+     are deferred to later phases. Printers are added by registering their
      server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with
      `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL
@@ -706,8 +800,8 @@ App
      - `Enrolled`: a printer was created (In Service, auto-dispatch off, detached from model
        dispatch defaults) or an existing printer for the same device UUID and server origin was
        linked. The server's address and key are copied to linked printers on each sync.
-     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added; an
-       in-place backend switch is a follow-up.
+     - `MigrationCandidate`: the serial matches a PrusaLink printer. Nothing is added until an
+       administrator resolves the device (below).
      - `AlreadyEnrolledElsewhere`: the device or serial is already enrolled through another
        server, another PCL address, or (same serial) another device identifier on the same
        server. Serials are compared trimmed and upper-cased.
@@ -715,16 +809,58 @@ App
        enrolled printer whose ledger row has no serial) could not be read, or the device has no
        serial, so a duplicate cannot be ruled out. Retried each sync. One unreachable printer
        blocks every new device; `stateDetail` names the blocking printers. Fix or delete them.
+       PrusaLink and PCL report serials in different formats, so a serial mismatch never rules
+       out a PrusaLink printer (issue #4272): a device is also held here while any unlinked
+       PrusaLink printer of the same model exists (PCL model codes such as `COREONEL` are mapped
+       to catalog models; MK4, MK4S and CORE One count as one family here because they can be
+       upgraded in place, so an upgraded PrusaLink printer still holds its device), or while any
+       unlinked PrusaLink printer exists when either model is unknown.
+       Disabled printers count as possible matches but never block because their serial cannot
+       be read. Even a disabled or retired PrusaLink printer therefore holds every device of its
+       model until each device is resolved by hand (below) or the printer is deleted.
      - `Discovered` (auto-enrol off), `EnrollmentFailed` (retried), and `Removed` (the enrolled
        printer was deleted; it is not re-added until `POST .../devices/{rowId}/retry`).
      A failed enumeration only records a sanitized `lastSyncError`; the ledger and printers
      are untouched. An unexpected failure during a pass (for example a database error) also
      records `lastSyncError`. A stored key that cannot be decrypted fails the sync and must be
      re-entered. Server origins are limited to 200 characters so device URLs fit the printer
-     URL column. Devices missing from a successful enumeration are flagged
-     `presentOnServer: false`; printers are never deleted. Syncs, server deletion and device
-     retries are serialized per API process; running several API instances against one
-     database can race on enrolment.
+     URL column. Devices missing from a complete enumeration are flagged
+     `presentOnServer: false`; printers are never deleted. An enumeration counts as complete
+     only when the server reports a non-negative `total`, the pages reach it exactly before the
+     page cap, the total stays the same across pages, no device UUID repeats, and every printer
+     item has a readable UUID (issue #4264). These checks are consistency evidence, not proof:
+     offset paging can still miss a device that moves between pages during a pass, which the
+     next sync corrects. Any other listing is partial: listed devices are still updated and enrolled, but unlisted
+     rows keep their previous state, the sync still succeeds, and `lastSyncError` records a
+     warning that the device list was incomplete. Servers that never report `total` therefore
+     never flag devices as missing. Server rows expose `lastSyncStatus` (`Never`, `Succeeded`,
+     `Warning` or `Failed`) so this warning is not mistaken for a failure, and device rows expose
+     `listedByLastSync`, which is false when the last sync attempt did not list the row, so its
+     `connected` value is not current. The admin page shows these as *Warning* and a
+     connection of *Unknown*, with details in tooltips (issue #4281).
+     Syncs, server deletion and device retries hold one
+     cluster-wide database lease (the single `PrusaConnectLocalSyncLeases` row, issue #4265),
+     so several API instances sharing a database never enrol a device or serial twice. A
+     holder renews the lease every 20 seconds; a crashed holder's lease expires after 60
+     seconds and is then taken over (logged as a warning). Every ledger or enrolment write is
+     fenced: it first re-checks the lease's per-acquisition owner token inside its own
+     transaction, which also locks the lease row until commit, and an enrolment's printer
+     insert is rolled back with its ledger update. A pass whose lease was taken over stops
+     without writing and returns `Synchronization stopped because another instance took
+     over`. Ownership depends only on that token, not on clocks; clock skew between instances
+     only changes when an abandoned lease may be taken over, so keep instance clocks
+     synchronized (NTP) to well under 60 seconds. One acquisition holds the lease for at most
+     15 minutes; a holder that is alive but stuck then stops renewing and its next write is
+     refused. A background pass waits 5 seconds per server and skips servers while another
+     instance holds the lease. A manual sync waits 30 seconds and then returns `succeeded:
+     false` with a busy error; server deletion and device retry return 409 instead. Each claim
+     attempt is bounded by a 5-second database timeout, and a claim that times out or fails is
+     reported as busy, so a wait can overrun by up to that timeout. An enrolment keeps the lease
+     row locked while the printer is created (including hostname resolution for hostname
+     origins). On SQLite that also holds the database write lock, delaying other writers until
+     the enrolment commits; enrolments are rare, so this is accepted. Queue-client membership
+     hints and camera discovery for an enrolled printer are sent only after it commits.
+     Upgrade every API instance together: a pre-#4265 instance ignores the lease.
    - **Admin page (issue #4266).** Admin > Settings > Integrations > *Prusa Connect Local
      servers* (`/admin/settings?tab=integrations&sub=prusa-connect-local`, `printers:admin`)
      lists servers and the selected server's device ledger, and adds, edits, syncs and retries
@@ -736,6 +872,40 @@ App
      a different URL requires the key to be re-entered, so a stored key is never sent to a new
      origin. `PUT .../servers/{id}` enforces the same rule: changing the URL of a server with a
      stored key returns 400 unless the request carries a new `apiKey` or `clearApiKey: true`.
+   - **Manual resolution (issue #4272).** For `IdentityUnverified`, `MigrationCandidate` and
+     `AlreadyEnrolledElsewhere` rows, `GET .../devices/{rowId}/resolution-candidates` lists
+     same-model PrusaLink and PCL printers with an `unavailableReason` when one cannot be picked
+     (busy, or already linked to another device). When both models are known, only an exact
+     model can be picked, so a switch never keeps another model's build envelope; a printer of
+     another model in the same upgrade family (the kind that holds the device during sync) is
+     listed as unavailable with "Different model (…). Update its model to … first." When either
+     model is unknown or unmapped it is not ruled out and `modelKnown` is false ("model
+     unknown"). `POST .../devices/{rowId}/resolve` with
+     `{ printerId }` switches that printer to the device in place, keeping its ID, history,
+     stats and settings, or with `{ addAsNew: true }` creates a new printer. Adding as new is
+     refused unless the device is `IdentityUnverified`, because the other states are an exact
+     serial or device match. Resolving requires the server to be enabled. A printer with an
+     active or assigned job, a cached active print or an unresolved dispatch attempt is refused
+     by name, as is an address already used by another printer. The switch advances the
+     printer's configuration revision, clears its reported backend version and invalidates the
+     printer and verified-safety caches; its earlier backend, address and credentials are kept
+     as a protected `RollbackSnapshot` on the ledger row. `POST .../devices/{rowId}/undo-resolve`
+     restores that connection when `canUndoResolution` is true, and the device needs resolving
+     again. Undo is refused if the printer was changed after the switch or another printer now
+     uses its earlier address. Each resolve and undo appends a row to
+     `PrusaConnectLocalResolutionAuditEntries` (actor, time, action, server, device, printer,
+     previous and new backend). Switch and undo write it in the same save as the change. Adding
+     as new creates the printer first, then saves the link and audit row together; if that save
+     fails, the refusal (409 with `code: "addedButUnlinked"`) names the created printer, and the
+     dialog returns to the choice without the add-as-new option so it is resolved rather than
+     added twice.
+     The table has no foreign keys, so the trail outlives deleted servers and printers. The
+     ledger row also keeps `ResolvedAtUtc` and `ResolvedBy`. If the device row is deleted
+     concurrently after a committed change, the endpoints return 204 instead of the device.
+     Deleting a server discards its rollback snapshots (logged as a warning), so
+     switched printers can no longer be switched back. The admin page shows
+     *Resolve…* and *Undo* actions, and conflict rows describe the related printer as
+     "Blocked by", "Managed by … (PrusaLink)" or "Duplicate of" instead of a mapping link.
 
 ### Catalog Integration
 

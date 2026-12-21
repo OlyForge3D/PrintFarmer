@@ -85,6 +85,7 @@ export async function prepareVisualScene(context: BrowserContext, page: Page, sc
       printQueue: scene.printQueue,
       printerMaintenance: scene.printerMaintenance,
       printerGroupsPopulated: scene.printerGroupsPopulated,
+      prusaConnectLocal: scene.prusaConnectLocal,
       filesLibrary: scene.filesLibrary,
       filesLibraryPopulated: scene.filesLibraryPopulated,
       setupWizard: scene.setupWizard,
@@ -854,6 +855,19 @@ export async function prepareVisualScene(context: BrowserContext, page: Page, sc
     if (scene.marker) await expect(page.getByText(scene.marker, { exact: false }).first()).toBeVisible();
     for (const marker of scene.contentMarkers ?? []) {
       await expect(page.getByText(marker, { exact: false }).first()).toBeVisible();
+    }
+    // Row-scoped so a matching column header cannot satisfy a per-row state check.
+    for (const { table, row, text } of scene.rowMarkers ?? []) {
+      await expect(page.getByRole('table', { name: table }).getByRole('row').filter({ hasText: row })).toContainText(text);
+    }
+    for (const { table, row, names } of scene.rowActions ?? []) {
+      const tableRow = page.getByRole('table', { name: table }).getByRole('row').filter({ hasText: row });
+      for (const name of names) {
+        const action = tableRow.getByRole('button', { name, exact: true });
+        await expect(action).toBeVisible();
+        await expect(action).toBeInViewport({ ratio: 1 });
+        await expect(action).toHaveAttribute('title', name);
+      }
     }
     if (
       scene.overlay !== 'capability-loading' &&

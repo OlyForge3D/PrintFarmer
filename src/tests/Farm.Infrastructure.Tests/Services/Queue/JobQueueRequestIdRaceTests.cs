@@ -28,9 +28,15 @@ public sealed class JobQueueRequestIdRaceTests : IDisposable
 
     private readonly Guid _userId = Guid.NewGuid();
 
+    private string ConnectionString => $"Data Source={_databasePath};Foreign Keys=False";
+
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
+        using (SqliteConnection pooledConnection = new(ConnectionString))
+        {
+            SqliteConnection.ClearPool(pooledConnection);
+        }
+
         File.Delete(_databasePath);
     }
 
@@ -103,7 +109,7 @@ public sealed class JobQueueRequestIdRaceTests : IDisposable
 
     private AppDbContext CreateContext(params IInterceptor[] interceptors) =>
         new(new DbContextOptionsBuilder<AppDbContext>()
-            .UseSqlite($"Data Source={_databasePath};Foreign Keys=False")
+            .UseSqlite(ConnectionString)
             .AddInterceptors(interceptors)
             .Options);
 

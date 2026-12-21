@@ -69,6 +69,7 @@ enum UITestBootstrap {
         case loading
         case snapshot
         case certificate
+        case offlineReview = "offline-review"
     }
 
     nonisolated static func catalogRootState(in arguments: [String]) -> CatalogRootState? {
@@ -82,6 +83,33 @@ enum UITestBootstrap {
 
     static var catalogRootState: CatalogRootState? {
         catalogRootState(in: CommandLine.arguments)
+    }
+
+    /// A synthetic parked write for the Review & Retry sheet. Presentation only:
+    /// nothing is queued, fetched, or retried.
+    static func catalogOfflineWriteReview(in arguments: [String]) -> OfflineWriteReview? {
+        guard catalogRootState(in: arguments) == .offlineReview else { return nil }
+        let key = "37290000-0000-0000-0000-000000000003"
+        let item = OfflineWriteItem(
+            id: UUID(uuidString: "37290000-0000-0000-0000-000000000002")!,
+            serverID: UUID(uuidString: "37290000-0000-0000-0000-000000000004")!,
+            userID: UUID(uuidString: "37290000-0000-0000-0000-000000000005")!,
+            createdAt: Date(timeIntervalSince1970: 1_767_225_600),
+            idempotencyKey: key,
+            operation: .partAdjustment(
+                sku: "BRACKET-01",
+                request: AdjustPartInventoryRequest(
+                    delta: -1, reason: .qcReject, jobId: nil, binCode: nil, notes: nil, operationKey: key
+                )
+            ),
+            status: .conflict(OfflineWriteConflict(
+                reason: .businessConflict, message: "Synthetic conflict for UI testing."
+            ))
+        )
+        return OfflineWriteReview(
+            entry: OfflineWriteQueueEntry(item: item, isReplaying: false),
+            currentOnHandBySku: ["BRACKET-01": 12]
+        )
     }
 
     static func catalogCertificateRequest(in arguments: [String]) -> CertificateTrustRequest? {
@@ -157,6 +185,8 @@ enum UITestBootstrap {
     }
     static let issue3259ControlIdleLaunchArgument =
         "--uitesting-issue3259-control-idle"
+    /// Disables the #4240 inline Farm search so the #4255 canary can observe the native bar.
+    static let nativeFarmSearchLaunchArgument = "--uitesting-native-farm-search"
     static let issue3259SafeFilamentActionsLaunchArgument =
         "--uitesting-issue3259-safe-filament-actions"
     /// Gives the primary visual-acceptance printer a polled snapshot camera.
@@ -3143,7 +3173,11 @@ enum UITestMainThreadHeartbeat {
         // that the watchdog is not yet guarding. Arming only once the run loop
         // turns means slow initial rendering is never reported as a stall.
         if beats.increment() == 1 {
-            UITestMainThreadWatchdog(beats: beats, limit: stallLimit).start()
+            UITestMainThreadWatchdog(
+                beats: beats,
+                limit: stallLimit,
+                mainThread: pthread_mach_thread_np(pthread_self())
+            ).start()
         }
         publish()
     }
@@ -3176,7 +3210,8 @@ final class UITestMainThreadBeatCounter: @unchecked Sendable {
 
 /// Accumulates stall time only across contiguous watchdog ticks. A gap longer
 /// than `maxTickGap` means the whole process was suspended or starved, which
-/// is not evidence that the main thread alone stopped, so it restarts timing.
+/// is not evidence that the main thread alone stopped, so it restarts timing,
+/// unless the caller has shown the process kept running and asks to bridge it.
 struct UITestMainThreadStallMeter {
     let limit: TimeInterval
     let maxTickGap: TimeInterval
@@ -3189,7 +3224,7 @@ struct UITestMainThreadStallMeter {
         self.maxTickGap = maxTickGap
     }
 
-    mutating func tick(beat: UInt64, at now: TimeInterval) -> Bool {
+    mutating func tick(beat: UInt64, at now: TimeInterval, bridgeGap: Bool = false) -> Bool {
         defer {
             lastBeat = beat
             lastTick = now
@@ -3199,7 +3234,7 @@ struct UITestMainThreadStallMeter {
             return false
         }
         let gap = now - lastTick
-        guard gap >= 0, gap <= maxTickGap else {
+        guard gap >= 0, gap <= maxTickGap || bridgeGap else {
             stalled = 0
             return false
         }
@@ -3208,15 +3243,189 @@ struct UITestMainThreadStallMeter {
     }
 }
 
+/// Abort text for a main-run-loop stall, with evidence that separates causes
+/// (#4248). Over the stalled window, main-thread CPU near 0% means it was
+/// blocked (deadlock or wait). Near 100% means it was busy (app or XCTest
+/// work). A low but nonzero share with host load above the CPU count means
+/// the thread was runnable but starved by the host.
+enum UITestMainThreadStallReport {
+    static func message(
+        stalled: TimeInterval,
+        mainThreadCPU: TimeInterval?,
+        loadAverage: [Double]?,
+        processorCount: Int,
+        deferredForStarvation: Bool = false
+    ) -> String {
+        let cpu: String
+        if let mainThreadCPU, stalled > 0 {
+            let share = String(format: "%.1f", max(0, mainThreadCPU) / stalled * 100)
+            cpu = "main-thread CPU " + String(format: "%.2f", max(0, mainThreadCPU))
+                + "s (\(share)% of stall)"
+        } else {
+            cpu = "main-thread CPU unavailable"
+        }
+        let load: String
+        if let loadAverage, loadAverage.count == 3 {
+            load = "host load " + loadAverage.map { String(format: "%.2f", $0) }.joined(separator: "/")
+                + " on \(processorCount) CPUs"
+        } else {
+            load = "host load unavailable"
+        }
+        let deferral = deferredForStarvation ? "deferred past the stall limit for host starvation; " : ""
+        return "UI-test main run loop stalled for \(Int(stalled))s; \(cpu); \(load); \(deferral)"
+            + "aborting to retain the main-thread backtrace (#3013)"
+    }
+
+    /// User plus system CPU time consumed by `thread`, or nil if unreadable.
+    static func cpuSeconds(of thread: thread_act_t) -> TimeInterval? {
+        var info = thread_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return TimeInterval(info.user_time.seconds + info.system_time.seconds)
+            + TimeInterval(info.user_time.microseconds + info.system_time.microseconds) / 1_000_000
+    }
+
+    static func hostLoadAverage() -> [Double]? {
+        var loads = [Double](repeating: 0, count: 3)
+        return getloadavg(&loads, 3) == 3 ? loads : nil
+    }
+}
+
+/// Pairs the stall meter with a main-thread CPU baseline covering the same
+/// window, and produces the abort text once the stall reaches its limit.
+///
+/// A stall explained by host starvation is deferred up to `starvedLimit`
+/// (#4248). It qualifies when host load is at least `starvedLoadPerCPU` times
+/// the CPU count, and the main thread kept running at no less than
+/// `minimumFairShareFraction` of its fair share of the CPUs (CPUs / load1),
+/// and never below `minimumProgressShare`, but below `maximumStarvedShare` of
+/// one CPU, over the whole stall and over the last `recentWindow`. A blocked
+/// thread (deadlock or wait) accumulates almost no CPU, at least recently, and
+/// still aborts at `limit`; so does a busy thread on a host whose load does
+/// not explain the stall. Under load a busy thread cannot be told apart from a
+/// starved one, so it too is deferred, but every stall aborts at
+/// `starvedLimit`, before XCTest's 60s snapshot timeout. A late watchdog tick
+/// keeps the stall's timing when the main thread kept `minimumProgressShare`
+/// across it, so late ticks cannot push either abort past that timeout.
+/// On hosted runners XCTest's own accessibility traversal on the app's main
+/// thread ran 100-800x slower at load 300-600 on 3 CPUs (about 0.5-1% of a
+/// CPU) and tripped the limit.
+struct UITestMainThreadStallProbe {
+    static let starvedLimit: TimeInterval = 45
+    static let starvedLoadPerCPU = 2.0
+    static let minimumFairShareFraction = 0.25
+    static let minimumProgressShare = 0.003
+    static let maximumStarvedShare = 0.5
+
+    /// The starvation test must also hold over this most recent span, so an
+    /// early CPU burst cannot keep a since-blocked thread deferred.
+    static let recentWindow: TimeInterval = 5
+
+    private var meter: UITestMainThreadStallMeter
+    private var cpuAtStallStart: TimeInterval?
+    private var recent: [(time: TimeInterval, cpu: TimeInterval)] = []
+    private var deferredForStarvation = false
+    private let starvedLimit: TimeInterval
+
+    init(limit: TimeInterval, starvedLimit: TimeInterval = UITestMainThreadStallProbe.starvedLimit) {
+        meter = UITestMainThreadStallMeter(limit: limit)
+        self.starvedLimit = max(limit, starvedLimit)
+    }
+
+    static func isStarved(
+        stalled: TimeInterval,
+        mainThreadCPU: TimeInterval?,
+        loadAverage: [Double]?,
+        processorCount: Int
+    ) -> Bool {
+        guard stalled > 0, let mainThreadCPU, let load1 = loadAverage?.first,
+              processorCount > 0, load1 >= starvedLoadPerCPU * Double(processorCount) else { return false }
+        let share = max(0, mainThreadCPU) / stalled
+        let fairShare = Double(processorCount) / load1
+        return share >= max(minimumFairShareFraction * fairShare, minimumProgressShare)
+            && share < maximumStarvedShare
+    }
+
+    /// Returns the abort message when the stall reaches the limit, else nil.
+    mutating func tick(
+        beat: UInt64,
+        at now: TimeInterval,
+        mainThreadCPU cpu: TimeInterval?,
+        loadAverage: () -> [Double]?,
+        processorCount: Int
+    ) -> String? {
+        // A late watchdog tick is bridged whenever the main thread kept at
+        // least the minimum progress share across it: the process kept
+        // running, so the stall's deadline must survive the gap. The checks
+        // below then defer or abort on this tick as usual, including when the
+        // host recovered or the thread turned busy. Less CPU means the process
+        // was suspended for at least part of the gap, so timing restarts. The
+        // share is averaged over the gap, so a long run-loop pass followed by a
+        // suspension (backgrounding, a debugger pause) can still be bridged and
+        // abort on resume; that fails toward aborting and never hides a hang.
+        var bridgeGap = false
+        if let cpu, let last = recent.last, now > last.time {
+            bridgeGap = (cpu - last.cpu) / (now - last.time) >= Self.minimumProgressShare
+        }
+        let fired = meter.tick(beat: beat, at: now, bridgeGap: bridgeGap)
+        // The meter restarts its window whenever it reports zero stall, so the
+        // CPU baselines restart with it and all cover the same interval.
+        if meter.stalled == 0 {
+            cpuAtStallStart = cpu
+            recent = []
+            deferredForStarvation = false
+        }
+        // After a bridged gap the baseline can predate the window; the recent
+        // test then spans the gap, the latest evidence there is.
+        if let cpu {
+            recent.append((now, cpu))
+            while recent.count > 1, recent[1].time <= now - Self.recentWindow { recent.removeFirst() }
+        }
+        guard fired else { return nil }
+        let consumed = cpu.flatMap { now in cpuAtStallStart.map { now - $0 } }
+        let hostLoad = loadAverage()
+        if meter.stalled < starvedLimit, Self.isStarved(
+            stalled: meter.stalled,
+            mainThreadCPU: consumed,
+            loadAverage: hostLoad,
+            processorCount: processorCount
+        ), let cpu, let baseline = recent.first, now > baseline.time, Self.isStarved(
+            stalled: now - baseline.time,
+            mainThreadCPU: cpu - baseline.cpu,
+            loadAverage: hostLoad,
+            processorCount: processorCount
+        ) {
+            deferredForStarvation = true
+            return nil
+        }
+        return UITestMainThreadStallReport.message(
+            stalled: meter.stalled,
+            mainThreadCPU: consumed,
+            loadAverage: hostLoad,
+            processorCount: processorCount,
+            deferredForStarvation: deferredForStarvation
+        )
+    }
+}
+
 private final class UITestMainThreadWatchdog: @unchecked Sendable {
     private let beats: UITestMainThreadBeatCounter
+    private let mainThread: thread_act_t
     private let queue = DispatchQueue(label: "com.olyforge3d.printfarmer.uitesting.watchdog")
-    private var meter: UITestMainThreadStallMeter
+    private var probe: UITestMainThreadStallProbe
     private var timer: DispatchSourceTimer?
 
-    init(beats: UITestMainThreadBeatCounter, limit: TimeInterval) {
+    init(beats: UITestMainThreadBeatCounter, limit: TimeInterval, mainThread: thread_act_t) {
         self.beats = beats
-        meter = UITestMainThreadStallMeter(limit: limit)
+        self.mainThread = mainThread
+        probe = UITestMainThreadStallProbe(limit: limit)
     }
 
     func start() {
@@ -3229,11 +3438,14 @@ private final class UITestMainThreadWatchdog: @unchecked Sendable {
     }
 
     private func check() {
-        guard meter.tick(beat: beats.value, at: ProcessInfo.processInfo.systemUptime) else { return }
-        fatalError(
-            "UI-test main run loop stalled for \(Int(meter.stalled))s; "
-                + "aborting to retain the main-thread backtrace (#3013)"
-        )
+        guard let message = probe.tick(
+            beat: beats.value,
+            at: ProcessInfo.processInfo.systemUptime,
+            mainThreadCPU: UITestMainThreadStallReport.cpuSeconds(of: mainThread),
+            loadAverage: UITestMainThreadStallReport.hostLoadAverage,
+            processorCount: ProcessInfo.processInfo.activeProcessorCount
+        ) else { return }
+        fatalError(message)
     }
 }
 

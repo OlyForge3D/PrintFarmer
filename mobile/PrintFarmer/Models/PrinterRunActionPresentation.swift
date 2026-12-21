@@ -89,6 +89,12 @@ struct PrintControlFeedback<Kind: PrintControlKind> {
     let hasStartWarning: Bool
     let message: String
 
+    /// Leads with the outcome for height-bounded surfaces such as the Emergency
+    /// Stop bar (#4162); `message` remains the full text for VoiceOver.
+    var outcomeFirstMessage: String {
+        accepted && !hasStartWarning ? "Accepted. Check the printer to confirm." : message
+    }
+
     private static func displayName(_ value: String?) -> String? {
         guard let name = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.isEmpty, UUID(uuidString: name) == nil else { return nil }

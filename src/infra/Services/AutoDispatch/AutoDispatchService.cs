@@ -2,6 +2,7 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.PrintQueue;
 using Farm.Infrastructure.Security;
+using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
@@ -1122,25 +1123,8 @@ public class AutoDispatchService(
 
     // Without a linked camera there is nothing to capture, so the row records the confirmation only.
     // A failed lookup leaves the row Pending for the processor, which re-checks camera links.
-    private async Task<bool> HasCameraLinkAsync(Guid printerId, CancellationToken ct)
-    {
-        try
-        {
-            return await db.Printers
-                .AsNoTracking()
-                .Where(candidate => candidate.Id == printerId)
-                .SelectMany(candidate => candidate.CameraLinks)
-                .AnyAsync(ct);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            logger.LogError(
-                exception,
-                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
-                printerId);
-            return true;
-        }
-    }
+    private Task<bool> HasCameraLinkAsync(Guid printerId, CancellationToken ct) =>
+        BedClearCameraLinks.AnyOrAssumeLinkedAsync(db, printerId, logger, ct);
 
     public async Task<AutoDispatchStatusDto> MarkPreClearAsync(
         Guid printerId,

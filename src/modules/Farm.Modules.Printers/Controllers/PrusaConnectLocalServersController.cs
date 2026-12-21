@@ -17,7 +17,8 @@ namespace Farm.Modules.Printers.Controllers;
 [Tags("Prusa Connect Local Servers")]
 public sealed class PrusaConnectLocalServersController(
     IPrusaConnectLocalServerService serverService,
-    IPrusaConnectLocalServerSyncService syncService) : ControllerBase
+    IPrusaConnectLocalServerSyncService syncService,
+    IPrusaConnectLocalDeviceResolutionService resolutionService) : ControllerBase
 {
     /// <summary>Lists registered servers.</summary>
     [HttpGet]
@@ -89,8 +90,18 @@ public sealed class PrusaConnectLocalServersController(
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DeleteAsync(Guid id, CancellationToken ct) =>
-        await serverService.DeleteAsync(id, ct) ? NoContent() : NotFound(new { error = "Server not found" });
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DeleteAsync(Guid id, CancellationToken ct)
+    {
+        try
+        {
+            return await serverService.DeleteAsync(id, ct) ? NoContent() : NotFound(new { error = "Server not found" });
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
 
     /// <summary>Enumerates the server now and enrols new devices.</summary>
     [HttpPost("{id:guid}/sync")]
@@ -139,9 +150,95 @@ public sealed class PrusaConnectLocalServersController(
     [HttpPost("{id:guid}/devices/{deviceId:guid}/retry")]
     [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<PrusaConnectLocalDeviceDto>> RetryDeviceAsync(Guid id, Guid deviceId, CancellationToken ct)
     {
-        PrusaConnectLocalDeviceDto? device = await serverService.RetryDeviceAsync(id, deviceId, ct);
-        return device is null ? NotFound(new { error = "Device not found" }) : Ok(device);
+        try
+        {
+            PrusaConnectLocalDeviceDto? device = await serverService.RetryDeviceAsync(id, deviceId, ct);
+            return device is null ? NotFound(new { error = "Device not found" }) : Ok(device);
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
     }
+
+    /// <summary>Lists the same-model printers a device may be, including ones that cannot be picked now and why.</summary>
+    [HttpGet("{id:guid}/devices/{deviceId:guid}/resolution-candidates")]
+    [ProducesResponseType(typeof(IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>>> ListResolutionCandidatesAsync(
+        Guid id,
+        Guid deviceId,
+        CancellationToken ct)
+    {
+        IReadOnlyList<PrusaConnectLocalResolutionCandidateDto>? candidates = await resolutionService.ListCandidatesAsync(id, deviceId, ct);
+        return candidates is null ? NotFound(new { error = "Device not found" }) : Ok(candidates);
+    }
+
+    /// <summary>
+    /// Identifies a device as an existing printer, switching that printer to the device in place, or adds it as a
+    /// new printer. Refused with 409 while the printer is busy.
+    /// </summary>
+    [HttpPost("{id:guid}/devices/{deviceId:guid}/resolve")]
+    [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PrusaConnectLocalDeviceDto>> ResolveDeviceAsync(
+        Guid id,
+        Guid deviceId,
+        [FromBody] ResolvePrusaConnectLocalDeviceRequest request,
+        CancellationToken ct)
+    {
+        try
+        {
+            return ToActionResult(await resolutionService.ResolveAsync(id, deviceId, request, Actor, ct));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>Switches a manually linked printer back to its earlier connection. Refused with 409 while it is busy.</summary>
+    [HttpPost("{id:guid}/devices/{deviceId:guid}/undo-resolve")]
+    [ProducesResponseType(typeof(PrusaConnectLocalDeviceDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PrusaConnectLocalDeviceDto>> UndoResolveDeviceAsync(Guid id, Guid deviceId, CancellationToken ct)
+    {
+        try
+        {
+            return ToActionResult(await resolutionService.UndoAsync(id, deviceId, Actor, ct));
+        }
+        catch (PrusaConnectLocalSyncBusyException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
+
+    private string Actor =>
+        User.FindFirst("sub")?.Value ??
+        User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ??
+        User.Identity?.Name ??
+        "unknown";
+
+    // A committed change whose device row vanished before it could be re-read (a concurrent server delete) is
+    // still a success: 204 rather than a 404 that would suggest nothing happened.
+    private ActionResult<PrusaConnectLocalDeviceDto> ToActionResult(PrusaConnectLocalResolutionResult result) =>
+        result.NotFound
+            ? NotFound(new { error = "Device not found" })
+            : result.Error is not null
+                ? Conflict(result.ErrorCode is null ? (object)new { error = result.Error } : new { error = result.Error, code = result.ErrorCode })
+                : result.Device is null
+                    ? NoContent()
+                    : Ok(result.Device);
 }

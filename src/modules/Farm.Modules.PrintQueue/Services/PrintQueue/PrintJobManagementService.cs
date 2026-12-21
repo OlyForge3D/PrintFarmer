@@ -1909,12 +1909,11 @@ public class PrintJobManagementService(
                     else
                     {
                         job.FailureReason = DispatchPrinterFailure;
-                        string failureDetail = result.ErrorMessage ?? DispatchPrinterFailure;
                         bool applied =
-                            await _dispatchClaimService.ReleaseClaimOnKnownFailureAsync(
+                            await _dispatchClaimService.ReleaseClaimOnBackendRejectionAsync(
                             dispatchAttemptId.Value,
-                            "backend_rejected",
-                            failureDetail,
+                            result.FailedStage,
+                            result.FailureReason,
                             cancellationToken);
 
                         _logger.LogWarning(
@@ -2457,8 +2456,8 @@ public class PrintJobManagementService(
             }
 
             bool released =
-                await _dispatchClaimService.ReleaseClaimOnKnownFailureAsync(
-                attemptId, "backend_rejected", failureDetail, cancellationToken);
+                await _dispatchClaimService.ReleaseClaimOnBackendRejectionAsync(
+                attemptId, uploadResult.FailedStage, uploadResult.FailureReason, cancellationToken);
             await ReportBedClearProgressAsync(
                 lastReportedBytes,
                 completed: true,

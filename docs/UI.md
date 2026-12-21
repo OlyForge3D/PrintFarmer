@@ -130,6 +130,9 @@ Focus shows the camera, job, filament, precise temperatures and up to 30 minutes
 of readings observed while the fleet page was open. Gaps are not measurements.
 **View recorded readings** lists the observations and reported targets by
 sensor and time. **Emergency Stop** is separate from **Cancel print**.
+It is hidden on Focus, cards and printer details when the backend reports no
+native emergency stop. It stays visible
+while that capability is unknown, loading or its request has failed.
 Signed-in users can send supported print controls to visible printers.
 Cancel still asks for confirmation. Cancel and Stop do not wait for Pause
 or Resume to return. A fresh action targets the printer's current print,

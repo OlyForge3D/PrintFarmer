@@ -44,7 +44,120 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         case inventory, picker, printer, scanner, missingSpool
     }
 
-    private func prepareAddSpoolFixture(extraArguments: [String] = []) {
+    func testInvalidWeightsExplainCorrectionAtStandardText() throws {
+        try exerciseWeightValidation(contentSize: "UICTContentSizeCategoryL")
+    }
+
+    func testInvalidWeightsExplainCorrectionAtLargestText() throws {
+        try exerciseWeightValidation(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    /// #4126: an invalid weight is explained on its own field, keeps the form and
+    /// focus, and clears with Save re-enabled once a valid value is restored.
+    private func exerciseWeightValidation(contentSize: String) throws {
+        let suffix = contentSize.hasSuffix("XXXL") ? "largest" : "standard"
+        prepareAddSpoolFixture(contentSize: contentSize)
+        try spoolTap(shellDestinationButton(tabIdentifier: "tab.filament", timeout: 10))
+        try spoolTap(app.buttons["inventory.addSpool"])
+        try assertAdaptiveAddSpool()
+        try selectExistingSpoolFilament()
+
+        let save = app.buttons["addSpool.save"]
+        let total = weightField("Total weight in grams")
+        let spool = weightField("Spool weight in grams")
+        let totalMessage = "Total weight must be greater than 0\u{00A0}g."
+        let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
+
+        try replaceWeight(spool, with: "0")
+        XCTAssertFalse(spool.label.contains(spoolMessage), "A zero spool weight is valid.")
+        XCTAssertTrue(save.isEnabled, "A zero spool weight must not disable Save.")
+        // Focus the total (still valid) so both weight rows are loaded before measuring.
+        try replaceWeight(total, with: "1000")
+        XCTAssertTrue(save.isEnabled)
+        let validGap = spool.frame.minY - total.frame.minY
+
+        try replaceWeight(total, with: "0")
+        attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
+        try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+        XCTAssertFalse(spool.label.contains(spoolMessage))
+        XCTAssertEqual(total.value as? String, "0")
+        XCTAssertEqual(spool.value as? String, "0")
+
+        try replaceWeight(total, with: "750")
+        try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+        XCTAssertEqual(spool.value as? String, "0")
+        attachScreenshot(named: "add-spool-restored-total-\(suffix)")
+
+        // Large text scrolls the filament row out of the loaded Form, so return to it.
+        let picker = app.buttons["addSpool.filament"]
+        for _ in 0..<10 where !(picker.exists && picker.isHittable) { app.swipeDown() }
+        XCTAssertTrue(
+            (picker.value as? String)?.contains("Prusament PLA") == true,
+            "The selected filament must be kept through invalid entry."
+        )
+
+        // Empty or unparseable entries must not keep a stale weight behind their text.
+        for entry in ["", "1.2.3"] {
+            try replaceWeight(total, with: entry)
+            try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+            try replaceWeight(total, with: "750")
+            try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+        }
+
+        try spoolTap(app.buttons["addSpool.cancel"])
+        XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
+        XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Invalid entry must never write a spool.")
+    }
+
+    /// The visible correction is hidden from accessibility (the field's label carries it),
+    /// so prove it is laid out by the spool row moving down within the same section.
+    private func assertTotalExplained(
+        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
+    ) throws {
+        let explained = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", message), object: total
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
+                       "VoiceOver must hear the correction on the invalid field.")
+        XCTAssertGreaterThan(spool.frame.minY - total.frame.minY, validGap + 8,
+                             "The correction must be shown inline below its field.")
+        XCTAssertFalse(app.buttons["addSpool.save"].isEnabled)
+        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true,
+                       "Feedback must not take focus while typing.")
+    }
+
+    private func assertTotalCleared(
+        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
+    ) throws {
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: total
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
+                       "Correcting the total must clear its message.")
+        XCTAssertEqual(spool.frame.minY - total.frame.minY, validGap, accuracy: 1)
+        XCTAssertTrue(app.buttons["addSpool.save"].isEnabled)
+    }
+
+    private func weightField(_ label: String) -> XCUIElement {
+        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+    }
+
+    private func replaceWeight(_ field: XCUIElement, with text: String) throws {
+        // Large text keeps off-screen Form rows unloaded; search below first, then above.
+        for _ in 0..<4 where !(field.exists && field.isHittable) { app.swipeUp() }
+        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeDown(velocity: .slow) }
+        try spoolRequire(field)
+        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+        let existing = (field.value as? String) ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count + 2) + text)
+    }
+
+    private func prepareAddSpoolFixture(
+        extraArguments: [String] = [],
+        contentSize: String = "UICTContentSizeCategoryL"
+    ) {
         for name in ["spool-created-count", "spool-created-id", "spool-created-filament",
                      "nfc-link-count", "nfc-link-spool", "nfc-scan-count"] {
             var token: Int32 = NOTIFY_TOKEN_INVALID
@@ -60,7 +173,7 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
             "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
             "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle",
             "-pf_theme_mode", "dark",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-UIPreferredContentSizeCategoryName", contentSize,
         ] + extraArguments)
     }
 
@@ -651,5 +764,125 @@ final class ScanStationUITests: ScanInteractionTestCase {
         let primary = app.buttons["scan.primary"]
         XCTAssertTrue(primary.waitForExistence(timeout: 5))
         primary.tap()
+    }
+}
+
+/// iOS 27 toolbar contrast and fit (#4218, #4224, catalog 05-scan). Kept out of
+/// ScanStationUITests so the XCUI shard that runs Scan stays inside its budget.
+@MainActor
+final class ToolbarContrastUITests: ScanInteractionTestCase {
+    /// Catalog 05-scan: the full native audit (as the catalog runs it) changes
+    /// text size live; Scan's rows must not be left over the wrong fill.
+    func testScanSheetPassesNativeContrastAuditAcrossTextSizeRoundTrip() throws {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-pf_theme_mode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ])
+        XCUIDevice.shared.orientation = .portrait
+        try spoolTap(app.buttons["navigation.scan"])
+        try spoolRequire(app.buttons["scan.nfc"])
+        var issues: [String] = []
+        try app.performAccessibilityAudit(for: .all) { issue in
+            if issue.auditType == .contrast {
+                issues.append("\(issue.compactDescription): \(issue.element?.label ?? "unavailable")")
+            }
+            return true
+        }
+        XCTAssertEqual(issues, [])
+    }
+
+    /// #4218, #4224: at AX3 and AX5 the opaque bar actions and inline titles fit.
+    func testOpaqueBarActionsFitAtAccessibilitySizes() throws {
+        continueAfterFailure = true
+        let base = app.launchArguments
+        let sites: [(name: String, arguments: [String], open: String, bar: String, buttons: [String])] = [
+            ("link-nfc-tag", [
+                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
+            ], "scan.nfc", "Link NFC Tag", ["Cancel", "Create spool"]),
+            ("map-barcode", ["--uitesting-scan-code", "4006381333931"], "scan.primary", "Map Barcode", ["Skip"]),
+        ]
+        for size in ["AccessibilityXL", "AccessibilityXXXL"] {
+            for site in sites {
+                app.launchArguments = base
+                relaunchAppForTest(additionalArguments: [
+                    "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+                    "-pf_theme_mode", "light",
+                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)",
+                ] + site.arguments)
+                XCUIDevice.shared.orientation = .portrait
+                try spoolTap(app.buttons["navigation.scan"])
+                // Accessibility sizes push later Scan rows below the fold.
+                let entry = app.buttons[site.open]
+                for _ in 0..<6 where !(entry.exists && entry.isHittable) {
+                    app.swipeUp()
+                }
+                try spoolTap(entry)
+                let bar = app.navigationBars[site.bar]
+                try spoolRequire(bar)
+                assertNavigationBarFits(
+                    bar, title: site.bar, buttons: site.buttons, in: app, name: "\(site.name)-\(size)"
+                )
+                if site.name == "map-barcode" {
+                    // Skip continues into Barcode Intake, whose title is now inline (#4224).
+                    try spoolTap(bar.buttons["Skip"])
+                    let intake = app.navigationBars["Barcode Intake"]
+                    try spoolRequire(intake)
+                    assertNavigationBarFits(
+                        intake, title: "Barcode Intake", buttons: ["Done with barcode intake"], in: app,
+                        name: "barcode-intake-\(size)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
+    /// clear 4.5:1 against their rendered background, with no native finding.
+    func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {
+        // Report every site and appearance, not only the first failure.
+        continueAfterFailure = true
+        let base = app.launchArguments
+        let sites: [(name: String, arguments: [String], bar: String, labels: [String])] = [
+            ("scan-not-found-done", ["--uitesting-scan-code", "printfarmer://spool/987654"], "Not Found", ["Done"]),
+            ("scan-unrecognized-done", [
+                "--uitesting-scan-code", "printfarmer://printer/00000000-0000-0000-0000-000000000001/ready"
+            ], "Unrecognized", ["Done"]),
+            ("map-barcode-skip", ["--uitesting-scan-code", "4006381333931"], "Map Barcode", ["Skip"]),
+            ("remember-code-skip", ["--uitesting-scan-code", "X0022Z40I1"], "Remember Code", ["Skip"]),
+            ("link-nfc-tag-cancel", [
+                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
+            ], "Link NFC Tag", ["Cancel", "Create spool"]),
+        ]
+        for site in sites {
+            for appearance in ["dark", "light"] {
+                app.launchArguments = base
+                // Remember Code needs the demo intake service, which the
+                // App Store screenshot fixture replaces.
+                let fixture = site.bar == "Remember Code"
+                    ? [] : ["--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"]
+                relaunchAppForTest(additionalArguments: fixture + [
+                    "-pf_theme_mode", appearance,
+                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                ] + site.arguments)
+                XCUIDevice.shared.orientation = .portrait
+                try spoolTap(app.buttons["navigation.scan"])
+                try spoolTap(app.buttons[site.bar == "Link NFC Tag" ? "scan.nfc" : "scan.primary"])
+                for label in site.labels {
+                    let button = app.navigationBars[site.bar].buttons[label]
+                    try spoolRequire(button)
+                    let name = site.labels.count == 1 ? site.name : "\(site.name)-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"
+                    // Inset past the control's rim and shadow, as #4215 does.
+                    let result = try measureRenderedTextContrast(
+                        of: button, in: app, inset: 6, name: "\(name)-\(appearance)"
+                    )
+                    XCTAssertGreaterThanOrEqual(result.ratio, 4.5, "\(name) in \(appearance) mode")
+                    XCTAssertFalse(
+                        result.auditIssues.contains { $0.contains(": \(label) ") },
+                        "\(name) in \(appearance) mode: \(result.auditIssues)"
+                    )
+                }
+            }
+        }
     }
 }

@@ -17,6 +17,154 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
 
+    /// #4162: on a short phone at accessibility sizes, accepted Emergency Stop
+    /// feedback grows the bottom inset. Control must stay selected, and the
+    /// Emergency Stop control and its feedback must remain on screen.
+    func testEmergencyStopFeedbackKeepsControlSelectedOnShortAccessibilityPhones() async throws {
+        executionTimeAllowance = 120
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
+            for textSize in [DynamicTypeSize.accessibility3, .accessibility5] {
+                let context = "\(Int(size.width))x\(Int(size.height)) \(textSize)"
+                let fixture = try detailHostFixture()
+                let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
+                detail.configure(printerService: fixture.services.printerService)
+                await detail.loadPrinter()
+                let controller = DetailHostingController(rootView: try host(
+                    PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
+                ).environment(\.dynamicTypeSize, textSize))
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.isHidden = false
+                controller.view.frame = window.bounds
+                defer { window.isHidden = true; window.rootViewController = nil }
+
+                func selectorButton(_ panel: PrinterDetailPanel) -> UIControl? {
+                    views(UIControl.self, in: controller.view)
+                        .first { $0.accessibilityIdentifier == "printer.detail.panel.select.\(panel.rawValue)" }
+                }
+                func controlSelected() -> Bool {
+                    if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                        return segmented.selectedSegmentIndex == 1
+                    }
+                    return selectorButton(.control)?.isSelected == true
+                }
+                func showsEmergencyStop() -> Bool {
+                    VisibleText.collect(in: controller.view).contains(PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop))
+                }
+                try await waitForHost("Detail selector at \(context)", in: controller.view) {
+                    controller.hasAppeared && (selectorButton(.control) != nil
+                        || !self.views(UISegmentedControl.self, in: controller.view).isEmpty)
+                }
+                if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                    segmented.selectedSegmentIndex = 1
+                    segmented.sendActions(for: .valueChanged)
+                } else {
+                    try XCTUnwrap(selectorButton(.control), context).sendActions(for: .touchUpInside)
+                }
+                try await waitForHost("Control with Emergency Stop at \(context)", in: controller.view) {
+                    controlSelected() && showsEmergencyStop()
+                }
+
+                func emergencyStopFrame() -> CGRect? {
+                    VisibleText.elements(in: controller.view).first {
+                        $0.accessibilityLabel == PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop)
+                    }?.accessibilityFrame
+                }
+                let stopFrameBeforeFeedback = try XCTUnwrap(emergencyStopFrame(), context)
+
+                detail.requestEmergencyStop()
+                await detail.confirmAction()
+                XCTAssertTrue(detail.printControls.feedback.contains { $0.kind == .emergencyStop && $0.accepted }, context)
+                try await waitForHost("Emergency Stop feedback at \(context)", in: controller.view) {
+                    VisibleText.collect(in: controller.view).contains { $0.contains("Emergency Stop request accepted") }
+                }
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    controller.view.setNeedsLayout()
+                    controller.view.layoutIfNeeded()
+                }
+                XCTAssertTrue(controlSelected(), "Emergency Stop feedback must not change the selected panel at \(context)")
+                XCTAssertTrue(showsEmergencyStop(), "Emergency Stop must stay available after feedback at \(context)")
+                let stopFrame = try XCTUnwrap(emergencyStopFrame(), context)
+                XCTAssertEqual(stopFrame.height, stopFrameBeforeFeedback.height, accuracy: 1e-6,
+                               "Feedback must not compress Emergency Stop at \(context)")
+                let screen = window.bounds.insetBy(dx: -1e-6, dy: -1e-6)
+                XCTAssertTrue(screen.contains(stopFrame), "Emergency Stop \(stopFrame) must stay on screen at \(context)")
+
+                // The outcome leads the bounded feedback, so its first line must
+                // be inside the feedback's visible viewport, not merely exposed.
+                func allViews(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(allViews) }
+                let feedbackView = try XCTUnwrap(
+                    allViews(controller.view).first {
+                        $0.accessibilityIdentifier == "printer.detail.emergencyStop.feedback"
+                    }, "Feedback viewport at \(context)"
+                )
+                let viewport = feedbackView.convert(feedbackView.bounds, to: window)
+                let outcome = VisibleText.elements(in: controller.view).first {
+                    $0.accessibilityLabel?.contains("Emergency Stop request accepted") == true
+                }
+                let outcomeFrame = try XCTUnwrap(outcome?.accessibilityFrame, "Feedback text at \(context)")
+                let lineHeight = UIFont.preferredFont(
+                    forTextStyle: .footnote,
+                    compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(textSize))
+                ).lineHeight
+                XCTAssertTrue(screen.contains(viewport), "Feedback \(viewport) must stay on screen at \(context)")
+                XCTAssertGreaterThanOrEqual(viewport.minY, stopFrame.maxY - 1e-6, "Feedback must sit below Emergency Stop at \(context)")
+                XCTAssertGreaterThanOrEqual(viewport.height, lineHeight, "Feedback must show its first line at \(context)")
+                XCTAssertEqual(outcomeFrame.minY, viewport.minY, accuracy: 1,
+                               "Feedback must start at the top of its viewport at \(context)")
+
+                // Identity and the selected panel stay on screen (#4162 D4162-05).
+                let selectedControl = try XCTUnwrap(selectorButton(.control) ?? views(UISegmentedControl.self, in: controller.view).first)
+                func selectorGeometry() -> (frame: CGRect, viewport: CGRect) {
+                    var viewport = window.bounds
+                    var ancestor = selectedControl.superview
+                    while let view = ancestor {
+                        if let scroll = view as? UIScrollView {
+                            viewport = viewport.intersection(scroll.convert(scroll.bounds, to: window))
+                        }
+                        ancestor = view.superview
+                    }
+                    return (selectedControl.convert(selectedControl.bounds, to: window), viewport)
+                }
+                // The header may still be animating to the selection; a steady clip times out.
+                let revealDeadline = ContinuousClock.now + .seconds(5)
+                while ContinuousClock.now < revealDeadline {
+                    let (frame, viewport) = selectorGeometry()
+                    if viewport.insetBy(dx: -1e-6, dy: -1e-6).contains(frame) { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                    controller.view.setNeedsLayout()
+                    controller.view.layoutIfNeeded()
+                }
+                let (selectedFrame, selectorViewport) = selectorGeometry()
+                XCTAssertTrue(selectorViewport.insetBy(dx: -1e-6, dy: -1e-6).contains(selectedFrame),
+                              "Selected Control \(selectedFrame) must be visible in \(selectorViewport) at \(context)")
+                XCTAssertLessThanOrEqual(selectedFrame.maxY, stopFrame.minY + 1e-6,
+                                         "Selected Control \(selectedFrame) must sit above Emergency Stop \(stopFrame) at \(context)")
+                XCTAssertNotNil(detail.nativeWebURL, "The fixture must show the web link at \(context)")
+                for label in ["‹ Farm", "Open in web"] {
+                    let frame = try XCTUnwrap(VisibleText.elements(in: controller.view)
+                        .first(where: { $0.accessibilityLabel == label })?.accessibilityFrame, "\(label) at \(context)")
+                    XCTAssertLessThanOrEqual(frame.maxY, selectedFrame.minY + 1e-6,
+                                             "\(label) \(frame) must sit above the selected Control \(selectedFrame) at \(context)")
+                }
+                // Short hosts scroll the identity with the selector (#4087).
+                let identityLabel = "\(fixture.printer.name), printer detail"
+                let identity = VisibleText.elements(in: controller.view).first { $0.accessibilityLabel == identityLabel }
+                let identityFrame = try XCTUnwrap(identity?.accessibilityFrame, "Printer identity at \(context)")
+                let headerScroll = sequence(first: selectedControl as UIView, next: \.superview)
+                    .compactMap { $0 as? UIScrollView }.first
+                let identityScrolls = headerScroll.map { scroll in
+                    views(UILabel.self, in: scroll).contains { $0.text == fixture.printer.name }
+                } ?? false
+                XCTAssertTrue(
+                    (screen.contains(identityFrame) && identityFrame.maxY <= selectedFrame.minY + 1e-6) || identityScrolls,
+                    "Printer identity \(identityFrame) must be visible or scroll with the selector at \(context)"
+                )
+            }
+        }
+    }
+
     func testMovePositionReadoutHidesOnlyWhenNoPositionIsReported() {
         let show = PrinterInstrumentPanelControls.showsPositionReadout
         XCTAssertTrue(show(0, 0, 5, "xyz"))
@@ -2221,13 +2369,26 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let barrier = AsyncBarrier()
         defer { barrier.close() }
         let fixture = try detailHostFixture(verifiedMaterial: true, capabilityBarrier: barrier)
+        let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
         let controller = DetailHostingController(rootView: try host(
-            PrinterDetailView(printerId: fixture.printer.id),
+            PrinterDetailView(viewModel: detail),
             services: fixture.services, registry: fixture.registry
         ))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         try await selectControls(in: controller, timeout: .seconds(15))
+        // The pager appears when the canonical load publishes the printer, before
+        // that load necessarily sends its own printer status read. On a starved
+        // host that read can land after an early baseline, so wait for the
+        // canonical pass to finish first. `>= 1` rather than `== 1`: the barrier
+        // holds every capability request, so no safety read can be sent in this
+        // window and every printer status read here belongs to a canonical pass.
+        try await waitForHost(
+            "The canonical detail load must finish before the safety baseline", in: controller.view,
+            timeout: .seconds(15)
+        ) {
+            !detail.isLoading && self.safetyStatusReads(fixture.api) >= 1
+        }
         let statusReadsBeforeCapabilityLoad = safetyStatusReads(fixture.api)
         let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first)
         selector.selectedSegmentIndex = panel
@@ -2238,14 +2399,15 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(
             safetyStatusReads(fixture.api),
             statusReadsBeforeCapabilityLoad,
-            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open."
+            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open. "
+                + "Status requests: \(fixture.api.capturedRequests.compactMap(\.url?.path).filter { $0.hasSuffix("/status") })"
         )
         let initialStatusReads = safetyStatusReads(fixture.api)
         barrier.release()
         // One read comes from loadCapabilities, one from the observation task,
         // and a third proves its five-second loop continues without navigation.
         try await waitForHost("Capability completion alone must start and repeat safety refresh", in: controller.view, timeout: .seconds(9)) {
-            fixture.api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count >= initialStatusReads + 3
+            self.safetyStatusReads(fixture.api) >= initialStatusReads + 3
         }
         XCTAssertEqual(selector.selectedSegmentIndex, panel)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -2281,8 +2443,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 }
             }
         }
-        let readsBeforeForeground = safetyStatusReads(fixture.api)
-        let discoveryReadsBeforeForeground = capabilityRequests(fixture.api).count
+        let requestsBeforeForeground = fixture.api.capturedRequests.count
         controller.rootView = try host(
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .background
         )
@@ -2295,12 +2456,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .active
         )
         // A restarted observer reads discovery first; the 5s status cadence
-        // does not, so this cannot be satisfied by a cadence tick.
+        // does not, so this cannot be satisfied by a cadence tick. Canonical
+        // passes never read discovery but do read the same status endpoint,
+        // once per `GET /api/printers/{id}`, so the observer's read is proven
+        // only by a status read after discovery beyond those passes' reads.
+        let printerPath = "/api/printers/\(fixture.printer.id)"
         try await waitForHost(
             "Foreground Filament must restart safety observation", in: controller.view, timeout: .seconds(15)
         ) {
-            self.capabilityRequests(fixture.api).count > discoveryReadsBeforeForeground
-                && self.safetyStatusReads(fixture.api) > readsBeforeForeground
+            let requests = Array(fixture.api.capturedRequests.dropFirst(requestsBeforeForeground))
+            guard let discovery = requests.firstIndex(where: {
+                $0.url?.path.hasSuffix("/backend-capabilities") == true
+            }) else { return false }
+            let canonicalPasses = requests.filter { $0.httpMethod ?? "GET" == "GET" && $0.url?.path == printerPath }.count
+            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > canonicalPasses
         }
         XCTAssertGreaterThanOrEqual(safetyStatusReads(fixture.api), 2)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -2559,7 +2728,38 @@ final class PrinterDetailPanelsTests: XCTestCase {
     }
 
     private func safetyStatusReads(_ api: MockAPIClient) -> Int {
-        api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count
+        Self.printerStatusReadCount(api.capturedRequests)
+    }
+
+    /// Counts `GET /api/printers/{id}/status`, the endpoint safety evidence is
+    /// read from. The canonical detail load reads it too, so this is a superset
+    /// of safety reads; other `/status` endpoints (auto-dispatch, failure
+    /// detection) are never counted.
+    static func printerStatusReadCount(_ requests: [URLRequest]) -> Int {
+        requests.filter { request in
+            guard request.httpMethod ?? "GET" == "GET",
+                  let parts = request.url?.path.split(separator: "/", omittingEmptySubsequences: false)
+            else { return false }
+            return parts.count == 5 && parts[0].isEmpty && parts[1] == "api" && parts[2] == "printers"
+                && !parts[3].isEmpty && parts[4] == "status"
+        }.count
+    }
+
+    func testSafetyStatusReadsCountOnlyPrinterStatus() throws {
+        let paths = [
+            "/api/printers/p1/status",
+            "/api/auto-dispatch/p1/status",
+            "/api/auto-dispatch/status",
+            "/api/failure-detection/status",
+            "/api/printers/p1/toolheads/0/status",
+            "/api/printers//status",
+            "/api/printers/p1/status/history",
+        ]
+        let requests = try paths.map { URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test" + $0))) }
+        XCTAssertEqual(Self.printerStatusReadCount(requests), 1)
+        var post = URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test/api/printers/p1/status")))
+        post.httpMethod = "POST"
+        XCTAssertEqual(Self.printerStatusReadCount([post]), 0)
     }
 
     private func detailRequests(_ api: MockAPIClient) -> [URLRequest] {

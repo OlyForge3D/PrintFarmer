@@ -79,6 +79,13 @@ public sealed class SlicePrintBridgeControllerTests : IDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         _dispatchClaimMock
+            .Setup(s => s.ReleaseClaimOnBackendRejectionAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<UploadAndPrintStage>(),
+                It.IsAny<UploadAndPrintFailureReason>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _dispatchClaimMock
             .Setup(s => s.RecordUnknownOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<string>(),
@@ -1080,6 +1087,9 @@ public sealed class SlicePrintBridgeControllerTests : IDisposable
 
         var statusResult = result.Should().BeOfType<ObjectResult>().Subject;
         statusResult.StatusCode.Should().Be(StatusCodes.Status502BadGateway);
+        string body = System.Text.Json.JsonSerializer.Serialize(statusResult.Value);
+        body.Should().NotContain("Connection refused", "backend text is never returned to the caller");
+        body.Should().Contain("Upload to the printer failed before the print started.");
     }
 
     // =========================================================================

@@ -89,6 +89,9 @@ internal sealed class PclJobHistoryPage
 internal sealed class PclStorageList
 {
     public List<PclStorage>? Items { get; set; }
+
+    /// <summary>False when the items predate the server's current printer connection.</summary>
+    public bool? Reported { get; set; }
 }
 
 /// <summary>A storage mount on a device.</summary>
@@ -101,6 +104,9 @@ internal sealed class PclStorage
     public string? Type { get; set; }
 
     public bool? ReadOnly { get; set; }
+
+    /// <summary>Bytes left; null when the printer reported no figure.</summary>
+    public long? FreeSpace { get; set; }
 }
 
 /// <summary>A directory listing.</summary>
@@ -163,6 +169,137 @@ internal sealed class PclProblem
     public string? Detail { get; set; }
 
     public int? Status { get; set; }
+
+    /// <summary>The registered error code (for example <c>core.printer/NOT_CONNECTED</c>).</summary>
+    public string? Code { get; set; }
+}
+
+/// <summary>A lifecycle command request (<c>POST /api/v1/devices/{id}/commands</c>).</summary>
+internal sealed class PclPrinterCommand
+{
+    public string? Verb { get; set; }
+
+    /// <summary>Idempotency key; deduplicates only while a command under it is still running.</summary>
+    public string? Key { get; set; }
+
+    /// <summary>Argument values as text; omitted for verbs that take none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? Args { get; set; }
+}
+
+/// <summary>The answer to a file upload (<c>PUT /api/v1/devices/{id}/files/content</c>).</summary>
+internal sealed class PclSendFileResult
+{
+    /// <summary>Where the file landed on the printer, storage-prefixed.</summary>
+    public string? Path { get; set; }
+
+    public PclTransfer? Transfer { get; set; }
+}
+
+/// <summary>The server's own storages (<c>GET /api/v1/storages</c>).</summary>
+internal sealed class PclServerStorageList
+{
+    public List<PclServerStorage>? Items { get; set; }
+}
+
+/// <summary>A storage resource declared on the Prusa Connect Local server.</summary>
+internal sealed class PclServerStorage
+{
+    public string? Name { get; set; }
+
+    /// <summary>Whether the storage accepts uploads.</summary>
+    public bool? Write { get; set; }
+
+    /// <summary>Extensions the storage type accepts; empty when it states no restriction.</summary>
+    public List<string>? AllowedExtensions { get; set; }
+}
+
+/// <summary>The answer to a server storage upload (<c>PUT /api/v1/storages/{storage}/content</c>).</summary>
+internal sealed class PclSavedObject
+{
+    public long? Bytes { get; set; }
+
+    /// <summary>Where the file was written, relative to the storage root.</summary>
+    public string? Path { get; set; }
+
+    public string? Sha256 { get; set; }
+}
+
+/// <summary>The status and parsed body of a server storage upload.</summary>
+/// <param name="StatusCode">The HTTP status returned by the server.</param>
+/// <param name="Result">The saved object for HTTP 200; null when absent or malformed.</param>
+/// <param name="Problem">The problem document for an error status, when supplied.</param>
+internal sealed record PclStorageUploadResponse(System.Net.HttpStatusCode StatusCode, PclSavedObject? Result, PclProblem? Problem);
+
+/// <summary>A request to send a server-held file to a printer (<c>POST /api/v1/devices/{id}/files</c>).</summary>
+internal sealed class PclDeviceUpload
+{
+    /// <summary>Where the file lands on the printer, storage-prefixed.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>The file's path inside <see cref="Storage"/>.</summary>
+    public string? Source { get; set; }
+
+    /// <summary>The server storage holding the file.</summary>
+    public string? Storage { get; set; }
+
+    /// <summary>Replace a file the printer already holds at <see cref="Path"/>.</summary>
+    public bool Replace { get; set; }
+}
+
+/// <summary>A file transfer to a printer, as it ended.</summary>
+internal sealed class PclTransfer
+{
+    public string? TransferId { get; set; }
+
+    /// <summary>One of queued, sending, done, failed, cancelled or interrupted.</summary>
+    public string? State { get; set; }
+
+    public long? BytesTotal { get; set; }
+
+    public long? BytesSent { get; set; }
+
+    public string? Reason { get; set; }
+
+    /// <summary>What the server could not establish about a finished transfer; never a failure.</summary>
+    public string? Warning { get; set; }
+}
+
+/// <summary>The printer's answer to a command.</summary>
+internal sealed class PclPrinterResult
+{
+    public bool? Ok { get; set; }
+
+    public string? CommandId { get; set; }
+
+    public bool? Duplicate { get; set; }
+
+    public bool? Pending { get; set; }
+
+    public string? FaultCode { get; set; }
+
+    public string? MachineReason { get; set; }
+}
+
+/// <summary>A durable command record (<c>GET /api/v1/commands/{command_id}</c>).</summary>
+internal sealed class PclHistoryCommand
+{
+    public string? CommandId { get; set; }
+
+    public string? Verb { get; set; }
+
+    public bool? Ok { get; set; }
+
+    /// <summary>Settled status; an open set, absent while the command is still running.</summary>
+    public string? Status { get; set; }
+
+    public bool? OutcomeUnknown { get; set; }
+
+    public DateTimeOffset? SettledAt { get; set; }
+
+    public string? FaultCode { get; set; }
+
+    public string? MachineReason { get; set; }
 }
 
 /// <summary>A CloudEvent envelope delivered over the event stream.</summary>

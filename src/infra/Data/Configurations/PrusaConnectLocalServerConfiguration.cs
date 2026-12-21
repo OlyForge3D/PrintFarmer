@@ -22,6 +22,20 @@ public class PrusaConnectLocalServerConfiguration : IEntityTypeConfiguration<Pru
     }
 }
 
+public class PrusaConnectLocalSyncLeaseConfiguration : IEntityTypeConfiguration<PrusaConnectLocalSyncLease>
+{
+    public void Configure(EntityTypeBuilder<PrusaConnectLocalSyncLease> builder)
+    {
+        _ = builder.ToTable("PrusaConnectLocalSyncLeases");
+        _ = builder.HasKey(l => l.Id);
+        _ = builder.Property(l => l.Id).ValueGeneratedNever();
+        _ = builder.Property(l => l.OwnerName).HasMaxLength(200);
+
+        // Acquisition only ever updates this row, so it must exist before the first sync.
+        _ = builder.HasData(new PrusaConnectLocalSyncLease { Id = PrusaConnectLocalSyncLease.SingletonId });
+    }
+}
+
 public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<PrusaConnectLocalDevice>
 {
     public void Configure(EntityTypeBuilder<PrusaConnectLocalDevice> builder)
@@ -34,6 +48,8 @@ public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<Pru
         _ = builder.Property(d => d.Firmware).HasMaxLength(100);
         _ = builder.Property(d => d.StateDetail).HasMaxLength(500);
         _ = builder.Property(d => d.State).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(d => d.RollbackSnapshot).HasMaxLength(4000);
+        _ = builder.Property(d => d.ResolvedBy).HasMaxLength(256);
         _ = builder.HasIndex(d => new { d.ServerId, d.DeviceId }).IsUnique();
         _ = builder.HasIndex(d => d.Serial);
 
@@ -43,5 +59,23 @@ public class PrusaConnectLocalDeviceConfiguration : IEntityTypeConfiguration<Pru
             .WithMany()
             .HasForeignKey(d => d.PrinterId)
             .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public class PrusaConnectLocalResolutionAuditEntryConfiguration : IEntityTypeConfiguration<PrusaConnectLocalResolutionAuditEntry>
+{
+    public void Configure(EntityTypeBuilder<PrusaConnectLocalResolutionAuditEntry> builder)
+    {
+        _ = builder.ToTable("PrusaConnectLocalResolutionAuditEntries");
+        _ = builder.HasKey(e => e.Id);
+        _ = builder.Property(e => e.Actor).IsRequired().HasMaxLength(256);
+        _ = builder.Property(e => e.Action).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(e => e.ServerName).HasMaxLength(200);
+        _ = builder.Property(e => e.DeviceName).HasMaxLength(200);
+        _ = builder.Property(e => e.PrinterName).HasMaxLength(256);
+        _ = builder.Property(e => e.PreviousBackend).HasConversion<string>().HasMaxLength(32);
+        _ = builder.Property(e => e.NewBackend).HasConversion<string>().HasMaxLength(32);
+        _ = builder.HasIndex(e => e.PrinterId);
+        _ = builder.HasIndex(e => e.OccurredAtUtc);
     }
 }

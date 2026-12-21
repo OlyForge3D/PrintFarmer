@@ -85,6 +85,74 @@ test('a same-file rerun stays separate even when its intermediate frames are bat
 });
 
 for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844 }]) {
+  test(`Focus omits the unsupported Emergency Stop note at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const printer = compactFleet[0];
+    await page.route('**/api/printers/backend-capabilities', route => route.fulfill({ json: compactFleet.map(item => ({
+      printerId: item.id, supportsControlOperations: true, supportsHistory: true, supportsFileList: true,
+      supportsEmergencyStop: false,
+    })) }));
+    await page.reload();
+    await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+    await expect(page.getByRole('heading', { name: printer.name, exact: true })).toBeVisible();
+    const controls = page.getByRole('group', { name: 'Primary printer controls' });
+    await expect(controls.getByRole('button', { name: 'Emergency Stop', exact: true })).toHaveCount(0);
+    await expect(controls.getByRole('button', { name: 'Cancel print…' })).toBeVisible();
+    await expect(page.getByText(/no emergency stop|power switch/i)).toHaveCount(0);
+    await expect(page.locator('.tsqd-parent-container')).toHaveCount(1);
+    await page.addStyleTag({ content: hideDevelopmentChrome });
+    const menuButton = page.getByRole('button', { name: `More actions for ${printer.name}` });
+    const menu = page.getByRole('menu', { name: `Actions for ${printer.name}` });
+    await menuButton.click();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    const screenshot = info.outputPath(`focus-unsupported-stop-${viewport.width}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true, style: hideDevelopmentChrome });
+    await info.attach(`focus-unsupported-stop-${viewport.width}`, { path: screenshot, contentType: 'image/png' });
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]);
+  });
+
+  test(`Detailed card and details sidebar omit the unsupported Emergency Stop note at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const requests = await mountCompactFleet(page);
+    const printer = compactFleet[0];
+    await page.route('**/api/printers/backend-capabilities', route => route.fulfill({ json: compactFleet.map(item => ({
+      printerId: item.id, supportsControlOperations: true, supportsHistory: true, supportsFileList: true,
+      supportsEmergencyStop: false,
+    })) }));
+    await page.goto('/printers?view=detailed');
+
+    const card = page.locator('article.pf-detailed-printer-card').filter({ hasText: printer.name }).first();
+    await expect(card).toBeVisible();
+    await expect(card.getByText(/no emergency stop|power switch/i)).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Emergency Stop', exact: true })).toHaveCount(0);
+    const cardScreenshot = info.outputPath(`detailed-card-unsupported-stop-${viewport.width}.png`);
+    await card.screenshot({ path: cardScreenshot, style: hideDevelopmentChrome });
+    await info.attach(`detailed-card-unsupported-stop-${viewport.width}`, {
+      path: cardScreenshot, contentType: 'image/png',
+    });
+
+    await page.goto('/printers?view=table');
+    await page.getByRole('button', { name: `Open details for ${printer.name}` }).click();
+    const sidebar = page.getByRole('complementary', { name: `${printer.name} details` });
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar.getByText(/no emergency stop|power switch/i)).toHaveCount(0);
+    await expect(sidebar.getByRole('button', { name: 'Emergency Stop', exact: true })).toHaveCount(0);
+    const sidebarScreenshot = info.outputPath(`details-sidebar-unsupported-stop-${viewport.width}.png`);
+    await sidebar.screenshot({ path: sidebarScreenshot, style: hideDevelopmentChrome });
+    await info.attach(`details-sidebar-unsupported-stop-${viewport.width}`, {
+      path: sidebarScreenshot, contentType: 'image/png',
+    });
+
+    expect(requests.errors).toEqual([]);
+    expect(requests.external).toEqual([]);
+    expect(requests.writes).toEqual([]);
+  });
+
   test(`compact fleet and Focus at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const requests = await mountCompactFleet(page);

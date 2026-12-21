@@ -3,6 +3,7 @@ using System.Text;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
+using Farm.Infrastructure.Services.Cameras;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Microsoft.Data.Sqlite;
@@ -737,23 +738,11 @@ public sealed class BedClearAcknowledgementService(
         }
 
         // Shadow evidence must never participate in the dispatch-critical transaction.
-        bool hasCamera;
-        try
-        {
-            hasCamera = await _db.Printers
-                .AsNoTracking()
-                .Where(candidate => candidate.Id == request.PrinterId)
-                .SelectMany(candidate => candidate.CameraLinks)
-                .AnyAsync(ct);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            _logger.LogError(
-                exception,
-                "Could not determine camera links for printer {PrinterId}; leaving evidence for the processor.",
-                request.PrinterId);
-            hasCamera = true;
-        }
+        bool hasCamera = await BedClearCameraLinks.AnyOrAssumeLinkedAsync(
+            _db,
+            request.PrinterId,
+            _logger,
+            ct);
 
         var detectorSample = new BedClearEvaluation
         {

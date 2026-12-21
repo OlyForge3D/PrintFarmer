@@ -13,11 +13,13 @@ namespace Farm.Infrastructure.Services.Queue.Dispatch;
 
 /// <summary>
 /// Orchestrates dispatch operations: scoring candidates and assigning jobs to printers.
-/// Delegates scoring to <see cref="IDispatchScorer"/> and job execution to
+/// Delegates scoring to <see cref="IDispatchScorer"/> (bed-clear confirmed dispatch to
+/// <see cref="IBedClearConfirmedDispatchScorer"/>) and job execution to
 /// <see cref="IPrintJobManagementService"/>.
 /// </summary>
 public class JobDispatchService(
     IDispatchScorer scorer,
+    IBedClearConfirmedDispatchScorer bedClearScorer,
     IPrintJobManagementService printJobManagement,
     ISpoolmanService spoolmanService,
     AppDbContext db,
@@ -151,12 +153,6 @@ public class JobDispatchService(
         {
             throw new InvalidOperationException(
                 "The reviewed dispatch-state revision is required for bed-clear dispatch.");
-        }
-
-        if (scorer is not IBedClearConfirmedDispatchScorer bedClearScorer)
-        {
-            throw new InvalidOperationException(
-                "Bed-clear confirmed dispatch scoring is unavailable.");
         }
 
         DispatchScore printerScore =

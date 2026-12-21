@@ -344,10 +344,16 @@ struct PrinterListView: View {
 private struct PresentedFarmSearch: ViewModifier {
     @Binding var text: String
     @Binding var isPresented: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func body(content: Content) -> some View {
+        let usesInlineSearch = FarmInlineSearchWorkaround.isNeeded(
+            sizeClass: sizeClass,
+            dynamicTypeSize: dynamicTypeSize
+        )
         Group {
-            if isPresented {
+            if isPresented && !usesInlineSearch {
                 content.searchable(
                     text: $text,
                     isPresented: $isPresented,
@@ -357,6 +363,118 @@ private struct PresentedFarmSearch: ViewModifier {
                 content
             }
         }
+        .modifier(FarmInlineSearchWorkaround(text: $text, isPresented: $isPresented, isActive: usesInlineSearch))
+    }
+}
+
+// MARK: - #4240 workaround (remove with #4255)
+
+/// From iOS 27.2 the floating search bar can keep its keyboard-up hit region over Farm after
+/// Return (#4240). In the affected configuration Farm uses this app-owned field instead.
+/// `isNeeded` is the only guard. To remove the workaround, delete this type and its use in
+/// `PresentedFarmSearch`, the UI-test launch argument, and FarmSearchTapUITests' canary.
+private struct FarmInlineSearchWorkaround: ViewModifier {
+    @Binding var text: String
+    @Binding var isPresented: Bool
+    let isActive: Bool
+    @FocusState private var isFocused: Bool
+
+    static func isNeeded(sizeClass: UserInterfaceSizeClass?, dynamicTypeSize: DynamicTypeSize) -> Bool {
+        guard #available(iOS 27.2, *) else { return false }
+        #if DEBUG
+        // Lets the #4255 canary observe the native bar on the current OS.
+        if UITestBootstrap.isEnabled,
+           CommandLine.arguments.contains(UITestBootstrap.nativeFarmSearchLaunchArgument) {
+            return false
+        }
+        #endif
+        return sizeClass == .compact && dynamicTypeSize.isAccessibilitySize
+    }
+
+    /// Inline search is presented exactly while the field is focused, apart from the moment
+    /// between a Search request and focus. An active query keeps the field visible, so Farm is
+    /// never filtered without it.
+    private var isShown: Bool {
+        isActive && (isPresented || !text.isEmpty)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isShown { field }
+            }
+            .onChange(of: isPresented) {
+                // A query already shows the field; otherwise its onAppear focuses it.
+                if isActive && isPresented && !text.isEmpty { isFocused = true }
+            }
+            .onChange(of: isFocused) {
+                // Tapping the field presents search; Return or any other dismissal ends it.
+                if isActive { isPresented = isFocused }
+            }
+            .onChange(of: isActive) {
+                // Native search must stay presented for a query that started inline.
+                isPresented = !isActive && !text.isEmpty
+            }
+    }
+
+    private var field: some View {
+        HStack(spacing: 4) {
+            TextField("Search printers", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isFocused)
+                .onAppear {
+                    // Only a Search request presents an unfocused field, so returning to Farm with a
+                    // kept query does not reopen the keyboard.
+                    if isPresented { isFocused = true }
+                }
+                .onSubmit { isFocused = false }
+                .frame(minHeight: RootNavigationChrome.minimumTouchTarget)
+                .accessibilityIdentifier("farm.search.field")
+
+            if !text.isEmpty {
+                button("Clear text", icon: "xmark.circle.fill") {
+                    // Presenting keeps the field shown while the emptied query hands focus back.
+                    isPresented = true
+                    text = ""
+                    isFocused = true
+                }
+                .foregroundStyle(Color.pfTextSecondary)
+                .accessibilityIdentifier("farm.search.clear")
+            }
+
+            button("Cancel search", icon: "xmark", action: cancel)
+                .accessibilityIdentifier("farm.search.cancel")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 4)
+        .background(Color.pfBackground)
+        .accessibilityAction(.escape, cancel)
+    }
+
+    private func cancel() {
+        isFocused = false
+        isPresented = false
+        text = ""
+    }
+
+    private func button(
+        _ title: LocalizedStringKey,
+        icon: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .labelStyle(.iconOnly)
+                .frame(
+                    minWidth: RootNavigationChrome.minimumTouchTarget,
+                    minHeight: RootNavigationChrome.minimumTouchTarget
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

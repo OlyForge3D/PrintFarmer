@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import PrintFarmer
 
@@ -246,6 +247,50 @@ final class AddSpoolViewModelTests: XCTestCase {
         viewModel.totalWeightG = 1000
         viewModel.spoolWeightG = -1
         await viewModel.saveSpool()
+        XCTAssertEqual(service.createSpoolCallCount, 0)
+    }
+
+    func testWeightCorrectionsNameTheInvalidFieldAndClearOnRestore() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage, "A zero spool weight is valid.")
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [0, -100, Double.nan, Double.infinity] {
+            viewModel.totalWeightG = invalid
+            XCTAssertEqual(viewModel.totalWeightMessage, AddSpoolViewModel.totalWeightCorrection)
+            XCTAssertNil(viewModel.spoolWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.totalWeightG = 750
+        XCTAssertNil(viewModel.totalWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [-1, Double.nan, -Double.infinity] {
+            viewModel.spoolWeightG = invalid
+            XCTAssertEqual(viewModel.spoolWeightMessage, AddSpoolViewModel.spoolWeightCorrection)
+            XCTAssertNil(viewModel.totalWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+        XCTAssertEqual(viewModel.selectedFilamentId, 42, "Corrections must keep the selection.")
+
+        await viewModel.saveSpool()
+        XCTAssertEqual(service.createSpoolCallCount, 1)
+        XCTAssertEqual(service.createSpoolCalledWith?.initialWeight, 750)
+    }
+
+    func testDirectSaveNamesTheInvalidWeight() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = -1
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, AddSpoolViewModel.spoolWeightCorrection)
+        viewModel.spoolWeightG = 0
+        viewModel.totalWeightG = .nan
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, AddSpoolViewModel.totalWeightCorrection)
         XCTAssertEqual(service.createSpoolCallCount, 0)
     }
 
@@ -511,5 +556,29 @@ final class AddSpoolViewModelTests: XCTestCase {
             location: nil, lotNumber: nil, archived: false, price: nil,
             comment: nil, hasNfcTag: nil, usedPercent: 0, remainingPercent: 100
         )
+    }
+}
+
+/// #4126: weight entry parsing shared by Add Spool and Barcode Intake.
+@MainActor
+final class WeightEntryFormatTests: XCTestCase {
+    func testWeightEntryNeverKeepsAStaleValueBehindItsText() throws {
+        let strategy = WeightEntryFormat().parseStrategy
+        for text in ["", "  ", "abc", "1.2.3", "12g"] {
+            XCTAssertNil(try strategy.parse(text), "'\(text)' must not parse to a weight")
+        }
+        XCTAssertEqual(try strategy.parse("750"), 750)
+        XCTAssertEqual(try strategy.parse("1."), 1, "A decimal point mid-entry must not flash a correction.")
+        XCTAssertEqual(try strategy.parse("0.5"), 0.5)
+        XCTAssertEqual(try strategy.parse(WeightEntryFormat().format(1000)), 1000)
+        XCTAssertEqual(WeightEntryFormat().format(nil), "")
+
+        var stored = 1000.0
+        let entry = Binding(get: { stored }, set: { stored = $0 }).weightEntry
+        entry.wrappedValue = nil
+        XCTAssertTrue(stored.isNaN, "A missing entry must be stored as an invalid weight.")
+        XCTAssertNil(entry.wrappedValue)
+        entry.wrappedValue = 750
+        XCTAssertEqual(stored, 750)
     }
 }

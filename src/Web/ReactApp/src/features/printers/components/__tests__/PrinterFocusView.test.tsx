@@ -107,6 +107,20 @@ describe('PrinterFocusView', () => {
     expect(mocks.warning).toHaveBeenCalledExactlyOnceWith('North accepted Cancel, but a print may still start. Check the printer.');
   });
 
+  it.each([
+    ['supported', { ...capabilities, supportsEmergencyStop: true }, true],
+    ['unknown (field absent)', capabilities, true],
+    ['loading', undefined, true],
+    ['unsupported', { ...capabilities, supportsEmergencyStop: false }, false],
+  ] as const)('shows the Focus Emergency Stop unless explicitly unsupported: %s', (_label, caps, visible) => {
+    render(<PrinterFocusView printer={printer} backendCapabilities={caps} onBack={mocks.back} history={{}} />, { wrapper: Wrapper });
+    const bar = within(screen.getByRole('group', { name: 'Primary printer controls' }));
+    expect(bar.queryAllByRole('button', { name: 'Emergency Stop' })).toHaveLength(visible ? 1 : 0);
+    expect(bar.queryByText(/no emergency stop/i)).not.toBeInTheDocument();
+    expect(bar.getByRole('button', { name: 'Cancel print…' })).toBeVisible();
+    expect(mocks.emergencyStop).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('exposes an independent immediate stop in the primary controls (mobile=%s)', async mobile => {
     mocks.mobile = mobile;
     render(page(), { wrapper: Wrapper });

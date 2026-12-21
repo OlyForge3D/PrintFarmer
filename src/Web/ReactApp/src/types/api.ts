@@ -802,6 +802,8 @@ export interface PrinterBackendCapabilitiesDto {
   supportsHomingXY?: boolean;
   supportsHomingZ?: boolean;
   supportsDisableMotors?: boolean;
+  /** Native emergency stop; absent on older servers, where Emergency Stop stays visible. */
+  supportsEmergencyStop?: boolean;
   supportsExtrusion?: boolean;
   supportsFilamentLoad?: boolean;
   supportsFilamentUnload?: boolean;
@@ -5626,6 +5628,9 @@ export type PrusaConnectLocalDeviceState =
   | 'Removed'
   | 'EnrollmentFailed';
 
+/** Outcome of a server's last sync. `Warning` means it succeeded but could not list every device. */
+export type PrusaConnectLocalSyncStatus = 'Never' | 'Succeeded' | 'Warning' | 'Failed';
+
 export interface PrusaConnectLocalServer {
   id: string;
   name: string;
@@ -5637,7 +5642,9 @@ export interface PrusaConnectLocalServer {
   updatedAtUtc: string;
   lastSyncAttemptAtUtc: string | null;
   lastSyncSucceededAtUtc: string | null;
+  /** A warning when `lastSyncStatus` is `Warning`, otherwise the failure. */
   lastSyncError: string | null;
+  lastSyncStatus: PrusaConnectLocalSyncStatus;
   deviceCount: number;
   enrolledCount: number;
   attentionCount: number;
@@ -5659,10 +5666,29 @@ export interface PrusaConnectLocalDevice {
   stateDetail: string | null;
   printerId: string | null;
   conflictPrinterId: string | null;
+  /** False when the last sync did not list this device, so `connected` is not current. */
+  listedByLastSync: boolean;
   printerName: string | null;
   conflictPrinterName: string | null;
   conflictServerName: string | null;
+  /** True when an administrator switched the linked printer to this device and can switch it back. */
+  canUndoResolution: boolean;
 }
+
+/** A printer a device may be. `unavailableReason` explains why it cannot be picked now. */
+export interface PrusaConnectLocalResolutionCandidate {
+  printerId: string;
+  name: string;
+  backend: 'PrusaLink' | 'PrusaConnectLocal';
+  modelName: string | null;
+  modelKnown: boolean;
+  isEnabled: boolean;
+  host: string | null;
+  unavailableReason: string | null;
+}
+
+/** Identify a device as an existing printer, or add it as a new one. */
+export type ResolvePrusaConnectLocalDeviceRequest = { printerId: string; addAsNew?: false } | { addAsNew: true };
 
 export interface CreatePrusaConnectLocalServerRequest {
   name: string;

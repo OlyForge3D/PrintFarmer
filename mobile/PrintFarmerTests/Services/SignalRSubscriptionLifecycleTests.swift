@@ -581,12 +581,22 @@ actor LifecycleControlledSleeper {
 }
 
 /// Observer that records every published connection state and
-/// exposes a continuation-based `waitFor(state:)` primitive. Never
-/// polls elapsed time.
+/// exposes a continuation-based `waitFor(state:afterCount:)`
+/// primitive. Never polls elapsed time. There is deliberately no
+/// unwatermarked wait: states recur and publication is asynchronous,
+/// so "present anywhere in the log" is satisfied vacuously (#3788).
 final class LifecycleStateObserver: @unchecked Sendable {
     private let lock = NSLock()
     private var states: [SignalRConnectionState] = []
     private var waiters: [(SignalRConnectionState, CheckedContinuation<Void, Never>)] = []
+    private let onWaiterParked: (@Sendable () -> Void)?
+
+    /// `onWaiterParked` fires once a wait's waiter is enqueued (after the
+    /// lock is released), letting tests prove a wait did not return early
+    /// without sleeping.
+    init(onWaiterParked: (@Sendable () -> Void)? = nil) {
+        self.onWaiterParked = onWaiterParked
+    }
 
     func append(_ state: SignalRConnectionState) {
         lock.lock()
@@ -611,6 +621,14 @@ final class LifecycleStateObserver: @unchecked Sendable {
     var last: SignalRConnectionState? { snapshot().last }
     func contains(_ s: SignalRConnectionState) -> Bool { snapshot().contains(s) }
 
+    /// Waiters parked and not yet matched. `append` removes matched waiters
+    /// under the lock before resuming them, so this proves synchronously which
+    /// states satisfied a wait.
+    var pendingWaiterCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return waiters.count
+    }
+
     /// Current number of recorded states. Callers capture this as a
     /// "watermark" *before* an action, then pass it to
     /// `waitFor(state:afterCount:)` so the wait can only be
@@ -622,19 +640,7 @@ final class LifecycleStateObserver: @unchecked Sendable {
         return states.count
     }
 
-    /// Await until `state` has been appended to the sequence. If it
-    /// is already present, returns immediately. Lock manipulation
-    /// happens in a sync helper because NSLock is unavailable from
-    /// async contexts.
-    func waitFor(state: SignalRConnectionState) async {
-        if _quickCheckAndPossiblyEnqueue(state) == .alreadyPresent { return }
-        await withCheckedContinuation { cont in
-            _enqueueWaiter(state: state, cont: cont)
-        }
-    }
-
-    /// Watermark-aware variant of `waitFor(state:)`: only completes
-    /// when `state` appears at an index `>= watermark`. If a
+    /// Await `state` at an index `>= watermark`. If a
     /// matching state was already appended at or after `watermark`,
     /// returns immediately; otherwise waits for the next matching
     /// append.
@@ -647,7 +653,7 @@ final class LifecycleStateObserver: @unchecked Sendable {
     /// arrives, the wait never returns, so the test cannot pass
     /// vacuously.
     ///
-    /// The existing waiter queue is reused: once a waiter is
+    /// Once a waiter is
     /// enqueued, the next matching `append` fires it, and by
     /// construction any append after enqueue occurs at an index
     /// `>= watermark` (states.count at enqueue time is already
@@ -660,27 +666,6 @@ final class LifecycleStateObserver: @unchecked Sendable {
     }
 
     private enum _Presence { case alreadyPresent, needsWaiter }
-
-    /// Synchronous helper: returns `.alreadyPresent` if `state` is
-    /// already recorded; otherwise `.needsWaiter` and the caller
-    /// must enqueue a continuation via `_enqueueWaiter`.
-    private func _quickCheckAndPossiblyEnqueue(_ state: SignalRConnectionState) -> _Presence {
-        lock.lock(); defer { lock.unlock() }
-        return states.contains(state) ? .alreadyPresent : .needsWaiter
-    }
-
-    private func _enqueueWaiter(state: SignalRConnectionState, cont: CheckedContinuation<Void, Never>) {
-        lock.lock()
-        // Re-check under the lock in case `append` fired between the
-        // quick-check and here.
-        if states.contains(state) {
-            lock.unlock()
-            cont.resume()
-            return
-        }
-        waiters.append((state, cont))
-        lock.unlock()
-    }
 
     /// Sync helper for `waitFor(state:afterCount:)`. Returns
     /// `.alreadyPresent` if `state` appears at any index
@@ -712,6 +697,7 @@ final class LifecycleStateObserver: @unchecked Sendable {
         }
         waiters.append((state, cont))
         lock.unlock()
+        onWaiterParked?()
     }
 }
 
@@ -1350,11 +1336,13 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
         let sub = recordStates(service, into: recorder)
         _ = sub
 
-        // `disconnect()` sets the intent flag and publishes `.disconnected`
-        // without ever attempting a connect, so the negotiate counter stays
-        // at zero and gives us an unambiguous baseline.
+        // `disconnect()` sets the intent flag without ever attempting a
+        // connect, so the negotiate counter stays at zero and gives us an
+        // unambiguous baseline. The service is already `.disconnected` and
+        // the hub de-duplicates same-state publishes, so only the seed is
+        // ever recorded.
         await service.disconnect()
-        await recorder.waitFor(state: .disconnected)
+        XCTAssertEqual(recorder.snapshot(), [.disconnected])
         let baseline = counter.value()
 
         await service.ensureConnected()
@@ -1369,6 +1357,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
             .disconnected,
             "an intentionally disconnected service must stay disconnected"
         )
+        XCTAssertEqual(recorder.snapshot(), [.disconnected])
     }
 
     /// Test A — negotiate always fails; the reconnect loop is proved
@@ -1432,8 +1421,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
         // as false and no-ops via the ownership check.
         let baselineSleeps = await sleeper.totalSleepEntries()
         let priorMax = service.lifecycleInvariants.snapshot().maxReconnectOwners
+        let disconnectedWatermark = recorder.count()
         await service.disconnect()
-        await recorder.waitFor(state: .disconnected)
+        await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
 
         // r12 blocker #2: deterministic tear-down barrier. Instead
         // of "wait a wall-clock window and hope no new sleep
@@ -1524,6 +1514,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
 
         // Disconnect while negotiate is suspended. This bumps
         // generation under `lifecycleSync` and enqueues `.disconnected`.
+        let disconnectedWatermark = recorder.count()
         await service.disconnect()
 
         // Release the negotiate response. `performConnect`'s
@@ -1535,7 +1526,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
 
         // Wait for `.disconnected` to actually arrive via the state
         // observer. This is the proof the transition applied.
-        await recorder.waitFor(state: .disconnected)
+        await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
 
         // r12 blocker #6a: prove the stale negotiate failure is
         // inert. After disconnect() bumped generation and the
@@ -1635,13 +1626,14 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 // the socket but mock cancel is a no-op so receive stays
                 // parked; the r9 post-receive gen guard is what must
                 // reject the stale frame.
+                let disconnectedWatermark = recorder.count()
                 await service.disconnect()
                 // Release the stale frame. sendHandshake resumes from
                 // receive, hits `checkGenerationStillCurrent(myGen)` at
                 // line 446 and throws.
                 mockWS.completeReceive(with: .string("{}\u{1e}"))
                 _ = await connectTask.value
-                await recorder.waitFor(state: .disconnected)
+                await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         }
 
         // r12 blocker #6b: prove the stale generation frame is inert.
@@ -1863,6 +1855,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 Task { await sleeper.release() }
             }
         ) {
+                let connectedWatermark = recorder.count()
                 let connectTask = Task { try? await service.connect() }
 
                 // 1. Handshake receive parks first — release with a
@@ -1871,7 +1864,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 mockWS.completeReceive(with: .string("{}\u{1e}"))
 
                 _ = await connectTask.value
-                await recorder.waitFor(state: .connected)
+                await recorder.waitFor(state: .connected, afterCount: connectedWatermark)
 
                 // 2. Receive loop has now called `receive()` again.
                 //    Feed it a type-7 close frame — the SAME call path
@@ -1880,18 +1873,20 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 //    `lifecycleSync` → `scheduleReconnect`.
                 await mockWS.waitForReceiveCall()
                 let closeFrame = "{\"type\":7,\"error\":\"server-close\"}\u{1e}"
+                let reconnectingWatermark = recorder.count()
                 mockWS.completeReceive(with: .string(closeFrame))
 
                 // 3. `.reconnecting` must publish exactly once and the
                 //    reconnect task must park in the sleeper. If the
                 //    nested lifecycleSync wedged, none of this happens
                 //    and the group timeout branch fires.
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
                 await sleeper.waitForNextSleep()
 
                 // 4. Clean halt.
+                let disconnectedWatermark = recorder.count()
                 await service.disconnect()
-                await recorder.waitFor(state: .disconnected)
+                await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         }
 
         // r12 blocker #3 + r15 (Hicks item 4/8): prove the type-7
@@ -2006,11 +2001,12 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
             }
         ) {
                 // 1. First connect fails on 500 → schedules reconnect.
+                let reconnectingWatermark = recorder.count()
                 do {
                     try await service.connect()
                     XCTFail("connect() should have thrown on 500")
                 } catch {}
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
                 await sleeper.waitForNextSleep()
 
                 // 2. Release the sleeper — reconnect's performConnect
@@ -2021,8 +2017,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 //    handshake response → `.connected` publishes and
                 //    Step-4 releases the reconnect token (r10 B2a).
                 await mockWS.waitForReceiveCall()
+                let connectedWatermark = recorder.count()
                 mockWS.completeReceive(with: .string("{}\u{1e}"))
-                await recorder.waitFor(state: .connected)
+                await recorder.waitFor(state: .connected, afterCount: connectedWatermark)
 
                 // 4. Snapshot the sleeper baseline BEFORE we fail the
                 //    receive. Then simulate an immediate transport
@@ -2033,6 +2030,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 //    advance.
                 let baselineSleeps = await sleeper.totalSleepEntries()
                 await mockWS.waitForReceiveCall()
+                let secondReconnectingWatermark = recorder.count()
                 mockWS.failReceive(with: URLError(.networkConnectionLost))
 
                 // 5. Deterministic barrier: a NEW sleep MUST enroll
@@ -2044,7 +2042,7 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 //    is used only as a FAILURE ceiling, never as
                 //    evidence of absence.
                 await sleeper.waitForSleepAfter(baseline: baselineSleeps)
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: secondReconnectingWatermark)
 
                 // r12 blocker #5: receive-error handoff proof. At
                 // THIS point the reconnect owner has enrolled and
@@ -2077,8 +2075,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 XCTAssertLessThanOrEqual(inv.maxReceiveLoops, 1, "max concurrent receive loops must be <= 1; observed \(inv.maxReceiveLoops)")
 
                 // 6. Clean halt.
+                let disconnectedWatermark = recorder.count()
                 await service.disconnect()
-                await recorder.waitFor(state: .disconnected)
+                await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         }
 
         let states = recorder.snapshot()
@@ -2182,19 +2181,21 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
         ) {
                 // 1. First connect: succeeds, .connected published,
                 //    firstMock parked in the connected-loop receive().
+                let connectedWatermark = recorder.count()
                 let firstConnect = Task { try? await service.connect() }
                 await firstMock.waitForReceiveCall()               // handshake receive
                 firstMock.completeReceive(with: .string("{}\u{1e}"))
                 _ = await firstConnect.value
-                await recorder.waitFor(state: .connected)
+                await recorder.waitFor(state: .connected, afterCount: connectedWatermark)
                 await firstMock.waitForReceiveCall()               // connected-loop receive
 
                 // 2. Fail firstMock. scheduleReconnect fires, its own
                 //    tearDownLocked cancels firstMock (not the proof),
                 //    state -> .reconnecting, reconnect body parks in
                 //    the sleeper.
+                let reconnectingWatermark = recorder.count()
                 firstMock.failReceive(with: URLError(.networkConnectionLost))
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
                 await sleeper.waitForNextSleep()
 
                 // 3. Release the sleeper. The reconnect body's
@@ -2266,8 +2267,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 thirdMock.completeReceive(with: .string("{}\u{1e}"))
                 _ = await thirdConnect.value
 
+                let disconnectedWatermark = recorder.count()
                 await service.disconnect()
-                await recorder.waitFor(state: .disconnected)
+                await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         }
     }
 
@@ -2336,16 +2338,18 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
             }
         ) {
                 // Phase 1: initial connect handshake → connected via mockA.
+                let connectedWatermark = recorder.count()
                 let connectTask = Task { try? await service.connect() }
                 await mockA.waitForReceiveCall()
                 mockA.completeReceive(with: .string("{}\u{1e}"))
                 _ = await connectTask.value
-                await recorder.waitFor(state: .connected)
+                await recorder.waitFor(state: .connected, afterCount: connectedWatermark)
 
                 // Phase 2: type-7 close frame on mockA → scheduleReconnect.
                 await mockA.waitForReceiveCall()
+                let reconnectingWatermark = recorder.count()
                 mockA.completeReceive(with: .string("{\"type\":7,\"error\":\"server-close\"}\u{1e}"))
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
                 await sleeper.waitForNextSleep()
 
                 // Snapshot at handoff-mid: previous transport torn
@@ -2363,19 +2367,21 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 // `.connected` again.
                 await sleeper.release()
                 await mockB.waitForReceiveCall()
+                let secondConnectedWatermark = recorder.count()
                 mockB.completeReceive(with: .string("{}\u{1e}"))
-                await recorder.waitFor(state: .connected)
+                await recorder.waitFor(state: .connected, afterCount: secondConnectedWatermark)
 
                 // Phase 4: mockB's connected receive-loop parks → fail
                 // it with URLError. This is the "immediate receive
                 // error on the new transport" leg.
                 let baselineSleeps = await sleeper.totalSleepEntries()
                 await mockB.waitForReceiveCall()
+                let secondReconnectingWatermark = recorder.count()
                 mockB.failReceive(with: URLError(.networkConnectionLost))
 
                 // Deterministic barrier: another reconnect enrolls.
                 await sleeper.waitForSleepAfter(baseline: baselineSleeps)
-                await recorder.waitFor(state: .reconnecting)
+                await recorder.waitFor(state: .reconnecting, afterCount: secondReconnectingWatermark)
 
                 // Snapshot at second handoff: r15 (Hicks item 8) —
                 // exact deltas, not lower bounds. Two reconnect
@@ -2405,8 +2411,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                 XCTAssertEqual(secondInv.maxReceiveLoops, 1,
                                "max concurrent receive loops must be exactly 1; observed \(secondInv.maxReceiveLoops)")
 
+                let disconnectedWatermark = recorder.count()
                 await service.disconnect()
-                await recorder.waitFor(state: .disconnected)
+                await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         }
     }
 
@@ -2623,11 +2630,12 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
             testCase: self,
             releaseGates: { mockA.completeReceive(with: .string("{}\u{1e}")) }
         ) {
+                let connectedWatermark = recorderA.count()
                 let connectTask = Task { try? await serviceA.connect() }
                 await mockA.waitForReceiveCall()
                 mockA.completeReceive(with: .string("{}\u{1e}"))
                 _ = await connectTask.value
-                await recorderA.waitFor(state: .connected)
+                await recorderA.waitFor(state: .connected, afterCount: connectedWatermark)
         }
 
         // Service A: counters must show activity.
@@ -2657,8 +2665,9 @@ final class SignalRServiceRealTransportLifecycleTests: XCTestCase {
                       "service A's own subscriber must observe .connected; observed \(recorderA.snapshot())")
 
         // Independent teardown: disconnect A, B still untouched.
+        let disconnectedWatermark = recorderA.count()
         await serviceA.disconnect()
-        await recorderA.waitFor(state: .disconnected)
+        await recorderA.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
         await serviceA.lifecycleInvariants.waitForTransportsZero()
         let invBFinal = serviceB.lifecycleInvariants.snapshot()
         XCTAssertEqual(invBFinal.transportEnterCount, 0,
@@ -3402,12 +3411,13 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
                 }
             }
         ) {
+            let reconnectingWatermark = states.count()
             do {
                 try await service.connect()
                 XCTFail("initial negotiate must fail")
             } catch {
             }
-            await states.waitFor(state: .reconnecting)
+            await states.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
             await sleeper.waitForNextSleep()
             await lifecycle.awaitEvent("ownerCreated")
             if Task.isCancelled { return }
@@ -3420,17 +3430,19 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             lifecycle.blockNextHandoffOpen()
             await sleeper.release()
             await socket.waitForReceiveEnrollments(count: 1)
+            let connectedWatermark = states.count()
             socket.completeReceive(with: .string("{}\u{1e}"))
-            await states.waitFor(state: .connected)
+            await states.waitFor(state: .connected, afterCount: connectedWatermark)
             await socket.waitForReceiveEnrollments(count: 2)
             await lifecycle.awaitEvent("handoffOpen") { $0.ownerID == ownerA }
 
             let receiveStarted = lifecycle.events().last { $0.kind == "receiveStarted" }!
+            let secondReconnectingWatermark = states.count()
             socket.failReceive(with: URLError(.networkConnectionLost))
             await lifecycle.awaitEvent("receiveCompleted") {
                 $0.taskID == receiveStarted.payload.taskID
             }
-            await states.waitFor(state: .reconnecting)
+            await states.waitFor(state: .reconnecting, afterCount: secondReconnectingWatermark)
             XCTAssertFalse(
                 lifecycle.events().contains {
                     $0.kind == "ownerCreated" && $0.payload.taskID != ownerA
@@ -3458,8 +3470,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
                 ]
             )
 
+            let disconnectedWatermark = states.count()
             await service.disconnect()
-            await states.waitFor(state: .disconnected)
+            await states.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
             await service.lifecycleInvariants.waitForReconnectOwnersZero()
             let snapshot = service.lifecycleInvariants.snapshot()
             XCTAssertEqual(snapshot.reconnectOwnerEnterCount, 2)
@@ -3521,14 +3534,16 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
                 }
             }
         ) {
+            let connectedWatermark = states.count()
             let firstConnect = Task { try? await service.connect() }
             await socket1.waitForReceiveEnrollments(count: 1)
             socket1.completeReceive(with: .string("{}\u{1e}"))
             _ = await firstConnect.value
-            await states.waitFor(state: .connected)
+            await states.waitFor(state: .connected, afterCount: connectedWatermark)
             await socket1.waitForReceiveEnrollments(count: 2)
+            let reconnectingWatermark = states.count()
             socket1.failReceive(with: URLError(.networkConnectionLost))
-            await states.waitFor(state: .reconnecting)
+            await states.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
             await sleeper.waitForNextSleep()
             await lifecycle.awaitEvent("ownerCreated")
             if Task.isCancelled { return }
@@ -3648,13 +3663,15 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
                 )
             }
 
+            let secondConnectedWatermark = states.count()
             socket3.completeReceive(with: .string("{}\u{1e}"))
             _ = await replacementConnect.value
-            await states.waitFor(state: .connected)
+            await states.waitFor(state: .connected, afterCount: secondConnectedWatermark)
             await socket3.waitForReceiveEnrollments(count: 2)
+            let disconnectedWatermark = states.count()
             await service.disconnect()
             await socket3.waitForCancellations()
-            await states.waitFor(state: .disconnected)
+            await states.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
 
             // #809: gate the final snapshot on all three family barriers
             // so the outgoing W3 receive loop's `defer { exitReceiveLoop() }`
@@ -3721,11 +3738,12 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
                 }
             }
         ) {
+            let connectedWatermark = states.count()
             let connect = Task { try? await service.connect() }
             await socket1.waitForReceiveEnrollments(count: 1)
             socket1.completeReceive(with: .string("{}\u{1e}"))
             _ = await connect.value
-            await states.waitFor(state: .connected)
+            await states.waitFor(state: .connected, afterCount: connectedWatermark)
             await socket1.waitForReceiveEnrollments(count: 2)
             let beforeType7 = service.lifecycleInvariants.snapshot()
             XCTAssertEqual(states.snapshot(), [.disconnected, .connecting, .connected])
@@ -3737,8 +3755,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             XCTAssertEqual(beforeType7.receiveLoopExitCount, 0)
             XCTAssertEqual(beforeType7.reconnectOwnerEnterCount, 0)
 
+            let reconnectingWatermark = states.count()
             socket1.completeReceive(with: .string("{\"type\":7,\"error\":\"server-close\"}\u{1e}"))
-            await states.waitFor(state: .reconnecting)
+            await states.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
             await sleeper.waitForNextSleep()
             await lifecycle.awaitEvent("ownerCreated")
             if Task.isCancelled { return }
@@ -3766,8 +3785,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             lifecycle.blockNextHandoffOpen()
             await sleeper.release()
             await socket2.waitForReceiveEnrollments(count: 1)
+            let secondConnectedWatermark = states.count()
             socket2.completeReceive(with: .string("{}\u{1e}"))
-            await states.waitFor(state: .connected)
+            await states.waitFor(state: .connected, afterCount: secondConnectedWatermark)
             await socket2.waitForReceiveEnrollments(count: 2)
             await lifecycle.awaitEvent("handoffOpen") { $0.ownerID == ownerA }
             let receiveStarted = lifecycle.events().last { $0.kind == "receiveStarted" }!
@@ -3913,11 +3933,12 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             }
         ) {
             // Phase 1: cold connect handshake via mockA → `.connected`.
+            let connectedWatermark = recorder.count()
             let connectTask = Task { try? await service.connect() }
             await mockA.waitForReceiveCall()
             mockA.completeReceive(with: .string("{}\u{1e}"))
             _ = await connectTask.value
-            await recorder.waitFor(state: .connected)
+            await recorder.waitFor(state: .connected, afterCount: connectedWatermark)
 
             // Cold connect publishes `.connecting` then `.connected`; both
             // are no-ops for the gap refresh. Drain the VM's two edges and
@@ -3930,8 +3951,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
 
             // Phase 2: type-7 close frame on mockA → `.reconnecting`.
             await mockA.waitForReceiveCall()
+            let reconnectingWatermark = recorder.count()
             mockA.completeReceive(with: .string("{\"type\":7,\"error\":\"server-close\"}\u{1e}"))
-            await recorder.waitFor(state: .reconnecting)
+            await recorder.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
             await sleeper.waitForNextSleep()
 
             // VM edge `.connected -> .reconnecting` — no refresh.
@@ -3953,8 +3975,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             // completes the handshake, republishing `.connected`.
             await sleeper.release()
             await mockB.waitForReceiveCall()
+            let secondConnectedWatermark = recorder.count()
             mockB.completeReceive(with: .string("{}\u{1e}"))
-            await recorder.waitFor(state: .connected)
+            await recorder.waitFor(state: .connected, afterCount: secondConnectedWatermark)
 
             // VM edge `.reconnecting -> .connected` — EXACTLY ONE refresh.
             await callbackQueue.waitForCount(1)
@@ -3972,9 +3995,10 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             // assignment (requirement 9).
             let baselineSleeps = await sleeper.totalSleepEntries()
             await mockB.waitForReceiveCall()
+            let secondReconnectingWatermark = recorder.count()
             mockB.failReceive(with: URLError(.networkConnectionLost))
             await sleeper.waitForSleepAfter(baseline: baselineSleeps)
-            await recorder.waitFor(state: .reconnecting)
+            await recorder.waitFor(state: .reconnecting, afterCount: secondReconnectingWatermark)
 
             // VM edge `.connected -> .reconnecting` — still NO refresh (no
             // completed reconnect followed the receive-error in this test).
@@ -4008,8 +4032,9 @@ final class SignalRServiceBindingHarnessTests: XCTestCase {
             XCTAssertEqual(secondInv.maxReceiveLoops, 1,
                            "max concurrent receive loops must be exactly 1; observed \(secondInv.maxReceiveLoops)")
 
+            let disconnectedWatermark = recorder.count()
             await service.disconnect()
-            await recorder.waitFor(state: .disconnected)
+            await recorder.waitFor(state: .disconnected, afterCount: disconnectedWatermark)
 
             // Explicit proxy-cancellation proof (requirement 9): teardown
             // cancelled each socket's registered receive proxy exactly once.
@@ -4530,11 +4555,12 @@ final class SignalRHandshakeTrailingRecordsTests: XCTestCase {
             attentionEnabled: true
         )
 
+        let connectedWatermark = states.count()
         let coldConnect = Task { try await service.connect() }
         await firstSocket.waitForReceiveCall()
         firstSocket.completeReceive(with: .string("{}\u{1e}"))
         try await coldConnect.value
-        await states.waitFor(state: .connected)
+        await states.waitFor(state: .connected, afterCount: connectedWatermark)
         await callbackQueue.waitForCount(2)
         await callbackQueue.runNext()
         await callbackQueue.runNext()
@@ -4542,8 +4568,9 @@ final class SignalRHandshakeTrailingRecordsTests: XCTestCase {
         XCTAssertEqual(coldLoadCount, 0)
 
         await firstSocket.waitForReceiveEnrollments(count: 2)
+        let reconnectingWatermark = states.count()
         firstSocket.failReceive(with: URLError(.networkConnectionLost))
-        await states.waitFor(state: .reconnecting)
+        await states.waitFor(state: .reconnecting, afterCount: reconnectingWatermark)
         await sleeper.waitForNextSleep()
         await callbackQueue.waitForCount(1)
         await callbackQueue.runNext()
@@ -5750,6 +5777,45 @@ private final class FinalDeferGate: @unchecked Sendable {
         }
         blockedWaiters.append(cont)
         lock.unlock()
+    }
+}
+
+final class LifecycleStateObserverWatermarkTests: XCTestCase {
+    func testWaitAfterCount_ignoresSeededStateAndReturnsOnPostWatermarkAppend() async {
+        let settled = LifecycleSignal()
+        let events = LockedStringSequence()
+        let observer = LifecycleStateObserver(onWaiterParked: {
+            events.append("parked")
+            settled.signal()
+        })
+        observer.append(.disconnected)
+        let watermark = observer.count()
+
+        let waiter = Task {
+            await observer.waitFor(state: .disconnected, afterCount: watermark)
+            events.append("returned")
+            settled.signal()
+        }
+
+        await settled.wait()
+        XCTAssertEqual(observer.pendingWaiterCount, 1, "the seeded state must not satisfy the wait")
+        observer.append(.connecting)
+        XCTAssertEqual(observer.pendingWaiterCount, 1, "a non-matching state must not satisfy the wait")
+        XCTAssertEqual(events.snapshot(), ["parked"])
+
+        events.append("appended")
+        observer.append(.disconnected)
+        XCTAssertEqual(observer.pendingWaiterCount, 0, "the matching post-watermark state must satisfy the wait")
+        await waiter.value
+        XCTAssertEqual(events.snapshot(), ["parked", "appended", "returned"])
+    }
+
+    func testWaitAfterCount_returnsImmediatelyWhenStateAlreadyPastWatermark() async {
+        let observer = LifecycleStateObserver(onWaiterParked: { XCTFail("wait should not park") })
+        observer.append(.disconnected)
+        let watermark = observer.count()
+        observer.append(.connected)
+        await observer.waitFor(state: .connected, afterCount: watermark)
     }
 }
 
