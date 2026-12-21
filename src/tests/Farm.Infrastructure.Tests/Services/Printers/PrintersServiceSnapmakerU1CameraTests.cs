@@ -114,6 +114,55 @@ public class PrintersServiceSnapmakerU1CameraTests
         handler.RequestUrl.Should().Be("http://primary.local/snapshot.jpg");
     }
 
+    [Theory]
+    [InlineData("http://voron.local:7125/webcam/?action=snapshot", true)]
+    [InlineData("HTTP://VORON.LOCAL:7125/webcam/?action=snapshot", true)]
+    [InlineData("http://camera.local/snapshot.jpg", false)]
+    [InlineData("http://voron.local/webcam/?action=snapshot", false)]
+    [InlineData("https://voron.local:7125/webcam/?action=snapshot", false)]
+    [InlineData("http://voron.local.attacker.example:7125/snapshot.jpg", false)]
+    public async Task GetCameraSnapshotAsync_ConfiguredCamera_SendsBackendApiKeyOnlyToBackendOrigin(string snapshotUrl, bool expectKey)
+    {
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        printer.ApiKey = "synthetic-backend-key";
+        byte[] image = [0xff, 0xd8, 0xff, 0xd9];
+        List<Camera> cameras =
+        [
+            new Camera
+            {
+                Id = Guid.NewGuid(),
+                PrinterLinks = { new CameraPrinter { PrinterId = printer.Id, IsPrimary = true } },
+                Name = "camera",
+                IsEnabled = true,
+                Source = CameraSource.Standalone,
+                SnapshotUrl = snapshotUrl,
+            },
+        ];
+        var backendClients = new Mock<IBackendClientFactory>();
+        backendClients.Setup(factory => factory.GetClient(PrinterBackend.Moonraker))
+            .Throws(new InvalidOperationException("plugin unavailable"));
+        using var handler = new SnapshotHandler(image);
+        using var http = new HttpClient(handler);
+        var httpClients = new Mock<IHttpClientFactory>();
+        httpClients.Setup(factory => factory.CreateClient("VettedEgress")).Returns(http);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await CreateServiceAsync(
+            db, printer, cameras, CreateDetectionClient((null, null)).Object, backendClients.Object, httpClients.Object);
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().Equal(image);
+        httpClients.Verify(factory => factory.CreateClient("VettedEgress"), Times.Once);
+        if (expectKey)
+        {
+            handler.ApiKey.Should().Be("synthetic-backend-key");
+        }
+        else
+        {
+            handler.ApiKey.Should().BeNull("the backend credential must not reach a camera on another origin");
+        }
+    }
+
     private static Mock<ISupportsConfiguredCameraDetection> CreateDetectionClient((string? StreamUrl, string? SnapshotUrl) urls)
     {
         var detection = new Mock<ISupportsConfiguredCameraDetection>();
@@ -221,9 +270,12 @@ public class PrintersServiceSnapmakerU1CameraTests
     {
         public string? RequestUrl { get; private set; }
 
+        public string? ApiKey { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestUrl = request.RequestUri?.ToString();
+            ApiKey = request.Headers.TryGetValues("X-Api-Key", out IEnumerable<string>? values) ? string.Join(",", values) : null;
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(image),

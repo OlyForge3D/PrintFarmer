@@ -386,6 +386,17 @@ internal static class ProgramHelpers
         // SlicerDbContext initialization is handled by SlicerDbInitializationHostedService
         // registered in AddSlicerModule().
 
+        // Protect legacy plaintext credentials before requests are served. Failures are reported
+        // through the credential-encryption health check and never block startup.
+        try
+        {
+            await sp.GetRequiredService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>().RunAsync();
+        }
+        catch (Exception)
+        {
+            app.Logger.LogWarning("[Startup] Sensitive data backfill did not complete (non-fatal)");
+        }
+
         // After the DB schema exists and seeding has completed, apply environment-based settings initialization.
         try
         {

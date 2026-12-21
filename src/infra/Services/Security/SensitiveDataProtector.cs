@@ -15,7 +15,7 @@ public class SensitiveDataProtector : ISensitiveDataProtector
     /// <summary>
     /// Purpose string for the data protector - used to isolate encryption keys.
     /// </summary>
-    private const string Purpose = "PrintFarmer.SensitiveData.v1";
+    public const string Purpose = "PrintFarmer.SensitiveData.v1";
 
     public SensitiveDataProtector(
         IDataProtectionProvider dataProtectionProvider,

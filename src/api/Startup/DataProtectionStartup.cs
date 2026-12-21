@@ -39,6 +39,8 @@ public static class DataProtectionStartup
         // Register sensitive data encryption service
         services.AddSingleton<Farm.Infrastructure.Services.Security.ISensitiveDataProtector,
             Farm.Infrastructure.Services.Security.SensitiveDataProtector>();
+        services.AddSingleton<Farm.Infrastructure.Services.Security.SensitiveDataBackfillStatus>();
+        services.AddScoped<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>();
 
         return services;
     }

@@ -3621,7 +3621,11 @@ public class PrintersService(
             if (!string.IsNullOrWhiteSpace(snapshotUrl))
             {
                 // A Prusa Connect Local API key is a server bearer token; never send it to a configured camera.
-                string? apiKey = (PrinterBackend)p.Backend == PrinterBackend.PrusaConnectLocal ? null : p.ApiKey;
+                // Other backend keys are only sent to the printer backend's own origin (scheme, host, port).
+                string? apiKey = (PrinterBackend)p.Backend != PrinterBackend.PrusaConnectLocal &&
+                    IsSameOrigin(snapshotUrl, p.BackendUrl)
+                    ? p.ApiKey
+                    : null;
                 return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, ct).ConfigureAwait(false);
             }
 
@@ -3658,7 +3662,7 @@ public class PrintersService(
     {
         try
         {
-            HttpClient client = _httpClientFactory.CreateClient();
+            HttpClient client = _httpClientFactory.CreateClient("VettedEgress");
             using HttpRequestMessage req = new(HttpMethod.Get, url);
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
@@ -3674,6 +3678,20 @@ public class PrintersService(
             _logger.LogDebug("Failed to fetch configured camera snapshot: {ExceptionType}", ex.GetType().Name);
             return null;
         }
+    }
+
+    internal static bool IsSameOrigin(string url, string? backendUrl)
+    {
+        if (string.IsNullOrWhiteSpace(backendUrl) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out Uri? target) ||
+            !Uri.TryCreate(backendUrl, UriKind.Absolute, out Uri? backend))
+        {
+            return false;
+        }
+
+        return string.Equals(target.Scheme, backend.Scheme, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(target.IdnHost, backend.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+            target.Port == backend.Port;
     }
 
     public async Task<(string? StreamUrl, string? SnapshotUrl)> GetCameraUrlsForPrinterAsync(Guid id, CancellationToken ct)
