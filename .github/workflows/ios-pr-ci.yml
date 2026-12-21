@@ -573,6 +573,30 @@ jobs:
             -resultBundlePath "build-${{ matrix.key }}/Login.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/Login.log"
 
+      # About 12 minutes of large-text entry; its own budget keeps shard 1's
+      # retry headroom (#4289).
+      - name: Run barcode intake measurement XCUI
+        id: barcode-intake-xcui
+        if: ${{ matrix.shard == 1 && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure') }}
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath "build-${{ matrix.key }}" \
+            -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            -only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            -resultBundlePath "build-${{ matrix.key }}/BarcodeIntake.xcresult" \
+            2>&1 | tee "build-${{ matrix.key }}/BarcodeIntake.log"
+
       - name: Run scan lifecycle XCUI
         id: scan-lifecycle
         if: matrix.shard == 2
@@ -596,7 +620,7 @@ jobs:
             2>&1 | tee "build-${{ matrix.key }}/ScanLifecycle.log"
 
       - name: Run XCUI shard
-        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure') }}
+        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure') }}
         timeout-minutes: 25
         env:
           SELECTORS: ${{ matrix.selectors }}
@@ -605,6 +629,15 @@ jobs:
           read -r -a selectors <<< "$SELECTORS"
           if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" ]]; then
             selectors=("${selectors[@]:1}")
+          fi
+          if [[ "${{ matrix.shard }}" == "1" ]]; then
+            remaining=()
+            for selector in "${selectors[@]}"; do
+              if [[ "$selector" != "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests" ]]; then
+                remaining+=("$selector")
+              fi
+            done
+            selectors=("${remaining[@]}")
           fi
           python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
             -project PrintFarmer.xcodeproj \
@@ -647,6 +680,14 @@ jobs:
             mobile/build-${{ matrix.key }}/Login-retry.xcresult
             mobile/build-${{ matrix.key }}/Login-retry.events.jsonl
             mobile/build-${{ matrix.key }}/Login-retry.timing.json
+            mobile/build-${{ matrix.key }}/BarcodeIntake.xcresult
+            mobile/build-${{ matrix.key }}/BarcodeIntake.log
+            mobile/build-${{ matrix.key }}/BarcodeIntake.events.jsonl
+            mobile/build-${{ matrix.key }}/BarcodeIntake.timing.json
+            mobile/build-${{ matrix.key }}/BarcodeIntake-first.timing.json
+            mobile/build-${{ matrix.key }}/BarcodeIntake-retry.xcresult
+            mobile/build-${{ matrix.key }}/BarcodeIntake-retry.events.jsonl
+            mobile/build-${{ matrix.key }}/BarcodeIntake-retry.timing.json
             mobile/build-${{ matrix.key }}/ScanLifecycle.xcresult
             mobile/build-${{ matrix.key }}/ScanLifecycle.log
             mobile/build-${{ matrix.key }}/ScanLifecycle.events.jsonl
