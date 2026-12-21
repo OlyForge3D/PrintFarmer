@@ -724,6 +724,9 @@ App
      so a stepper disable or move made at the printer is bounded only by the 10-minute lifetime; a
      busy state the printer starts itself within that grace is attributed to the jog; and while the
      event stream is live, a fast power cycle is only seen at the next device read (30 seconds).
+     Conversely, the jog buttons stay disabled after an accepted Home on a device that reports no
+     capability epoch, with no on-screen reason in Expert help mode (Guided mode keeps showing
+     "Not homed"); that fails safe and the shared UI is unchanged.
      Hardware behavior has not been verified on a physical printer.
    - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
      never uses the server's queue, slicer or `/print` route. The existing dispatch readiness

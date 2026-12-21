@@ -658,13 +658,13 @@ public sealed class PrusaConnectLocalControlTests
     public async Task HomingEvidence_IsDroppedWhenTheCallerCancelsAHomeInFlight()
     {
         var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
-        using var handler = new DelayingHandler();
+        using var cts = new CancellationTokenSource();
+        using var handler = new DelayingHandler(cts.Cancel);
         using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
         {
             HomingEvidence = evidence,
         };
         evidence.RecordHomed(new Uri(Origin), Guid.Parse(DeviceId), "xyz");
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
         Func<Task> act = async () => await client.HomeAsync(DeviceUrl, null, cts.Token);
 
@@ -674,6 +674,7 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Theory]
+    [InlineData("idle", true)]
     [InlineData("ready", true)]
     [InlineData("finished", true)]
     [InlineData("stopped", true)]
@@ -893,13 +894,14 @@ public sealed class PrusaConnectLocalControlTests
         }
     }
 
-    private sealed class DelayingHandler : HttpMessageHandler
+    private sealed class DelayingHandler(Action? onEntered = null) : HttpMessageHandler
     {
         public int Calls { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
+            onEntered?.Invoke();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK);
         }
