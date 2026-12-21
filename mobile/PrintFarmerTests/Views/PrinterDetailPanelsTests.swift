@@ -2369,13 +2369,24 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let barrier = AsyncBarrier()
         defer { barrier.close() }
         let fixture = try detailHostFixture(verifiedMaterial: true, capabilityBarrier: barrier)
+        let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
         let controller = DetailHostingController(rootView: try host(
-            PrinterDetailView(printerId: fixture.printer.id),
+            PrinterDetailView(viewModel: detail),
             services: fixture.services, registry: fixture.registry
         ))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         try await selectControls(in: controller, timeout: .seconds(15))
+        // The pager appears when the canonical load publishes the printer, before
+        // that load necessarily sends its own printer status read. On a starved
+        // host that read can land after an early baseline, so wait for the
+        // canonical pass to finish first.
+        try await waitForHost(
+            "The canonical detail load must finish before the safety baseline", in: controller.view,
+            timeout: .seconds(15)
+        ) {
+            !detail.isLoading && self.safetyStatusReads(fixture.api) >= 1
+        }
         let statusReadsBeforeCapabilityLoad = safetyStatusReads(fixture.api)
         let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first)
         selector.selectedSegmentIndex = panel
@@ -2386,7 +2397,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(
             safetyStatusReads(fixture.api),
             statusReadsBeforeCapabilityLoad,
-            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open."
+            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open. "
+                + "Status requests: \(fixture.api.capturedRequests.compactMap(\.url?.path).filter { $0.hasSuffix("/status") })"
         )
         let initialStatusReads = safetyStatusReads(fixture.api)
         barrier.release()
@@ -2710,9 +2722,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
         Self.printerStatusReadCount(api.capturedRequests)
     }
 
-    /// Counts only `GET /api/printers/{id}/status`, the safety evidence read.
-    /// Other `/status` endpoints (auto-dispatch, failure detection) poll on
-    /// their own schedules and must not be mistaken for safety refreshes.
+    /// Counts `GET /api/printers/{id}/status`, the endpoint safety evidence is
+    /// read from. The canonical detail load reads it too, so this is a superset
+    /// of safety reads; other `/status` endpoints (auto-dispatch, failure
+    /// detection) are never counted.
     static func printerStatusReadCount(_ requests: [URLRequest]) -> Int {
         requests.filter { request in
             guard request.httpMethod ?? "GET" == "GET",
