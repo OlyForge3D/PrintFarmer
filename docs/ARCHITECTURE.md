@@ -662,6 +662,9 @@ App
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
    - Authentication: when the server requires it, store the bearer token in the printer's
      API key field. It is sent as `Authorization: Bearer <token>` and is never logged.
+   - *Open printer* links to the server's printer page, `<origin>/printers/<device-uuid>`, on
+     the server's own scheme and port. Switching a printer to PCL clears the earlier backend's
+     web UI port; undoing the switch restores it.
    - Reads are GET-only through the vetted egress client. The plugin reads devices, jobs, job
      history, storages, files and thumbnails. It never requests a file-list refresh.
    - Lifecycle controls (pinned to the PCL v0.1.0-beta.4 command contract): Pause, Resume and
@@ -692,12 +695,32 @@ App
      1. `GET .../storages` picks the printer's writable `usb` storage, else the first other
         writable storage. No writable storage, too little reported free space or a failed read
         fails before start.
-     2. `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code with an
-        exact `Content-Length` (non-seekable content is buffered first). `replace` matches the
+     2. `GET .../devices/<id>` reads the printer's capabilities. A printer that declares both
+        `core.feature.file_upload` and `core.feature.file_upload_sequential` takes the file
+        straight: `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code
+        with an exact `Content-Length` (non-seekable content is buffered first). Buddy firmware
+        never declares the sequential feature (upstream ADR-20261202-jw7), and PCL
+        refuses that route for it with 409 `core.printer/CAPABILITY_NOT_SUPPORTED` (issue #4299),
+        so for such printers the file is staged like the PCL web UI does:
+        `GET /api/v1/storages` picks the first server storage with `write: true` whose
+        `allowed_extensions` is empty or contains the file's extension (none fails before start),
+        `PUT /api/v1/storages/<storage>/content?path=<name>&temporary=true` uploads a temporary
+        copy, and `POST .../files` (`send-device-file`, `{ path, source, storage, replace: true }`)
+        asks the server once to send it to the printer. The server deletes the temporary copy
+        after the transfer. `replace` matches the
         same-name overwrite of the other backends, so the landed path equals the name the
         dispatch attempt persisted. The upload cannot start a print, so any refusal, timeout or
         transport loss here is **FailedBeforeStart**, and so is a transfer that did not end
         `done` with every byte relayed at the requested path. A `warning` is logged, not failed.
+        Refusals are logged with the HTTP status and PCL problem `code`/`detail`; 401 names the
+        token, 403 names the missing permissions and `core.printer/TRANSFER_REFUSED` names
+        printer storage space.
+
+        **Token permissions.** The PCL API token needs `operate` on each printer (commands,
+        direct uploads and sends) and, on the storage kind, `write_storage` (uploads) and
+        `read_storage` (sending a staged copy). A token without them gets 403 before the
+        print can start. The token travels as `Authorization: Bearer`; PCL also accepts its own
+        `pcl_` tokens in `X-Api-Key`, which PrintFarmer does not use.
      3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
         and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
         **Accepted** and reports the landed path as the backend file identity (the command id is
