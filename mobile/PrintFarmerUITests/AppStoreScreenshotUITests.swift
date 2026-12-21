@@ -611,6 +611,8 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
 
     /// Waits for a settled frame, asserts on that rendering, then attaches it only if
     /// a confirming frame is byte-identical, so the assertions cover the exact image.
+    /// After the catalog audit, the restored frame must match the audited one within
+    /// `CatalogFrameComparison`'s compositor-noise tolerance.
     func capture(_ name: String) throws {
         var deadline = ProcessInfo.processInfo.systemUptime + 20
         var previous: Data?
@@ -625,7 +627,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             penultimate = previous
             previous = data
             guard identicalFrames >= 3 else { continue }
-            if let auditedFrame, data != auditedFrame { continue }
+            if let auditedFrame, !CatalogFrameComparison.matches(data, auditedFrame) { continue }
             // Store images must never show an unresolved status (whole word, any case).
             if !capturesCatalog {
                 let unknown = app.descendants(matching: .any)
@@ -654,7 +656,8 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 }
                 try restoreAfterAccessibilityAudit(for: name)
                 // The audit changes Dynamic Type temporarily. Require the original
-                // bytes to settle again, without re-running the audit during restoration.
+                // rendering to settle again, without re-running the audit during
+                // restoration; only sub-perceptual compositor noise may differ (#4166).
                 auditedFrame = data
                 deadline = ProcessInfo.processInfo.systemUptime + 20
                 identicalFrames = 0
@@ -717,7 +720,13 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             tree.lifetime = .keepAlways
             add(tree)
             let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
-            catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).")
+            var difference = ""
+            if let auditedFrame, let previous {
+                difference = CatalogFrameComparison.compare(previous, auditedFrame).map {
+                    " Last frame differs from the audited frame by at least \($0.maximumDelta)/255 on at least \($0.changedPixels) pixels."
+                } ?? " Last frame cannot be compared with the audited frame."
+            }
+            catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).\(difference)")
             return
         }
         let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"

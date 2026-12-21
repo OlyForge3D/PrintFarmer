@@ -11,6 +11,9 @@
 		F25220000000000000000102 /* PrinterDetailPanelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F25220000000000000000002 /* PrinterDetailPanelsTests.swift */; };
 		F25220000000000000000103 /* PrinterDetailPanelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */; };
 		3279A1010000000000000001 /* AppStoreScreenshotUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */; };
+		C4F6A1010000000000000001 /* CatalogFrameComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F6A0010000000000000001 /* CatalogFrameComparison.swift */; };
+		C4F6A1010000000000000002 /* CatalogFrameComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F6A0010000000000000001 /* CatalogFrameComparison.swift */; };
+		C4F6A1010000000000000003 /* CatalogFrameComparisonTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F6A0010000000000000002 /* CatalogFrameComparisonTests.swift */; };
 		25200000000000000000001B /* PrinterRunActionPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25200000000000000000001A /* PrinterRunActionPresentation.swift */; };
 		25200000000000000000002B /* PrinterRunActionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25200000000000000000002A /* PrinterRunActionBar.swift */; };
 		25200000000000000000003B /* PrinterRunActionPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25200000000000000000003A /* PrinterRunActionPresentationTests.swift */; };
@@ -537,6 +540,8 @@
 		F25220000000000000000002 /* PrinterDetailPanelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterDetailPanelsTests.swift; sourceTree = "<group>"; };
 		F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterDetailPanelsUITests.swift; sourceTree = "<group>"; };
 		3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreScreenshotUITests.swift; sourceTree = "<group>"; };
+		C4F6A0010000000000000001 /* CatalogFrameComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogFrameComparison.swift; sourceTree = "<group>"; };
+		C4F6A0010000000000000002 /* CatalogFrameComparisonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogFrameComparisonTests.swift; sourceTree = "<group>"; };
 		25200000000000000000001A /* PrinterRunActionPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterRunActionPresentation.swift; sourceTree = "<group>"; };
 		25200000000000000000002A /* PrinterRunActionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterRunActionBar.swift; sourceTree = "<group>"; };
 		25200000000000000000003A /* PrinterRunActionPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterRunActionPresentationTests.swift; sourceTree = "<group>"; };
@@ -1598,6 +1603,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F1B2C3D4E5F6A7B8C9D0E1F2 /* QRCodeParserTests.swift */,
 				F1D4E5F6A7B8C9D0E1F2A3B4 /* NFCTagParserTests.swift */,
 				F7060003000000000000B001 /* UITestBootstrapTests.swift */,
+				C4F6A0010000000000000002 /* CatalogFrameComparisonTests.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -1644,6 +1650,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F7060002000000000000C041 /* OperatorShellUITests.swift */,
 				F25220000000000000000003 /* PrinterDetailPanelsUITests.swift */,
 				3279A0010000000000000001 /* AppStoreScreenshotUITests.swift */,
+				C4F6A0010000000000000001 /* CatalogFrameComparison.swift */,
 				BFA5D2196733D3B1FD478041 /* ScanStationUITests.swift */,
 				F7940001000000000000C001 /* JobDetailIPadNavigationUITests.swift */,
 				F7950001000000000000C001 /* QueueReorderUITests.swift */,
@@ -1914,6 +1921,8 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				F1A1B2C3D4E5F6A7B8C9D0E1 /* QRCodeParserTests.swift in Sources */,
 				F1C3D4E5F6A7B8C9D0E1F2A3 /* NFCTagParserTests.swift in Sources */,
 				F7060003000000000000B002 /* UITestBootstrapTests.swift in Sources */,
+				C4F6A1010000000000000002 /* CatalogFrameComparison.swift in Sources */,
+				C4F6A1010000000000000003 /* CatalogFrameComparisonTests.swift in Sources */,
 				F82413000000000000000002 /* ThemeColorsTests.swift in Sources */,
 				F1E5F6A7B8C9D0E1F2A3B4C5 /* MockScannerService.swift in Sources */,
 				F1A7B8C9D0E1F2A3B4C5D6E7 /* SpoolPickerViewModelScanTests.swift in Sources */,
@@ -2172,6 +2181,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 			files = (
 				F25220000000000000000103 /* PrinterDetailPanelsUITests.swift in Sources */,
 				3279A1010000000000000001 /* AppStoreScreenshotUITests.swift in Sources */,
+				C4F6A1010000000000000001 /* CatalogFrameComparison.swift in Sources */,
 				F7060002000000000000C012 /* PrintFarmerUITests.swift in Sources */,
 				F7060002000000000000C022 /* LoginFlowUITests.swift in Sources */,
 				F7060002000000000000C032 /* PrinterListUITests.swift in Sources */,

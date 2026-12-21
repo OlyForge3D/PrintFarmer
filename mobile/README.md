@@ -774,7 +774,12 @@ the normal hittability check still fails if it cannot be reached.
 
 Native candidates run XCTest's `.all` accessibility audit against settled
 screens, collect **every** finding into the scenario receipt, then require the
-original PNG bytes to settle again before a confirming identical frame.
+original rendering to settle again before a confirming identical frame. The
+restored frame may differ from the audited one only by compositor noise: at
+most 3/255 per channel on at most 0.05% of pixels (`CatalogFrameComparison`).
+Hosted iOS 27 simulators re-render Liquid Glass chrome a few levels apart
+after the audit's Dynamic Type changes (#4166); any text, layout or color
+change exceeds that tolerance and still fails restoration.
 Initial settling and post-audit restoration each have a 20-second budget and
 require three consecutive identical comparisons; the audit runs once per
 candidate, not repeatedly during its temporary Dynamic Type changes.
