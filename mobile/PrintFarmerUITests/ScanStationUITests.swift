@@ -855,8 +855,8 @@ final class ScanStationUITests: ScanInteractionTestCase {
 }
 
 /// Barcode Intake's new-filament measurement feedback (#4289). Kept out of
-/// ScanStationUITests so its long large-text flows run on shard 1, whose invocation has
-/// headroom under the 1440-second budget; shard 2 is already near it.
+/// ScanStationUITests: its long large-text flows run in their own shard-1 CI step with a
+/// separate 1440-second budget; shard 2 is already near that limit.
 final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
     /// #4289: the new-filament form explains an invalid weight on its own field, as Add
     /// Spool does, instead of silently omitting it from the created filament. Create is
