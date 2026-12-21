@@ -366,19 +366,21 @@ internal static class ProgramHelpers
 
     internal static async Task RunSensitiveDataBackfillAsync(IServiceProvider services, ILogger logger, CancellationToken ct)
     {
-        // Failures are reported through the credential-encryption health check and never block startup.
+        // The backfill records failures and timeouts for the credential-encryption health check
+        // instead of throwing, so it never blocks startup.
+        if (services.GetService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>() is not { } backfill)
+        {
+            logger.LogWarning("[Startup] Sensitive data backfill is not registered; skipping");
+            return;
+        }
+
         try
         {
-            _ = await services.GetRequiredService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>()
-                .RunAsync(ct);
+            _ = await backfill.RunAsync(ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             logger.LogInformation("[Startup] Sensitive data backfill cancelled by shutdown");
-        }
-        catch (Exception)
-        {
-            logger.LogWarning("[Startup] Sensitive data backfill did not complete (non-fatal)");
         }
     }
 

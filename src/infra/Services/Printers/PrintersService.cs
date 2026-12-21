@@ -3672,9 +3672,12 @@ public class PrintersService(
             return null;
         }
 
+        // The deadline covers destination vetting (DNS resolution) as well as the HTTP exchange.
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ConfiguredSnapshotTimeout);
         try
         {
-            Farm.Infrastructure.Network.EgressCheckResult egress = await egressGuard.CheckAsync(url, ct).ConfigureAwait(false);
+            Farm.Infrastructure.Network.EgressCheckResult egress = await egressGuard.CheckAsync(url, timeout.Token).ConfigureAwait(false);
             if (!egress.IsAllowed || egress.Uri is null || egress.ResolvedAddress is null)
             {
                 _logger.LogDebug("Configured camera snapshot destination was not allowed");
@@ -3692,8 +3695,6 @@ public class PrintersService(
                 _ = req.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
             }
 
-            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(ConfiguredSnapshotTimeout);
             using HttpResponseMessage resp = await client
                 .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);

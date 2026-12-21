@@ -912,11 +912,13 @@ public static class ServiceCollectionExtensions
         // Vetted egress HTTP client: outbound calls to user-influenced destinations
         // (Obico connectivity probes, camera proxying, printer connection tests) must not
         // auto-follow redirects, since a redirect to an internal address would otherwise
-        // bypass egress vetting.
+        // bypass egress vetting. Cookies are disabled because this handler is shared across
+        // printers and users, and a shared jar could replay one host's cookies to another.
         _ = services.AddHttpClient("VettedEgress")
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseCookies = false
             });
         _ = services.AddSingleton<Farm.Infrastructure.Network.IEgressGuard, Farm.Infrastructure.Network.EgressGuard>();
 

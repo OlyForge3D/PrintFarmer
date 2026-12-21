@@ -97,7 +97,8 @@ public sealed class DatabaseMigrationTests
             "20261218185639_AddIdleAbsenceReconciliationWindow",
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
-            "20261220232255_AddPrusaConnectLocalDeviceResolution");
+            "20261220232255_AddPrusaConnectLocalDeviceResolution",
+            "20261221042437_WidenWebhookSecretForEncryption");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1061,7 +1062,8 @@ public sealed class DatabaseMigrationTests
             "20261218185639_AddIdleAbsenceReconciliationWindow",
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
-            "20261220232255_AddPrusaConnectLocalDeviceResolution");
+            "20261220232255_AddPrusaConnectLocalDeviceResolution",
+            "20261221042437_WidenWebhookSecretForEncryption");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1098,7 +1100,9 @@ public sealed class DatabaseMigrationTests
         Func<Task> initialize = async () => await ProgramHelpers.InitializeDatabaseAsync(app);
 
         _ = await initialize.Should().NotThrowAsync();
-        backfillStatus.Current?.Result.Should().NotBeNull(
+        backfillStatus.Current.Should().NotBeNull(
+            "the backfill must run even when reference-data seeding fails");
+        backfillStatus.Current!.Result.Should().NotBeNull(
             "legacy plaintext credentials must be protected even when reference-data seeding fails");
         initializer.Verify(
             service => service.InitializeAsync(
@@ -1649,6 +1653,7 @@ public sealed class DatabaseMigrationTests
                 "20261219201125_AddPrusaConnectLocalServers",
                 "20261220155452_AddPrusaConnectLocalSyncLease",
                 "20261220232238_AddPrusaConnectLocalDeviceResolution",
+                "20261221042341_WidenWebhookSecretForEncryption",
             ]
             :
             [
@@ -1713,6 +1718,7 @@ public sealed class DatabaseMigrationTests
                 "20261219201132_AddPrusaConnectLocalServers",
                 "20261220155500_AddPrusaConnectLocalSyncLease",
                 "20261220232247_AddPrusaConnectLocalDeviceResolution",
+                "20261221042410_WidenWebhookSecretForEncryption",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

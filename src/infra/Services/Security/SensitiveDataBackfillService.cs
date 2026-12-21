@@ -15,6 +15,7 @@ namespace Farm.Infrastructure.Services.Security;
 public sealed record SensitiveDataBackfillResult(int Protected, int AlreadyProtected, int Unreadable, int Changed, int Failed = 0)
 {
     /// <summary>Gets a value indicating whether stored values remain that need administrator attention.</summary>
+    /// <remarks><see cref="Changed"/> is informational: concurrently edited values are re-read and counted by their final state.</remarks>
     public bool NeedsAttention => Unreadable > 0 || Failed > 0;
 }
 
@@ -42,7 +43,10 @@ public sealed record SensitiveDataBackfillSnapshot(SensitiveDataBackfillResult? 
 /// Each value is protected at most once, with the same purpose used by <see cref="SensitiveDataProtector"/>.
 /// Values that look protected but cannot be unprotected are left unchanged and only counted.
 /// A value that cannot be stored (for example, protected output exceeding the column length) is
-/// counted as failed without stopping the remaining values.
+/// counted as failed without stopping the remaining values. A value edited concurrently is re-read
+/// and classified again, so the counts describe what is actually stored.
+/// The run never throws except on caller cancellation; failures and timeouts are recorded in
+/// <see cref="SensitiveDataBackfillStatus"/>.
 /// </summary>
 public sealed class SensitiveDataBackfillService(
     AppDbContext db,
@@ -53,10 +57,28 @@ public sealed class SensitiveDataBackfillService(
     // Data Protection payloads start with the base64 of the magic header 0x09F0C9F0.
     private const string ProtectedPrefix = "CfDJ";
 
+    // SQL Server compares case-insensitively and ignores trailing spaces by default. A binary
+    // collation plus a terminator makes the conditional update an exact, ordinal comparison.
+    private const string SqlServerBinaryCollation = "Latin1_General_BIN2";
+    private const string Terminator = "|";
+
+    private const int MaxAttemptsPerValue = 3;
+
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(SensitiveDataProtector.Purpose);
 
-    public async Task<SensitiveDataBackfillResult> RunAsync(CancellationToken ct = default)
+    /// <summary>Gets the overall time budget for one run; an unfinished run is reported as failed.</summary>
+    internal TimeSpan Deadline { get; init; } = TimeSpan.FromMinutes(2);
+
+    private bool UseBinaryComparison =>
+        string.Equals(db.Database.ProviderName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Runs the backfill. Returns null when the run failed or did not finish within <see cref="Deadline"/>.
+    /// </summary>
+    public async Task<SensitiveDataBackfillResult?> RunAsync(CancellationToken ct = default)
     {
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(Deadline);
         try
         {
             if (!db.Database.IsRelational())
@@ -71,20 +93,20 @@ public sealed class SensitiveDataBackfillService(
             List<Row> apiKeys = await db.Printers.IgnoreQueryFilters().AsNoTracking()
                 .Where(p => p.ApiKey != null && p.ApiKey != string.Empty)
                 .Select(p => new Row(p.Id, p.ApiKey!))
-                .ToListAsync(ct).ConfigureAwait(false);
-            await BackfillAsync(tally, apiKeys, MaxLength<Printer>(nameof(Printer.ApiKey)), UpdatePrinterApiKeyAsync, ct).ConfigureAwait(false);
+                .ToListAsync(deadline.Token).ConfigureAwait(false);
+            await BackfillAsync(tally, apiKeys, new Column(MaxLength<Printer>(nameof(Printer.ApiKey)), ReadPrinterApiKeyAsync, UpdatePrinterApiKeyAsync), deadline.Token).ConfigureAwait(false);
 
             List<Row> passwords = await db.Printers.IgnoreQueryFilters().AsNoTracking()
                 .Where(p => p.Password != null && p.Password != string.Empty)
                 .Select(p => new Row(p.Id, p.Password!))
-                .ToListAsync(ct).ConfigureAwait(false);
-            await BackfillAsync(tally, passwords, MaxLength<Printer>(nameof(Printer.Password)), UpdatePrinterPasswordAsync, ct).ConfigureAwait(false);
+                .ToListAsync(deadline.Token).ConfigureAwait(false);
+            await BackfillAsync(tally, passwords, new Column(MaxLength<Printer>(nameof(Printer.Password)), ReadPrinterPasswordAsync, UpdatePrinterPasswordAsync), deadline.Token).ConfigureAwait(false);
 
             List<Row> secrets = await db.WebhookSubscriptions.IgnoreQueryFilters().AsNoTracking()
                 .Where(w => w.Secret != null && w.Secret != string.Empty)
                 .Select(w => new Row(w.Id, w.Secret!))
-                .ToListAsync(ct).ConfigureAwait(false);
-            await BackfillAsync(tally, secrets, MaxLength<WebhookSubscription>(nameof(WebhookSubscription.Secret)), UpdateWebhookSecretAsync, ct).ConfigureAwait(false);
+                .ToListAsync(deadline.Token).ConfigureAwait(false);
+            await BackfillAsync(tally, secrets, new Column(MaxLength<WebhookSubscription>(nameof(WebhookSubscription.Secret)), ReadWebhookSecretAsync, UpdateWebhookSecretAsync), deadline.Token).ConfigureAwait(false);
 
             SensitiveDataBackfillResult result = new(tally.Protected, tally.AlreadyProtected, tally.Unreadable, tally.Changed, tally.Failed);
             status.RecordCompleted(result);
@@ -101,78 +123,147 @@ public sealed class SensitiveDataBackfillService(
 
             return result;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             status.RecordFailed();
-            logger.LogWarning("Sensitive data backfill failed: {ExceptionType}", ex.GetType().Name);
             throw;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            status.RecordFailed();
+            logger.LogWarning("Sensitive data backfill did not finish within {Deadline}", Deadline);
+            return null;
+        }
+        catch (Exception ex) when (ex is DbException or InvalidOperationException or NotSupportedException or CryptographicException or TimeoutException)
+        {
+            // Startup continues; the credential-encryption health check reports the failure.
+            status.RecordFailed();
+            logger.LogWarning("Sensitive data backfill failed: {ExceptionType}", ex.GetType().Name);
+            return null;
         }
     }
 
     // Conditional updates never overwrite a value that changed after it was read.
+    internal IQueryable<Printer> PrintersWithApiKey(Guid id, string original)
+    {
+        IQueryable<Printer> printers = db.Printers.IgnoreQueryFilters();
+        if (UseBinaryComparison)
+        {
+            string terminated = original + Terminator;
+            return printers.Where(p => p.Id == id && EF.Functions.Collate(p.ApiKey + Terminator, SqlServerBinaryCollation) == terminated);
+        }
+
+        return printers.Where(p => p.Id == id && p.ApiKey == original);
+    }
+
+    internal IQueryable<Printer> PrintersWithPassword(Guid id, string original)
+    {
+        IQueryable<Printer> printers = db.Printers.IgnoreQueryFilters();
+        if (UseBinaryComparison)
+        {
+            string terminated = original + Terminator;
+            return printers.Where(p => p.Id == id && EF.Functions.Collate(p.Password + Terminator, SqlServerBinaryCollation) == terminated);
+        }
+
+        return printers.Where(p => p.Id == id && p.Password == original);
+    }
+
+    internal IQueryable<WebhookSubscription> WebhooksWithSecret(Guid id, string original)
+    {
+        IQueryable<WebhookSubscription> webhooks = db.WebhookSubscriptions.IgnoreQueryFilters();
+        if (UseBinaryComparison)
+        {
+            string terminated = original + Terminator;
+            return webhooks.Where(w => w.Id == id && EF.Functions.Collate(w.Secret + Terminator, SqlServerBinaryCollation) == terminated);
+        }
+
+        return webhooks.Where(w => w.Id == id && w.Secret == original);
+    }
+
     private Task<int> UpdatePrinterApiKeyAsync(Guid id, string original, string value, CancellationToken ct) =>
-        db.Printers.IgnoreQueryFilters()
-            .Where(p => p.Id == id && p.ApiKey == original)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.ApiKey, value), ct);
+        PrintersWithApiKey(id, original).ExecuteUpdateAsync(s => s.SetProperty(p => p.ApiKey, value), ct);
 
     private Task<int> UpdatePrinterPasswordAsync(Guid id, string original, string value, CancellationToken ct) =>
-        db.Printers.IgnoreQueryFilters()
-            .Where(p => p.Id == id && p.Password == original)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Password, value), ct);
+        PrintersWithPassword(id, original).ExecuteUpdateAsync(s => s.SetProperty(p => p.Password, value), ct);
 
     private Task<int> UpdateWebhookSecretAsync(Guid id, string original, string value, CancellationToken ct) =>
-        db.WebhookSubscriptions.IgnoreQueryFilters()
-            .Where(w => w.Id == id && w.Secret == original)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.Secret, value), ct);
+        WebhooksWithSecret(id, original).ExecuteUpdateAsync(s => s.SetProperty(w => w.Secret, value), ct);
 
-    private async Task BackfillAsync(
-        Tally tally,
-        List<Row> rows,
-        int? maxLength,
-        Func<Guid, string, string, CancellationToken, Task<int>> update,
-        CancellationToken ct)
+    private Task<string?> ReadPrinterApiKeyAsync(Guid id, CancellationToken ct) =>
+        db.Printers.IgnoreQueryFilters().AsNoTracking().Where(p => p.Id == id).Select(p => p.ApiKey).FirstOrDefaultAsync(ct);
+
+    private Task<string?> ReadPrinterPasswordAsync(Guid id, CancellationToken ct) =>
+        db.Printers.IgnoreQueryFilters().AsNoTracking().Where(p => p.Id == id).Select(p => p.Password).FirstOrDefaultAsync(ct);
+
+    private Task<string?> ReadWebhookSecretAsync(Guid id, CancellationToken ct) =>
+        db.WebhookSubscriptions.IgnoreQueryFilters().AsNoTracking().Where(w => w.Id == id).Select(w => w.Secret).FirstOrDefaultAsync(ct);
+
+    private async Task BackfillAsync(Tally tally, List<Row> rows, Column column, CancellationToken ct)
     {
         foreach (Row row in rows)
         {
             ct.ThrowIfCancellationRequested();
-            if (row.Value.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
+            bool changed = false;
+            string? current = row.Value;
+            for (int attempt = 1; attempt <= MaxAttemptsPerValue; attempt++)
             {
-                if (CanUnprotect(row.Value))
+                if (string.IsNullOrEmpty(current))
                 {
-                    tally.AlreadyProtected++;
+                    // Cleared or deleted concurrently: nothing remains to protect.
+                    break;
                 }
-                else
+
+                if (current.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
                 {
-                    tally.Unreadable++;
+                    if (CanUnprotect(current))
+                    {
+                        tally.AlreadyProtected++;
+                    }
+                    else
+                    {
+                        tally.Unreadable++;
+                    }
+
+                    break;
                 }
 
-                continue;
+                string protectedValue = _protector.Protect(current);
+                if (protectedValue.Length > column.MaxLength)
+                {
+                    tally.Failed++;
+                    break;
+                }
+
+                int updated;
+                try
+                {
+                    updated = await column.Update(row.Id, current, protectedValue, ct).ConfigureAwait(false);
+                }
+                catch (DbException ex)
+                {
+                    tally.Failed++;
+                    logger.LogWarning("Sensitive data backfill could not store a value: {ExceptionType}", ex.GetType().Name);
+                    break;
+                }
+
+                if (updated > 0)
+                {
+                    tally.Protected++;
+                    break;
+                }
+
+                changed = true;
+                if (attempt >= MaxAttemptsPerValue)
+                {
+                    // Still changing: the stored state is unknown, so it needs attention.
+                    tally.Failed++;
+                    break;
+                }
+
+                current = await column.Read(row.Id, ct).ConfigureAwait(false);
             }
 
-            string protectedValue = _protector.Protect(row.Value);
-            if (protectedValue.Length > maxLength)
-            {
-                tally.Failed++;
-                continue;
-            }
-
-            int updated;
-            try
-            {
-                updated = await update(row.Id, row.Value, protectedValue, ct).ConfigureAwait(false);
-            }
-            catch (DbException ex)
-            {
-                tally.Failed++;
-                logger.LogWarning("Sensitive data backfill could not store a value: {ExceptionType}", ex.GetType().Name);
-                continue;
-            }
-
-            if (updated > 0)
-            {
-                tally.Protected++;
-            }
-            else
+            if (changed)
             {
                 tally.Changed++;
             }
@@ -200,6 +291,11 @@ public sealed class SensitiveDataBackfillService(
     }
 
     private sealed record Row(Guid Id, string Value);
+
+    private sealed record Column(
+        int? MaxLength,
+        Func<Guid, CancellationToken, Task<string?>> Read,
+        Func<Guid, string, string, CancellationToken, Task<int>> Update);
 
     private sealed class Tally
     {

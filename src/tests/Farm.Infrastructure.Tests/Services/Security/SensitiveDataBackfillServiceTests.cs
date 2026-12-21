@@ -107,7 +107,8 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
     [Fact]
     public async Task RunAsync_ValueTooLongOnceProtected_IsReportedAndRemainingValuesAreStillProtected()
     {
-        string tooLong = new('s', 200);
+        // Fits the 1024-character column as plaintext but not once protected.
+        string tooLong = new('s', 800);
         WebhookSubscription first = new() { Name = "long", Url = "http://hook.local/a", Secret = tooLong };
         WebhookSubscription second = new() { Name = "short", Url = "http://hook.local/b", Secret = "short-secret" };
         await using (AppDbContext seed = new(_options))
@@ -135,22 +136,96 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
             .AddInterceptors(new ConcurrentEditInterceptor())
             .Options;
 
-        SensitiveDataBackfillResult result;
+        SensitiveDataBackfillResult? result;
         await using (AppDbContext db = new(options))
         {
             result = await new SensitiveDataBackfillService(
                 db, _provider, new SensitiveDataBackfillStatus(), NullLogger<SensitiveDataBackfillService>.Instance).RunAsync();
         }
 
-        result.Should().Be(new SensitiveDataBackfillResult(Protected: 0, AlreadyProtected: 0, Unreadable: 0, Changed: 1));
-        (await ReadRawAsync(printerId, webhookId)).ApiKey.Should().Be(ConcurrentEditInterceptor.EditedValue);
+        result.Should().Be(new SensitiveDataBackfillResult(Protected: 1, AlreadyProtected: 0, Unreadable: 0, Changed: 1));
+        result.NeedsAttention.Should().BeFalse();
+        string? stored = (await ReadRawAsync(printerId, webhookId)).ApiKey;
+        _provider.CreateProtector(SensitiveDataProtector.Purpose).Unprotect(stored!)
+            .Should().Be(ConcurrentEditInterceptor.EditedValue, "the concurrent edit is kept and then protected, not overwritten");
+    }
+
+    [Fact]
+    public async Task RunAsync_ValueKeepsChangingConcurrently_IsReportedAsNeedingAttention()
+    {
+        (Guid printerId, Guid webhookId) = await SeedAsync("legacy-key", null, null);
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(new ConcurrentEditInterceptor(editEveryUpdate: true))
+            .Options;
+
+        SensitiveDataBackfillResult? result;
+        await using (AppDbContext db = new(options))
+        {
+            result = await new SensitiveDataBackfillService(
+                db, _provider, new SensitiveDataBackfillStatus(), NullLogger<SensitiveDataBackfillService>.Instance).RunAsync();
+        }
+
+        result.Should().Be(new SensitiveDataBackfillResult(Protected: 0, AlreadyProtected: 0, Unreadable: 0, Changed: 1, Failed: 1));
+        result!.NeedsAttention.Should().BeTrue("a value still plaintext after the retries must not be reported as encrypted");
+        (await ReadRawAsync(printerId, webhookId)).ApiKey.Should().StartWith(ConcurrentEditInterceptor.EditedValue);
+    }
+
+    [Fact]
+    public async Task RunAsync_DeadlineExceeded_RecordsFailureWithoutThrowing()
+    {
+        _ = await SeedAsync("legacy-key", null, null);
+        SensitiveDataBackfillStatus status = new();
+        await using AppDbContext db = new(_options);
+        SensitiveDataBackfillService service = new(db, _provider, status, NullLogger<SensitiveDataBackfillService>.Instance)
+        {
+            Deadline = TimeSpan.Zero,
+        };
+
+        SensitiveDataBackfillResult? result = await service.RunAsync();
+
+        result.Should().BeNull();
+        status.Current.Should().Be(new SensitiveDataBackfillSnapshot(null, Failed: true));
+    }
+
+    [Fact]
+    public async Task RunAsync_CallerCancellation_Propagates()
+    {
+        using CancellationTokenSource cancelled = new();
+        await cancelled.CancelAsync();
+        await using AppDbContext db = new(_options);
+        SensitiveDataBackfillService service = new(db, _provider, new SensitiveDataBackfillStatus(), NullLogger<SensitiveDataBackfillService>.Instance);
+
+        Func<Task> run = async () => await service.RunAsync(cancelled.Token);
+
+        _ = await run.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public void ConditionalUpdates_OnSqlServer_CompareExactlyIncludingCaseAndTrailingSpaces()
+    {
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlServer("Server=unused;Database=unused;TrustServerCertificate=True")
+            .Options;
+        using AppDbContext db = new(options);
+        SensitiveDataBackfillService service = new(db, _provider, new SensitiveDataBackfillStatus(), NullLogger<SensitiveDataBackfillService>.Instance);
+
+        string[] sql =
+        [
+            service.PrintersWithApiKey(Guid.NewGuid(), "abc").ToQueryString(),
+            service.PrintersWithPassword(Guid.NewGuid(), "abc").ToQueryString(),
+            service.WebhooksWithSecret(Guid.NewGuid(), "abc").ToQueryString(),
+        ];
+
+        sql.Should().OnlyContain(q => q.Contains("COLLATE Latin1_General_BIN2", StringComparison.Ordinal) && q.Contains("N'|'", StringComparison.Ordinal));
     }
 
     private async Task<SensitiveDataBackfillResult> RunAsync(SensitiveDataBackfillStatus status)
     {
         await using AppDbContext db = new(_options);
         return await new SensitiveDataBackfillService(
-            db, _provider, status, NullLogger<SensitiveDataBackfillService>.Instance).RunAsync();
+            db, _provider, status, NullLogger<SensitiveDataBackfillService>.Instance).RunAsync()
+            ?? throw new InvalidOperationException("The backfill run failed.");
     }
 
     private async Task<(Guid PrinterId, Guid WebhookId)> SeedAsync(string? apiKey, string? password, string? secret)
@@ -190,7 +265,10 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
     {
         public const string EditedValue = "edited-concurrently";
 
-        private bool _edited;
+        private readonly bool _editEveryUpdate;
+        private int _edits;
+
+        public ConcurrentEditInterceptor(bool editEveryUpdate = false) => _editEveryUpdate = editEveryUpdate;
 
         public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command,
@@ -198,12 +276,13 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
-            if (!_edited && command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase))
+            if ((_editEveryUpdate || _edits == 0) && command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase))
             {
-                _edited = true;
+                _edits++;
+                string value = _editEveryUpdate ? EditedValue + "-" + _edits : EditedValue;
                 await using DbCommand edit = command.Connection!.CreateCommand();
                 edit.Transaction = command.Transaction;
-                edit.CommandText = "UPDATE \"Printers\" SET \"ApiKey\" = '" + EditedValue + "'";
+                edit.CommandText = "UPDATE \"Printers\" SET \"ApiKey\" = '" + value + "'";
                 _ = await edit.ExecuteNonQueryAsync(cancellationToken);
             }
 

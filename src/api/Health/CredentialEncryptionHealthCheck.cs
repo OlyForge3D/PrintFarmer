@@ -29,7 +29,7 @@ public sealed class CredentialEncryptionHealthCheck(SensitiveDataBackfillStatus 
 
         return Task.FromResult(result.NeedsAttention
             ? HealthCheckResult.Degraded(
-                "Some stored printer or webhook credentials could not be encrypted or decrypted; see startup logs and re-enter them",
+                "Some stored printer or webhook credentials could not be encrypted or decrypted; see startup logs, re-enter them, then restart PrintFarmer to re-check",
                 data: data)
             : HealthCheckResult.Healthy("Stored credentials are encrypted", data));
     }

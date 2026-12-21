@@ -9,9 +9,9 @@ public static class DataProtectionStartup
 {
     /// <summary>
     /// Adds PrintFarmer Data Protection configuration.
-    /// IMPORTANT: In Docker deployments we mount a persistent host volume at
-    /// /root/.aspnet/DataProtection-Keys. Persisting keys here ensures secrets can
-    /// be decrypted across container restarts and upgrades.
+    /// IMPORTANT: Docker deployments set DATAPROTECTION_KEYS_PATH to a persistent
+    /// volume mounted at /app/data-protection-keys. Persisting keys there ensures secrets
+    /// can be decrypted across container restarts and upgrades.
     /// </summary>
     public static IServiceCollection AddPrintFarmerDataProtection(
         this IServiceCollection services,
