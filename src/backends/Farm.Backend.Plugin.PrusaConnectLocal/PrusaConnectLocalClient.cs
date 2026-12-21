@@ -18,7 +18,7 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// The printer's backend URL identifies the device (<c>/api/v1/devices/{uuid}</c>); see
 /// <see cref="PrusaConnectLocalDeviceUrl"/>. Reads are HTTP GETs issued through
 /// <see cref="PrusaConnectLocalApi"/>. The writes are the pause, resume and stop lifecycle
-/// commands and the dispatch pair of <see cref="UploadAndStartPrintAsync"/> (a G-code upload to
+/// commands, the printer controls of <see cref="PrusaConnectLocalControlVerb"/> and the dispatch pair of <see cref="UploadAndStartPrintAsync"/> (a G-code upload to
 /// printer storage followed by one <c>core.command.start_print</c>); each is submitted once and
 /// never replayed. PrintFarmer stays the queue owner: the server's own queue and slicer are never
 /// used. The API key, when configured, is sent as a bearer token.

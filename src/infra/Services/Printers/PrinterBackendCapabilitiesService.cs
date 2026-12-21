@@ -101,13 +101,32 @@ public class PrinterBackendCapabilitiesService(
 
         PrinterControlCapabilities controls =
             (controlClient as ISupportsPrinterControlCapabilities)?.ControlCapabilities ?? new();
+        bool discoversControls = controlClient is ISupportsControlCapabilityDiscovery;
+        bool controlsDiscovered = false;
+        if (controlClient is ISupportsControlCapabilityDiscovery controlDiscovery)
+        {
+            // Per-device declarations replace the plugin's static ones; inconclusive discovery offers no controls.
+            PrinterControlCapabilities? discovered = await GetDiscoveredControlsAsync(printer, controlDiscovery, ct);
+            controlsDiscovered = discovered is not null;
+            controls = discovered ?? new();
+        }
+
         PrinterMovementSupportStatus movementSupportStatus = controlClient is not ISupportsMovement
             ? PrinterMovementSupportStatus.Unsupported
-            : controlClient is ISupportsMovementDiscovery discovery
-                ? await GetMovementSupportStatusAsync(printer, discovery, ct)
-                : PrinterMovementSupportStatus.Supported;
+            : discoversControls
+                ? !controlsDiscovered
+                    ? PrinterMovementSupportStatus.Unknown
+                    : controls.SupportedAxes.Count > 0 || controls.SupportsHoming
+                        ? PrinterMovementSupportStatus.Supported
+                        : PrinterMovementSupportStatus.Unsupported
+                : controlClient is ISupportsMovementDiscovery discovery
+                    ? await GetMovementSupportStatusAsync(printer, discovery, ct)
+                    : PrinterMovementSupportStatus.Supported;
         bool movement = movementSupportStatus == PrinterMovementSupportStatus.Supported;
-        bool temperature = controlClient is ISupportsTemperatureControl;
+        bool temperature = controlClient is ISupportsTemperatureControl &&
+            (!discoversControls || controls.SupportsHotendTemperature || controls.SupportsBedTemperature);
+        bool speedFactor = controlClient is ISupportsRuntimeFactorControl && (!discoversControls || controls.SupportsSpeedFactor);
+        bool flowFactor = controlClient is ISupportsRuntimeFactorControl && (!discoversControls || controls.SupportsFlowFactor);
         bool homing = movement && controls.SupportsHoming;
         PrinterStatusCacheSnapshot? statusSnapshot =
             _statusCacheReader?.GetSnapshot(printer.Id);
@@ -125,9 +144,12 @@ public class PrinterBackendCapabilitiesService(
         PrinterVerifiedSafetyDto verifiedSafety = discoverSafety
             ? await GetVerifiedSafetyAsync(printer, backend, ct)
             : PrinterVerifiedSafetyDto.Unknown(source: "interactive.native-controls");
-        bool supportsMovement = controlClient is ISupportsMovementDiscovery
+        bool supportsMovement = controlClient is ISupportsMovementDiscovery || discoversControls
             ? movement
             : (capabilities & BackendCapabilities.Movement) == BackendCapabilities.Movement;
+        bool supportsTemperatureControl =
+            (capabilities & BackendCapabilities.TemperatureControl) == BackendCapabilities.TemperatureControl &&
+            (!discoversControls || temperature);
         return new PrinterBackendCapabilitiesDto(
             PrinterId: printer.Id,
             PrinterName: printer.Name,
@@ -140,7 +162,7 @@ public class PrinterBackendCapabilitiesService(
             SupportsControlOperations: (capabilities & BackendCapabilities.ControlOperations) == BackendCapabilities.ControlOperations,
             SupportsFileMetadata: (capabilities & BackendCapabilities.FileMetadata) == BackendCapabilities.FileMetadata,
             SupportsMovement: supportsMovement,
-            SupportsTemperatureControl: (capabilities & BackendCapabilities.TemperatureControl) == BackendCapabilities.TemperatureControl,
+            SupportsTemperatureControl: supportsTemperatureControl,
             SupportsPrinterInformation: (capabilities & BackendCapabilities.PrinterInformation) == BackendCapabilities.PrinterInformation,
             SupportsHistory: supportsHistory,
             SupportsFilamentControl: (capabilities & BackendCapabilities.FilamentControl) == BackendCapabilities.FilamentControl,
@@ -159,8 +181,8 @@ public class PrinterBackendCapabilitiesService(
             SupportsZOffsetAdjustment = controlClient is ISupportsZOffsetAdjustment,
             SupportsFanControl = controlClient is ISupportsFanControl,
             SupportsFanSpeedReadback = supportsFanReadback,
-            SupportsSpeedFactorControl = controlClient is ISupportsRuntimeFactorControl,
-            SupportsFlowFactorControl = controlClient is ISupportsRuntimeFactorControl,
+            SupportsSpeedFactorControl = speedFactor,
+            SupportsFlowFactorControl = flowFactor,
             SupportsSensorTelemetry = controlClient is ISupportsSensorTelemetry,
             SupportsSensorControl = controlClient is ISupportsSensorControl,
             SupportsTemperatureControlDuringPrint = temperature && controls.SupportsTemperatureControlDuringPrint,
@@ -184,6 +206,49 @@ public class PrinterBackendCapabilitiesService(
             SupportedAxes = movement ? controls.SupportedAxes.ToArray() : [],
             VerifiedSafety = verifiedSafety,
         };
+    }
+
+    private async Task<PrinterControlCapabilities?> GetDiscoveredControlsAsync(
+        Printer printer,
+        ISupportsControlCapabilityDiscovery discovery,
+        CancellationToken ct)
+    {
+        string credentialFingerprint = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(JsonSerializer.Serialize(printer.Credential))));
+        var key = (
+            typeof(ISupportsControlCapabilityDiscovery),
+            printer.Id,
+            printer.BackendUrl,
+            printer.Revision,
+            printer.ConfigurationRevision,
+            credentialFingerprint);
+        if (_movementCache?.TryGetValue(key, out PrinterControlCapabilities? cached) == true && cached is not null)
+        {
+            return cached;
+        }
+
+        PrinterControlCapabilities? discovered;
+        try
+        {
+            discovered = await discovery.DiscoverControlCapabilitiesAsync(printer.BackendUrl, printer.Credential, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is HttpRequestException or TimeoutException or OperationCanceledException or JsonException
+                or InvalidOperationException or UriFormatException)
+        {
+            return null;
+        }
+
+        if (discovered is not null)
+        {
+            _movementCache?.Set(key, discovered, TimeSpan.FromMinutes(1));
+        }
+
+        return discovered;
     }
 
     private async Task<PrinterMovementSupportStatus> GetMovementSupportStatusAsync(

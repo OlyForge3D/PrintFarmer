@@ -16,6 +16,16 @@ public interface ISupportsMovementDiscovery
     Task<bool?> SupportsMovementAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default);
 }
 
+/// <summary>
+/// Read-only per-printer discovery for backends whose devices each advertise the controls they accept.
+/// When implemented, the discovered declarations replace <see cref="ISupportsPrinterControlCapabilities.ControlCapabilities"/>.
+/// </summary>
+public interface ISupportsControlCapabilityDiscovery
+{
+    /// <summary>Reads the controls this printer accepts without sending any command; null means discovery was inconclusive.</summary>
+    Task<PrinterControlCapabilities?> DiscoverControlCapabilitiesAsync(string baseUrl, PrinterCredential? credential, CancellationToken ct = default);
+}
+
 /// <summary>Fine-grained transport support; verified safety is discovered separately for each printer.</summary>
 public sealed record PrinterControlCapabilities
 {
@@ -36,6 +46,12 @@ public sealed record PrinterControlCapabilities
     public bool SupportsDisableMotors { get; init; }
 
     public bool SupportsExtrusion { get; init; }
+
+    /// <summary>Only consulted for backends implementing <see cref="ISupportsControlCapabilityDiscovery"/>.</summary>
+    public bool SupportsSpeedFactor { get; init; }
+
+    /// <summary>Only consulted for backends implementing <see cref="ISupportsControlCapabilityDiscovery"/>.</summary>
+    public bool SupportsFlowFactor { get; init; }
 
     public IReadOnlyList<string> SupportedAxes { get; init; } = [];
 }

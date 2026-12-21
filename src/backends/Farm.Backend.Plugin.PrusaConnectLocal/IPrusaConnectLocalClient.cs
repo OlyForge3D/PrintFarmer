@@ -54,12 +54,13 @@ public sealed record PrusaConnectLocalDeviceList(
 /// Client for printers exposed through a Prusa Connect Local server.
 /// </summary>
 /// <remarks>
-/// Reads are GET-only. The writes are the pause, resume and stop lifecycle verbs and dispatch
-/// (<see cref="ISupportsUploadAndPrint"/>: an upload to printer storage then one start command),
-/// each submitted once with no retry. It implements no standalone upload, G-code, temperature,
-/// movement or delete capability, and all motion/temperature control capabilities are reported as
-/// unsupported. Camera access is limited to listing the device's associated cameras and reading
-/// their snapshots.
+/// Reads are GET-only. The writes are the pause, resume and stop lifecycle verbs, the printer-control
+/// verbs of <see cref="PrusaConnectLocalControlVerb"/> (home, relative XY/Z moves, extrusion, nozzle and
+/// bed targets, speed and flow) and dispatch (<see cref="ISupportsUploadAndPrint"/>: an upload to
+/// printer storage then one start command), each submitted once with no retry. Each printer control is
+/// advertised only when the device record lists its verb (<see cref="ISupportsControlCapabilityDiscovery"/>).
+/// It implements no standalone upload, G-code, absolute-move, emergency-stop or delete capability.
+/// Camera access is limited to listing the device's associated cameras and reading their snapshots.
 /// </remarks>
 public interface IPrusaConnectLocalClient :
     IBackendClient,
@@ -73,12 +74,31 @@ public interface IPrusaConnectLocalClient :
     ISupportsFileList,
     ISupportsConnectionTest,
     ISupportsPrinterControlCapabilities,
+    ISupportsControlCapabilityDiscovery,
     ISupportsControlOutcomes,
+    ISupportsMovement,
+    ISupportsTemperatureControl,
+    ISupportsExtrusionControl,
+    ISupportsRuntimeFactorControl,
     ISupportsPrinterCameraProfile,
     ISupportsTriggeredCameraSnapshot,
     ISupportsUploadAndPrint,
     IDisposable
 {
+    /// <summary>Submits one printer-control command exactly once and reports its typed delivery outcome.</summary>
+    /// <param name="baseUrl">The device URL.</param>
+    /// <param name="verb">The control verb.</param>
+    /// <param name="args">The verb's arguments as invariant text; null when it takes none.</param>
+    /// <param name="credential">Optional credential; the API key is sent as a bearer token.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The submission outcome; transport failures are Unknown, never retried.</returns>
+    Task<PrusaConnectLocalCommandSubmission> SendControlCommandAsync(
+        string baseUrl,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default);
+
     /// <summary>Submits one lifecycle command exactly once and reports its typed delivery outcome.</summary>
     /// <param name="baseUrl">The device URL.</param>
     /// <param name="verb">The lifecycle verb.</param>

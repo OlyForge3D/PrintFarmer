@@ -1,0 +1,328 @@
+﻿using System.Globalization;
+using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Services.Printers;
+using Microsoft.Extensions.Logging;
+
+namespace Farm.Backend.Plugin.PrusaConnectLocal;
+
+/// <summary>
+/// Printer controls (home, relative move, extrusion, heater targets, speed and flow). Each is a
+/// single fire-and-forget submission of a registered verb with a fresh key; nothing is retried or
+/// verified for physical completion. A control is advertised only when the device record lists its verb.
+/// </summary>
+public sealed partial class PrusaConnectLocalClient
+{
+    /// <summary>Feedrate used for XY jogs when the caller supplies none (mm/min).</summary>
+    internal const int DefaultXyFeedrate = 3000;
+
+    /// <summary>Feedrate used for Z jogs when the caller supplies none (mm/min).</summary>
+    internal const int DefaultZFeedrate = 600;
+
+    private const int MaxFeedrate = 65535;
+
+    private static readonly IReadOnlyList<string> NoAxes = Array.AsReadOnly(Array.Empty<string>());
+
+    /// <inheritdoc />
+    public async Task<PrinterControlCapabilities?> DiscoverControlCapabilitiesAsync(
+        string baseUrl,
+        PrinterCredential? credential,
+        CancellationToken ct = default)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            return null;
+        }
+
+        PclDevice device;
+        try
+        {
+            device = await _api.GetJsonAsync<PclDevice>(
+                PrusaConnectLocalApi.DeviceUri(origin, deviceId), Bearer(credential), ct).ConfigureAwait(false);
+        }
+        catch (PrusaConnectLocalApiException ex)
+        {
+            _logger.LogDebug("Prusa Connect Local control discovery failed ({Kind})", ex.Kind);
+            return null;
+        }
+
+        if (!string.Equals(device.Id, deviceId.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+            device.Capabilities is null)
+        {
+            return null;
+        }
+
+        return MapControlCapabilities(device.Capabilities);
+    }
+
+    /// <summary>Maps the verbs a device accepts to the controls PrintFarmer can offer for it.</summary>
+    internal static PrinterControlCapabilities MapControlCapabilities(IEnumerable<string?> verbs)
+    {
+        var accepted = new HashSet<string>(
+            verbs.Where(v => v is not null).Select(v => v!.Trim()),
+            StringComparer.Ordinal);
+        bool Has(PrusaConnectLocalControlVerb verb) => accepted.Contains(PrusaConnectLocalApi.ControlVerbName(verb));
+
+        bool home = Has(PrusaConnectLocalControlVerb.Home);
+        bool xy = Has(PrusaConnectLocalControlVerb.Move);
+        bool z = Has(PrusaConnectLocalControlVerb.MoveZ);
+        List<string> axes = [];
+        if (xy)
+        {
+            axes.AddRange(["x", "y"]);
+        }
+
+        if (z)
+        {
+            axes.Add("z");
+        }
+
+        return new PrinterControlCapabilities
+        {
+            SupportsHoming = home,
+            SupportsHomingXY = home,
+            SupportsHomingZ = home,
+            SupportsExtrusion = Has(PrusaConnectLocalControlVerb.MoveE),
+            SupportsHotendTemperature = Has(PrusaConnectLocalControlVerb.SetNozzleTemperature),
+            SupportsBedTemperature = Has(PrusaConnectLocalControlVerb.SetBedTemperature),
+            SupportsSpeedFactor = Has(PrusaConnectLocalControlVerb.SetSpeed),
+            SupportsFlowFactor = Has(PrusaConnectLocalControlVerb.SetFlow),
+            SupportedAxes = axes.Count == 0 ? NoAxes : axes.AsReadOnly(),
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<PrusaConnectLocalCommandSubmission> SendControlCommandAsync(
+        string baseUrl,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        if (!PrusaConnectLocalDeviceUrl.TryParse(baseUrl, out Uri? origin, out Guid deviceId))
+        {
+            BackendControlOutcome invalid = BackendControlOutcome.Rejected(
+                "invalid_device_url",
+                "The printer URL is not a Prusa Connect Local device URL; the command was not sent.");
+            return new(invalid, null, false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        PclCommandResponse response;
+        try
+        {
+            // A fresh key per submission; an uncertain submission is never replayed by this client.
+            response = await _api.SendControlCommandAsync(
+                PrusaConnectLocalApi.CommandsUri(origin, deviceId),
+                verb,
+                args,
+                Guid.NewGuid().ToString("N"),
+                Bearer(credential),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
+        {
+            _logger.LogWarning("Prusa Connect Local {Verb} delivery is unknown ({Failure})", verb, ex.GetType().Name);
+            BackendControlOutcome lost = BackendControlOutcome.Unknown(
+                "Prusa Connect Local did not answer; check the printer before retrying.");
+            return new(lost, null, false);
+        }
+
+        PrusaConnectLocalCommandSubmission submission = MapCommandResponse(response);
+        if (submission.Outcome.Status != BackendControlStatus.Accepted)
+        {
+            _logger.LogInformation(
+                "Prusa Connect Local {Verb} was not accepted ({Status}, {Code})",
+                verb,
+                submission.Outcome.Status,
+                submission.Outcome.ErrorCode);
+        }
+
+        return submission;
+    }
+
+    /// <inheritdoc />
+    public Task<bool> HomeAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.Home, null, credential, ct);
+
+    /// <inheritdoc />
+    public Task<bool> SendHomeAsync(string baseUrl, CancellationToken ct = default) =>
+        HomeAsync(baseUrl, credential: null, ct);
+
+    /// <inheritdoc />
+    public Task<bool> HomeXYAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.Home, Args(("axis", "XY")), credential, ct);
+
+    /// <inheritdoc />
+    public Task<bool> HomeZAsync(string baseUrl, PrinterCredential? credential = null, CancellationToken ct = default) =>
+        SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.Home, Args(("axis", "Z")), credential, ct);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// XY and Z are separate verbs, so a combined XY+Z move is not sent: splitting it would leave
+    /// the toolhead half-moved if the second submission were refused or lost.
+    /// </remarks>
+    public Task<bool> MoveAsync(
+        string baseUrl,
+        double? x = null,
+        double? y = null,
+        double? z = null,
+        double? f = null,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        bool hasXy = x.HasValue || y.HasValue;
+        if (hasXy == z.HasValue ||
+            !IsFinite(x) || !IsFinite(y) || !IsFinite(z) ||
+            !TryFeedrate(f, hasXy ? DefaultXyFeedrate : DefaultZFeedrate, out string? feedrate))
+        {
+            return Task.FromResult(false);
+        }
+
+        if (hasXy)
+        {
+            Dictionary<string, string> args = new(StringComparer.Ordinal) { ["feedrate"] = feedrate };
+            if (x.HasValue)
+            {
+                args["x"] = Number(x.Value);
+            }
+
+            if (y.HasValue)
+            {
+                args["y"] = Number(y.Value);
+            }
+
+            return SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.Move, args, credential, ct);
+        }
+
+        return SendAcceptedAsync(
+            baseUrl,
+            PrusaConnectLocalControlVerb.MoveZ,
+            Args(("distance", Number(z!.Value)), ("feedrate", feedrate)),
+            credential,
+            ct);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Prusa Connect Local has no absolute-move verb; nothing is sent.</remarks>
+    public Task<bool> MoveToAsync(
+        string baseUrl,
+        double? x = null,
+        double? y = null,
+        double? z = null,
+        double? f = null,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default) => Task.FromResult(false);
+
+    /// <inheritdoc />
+    /// <remarks>The bed target is sent only after the nozzle target was accepted.</remarks>
+    public async Task<bool> SetTemperaturesAsync(
+        string baseUrl,
+        double? hotendTemp = null,
+        double? bedTemp = null,
+        PrinterCredential? credential = null,
+        CancellationToken ct = default)
+    {
+        if ((hotendTemp is null && bedTemp is null) || !IsWhole(hotendTemp) || !IsWhole(bedTemp))
+        {
+            return false;
+        }
+
+        if (hotendTemp is { } hotend &&
+            !await SendAcceptedAsync(
+                baseUrl,
+                PrusaConnectLocalControlVerb.SetNozzleTemperature,
+                Args(("nozzle_temperature", Number(hotend))),
+                credential,
+                ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        return bedTemp is not { } bed ||
+            await SendAcceptedAsync(
+                baseUrl,
+                PrusaConnectLocalControlVerb.SetBedTemperature,
+                Args(("bed_temperature", Number(bed))),
+                credential,
+                ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<bool> ExtrudeAsync(
+        string baseUrl,
+        double distanceMm,
+        int feedrateMmPerMinute,
+        PrinterCredential? credential,
+        CancellationToken ct = default)
+    {
+        if (!double.IsFinite(distanceMm) || feedrateMmPerMinute is < 1 or > MaxFeedrate)
+        {
+            return Task.FromResult(false);
+        }
+
+        return SendAcceptedAsync(
+            baseUrl,
+            PrusaConnectLocalControlVerb.MoveE,
+            Args(
+                ("length", Number(distanceMm)),
+                ("feedrate", feedrateMmPerMinute.ToString(CultureInfo.InvariantCulture))),
+            credential,
+            ct);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The printer accepts whole percentages only; fractional values are not sent.</remarks>
+    public Task<bool> SetSpeedFactorAsync(string baseUrl, double percent, PrinterCredential? credential, CancellationToken ct = default) =>
+        IsWhole(percent)
+            ? SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.SetSpeed, Args(("speed", Number(percent))), credential, ct)
+            : Task.FromResult(false);
+
+    /// <inheritdoc />
+    /// <remarks>The printer accepts whole percentages only; fractional values are not sent.</remarks>
+    public Task<bool> SetFlowFactorAsync(string baseUrl, double percent, PrinterCredential? credential, CancellationToken ct = default) =>
+        IsWhole(percent)
+            ? SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.SetFlow, Args(("flow", Number(percent))), credential, ct)
+            : Task.FromResult(false);
+
+    private async Task<bool> SendAcceptedAsync(
+        string baseUrl,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        PrinterCredential? credential,
+        CancellationToken ct) =>
+        (await SendControlCommandAsync(baseUrl, verb, args, credential, ct).ConfigureAwait(false)).Outcome.Status
+            == BackendControlStatus.Accepted;
+
+    private static Dictionary<string, string> Args(params (string Name, string Value)[] values) =>
+        values.ToDictionary(v => v.Name, v => v.Value, StringComparer.Ordinal);
+
+    private static string Number(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    private static bool IsFinite(double? value) => value is null || double.IsFinite(value.Value);
+
+    private static bool IsWhole(double? value) =>
+        value is null || (double.IsInteger(value.Value) && Math.Abs(value.Value) <= int.MaxValue);
+
+    private static bool TryFeedrate(double? requested, int fallback, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? feedrate)
+    {
+        feedrate = null;
+        double value = requested ?? fallback;
+        if (!double.IsFinite(value))
+        {
+            return false;
+        }
+
+        double rounded = Math.Round(value, MidpointRounding.AwayFromZero);
+        if (rounded is < 1 or > MaxFeedrate)
+        {
+            return false;
+        }
+
+        feedrate = ((int)rounded).ToString(CultureInfo.InvariantCulture);
+        return true;
+    }
+}

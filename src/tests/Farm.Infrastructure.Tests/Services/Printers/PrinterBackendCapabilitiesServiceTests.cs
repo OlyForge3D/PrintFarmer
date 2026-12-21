@@ -284,6 +284,58 @@ public class PrinterBackendCapabilitiesServiceTests
     }
 
     [Fact]
+    public async Task GetControlCapabilitiesAsync_DiscoveredControls_ReplaceStaticDeclarations_AndOnlyConclusiveResultsAreCached()
+    {
+        var backendClient = new Mock<IBackendClient>();
+        Mock<ISupportsControlCapabilityDiscovery> discovery = backendClient.As<ISupportsControlCapabilityDiscovery>();
+        backendClient.As<ISupportsMovement>();
+        backendClient.As<ISupportsTemperatureControl>();
+        backendClient.As<ISupportsRuntimeFactorControl>();
+        backendClient.As<ISupportsPrinterControlCapabilities>()
+            .SetupGet(c => c.ControlCapabilities)
+            .Returns(new PrinterControlCapabilities { SupportsHoming = true, SupportsBedTemperature = true, SupportedAxes = ["x", "y", "z"] });
+        discovery.SetupSequence(d => d.DiscoverControlCapabilitiesAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((PrinterControlCapabilities?)null)
+            .ReturnsAsync(new PrinterControlCapabilities { SupportsHotendTemperature = true, SupportsFlowFactor = true })
+            .ThrowsAsync(new InvalidOperationException("Conclusive discovery must be cached."));
+        var clients = new Mock<IBackendClientFactory>();
+        clients.Setup(factory => factory.GetClient(PrinterBackend.PrusaConnectLocal)).Returns(backendClient.Object);
+        var printer = new Printer
+        {
+            Id = Guid.NewGuid(),
+            Backend = (int)PrinterBackend.PrusaConnectLocal,
+            ServerUrl = "http://192.0.2.10/api/v1/devices/11111111-2222-4333-8444-555555555555",
+        };
+        var repository = new Mock<IPrintersRepository>();
+        repository.Setup(repo => repo.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var factory = new BackendCapabilityFactory(clients.Object, NullLogger<BackendCapabilityFactory>.Instance);
+        var service = new PrinterBackendCapabilitiesService(repository.Object, factory, clients.Object, movementCache: cache);
+
+        PrinterBackendCapabilitiesDto inconclusive = (await service.GetControlCapabilitiesAsync(printer.Id, default))!;
+        PrinterBackendCapabilitiesDto discovered = (await service.GetControlCapabilitiesAsync(printer.Id, default))!;
+        PrinterBackendCapabilitiesDto cached = (await service.GetControlCapabilitiesAsync(printer.Id, default))!;
+
+        Assert.Equal(PrinterMovementSupportStatus.Unknown, inconclusive.MovementSupportStatus);
+        Assert.False(inconclusive.SupportsHoming);
+        Assert.False(inconclusive.SupportsTemperatureControl);
+        Assert.False(inconclusive.SupportsBedTemperature);
+        Assert.False(inconclusive.SupportsFlowFactorControl);
+        foreach (PrinterBackendCapabilitiesDto dto in new[] { discovered, cached })
+        {
+            Assert.Equal(PrinterMovementSupportStatus.Unsupported, dto.MovementSupportStatus);
+            Assert.False(dto.SupportsMovement);
+            Assert.False(dto.SupportsHoming);
+            Assert.Empty(dto.SupportedAxes);
+            Assert.True(dto.SupportsTemperatureControl);
+            Assert.True(dto.SupportsHotendTemperature);
+            Assert.False(dto.SupportsBedTemperature);
+            Assert.False(dto.SupportsSpeedFactorControl);
+            Assert.True(dto.SupportsFlowFactorControl);
+        }
+    }
+
+    [Fact]
     public async Task GetByPrinterIdAsync_FanAndZOffsetWrites_DoNotRequireReadbacks()
     {
         Guid printerId = Guid.NewGuid();

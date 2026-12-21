@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; upload-and-start dispatch)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; per-device home, jog, extrude, heater, speed and flow commands; upload-and-start dispatch)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -656,7 +656,7 @@ App
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
 
-4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch)
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch; plus per-device printer controls)
    - One PrintFarmer printer per PCL device. The printer URL includes the device path:
      `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
@@ -684,6 +684,35 @@ App
      `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
      does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
      Cancel confirmation and Out of Service eligibility are unchanged.
+   - Printer controls (issue #4297, same v0.1.0-beta.4 contract): the existing Home, jog, extrude,
+     nozzle/bed target, speed and flow controls send one registered verb each, with arguments as
+     invariant text:
+
+     | Control | Verb | Arguments |
+     |---|---|---|
+     | Home all / XY / Z | `core.command.home` | none / `axis=XY` / `axis=Z` |
+     | Relative XY jog | `core.command.move` | `x` and/or `y` (mm), `feedrate` (mm/min, default 3000) |
+     | Relative Z jog | `core.command.move_z` | `distance` (mm), `feedrate` (default 600) |
+     | Extrude / retract | `core.command.move_e` | `length` (mm, signed), `feedrate` |
+     | Nozzle target | `core.command.set_nozzle_temperature` | `nozzle_temperature` (whole °C) |
+     | Bed target | `core.command.set_bed_temperature` | `bed_temperature` (whole °C) |
+     | Speed / flow | `core.command.set_speed` / `core.command.set_flow` | `speed` / `flow` (whole %) |
+
+     Each control is advertised only when the device record's `capabilities` list names its verb
+     (`ISupportsControlCapabilityDiscovery`, a GET cached for one minute per printer identity,
+     URL, revisions and credential). An unreadable record or one without `capabilities` offers no
+     controls and reports movement support as Unknown. Submissions use a fresh key, are sent
+     once and never retried, and map to Accepted/Rejected/Unknown exactly like the lifecycle
+     verbs; only Accepted reports success. Physical completion is not verified and nothing is
+     polled. Range checks are left to the server (out-of-range values are Rejected before they
+     reach the printer). Requests that cannot be expressed are not sent: a combined XY+Z jog
+     (separate verbs could half-complete), absolute moves (no verb), fractional temperatures or
+     percentages, and non-finite values. When both heater targets are set, the bed target is sent
+     only after the nozzle target is accepted. There is no raw G-code verb, emergency stop or
+     motor disable. Chamber targets (`core.command.set_chamber_target_temp`) are not exposed:
+     PrintFarmer has no chamber-target control to reuse. PCL reports no homed-axes state, so the
+     web jog buttons, which require homing evidence, stay disabled; Home is available.
+     Hardware behavior has not been verified on a physical printer.
    - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
      never uses the server's queue, slicer or `/print` route. The existing dispatch readiness
      gates (online, idle, bed clear, fresh telemetry) run unchanged; the plugin advertises a

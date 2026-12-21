@@ -310,19 +310,287 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
-    public void Client_ExposesTypedLifecycleControl_ButNoMotionOrGcode()
+    public void Client_ExposesTypedControls_ButNoGcodeOrStandaloneStart()
     {
         Type[] interfaces = typeof(PrusaConnectLocalClient).GetInterfaces();
 
-        interfaces.Should().Contain([typeof(ISupportsControlOperations), typeof(ISupportsControlOutcomes)]);
-        interfaces.Should().NotContain([typeof(ISupportsGcodeExecution), typeof(ISupportsMovement), typeof(ISupportsStartPrint)]);
+        interfaces.Should().Contain([typeof(ISupportsControlOperations), typeof(ISupportsControlOutcomes), typeof(ISupportsControlCapabilityDiscovery)]);
+        interfaces.Should().NotContain([typeof(ISupportsGcodeExecution), typeof(ISupportsStartPrint), typeof(ISupportsMotorControl)]);
     }
 
     [Fact]
-    public async Task Capabilities_ReportLifecycleControls_WithoutEmergencyStopOrMotorControls()
+    public async Task Capabilities_OfferNoPrinterControls_WhenDeviceRecordIsUnreadable()
+    {
+        using var handler = new RecordingHandler(request => request.Method == HttpMethod.Get
+            ? Problem(HttpStatusCode.ServiceUnavailable, "core.server/UNAVAILABLE")
+            : throw new InvalidOperationException("No command expected."));
+        using var client = CreateClient(handler);
+
+        PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
+
+        dto.SupportsControlOperations.Should().BeTrue();
+        dto.SupportsEmergencyStop.Should().BeFalse("PCL has no emergency-stop command; Reset Printer is not a substitute");
+        dto.SupportsDisableMotors.Should().BeFalse();
+        dto.SupportsMovement.Should().BeFalse();
+        dto.MovementSupportStatus.Should().Be(PrinterMovementSupportStatus.Unknown);
+        dto.SupportsHoming.Should().BeFalse();
+        dto.SupportsTemperatureControl.Should().BeFalse();
+        dto.SupportsHotendTemperature.Should().BeFalse();
+        dto.SupportsExtrusion.Should().BeFalse();
+        dto.SupportsSpeedFactorControl.Should().BeFalse();
+        dto.SupportsFlowFactorControl.Should().BeFalse();
+        handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
+        typeof(PrusaConnectLocalClient).GetInterfaces().Should().NotContain(typeof(ISupportsEmergencyStop));
+    }
+
+    [Fact]
+    public async Task Capabilities_AdvertiseEveryControl_WhenDeviceListsEveryVerb()
+    {
+        using var handler = new RecordingHandler(_ => Json(DeviceJson(AllControlVerbs)));
+        using var client = CreateClient(handler);
+
+        PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
+
+        dto.MovementSupportStatus.Should().Be(PrinterMovementSupportStatus.Supported);
+        dto.SupportsMovement.Should().BeTrue();
+        dto.SupportsRelativeMovement.Should().BeTrue();
+        dto.SupportsAbsoluteMovement.Should().BeFalse("PCL has no absolute-move verb");
+        dto.SupportsHoming.Should().BeTrue();
+        dto.SupportsHomingXY.Should().BeTrue();
+        dto.SupportsHomingZ.Should().BeTrue();
+        dto.SupportedAxes.Should().Equal("x", "y", "z");
+        dto.SupportsExtrusion.Should().BeTrue();
+        dto.SupportsTemperatureControl.Should().BeTrue();
+        dto.SupportsHotendTemperature.Should().BeTrue();
+        dto.SupportsBedTemperature.Should().BeTrue();
+        dto.SupportsSpeedFactorControl.Should().BeTrue();
+        dto.SupportsFlowFactorControl.Should().BeTrue();
+        dto.SupportsDisableMotors.Should().BeFalse();
+        handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
+    }
+
+    [Fact]
+    public async Task Capabilities_AdvertiseOnlyListedVerbs()
+    {
+        using var handler = new RecordingHandler(_ => Json(DeviceJson(
+            ["core.command.pause_print", "core.command.set_nozzle_temperature", "core.command.set_flow", "core.command.send_gcode"])));
+        using var client = CreateClient(handler);
+
+        PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
+
+        dto.MovementSupportStatus.Should().Be(PrinterMovementSupportStatus.Unsupported);
+        dto.SupportsMovement.Should().BeFalse();
+        dto.SupportsHoming.Should().BeFalse();
+        dto.SupportedAxes.Should().BeEmpty();
+        dto.SupportsExtrusion.Should().BeFalse();
+        dto.SupportsTemperatureControl.Should().BeTrue();
+        dto.SupportsHotendTemperature.Should().BeTrue();
+        dto.SupportsBedTemperature.Should().BeFalse();
+        dto.SupportsSpeedFactorControl.Should().BeFalse();
+        dto.SupportsFlowFactorControl.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("""{"kind":"printer","id":"11111111-2222-4333-8444-555555555555","connected":true}""")]
+    [InlineData("""{"kind":"printer","id":"99999999-2222-4333-8444-555555555555","capabilities":["core.command.home"]}""")]
+    [InlineData("not json")]
+    public async Task Discovery_IsInconclusive_ForMissingCapabilitiesOrForeignDevice(string json)
+    {
+        using var handler = new RecordingHandler(_ => Json(json));
+        using var client = CreateClient(handler);
+
+        PrinterControlCapabilities? discovered = await client.DiscoverControlCapabilitiesAsync(DeviceUrl, null);
+
+        discovered.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Discovery_WithEmptyCapabilities_OffersNothing()
+    {
+        using var handler = new RecordingHandler(_ => Json(DeviceJson([])));
+        using var client = CreateClient(handler);
+
+        PrinterControlCapabilities? discovered = await client.DiscoverControlCapabilitiesAsync(
+            DeviceUrl, new PrinterCredential { ApiKey = "synthetic-token" });
+
+        discovered.Should().BeEquivalentTo(new PrinterControlCapabilities());
+        RecordedRequest request = handler.Requests.Should().ContainSingle().Subject;
+        request.Method.Should().Be(HttpMethod.Get);
+        request.Uri.Should().Be(new Uri(DeviceUrl));
+        request.Authorization.Should().Be(new AuthenticationHeaderValue("Bearer", "synthetic-token"));
+    }
+
+    public static TheoryData<string, string, string> ControlWireContract => new()
+    {
+        { "home", "core.command.home", "{}" },
+        { "home-xy", "core.command.home", """{"axis":"XY"}""" },
+        { "home-z", "core.command.home", """{"axis":"Z"}""" },
+        { "move-x", "core.command.move", """{"feedrate":"3000","x":"10"}""" },
+        { "move-xy-feed", "core.command.move", """{"feedrate":"1200","x":"-0.1","y":"2.5"}""" },
+        { "move-z", "core.command.move_z", """{"distance":"-0.05","feedrate":"600"}""" },
+        { "extrude", "core.command.move_e", """{"feedrate":"300","length":"-5"}""" },
+        { "nozzle", "core.command.set_nozzle_temperature", """{"nozzle_temperature":"215"}""" },
+        { "bed", "core.command.set_bed_temperature", """{"bed_temperature":"60"}""" },
+        { "speed", "core.command.set_speed", """{"speed":"150"}""" },
+        { "flow", "core.command.set_flow", """{"flow":"95"}""" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ControlWireContract))]
+    public async Task Control_PostsOnlyItsVerbOnce_WithTextArgsFreshKeyAndBearer(string control, string verb, string expectedArgs)
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true,"command_id":"cmd-1"}"""));
+        using var client = CreateClient(handler);
+
+        bool accepted = await InvokeControlAsync(client, control, new PrinterCredential { ApiKey = " synthetic-token " });
+
+        accepted.Should().BeTrue();
+        RecordedRequest request = handler.Requests.Should().ContainSingle().Subject;
+        request.Method.Should().Be(HttpMethod.Post);
+        request.Uri.Should().Be(new Uri(Origin + CommandsPath.TrimStart('/')));
+        request.Authorization.Should().Be(new AuthenticationHeaderValue("Bearer", "synthetic-token"));
+        using JsonDocument body = JsonDocument.Parse(request.Body!);
+        body.RootElement.GetProperty("verb").GetString().Should().Be(verb);
+        body.RootElement.GetProperty("key").GetString().Should().MatchRegex("^[0-9a-f]{32}$");
+        using JsonDocument expected = JsonDocument.Parse(expectedArgs);
+        Dictionary<string, string?> expectedMap = expected.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString());
+        if (expectedMap.Count == 0)
+        {
+            body.RootElement.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("verb", "key");
+        }
+        else
+        {
+            body.RootElement.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("verb", "key", "args");
+            body.RootElement.GetProperty("args").EnumerateObject()
+                .ToDictionary(p => p.Name, p => p.Value.GetString())
+                .Should().Equal(expectedMap, "every argument is sent as invariant text");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ControlWireContract))]
+    public async Task Control_PrinterRefusal_IsFalse_AndNotRetried(string control, string verb, string expectedArgs)
+    {
+        _ = verb;
+        _ = expectedArgs;
+        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}"""));
+        using var client = CreateClient(handler);
+
+        bool accepted = await InvokeControlAsync(client, control, new PrinterCredential());
+
+        accepted.Should().BeFalse();
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ControlCommand_ReportsTypedOutcomes_AndNeverRetries()
+    {
+        HttpResponseMessage[] responses =
+        [
+            Json("""{"ok":true,"command_id":"cmd-9","pending":true}"""),
+            Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"busy"}"""),
+            Problem(HttpStatusCode.UnprocessableEntity, "core.command/INVALID_ARGUMENT"),
+            Problem(HttpStatusCode.BadGateway, "core.server/INTERNAL"),
+        ];
+        int call = 0;
+        using var handler = new RecordingHandler(_ => responses[call++]);
+        using var client = CreateClient(handler);
+        var args = new Dictionary<string, string> { ["speed"] = "120" };
+
+        PrusaConnectLocalCommandSubmission accepted = await client.SendControlCommandAsync(DeviceUrl, PrusaConnectLocalControlVerb.SetSpeed, args);
+        PrusaConnectLocalCommandSubmission refused = await client.SendControlCommandAsync(DeviceUrl, PrusaConnectLocalControlVerb.SetSpeed, args);
+        PrusaConnectLocalCommandSubmission invalid = await client.SendControlCommandAsync(DeviceUrl, PrusaConnectLocalControlVerb.SetSpeed, args);
+        PrusaConnectLocalCommandSubmission unknown = await client.SendControlCommandAsync(DeviceUrl, PrusaConnectLocalControlVerb.SetSpeed, args);
+
+        accepted.Should().Be(new PrusaConnectLocalCommandSubmission(BackendControlOutcome.Accepted(), "cmd-9", true));
+        refused.Outcome.Should().Be(BackendControlOutcome.Rejected("core.printer/COMMAND_REFUSED", "busy"));
+        invalid.Outcome.Should().Be(BackendControlOutcome.Rejected("core.command/INVALID_ARGUMENT", "synthetic detail"));
+        unknown.Outcome.Status.Should().Be(BackendControlStatus.Unknown);
+        handler.Requests.Should().HaveCount(4);
+        handler.Requests.Select(r => JsonDocument.Parse(r.Body!).RootElement.GetProperty("key").GetString())
+            .Should().OnlyHaveUniqueItems("every submission uses a fresh key");
+    }
+
+    [Fact]
+    public async Task ControlTransportFailure_IsUnknown_AndFalse()
+    {
+        using var handler = new RecordingHandler(_ => throw new HttpRequestException("synthetic"));
+        using var client = CreateClient(handler);
+
+        bool homed = await client.HomeAsync(DeviceUrl);
+
+        homed.Should().BeFalse();
+        handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ControlsThatCannotBeExpressed_AreNotSent()
     {
         using var handler = new RecordingHandler(_ => throw new InvalidOperationException("No request expected."));
         using var client = CreateClient(handler);
+
+        (await client.MoveAsync(DeviceUrl, x: 1, z: 1)).Should().BeFalse("XY and Z are separate verbs; a split move could half-complete");
+        (await client.MoveAsync(DeviceUrl)).Should().BeFalse();
+        (await client.MoveAsync(DeviceUrl, x: double.NaN)).Should().BeFalse();
+        (await client.MoveAsync(DeviceUrl, x: 1, f: 0)).Should().BeFalse();
+        (await client.MoveToAsync(DeviceUrl, x: 1)).Should().BeFalse("PCL has no absolute-move verb");
+        (await client.SetTemperaturesAsync(DeviceUrl)).Should().BeFalse();
+        (await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215.5)).Should().BeFalse();
+        (await client.SetSpeedFactorAsync(DeviceUrl, 99.5, null)).Should().BeFalse();
+        (await client.SetFlowFactorAsync(DeviceUrl, double.PositiveInfinity, null)).Should().BeFalse();
+        (await client.ExtrudeAsync(DeviceUrl, 5, 0, null)).Should().BeFalse();
+        (await client.HomeAsync("http://192.0.2.10:8080/")).Should().BeFalse();
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SetTemperatures_SendsBedOnlyAfterNozzleIsAccepted()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}"""));
+        using var client = CreateClient(handler);
+
+        bool refused = await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
+
+        refused.Should().BeFalse();
+        JsonDocument.Parse(handler.Requests.Should().ContainSingle().Subject.Body!)
+            .RootElement.GetProperty("verb").GetString().Should().Be("core.command.set_nozzle_temperature");
+    }
+
+    [Fact]
+    public async Task SetTemperatures_SendsBothTargets_WhenNozzleIsAccepted()
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true}"""));
+        using var client = CreateClient(handler);
+
+        bool accepted = await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 0, bedTemp: 0);
+
+        accepted.Should().BeTrue();
+        handler.Requests.Select(r => JsonDocument.Parse(r.Body!).RootElement.GetProperty("verb").GetString())
+            .Should().Equal("core.command.set_nozzle_temperature", "core.command.set_bed_temperature");
+    }
+
+    private static readonly string[] AllControlVerbs =
+    [
+        "core.command.home",
+        "core.command.move",
+        "core.command.move_z",
+        "core.command.move_e",
+        "core.command.set_nozzle_temperature",
+        "core.command.set_bed_temperature",
+        "core.command.set_speed",
+        "core.command.set_flow",
+    ];
+
+    private static string DeviceJson(IEnumerable<string> capabilities) =>
+        $$$"""
+        {"kind":"printer","id":"{{{DeviceId}}}","name":"Synthetic MK","vendor":"Prusa","model":"MK4S",
+         "firmware":"9.9.9","serial":"SYNTHETIC0001","connected":true,
+         "capabilities":{{{JsonSerializer.Serialize(capabilities)}}},
+         "state":{"/state":"IDLE"}}
+        """;
+
+    private static async Task<PrinterBackendCapabilitiesDto> GetCapabilitiesAsync(PrusaConnectLocalClient client)
+    {
         var clients = new Mock<IBackendClientFactory>();
         clients.Setup(f => f.GetClient(It.IsAny<PrinterBackend>())).Returns(client);
         var factory = new BackendCapabilityFactory(clients.Object, NullLogger<BackendCapabilityFactory>.Instance);
@@ -336,16 +604,25 @@ public sealed class PrusaConnectLocalControlTests
         var repo = new Mock<IPrintersRepository>();
         repo.Setup(r => r.FindByIdAsync(printer.Id, It.IsAny<CancellationToken>())).ReturnsAsync(printer);
         var service = new PrinterBackendCapabilitiesService(repo.Object, factory, clients.Object);
-
-        PrinterBackendCapabilitiesDto dto = (await service.GetByPrinterIdAsync(printer.Id, CancellationToken.None))!;
-
-        dto.SupportsControlOperations.Should().BeTrue();
-        dto.SupportsEmergencyStop.Should().BeFalse("PCL has no emergency-stop command; Reset Printer is not a substitute");
-        dto.SupportsDisableMotors.Should().BeFalse();
-        dto.SupportsMovement.Should().BeFalse();
-        dto.SupportsTemperatureControl.Should().BeFalse();
-        typeof(PrusaConnectLocalClient).GetInterfaces().Should().NotContain(typeof(ISupportsEmergencyStop));
+        return (await service.GetByPrinterIdAsync(printer.Id, CancellationToken.None))!;
     }
+
+    private static Task<bool> InvokeControlAsync(PrusaConnectLocalClient client, string control, PrinterCredential credential) =>
+        control switch
+        {
+            "home" => client.HomeAsync(DeviceUrl, credential),
+            "home-xy" => client.HomeXYAsync(DeviceUrl, credential),
+            "home-z" => client.HomeZAsync(DeviceUrl, credential),
+            "move-x" => client.MoveAsync(DeviceUrl, x: 10, credential: credential),
+            "move-xy-feed" => client.MoveAsync(DeviceUrl, x: -0.1, y: 2.5, f: 1200, credential: credential),
+            "move-z" => client.MoveAsync(DeviceUrl, z: -0.05, credential: credential),
+            "extrude" => client.ExtrudeAsync(DeviceUrl, -5, 300, credential),
+            "nozzle" => client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, credential: credential),
+            "bed" => client.SetTemperaturesAsync(DeviceUrl, bedTemp: 60, credential: credential),
+            "speed" => client.SetSpeedFactorAsync(DeviceUrl, 150, credential),
+            "flow" => client.SetFlowFactorAsync(DeviceUrl, 95, credential),
+            _ => throw new ArgumentOutOfRangeException(nameof(control)),
+        };
 
     private static Task<BackendControlOutcome> InvokeAsync(PrusaConnectLocalClient client, string operation, PrinterCredential credential) =>
         operation switch

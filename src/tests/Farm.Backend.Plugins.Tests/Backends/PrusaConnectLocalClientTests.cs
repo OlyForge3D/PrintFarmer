@@ -510,7 +510,7 @@ public sealed class PrusaConnectLocalClientTests
     }
 
     [Fact]
-    public void Client_DoesNotImplementAnyMutatingCapability()
+    public void Client_DoesNotImplementFileOrGcodeMutation()
     {
         Type[] interfaces = typeof(PrusaConnectLocalClient).GetInterfaces();
 
@@ -519,8 +519,6 @@ public sealed class PrusaConnectLocalClientTests
                 typeof(ISupportsFileUpload),
                 typeof(ISupportsFileDelete),
                 typeof(ISupportsGcodeExecution),
-                typeof(ISupportsTemperatureControl),
-                typeof(ISupportsMovement),
                 typeof(ISupportsFileInventory),
                 typeof(ISupportsPrinterFileCopy),
             ]);

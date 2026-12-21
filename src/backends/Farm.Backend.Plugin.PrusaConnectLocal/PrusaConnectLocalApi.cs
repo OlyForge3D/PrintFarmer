@@ -73,6 +73,22 @@ public enum PrusaConnectLocalLifecycleVerb
     StopPrint,
 }
 
+/// <summary>
+/// The printer-control verbs this backend may send (PCL v0.1.0-beta.4 command registry). Each is
+/// advertised only when the device record lists it. There is deliberately no raw G-code verb.
+/// </summary>
+public enum PrusaConnectLocalControlVerb
+{
+    Home,
+    Move,
+    MoveZ,
+    MoveE,
+    SetNozzleTemperature,
+    SetBedTemperature,
+    SetSpeed,
+    SetFlow,
+}
+
 /// <summary>The status and parsed body of a command submission.</summary>
 /// <param name="StatusCode">The HTTP status returned by the server.</param>
 /// <param name="Result">The printer result for HTTP 200; null when absent or malformed.</param>
@@ -90,9 +106,10 @@ internal sealed record PclUploadResponse(HttpStatusCode StatusCode, PclSendFileR
 /// </summary>
 /// <remarks>
 /// Reads are created by <see cref="SendGetAsync"/>, which only constructs
-/// <see cref="HttpMethod.Get"/> messages. There are exactly three write paths, none of which
+/// <see cref="HttpMethod.Get"/> messages. There are exactly four write paths, none of which
 /// retries: <see cref="SendLifecycleCommandAsync"/> POSTs one of the
-/// <see cref="PrusaConnectLocalLifecycleVerb"/> values, <see cref="SendStartPrintCommandAsync"/>
+/// <see cref="PrusaConnectLocalLifecycleVerb"/> values, <see cref="SendControlCommandAsync"/> POSTs
+/// one of the <see cref="PrusaConnectLocalControlVerb"/> values, <see cref="SendStartPrintCommandAsync"/>
 /// POSTs <c>core.command.start_print</c> for one file path, and <see cref="UploadFileContentAsync"/>
 /// PUTs G-code bytes to printer storage (which cannot itself start a print). The bearer token is
 /// attached only when supplied and is never logged. The transport borrows the injected (vetted
@@ -221,6 +238,46 @@ internal sealed class PrusaConnectLocalApi
         ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
         string body = JsonSerializer.Serialize(
             new PclPrinterCommand { Verb = VerbName(verb), Key = idempotencyKey }, PclJson.Options);
+        return WithRequestTimeoutAsync(token => SendCommandCoreAsync(commandsUri, body, bearerToken, token), ct);
+    }
+
+    /// <summary>The wire verb for a printer-control command (PCL v0.1.0-beta.4 command registry).</summary>
+    public static string ControlVerbName(PrusaConnectLocalControlVerb verb) => verb switch
+    {
+        PrusaConnectLocalControlVerb.Home => "core.command.home",
+        PrusaConnectLocalControlVerb.Move => "core.command.move",
+        PrusaConnectLocalControlVerb.MoveZ => "core.command.move_z",
+        PrusaConnectLocalControlVerb.MoveE => "core.command.move_e",
+        PrusaConnectLocalControlVerb.SetNozzleTemperature => "core.command.set_nozzle_temperature",
+        PrusaConnectLocalControlVerb.SetBedTemperature => "core.command.set_bed_temperature",
+        PrusaConnectLocalControlVerb.SetSpeed => "core.command.set_speed",
+        PrusaConnectLocalControlVerb.SetFlow => "core.command.set_flow",
+        _ => throw new ArgumentOutOfRangeException(nameof(verb)),
+    };
+
+    /// <summary>
+    /// Submits one printer-control command exactly once. Timeouts and transport failures surface as
+    /// <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are returned to the
+    /// caller for classification. Never retries.
+    /// </summary>
+    public Task<PclCommandResponse> SendControlCommandAsync(
+        Uri commandsUri,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        string idempotencyKey,
+        string? bearerToken,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(commandsUri);
+        ArgumentException.ThrowIfNullOrEmpty(idempotencyKey);
+        string body = JsonSerializer.Serialize(
+            new PclPrinterCommand
+            {
+                Verb = ControlVerbName(verb),
+                Key = idempotencyKey,
+                Args = args is { Count: > 0 } ? new Dictionary<string, string>(args, StringComparer.Ordinal) : null,
+            },
+            PclJson.Options);
         return WithRequestTimeoutAsync(token => SendCommandCoreAsync(commandsUri, body, bearerToken, token), ct);
     }
 
