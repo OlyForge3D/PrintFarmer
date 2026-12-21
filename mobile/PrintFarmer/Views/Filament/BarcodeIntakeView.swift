@@ -146,7 +146,7 @@ struct BarcodeIntakeView: View {
             .accessibilityIdentifier("barcodeIntake.list")
             .navigationTitle("Barcode Intake")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+            .accessibilitySizedTitleDisplayMode()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -398,12 +398,7 @@ private struct UnknownBarcodeView: View {
             .onChange(of: selection.material) { _, _ in clearFailedSelection() }
             .onChange(of: selection.vendor) { _, _ in clearFailedSelection() }
             .onChange(of: selection.filamentId) { _, _ in clearFailedSelection() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Skip") { dismiss() }
-                        .disabled(isSaving)
-                }
-            }
+            .opaqueDismissToolbarItem("Skip", isEnabled: !isSaving) { dismiss() }
             .task {
                 guard !isLoading else { return }
                 isLoading = true

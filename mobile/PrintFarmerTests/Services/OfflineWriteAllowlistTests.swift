@@ -210,6 +210,35 @@ final class OfflineWriteAllowlistTests: XCTestCase {
         XCTAssertNil(vm.review)
     }
 
+    /// A double tap on Retry as New confirms one review once, not twice.
+    func test_concurrentRetryAsNewConfirmsMintOneIntent() async {
+        let serverID = UUID(); let userID = UUID()
+        let store = InMemoryOfflineWriteQueueStore()
+        let clock = MutableOfflineQueueClock(OfflineQueueFixtures.epoch)
+        let queue = OfflineWriteQueue(
+            store: store, transport: ScriptedReplayTransport(fallback: .success), clock: clock
+        )
+        await queue.bind(serverID: serverID, userID: userID)
+        _ = await queue.enqueue(OfflineQueueFixtures.adjust(sku: "SKU-A", key: "original-key"))
+        clock.advance(OfflineQueueFixtures.sevenDays + 1)
+        await queue.replayPending()
+
+        let service = MockPartsInventoryService()
+        service.partsToReturn = [makePart(sku: "SKU-A", onHand: 42)]
+        let vm = OfflineQueueStatusViewModel(queue: queue, partsInventoryService: service)
+        await vm.refresh()
+        guard let entry = vm.entries.first else { return XCTFail("expected one entry") }
+        await vm.beginReview(entry)
+
+        async let first: Void = vm.confirmRetryAsNew()
+        async let second: Void = vm.confirmRetryAsNew()
+        _ = await (first, second)
+
+        let items = await queue.items(forServer: serverID, user: userID)
+        XCTAssertEqual(items.count, 1, "one review must mint exactly one new intent")
+        XCTAssertNotEqual(items.first?.idempotencyKey, "original-key")
+    }
+
     // MARK: Local fixtures
 
     private func makePart(sku: String, onHand: Int) -> PartInventoryResponse {

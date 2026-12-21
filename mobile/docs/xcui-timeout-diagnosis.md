@@ -46,6 +46,16 @@ Farm-card helper and asserts the exact printer destination before checking
 preview recovery. The retry behavior and minimum 44pt controls remain
 required; geometry comparisons allow only 1e-9pt floating-point noise.
 
+PR #4286 first added its iOS 27 toolbar contrast and fit cases to
+`ScanStationUITests`. In run `50663829973` they reported 451 seconds on iPad
+and 381 on iPhone, and the iPad shard-2 invocation exhausted its 1440-second
+budget (1397 seconds of completed tests; iPhone finished at 1307). Those
+cases now live in `ToolbarContrastUITests` and run in shard 3, whose
+invocation used the least time in that run: 494 seconds on iPad and 454 on
+iPhone, including 458 and 380 seconds of tests. Adding the moved cases
+projects invocations of about 945 and 835 seconds, leaving about 495 and 605
+seconds of the 1440-second invocation budget.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app

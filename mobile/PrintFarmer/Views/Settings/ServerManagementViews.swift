@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ServersView: View {
     @Environment(ServerRegistry.self) private var registry
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: ServerManagementViewModel?
     @State private var showingAddServer = false
     @State private var editingServer: RegisteredServer?
@@ -18,7 +17,7 @@ struct ServersView: View {
         }
         .navigationTitle("Servers")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(titleDisplayMode)
+        .accessibilitySizedTitleDisplayMode()
         #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -70,16 +69,6 @@ struct ServersView: View {
             Text(deleteMessage(for: server))
         }
     }
-
-    #if os(iOS)
-    private var titleDisplayMode: NavigationBarItem.TitleDisplayMode {
-        // On iOS 27.2, changing title modes during live text resizing shifts the List.
-        if #available(iOS 27.2, *) {
-            return .inline
-        }
-        return dynamicTypeSize.isAccessibilitySize ? .large : .inline
-    }
-    #endif
 
     @ViewBuilder
     private func serverList(_ viewModel: ServerManagementViewModel) -> some View {

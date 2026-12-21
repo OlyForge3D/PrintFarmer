@@ -404,6 +404,7 @@ jobs:
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
+              -only-testing:PrintFarmerUITests/ToolbarContrastUITests
           - key: iphone-4
             family: iPhone
             shard: 4
@@ -444,6 +445,7 @@ jobs:
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
+              -only-testing:PrintFarmerUITests/ToolbarContrastUITests
           - key: ipad-4
             family: iPad
             shard: 4

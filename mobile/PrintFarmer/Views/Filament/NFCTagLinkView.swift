@@ -110,16 +110,12 @@ struct NFCTagLinkView: View {
             #endif
             .toolbarBackground(Color.pfBackground, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isLinking)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Create spool") { isCreating = true }
-                        .disabled(isLinking || isLoading || loadErrorMessage != nil)
-                }
-            }
+            .opaqueDismissToolbarItem("Cancel", isEnabled: !isLinking) { dismiss() }
+            .opaqueConfirmToolbarItem(
+                "Create spool",
+                placement: .primaryAction,
+                isEnabled: !(isLinking || isLoading || loadErrorMessage != nil)
+            ) { isCreating = true }
             .overlay {
                 if isLinking {
                     ProgressView("Linking tag…")
