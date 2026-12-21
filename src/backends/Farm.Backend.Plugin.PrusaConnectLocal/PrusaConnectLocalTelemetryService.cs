@@ -1022,9 +1022,12 @@ public sealed class PrusaConnectLocalTelemetryService(
                         state.StateObservedStartedUtc = fetchStartedUtc;
                         state.Connected = device.Connected == true;
                         if (!state.Connected ||
-                            (state.CapabilityEpoch is { } previousEpoch && device.CapabilityEpoch != previousEpoch))
+                            device.CapabilityEpoch is null ||
+                            device.CapabilityEpoch != state.CapabilityEpoch)
                         {
-                            // A disconnect or reconnect may have reset the printer's axes.
+                            // A disconnect or reconnect may have reset the printer's axes; without an
+                            // epoch a reconnect cannot be ruled out. The first read after ownership also
+                            // lands here, which is harmless because a new owner starts without evidence.
                             _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
                         }
 
@@ -1105,7 +1108,9 @@ public sealed class PrusaConnectLocalTelemetryService(
         private void ObserveHoming(Guid deviceId, DeviceState state)
         {
             PrusaConnectLocalHomingEvidence evidence = _owner.HomingEvidence;
-            string? mappedState = state.Connected && state.State is not null
+
+            // Without a capability epoch a reconnect cannot be detected, so no evidence is kept.
+            string? mappedState = state.Connected && state.CapabilityEpoch is not null && state.State is not null
                 ? PrusaConnectLocalStateMapper.MapState(
                     PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath))
                 : null;

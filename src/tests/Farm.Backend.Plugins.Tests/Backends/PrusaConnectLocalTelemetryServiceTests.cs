@@ -48,7 +48,11 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
     private readonly ConcurrentQueue<PrinterStatusDto> _published = new();
     private readonly ConcurrentQueue<PrinterStatusUpdate> _broadcasts = new();
-    private readonly PrusaConnectLocalHomingEvidence _homing = new(TimeProvider.System);
+    private readonly ManualTimeProvider _clock = new();
+    private readonly PrusaConnectLocalHomingEvidence _homing;
+    private DeviceReply _reply = new(Connected: true, State: "IDLE", Epoch: 1, Unreachable: false);
+
+    public PrusaConnectLocalTelemetryServiceTests() => _homing = new PrusaConnectLocalHomingEvidence(_clock);
     private readonly RoutingHandler _handler = new();
     private List<Printer> _printers = [];
     private PrusaConnectLocalTelemetryService? _service;
@@ -329,24 +333,129 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     [Fact]
     public async Task HomingEvidence_IsBroadcastWhileIdle_AndDroppedWhenThePrinterStartsPrinting()
     {
+        (Printer printer, Uri origin, Guid device) = await StartHomedAsync();
+        _published.Should().OnlyContain(s => s.HomedAxes == null && s.SafetyTelemetry == null,
+            "homing evidence enables jogs only and is never cached as verified safety telemetry");
+
+        SetReply(Reply() with { State = "PRINTING" });
+
+        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null &&
+            string.Equals(LastBroadcast(printer).State, "printing", StringComparison.OrdinalIgnoreCase));
+        _homing.GetHomedAxes(origin, device).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("disconnect")]
+    [InlineData("reconnect")]
+    [InlineData("epoch-missing")]
+    [InlineData("unreachable")]
+    public async Task HomingEvidence_IsDropped_WhenTheDeviceMayHaveLostItsAxes(string trigger)
+    {
+        (Printer printer, Uri origin, Guid device) = await StartHomedAsync();
+
+        SetReply(trigger switch
+        {
+            "disconnect" => Reply() with { Connected = false },
+            "reconnect" => Reply() with { Epoch = 2 },
+            "epoch-missing" => Reply() with { Epoch = null },
+            "unreachable" => Reply() with { Unreachable = true },
+            _ => throw new ArgumentOutOfRangeException(nameof(trigger)),
+        });
+
+        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null && _homing.GetHomedAxes(origin, device) == null);
+        if (trigger is "reconnect" or "epoch-missing")
+        {
+            LastBroadcast(printer).IsOnline.Should().BeTrue("the printer stays online; only the evidence is withdrawn");
+        }
+    }
+
+    [Fact]
+    public async Task HomingEvidence_IsNeverPublished_WithoutACapabilityEpoch()
+    {
         Printer printer = CreatePrinter(1, DeviceA);
         _printers = [printer];
-        string state = "IDLE";
-        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, Volatile.Read(ref state)));
+        SetReply(Reply() with { Epoch = null });
+        _handler.Device = (id, _) => ReplyFor(id);
+        await StartAsync(FastTimings);
+        await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
+        PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
 
+        _homing.RecordHomed(origin!, device, "xyz");
+
+        await WaitUntilAsync(() => _homing.GetHomedAxes(origin!, device) == null);
+        _broadcasts.Should().OnlyContain(u => u.HomedAxes == null);
+    }
+
+    [Fact]
+    public async Task HomingEvidence_IsDropped_WhenAnotherPrinterTakesOverTheDevice()
+    {
+        (_, Uri origin, Guid device) = await StartHomedAsync();
+        Printer successor = CreatePrinter(2, DeviceA);
+
+        Volatile.Write(ref _printers, [successor]);
+
+        await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == successor.Id && u.IsOnline));
+        _broadcasts.Where(u => u.Id == successor.Id).Should().OnlyContain(u => u.HomedAxes == null);
+        _homing.GetHomedAxes(origin, device).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task HomingEvidence_ExpiryIsBroadcast()
+    {
+        (Printer printer, _, _) = await StartHomedAsync();
+
+        _clock.Advance(PrusaConnectLocalHomingEvidence.Lifetime);
+
+        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null);
+        LastBroadcast(printer).IsOnline.Should().BeTrue();
+    }
+
+    private async Task<(Printer Printer, Uri Origin, Guid Device)> StartHomedAsync()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => ReplyFor(id);
         await StartAsync(FastTimings);
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
         PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
         _homing.RecordHomed(origin!, device, "XY");
-
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.HomedAxes == "xy"));
-        _published.Should().OnlyContain(s => s.HomedAxes == null && s.SafetyTelemetry == null,
-            "homing evidence enables jogs only and is never cached as verified safety telemetry");
+        return (printer, origin!, device);
+    }
 
-        Volatile.Write(ref state, "PRINTING");
-        await WaitUntilAsync(() => _broadcasts.Last(u => u.Id == printer.Id).HomedAxes == null &&
-            string.Equals(_broadcasts.Last(u => u.Id == printer.Id).State, "printing", StringComparison.OrdinalIgnoreCase));
-        _homing.GetHomedAxes(origin!, device).Should().BeNull();
+    private PrinterStatusUpdate LastBroadcast(Printer printer) => _broadcasts.Last(u => u.Id == printer.Id);
+
+    private DeviceReply Reply() => Volatile.Read(ref _reply);
+
+    private void SetReply(DeviceReply reply) => Volatile.Write(ref _reply, reply);
+
+    private HttpResponseMessage ReplyFor(string id)
+    {
+        DeviceReply reply = Reply();
+        if (reply.Unreachable)
+        {
+            throw new HttpRequestException("synthetic unreachable");
+        }
+
+        return Json(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["kind"] = "printer",
+            ["id"] = id,
+            ["connected"] = reply.Connected,
+            ["capability_epoch"] = reply.Epoch,
+            ["state"] = new Dictionary<string, object> { ["/state"] = reply.State, ["/temperature/bed"] = 24.0 },
+        }));
+    }
+
+    private sealed record DeviceReply(bool Connected, string State, long? Epoch, bool Unreachable);
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero).UtcTicks;
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
     }
 
     private static Printer CreatePrinter(int ordinal, string deviceId) => new()

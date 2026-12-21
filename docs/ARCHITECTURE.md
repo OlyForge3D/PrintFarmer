@@ -716,11 +716,14 @@ App
      may send that verb. PCL reports no homed-axes state, so an Accepted `core.command.home`
      sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
      only, and published as `homedAxes` on SignalR updates (never cached as safety telemetry) so
-     the web jog buttons enable. The evidence is dropped after 10 minutes, on a refused or lost
-     home, on disconnect, reconnect (capability epoch change) or unreachability, when the device
-     enters any state other than idle, ready, finished or stopped (busy is tolerated within two
-     minutes of a home or jog PrintFarmer sent), and on API restart. PCL reports no motors-off
-     signal, so a stepper disable done at the printer is bounded only by the 10-minute lifetime.
+     the web jog buttons enable. The evidence is dropped after 10 minutes, on a refused, cancelled or
+     lost home, on disconnect, reconnect (any capability-epoch change; a device without an epoch
+     never keeps evidence) or unreachability, when the device enters any state other than idle,
+     ready, finished or stopped (busy is tolerated within two minutes of a home or jog PrintFarmer
+     sent), and on API restart. Known residuals: PCL reports no motors-off or manual-move signal,
+     so a stepper disable or move made at the printer is bounded only by the 10-minute lifetime; a
+     busy state the printer starts itself within that grace is attributed to the jog; and while the
+     event stream is live, a fast power cycle is only seen at the next device read (30 seconds).
      Hardware behavior has not been verified on a physical printer.
    - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
      never uses the server's queue, slicer or `/print` route. The existing dispatch readiness

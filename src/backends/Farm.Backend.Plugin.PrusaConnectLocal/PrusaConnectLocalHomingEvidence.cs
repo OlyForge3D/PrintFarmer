@@ -8,12 +8,15 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// <remarks>
 /// An Accepted <c>core.command.home</c> sent by PrintFarmer is the only evidence: it records the
 /// axes it homed, for that device only, for at most <see cref="Lifetime"/>. Evidence is dropped
-/// when the device disconnects or reconnects, enters any state other than idle, ready, finished
-/// or stopped (a busy state is tolerated only within <see cref="CommandGrace"/> of a motion command
-/// PrintFarmer sent), when a home is refused or its delivery is unknown, and on process restart.
-/// PCL reports no motors-off signal, so stepper disables on the printer are bounded only by the
-/// lifetime. The evidence only enables the interactive jog controls; it is never verified-safety
-/// telemetry.
+/// when the device disconnects or reconnects (any capability-epoch change, or no epoch at all), enters
+/// any state other than idle, ready, finished or stopped (a busy state is tolerated only within
+/// <see cref="CommandGrace"/> of a motion command PrintFarmer sent), when a home is refused, cancelled
+/// or its delivery is unknown, and on process restart.
+/// Known residuals: PCL reports no motors-off or manual-move signal, so a stepper disable or a move
+/// made at the printer is bounded only by the lifetime; a busy state the printer starts itself within
+/// the grace of an own jog is attributed to that jog; and while streaming, a fast power cycle is only
+/// seen at the next device read. The evidence only enables the interactive jog controls; it is never
+/// verified-safety telemetry.
 /// </remarks>
 internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
 {

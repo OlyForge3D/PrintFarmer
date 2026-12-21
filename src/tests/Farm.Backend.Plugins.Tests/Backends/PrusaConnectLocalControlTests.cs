@@ -654,8 +654,26 @@ public sealed class PrusaConnectLocalControlTests
         evidence.GetHomedAxes(new Uri(Origin), Guid.Parse(DeviceId)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task HomingEvidence_IsDroppedWhenTheCallerCancelsAHomeInFlight()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        using var handler = new DelayingHandler();
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        evidence.RecordHomed(new Uri(Origin), Guid.Parse(DeviceId), "xyz");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        Func<Task> act = async () => await client.HomeAsync(DeviceUrl, null, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        handler.Calls.Should().Be(1, "the home was in flight when it was cancelled");
+        evidence.GetHomedAxes(new Uri(Origin), Guid.Parse(DeviceId)).Should().BeNull("its delivery is unknown");
+    }
+
     [Theory]
-    [InlineData("idle", true)]
     [InlineData("ready", true)]
     [InlineData("finished", true)]
     [InlineData("stopped", true)]

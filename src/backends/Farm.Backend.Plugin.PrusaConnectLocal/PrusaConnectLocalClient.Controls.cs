@@ -181,6 +181,12 @@ public sealed partial class PrusaConnectLocalClient
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            if (verb == PrusaConnectLocalControlVerb.Home)
+            {
+                // The home may or may not have been delivered; earlier evidence no longer holds.
+                HomingEvidence.Invalidate(origin, deviceId);
+            }
+
             throw;
         }
         catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
