@@ -777,9 +777,12 @@ screens, collect **every** finding into the scenario receipt, then require the
 original rendering to settle again before a confirming identical frame. The
 restored frame may differ from the audited one only by compositor noise: at
 most 3/255 per channel on at most 0.05% of pixels (`CatalogFrameComparison`).
-Hosted iOS 27 simulators re-render Liquid Glass chrome a few levels apart
-after the audit's Dynamic Type changes (#4166); any text, layout or color
-change exceeds that tolerance and still fails restoration.
+Hosted iOS 27 simulators can settle a few levels apart after the audit's
+Dynamic Type changes, for example in Liquid Glass chrome (#4166); any visible
+text, layout or color change exceeds that tolerance and still fails
+restoration. Only 8-bit sRGB frames are compared with tolerance; others must
+match exactly. Receipts record `restoration` (`exact` or `withinNoise`), the
+audited frame's `auditedSha256` and the measured difference.
 Initial settling and post-audit restoration each have a 20-second budget and
 require three consecutive identical comparisons; the audit runs once per
 candidate, not repeatedly during its temporary Dynamic Type changes.

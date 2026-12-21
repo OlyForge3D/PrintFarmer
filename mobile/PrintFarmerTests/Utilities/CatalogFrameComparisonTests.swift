@@ -8,7 +8,11 @@ final class CatalogFrameComparisonTests: XCTestCase {
     private let height = 100
 
     /// An opaque gradient frame, encoded as PNG, after applying `edit` to its RGBA bytes.
-    private func frame(width: Int? = nil, _ edit: (inout [UInt8], Int) -> Void = { _, _ in }) throws -> Data {
+    private func frame(
+        width: Int? = nil,
+        colorSpace: CFString = CGColorSpace.sRGB,
+        _ edit: (inout [UInt8], Int) -> Void = { _, _ in }
+    ) throws -> Data {
         let width = width ?? self.width
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -23,7 +27,7 @@ final class CatalogFrameComparisonTests: XCTestCase {
         let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
         let image = try XCTUnwrap(CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-            space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            space: try XCTUnwrap(CGColorSpace(name: colorSpace)),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         ))
@@ -55,6 +59,7 @@ final class CatalogFrameComparisonTests: XCTestCase {
         let restored = try frame(shiftRed(changedPixelLimit, by: 2))
         XCTAssertNotEqual(audited, restored)
         XCTAssertTrue(CatalogFrameComparison.matches(audited, restored))
+        XCTAssertTrue(CatalogFrameComparison.matches(restored, CatalogFrameComparison.Frame(audited)))
         XCTAssertEqual(
             CatalogFrameComparison.compare(audited, restored),
             CatalogFrameComparison(width: width, height: height, changedPixels: changedPixelLimit, maximumDelta: 2)
@@ -87,11 +92,22 @@ final class CatalogFrameComparisonTests: XCTestCase {
             }
         }
         XCTAssertFalse(CatalogFrameComparison.matches(try frame(), changed))
+        XCTAssertFalse(CatalogFrameComparison.matches(changed, CatalogFrameComparison.Frame(try frame())))
     }
 
     func test_widespreadFaintChangeFailsRestoration() throws {
         // A 1/255 tint on more pixels than the cap is a real change, not noise.
         XCTAssertFalse(CatalogFrameComparison.matches(try frame(), try frame(shiftRed(changedPixelLimit + 1, by: 1))))
+    }
+
+    func test_wideGamutFramesMustMatchExactly() throws {
+        // Converting Display P3 to 8-bit sRGB could clip a real difference, so
+        // only identical bytes match.
+        let audited = try frame(colorSpace: CGColorSpace.displayP3)
+        let restored = try frame(colorSpace: CGColorSpace.displayP3, shiftRed(1, by: 1))
+        XCTAssertNil(CatalogFrameComparison.compare(audited, restored))
+        XCTAssertFalse(CatalogFrameComparison.matches(audited, restored))
+        XCTAssertTrue(CatalogFrameComparison.matches(audited, audited))
     }
 
     func test_framesOfDifferentSizesOrUndecodableDataDoNotMatch() throws {

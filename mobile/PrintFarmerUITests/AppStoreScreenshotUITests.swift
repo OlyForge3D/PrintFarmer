@@ -619,6 +619,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
         var penultimate: Data?
         var identicalFrames = 0
         var auditedFrame: Data?
+        var auditedReference: CatalogFrameComparison.Frame?
         var auditIssues: [String] = []
         while ProcessInfo.processInfo.systemUptime < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
@@ -627,7 +628,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             penultimate = previous
             previous = data
             guard identicalFrames >= 3 else { continue }
-            if let auditedFrame, !CatalogFrameComparison.matches(data, auditedFrame) { continue }
+            if let auditedReference, !CatalogFrameComparison.matches(data, auditedReference) { continue }
             // Store images must never show an unresolved status (whole word, any case).
             if !capturesCatalog {
                 let unknown = app.descendants(matching: .any)
@@ -659,6 +660,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 // rendering to settle again, without re-running the audit during
                 // restoration; only sub-perceptual compositor noise may differ (#4166).
                 auditedFrame = data
+                auditedReference = CatalogFrameComparison.Frame(data)
                 deadline = ProcessInfo.processInfo.systemUptime + 20
                 identicalFrames = 0
                 previous = nil
@@ -674,7 +676,17 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 catalogImage.name = "catalog-image-\(name)"
                 catalogImage.lifetime = .keepAlways
                 add(catalogImage)
-                let receipt: [String: String] = [
+                var restoration = ["restoration": "none"]
+                if let auditedFrame, let auditedReference {
+                    let comparison = CatalogFrameComparison.compare(CatalogFrameComparison.Frame(data), auditedReference)
+                    restoration = [
+                        "restoration": data == auditedFrame ? "exact" : "withinNoise",
+                        "auditedSha256": SHA256.hash(data: auditedFrame).map { String(format: "%02x", $0) }.joined(),
+                        "restorationChangedPixels": comparison.map { String($0.changedPixels) } ?? "0",
+                        "restorationMaximumDelta": comparison.map { String($0.maximumDelta) } ?? "0",
+                    ]
+                }
+                let receipt: [String: String] = restoration.merging([
                     "scenarioId": name,
                     "audit": auditIssues.isEmpty ? "passed" : "failed",
                     "auditIssues": auditIssues.joined(separator: "\n"),
@@ -690,7 +702,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                             || XCUIDevice.shared.orientation == .landscapeRight ? "landscape" : "other"),
                     "device": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "unknown",
                     "runtime": UIDevice.current.systemVersion,
-                ]
+                ], uniquingKeysWith: { current, _ in current })
                 let receiptAttachment = XCTAttachment(
                     data: try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]),
                     uniformTypeIdentifier: "public.json"
@@ -721,10 +733,16 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             add(tree)
             let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
             var difference = ""
-            if let auditedFrame, let previous {
-                difference = CatalogFrameComparison.compare(previous, auditedFrame).map {
-                    " Last frame differs from the audited frame by at least \($0.maximumDelta)/255 on at least \($0.changedPixels) pixels."
-                } ?? " Last frame cannot be compared with the audited frame."
+            if let auditedReference, let previous {
+                switch CatalogFrameComparison.compare(CatalogFrameComparison.Frame(previous), auditedReference) {
+                case let comparison? where comparison.matches:
+                    difference = " Last frame matches the audited frame but did not settle."
+                case let comparison?:
+                    difference = " Last frame differs from the audited frame by at least "
+                        + "\(comparison.maximumDelta)/255 on at least \(comparison.changedPixels) pixels."
+                case nil:
+                    difference = " Last frame cannot be compared with the audited frame."
+                }
             }
             catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).\(difference)")
             return

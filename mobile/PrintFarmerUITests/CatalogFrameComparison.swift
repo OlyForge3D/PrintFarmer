@@ -7,11 +7,15 @@ import ImageIO
 ///
 /// The audit changes Dynamic Type temporarily. On hosted iOS 27 simulators the
 /// restored frame can differ from the audited one by sub-perceptual compositor
-/// noise: at most 2/255 per channel on a few dozen pixels of Liquid Glass
-/// chrome (#4166, run 50724636699). Byte-exact PNG equality rejects that, so
-/// restoration never settles. Any real rendering change (text, layout, color,
-/// Dynamic Type) moves some channel by far more than `maximumChannelDelta`, or
-/// shifts many pixels at once, and still fails.
+/// noise, for example in Liquid Glass chrome: at most 2/255 per channel on a
+/// few dozen pixels (#4166, run 50724636699). Byte-exact PNG equality rejects
+/// that, so restoration never settles. Any visible rendering change (text,
+/// layout, color, Dynamic Type) moves some channel by far more than
+/// `maximumChannelDelta`, or shifts many pixels at once, and still fails.
+///
+/// Only 8-bit sRGB frames, which hosted simulators produce, are compared with
+/// tolerance. Any other color space or depth would be clipped by the 8-bit sRGB
+/// conversion and could hide a real change, so those frames must match exactly.
 struct CatalogFrameComparison: Equatable {
     /// Largest per-channel difference treated as compositor noise.
     static let maximumChannelDelta = 3
@@ -28,12 +32,29 @@ struct CatalogFrameComparison: Equatable {
             && changedPixels <= Int(Self.maximumChangedPixelFraction * Double(width * height))
     }
 
+    /// A PNG frame with its pixels decoded once, so the audited frame is not
+    /// decoded again on every comparison during restoration.
+    struct Frame {
+        let data: Data
+        fileprivate let decoded: (width: Int, height: Int, pixels: [UInt8])?
+
+        init(_ data: Data) {
+            self.data = data
+            decoded = CatalogFrameComparison.rgba(data)
+        }
+    }
+
     /// Compares two PNG frames pixel by pixel. Returns nil when either frame
-    /// cannot be decoded or their sizes differ, which callers treat as a
-    /// mismatch. The scan stops once the frames cannot match, so the counts of
-    /// a mismatch are lower bounds.
+    /// cannot be decoded, is not 8-bit sRGB, or their sizes differ, which
+    /// callers treat as a mismatch unless the bytes are identical. The scan
+    /// stops once the frames cannot match, so the counts of a mismatch are
+    /// lower bounds.
     static func compare(_ lhs: Data, _ rhs: Data) -> CatalogFrameComparison? {
-        guard let left = rgba(lhs), let right = rgba(rhs),
+        compare(Frame(lhs), Frame(rhs))
+    }
+
+    static func compare(_ lhs: Frame, _ rhs: Frame) -> CatalogFrameComparison? {
+        guard let left = lhs.decoded, let right = rhs.decoded,
               left.width == right.width, left.height == right.height else { return nil }
         let changedLimit = Int(maximumChangedPixelFraction * Double(left.width * left.height))
         var changed = 0
@@ -63,9 +84,14 @@ struct CatalogFrameComparison: Equatable {
         lhs == rhs || compare(lhs, rhs)?.matches == true
     }
 
-    private static func rgba(_ data: Data) -> (width: Int, height: Int, pixels: [UInt8])? {
+    static func matches(_ data: Data, _ reference: Frame) -> Bool {
+        data == reference.data || compare(Frame(data), reference)?.matches == true
+    }
+
+    fileprivate static func rgba(_ data: Data) -> (width: Int, height: Int, pixels: [UInt8])? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              image.bitsPerComponent == 8, image.colorSpace?.name == CGColorSpace.sRGB,
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let width = image.width
         let height = image.height
