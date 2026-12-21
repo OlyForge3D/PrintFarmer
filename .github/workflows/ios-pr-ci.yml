@@ -553,9 +553,14 @@ jobs:
 
       # The UI-test watchdog (#3013) aborts the app to keep a main-thread
       # backtrace in its crash report; retain those reports and host load (#4248).
+      # Diagnostics never fail the job: a starved host may outlast the step (#4308).
       - name: Snapshot host load before XCUI
         timeout-minutes: 3
-        run: python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label before
+        continue-on-error: true
+        # The shell records the crash-report window even if Python never starts.
+        run: |
+          mkdir -p "build-${{ matrix.key }}/diagnostics" && date +%s > "build-${{ matrix.key }}/diagnostics/started-epoch"
+          python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label before
 
       # XCTest launch handshakes and AX queries starve at host load in the
       # hundreds right after boot; start XCUI once the host settles (#4248, #4268).
@@ -643,6 +648,7 @@ jobs:
       - name: Retain simulator crash reports and host load
         if: always()
         timeout-minutes: 3
+        continue-on-error: true
         run: python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label after --collect-reports
 
       - name: Upload XCUI shard results
