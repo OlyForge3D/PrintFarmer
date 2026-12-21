@@ -38,6 +38,10 @@ budget, XCTest watchdogs, finalization limit and failed-test retry policy.
 The second step still executes if the lifecycle step fails; each invocation
 retains its own result, log, events, timing and retry artifacts. Matrix and
 shell-contract tests guard selection of both classes without duplication.
+Barcode Intake's new-filament measurement cases (#4289) live in
+`BarcodeIntakeMeasurementUITests` and run on shard 1 after
+`OperatorShellUITests`, whose invocation has the most remaining budget; adding
+them to shard 2 would push `ScanStationUITests` toward the 1440-second limit.
 
 The same run's iPad shard-4 preview-retry failure is separate. Its first and
 retry attempts never left Farm after tapping a partially visible printer

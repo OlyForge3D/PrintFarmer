@@ -259,6 +259,7 @@ class EventTests(unittest.TestCase):
         shared = [
             "PrintFarmerUITests/LoginFlowUITests",
             "PrintFarmerUITests/OperatorShellUITests",
+            "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
             "PrintFarmerUITests/QueueReorderUITests",
@@ -316,6 +317,7 @@ class EventTests(unittest.TestCase):
                     selectors_by_shard[key][1:],
                     [
                         "PrintFarmerUITests/OperatorShellUITests",
+                        "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
                     ],
                 )
 
