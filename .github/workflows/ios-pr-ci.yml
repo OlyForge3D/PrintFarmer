@@ -364,7 +364,7 @@ jobs:
   xcui-shards:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 138
     needs: [select, test]
     # Avoid allocating eight macOS runners until unit coverage passes; retain
     # the selector's fail-safe behavior by skipping only explicit false.
@@ -474,6 +474,12 @@ jobs:
         if: matrix.key == 'iphone-1'
         run: ../scripts/ci/test-resolve-ios-simulator.sh
 
+      # A fresh hosted VM indexes its volume and the build output while XCUI
+      # starts; turning indexing off removes that I/O storm (#4248, #4268).
+      - name: Turn off Spotlight indexing
+        timeout-minutes: 2
+        run: python3 scripts/wait-for-host-quiescence.py --spotlight-only
+
       - name: Resolve package dependencies
         run: |
           xcodebuild -project PrintFarmer.xcodeproj \
@@ -550,6 +556,12 @@ jobs:
       - name: Snapshot host load before XCUI
         timeout-minutes: 3
         run: python3 scripts/collect-ios-diagnostics.py --output "build-${{ matrix.key }}/diagnostics" --label before
+
+      # XCTest launch handshakes and AX queries starve at host load in the
+      # hundreds right after boot; start XCUI once the host settles (#4248, #4268).
+      - name: Wait for host to settle before XCUI
+        timeout-minutes: 16
+        run: python3 scripts/wait-for-host-quiescence.py --output "build-${{ matrix.key }}/diagnostics/quiescence.json"
 
       - name: Run login XCUI
         id: login-xcui
