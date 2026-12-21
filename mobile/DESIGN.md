@@ -133,11 +133,12 @@ VoiceOver labels. Product navigation and scope are specified in
 
 ### Sheet dismissal at accessibility sizes
 
-Sheets use one of two patterns at accessibility text sizes:
+New and updated sheets use one of two patterns at accessibility text sizes:
 
 - **Inline dismiss.** When the bar holds only the sheet's dismiss action,
   `opaqueDismissToolbarItem(_:isPresented:)` removes it at accessibility
-  sizes, and the same action appears in the content as a bordered button
+  sizes when given `isPresented: !dynamicTypeSize.isAccessibilitySize`,
+  and the same action appears in the content as a bordered button
   that grows with the text and keeps the bar action's enabled state. In a
   list or form it is a full-width row: Scan's Done, Remember Code's Skip and
   the server editor's Cancel. In an unavailable-content view it follows the
@@ -150,8 +151,11 @@ Sheets use one of two patterns at accessibility text sizes:
   and Retry as New, use this pattern.
 
 For a new sheet, move a lone dismiss inline and keep a Cancel and confirm
-pair together in the capped bar. Barcode Intake's lone Done is an existing
-exception that still uses a system bar button.
+pair together in the capped bar. Older sheets that differ are existing
+exceptions, not models: Barcode Intake's Done and Certificate Trust's close
+button stay in the bar as system bar buttons, Job History moves its Done
+above the content at the trailing edge, and Add Spool and Spool Picker draw
+their own header with Cancel at every size.
 
 ## Cross-surface conventions
 
