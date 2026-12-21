@@ -131,6 +131,27 @@ appropriate. Preserve the system back gesture, safe-area behavior and
 VoiceOver labels. Product navigation and scope are specified in
 [`PRODUCT.md`](PRODUCT.md); do not add a competing analytical shell.
 
+### Sheet dismissal at accessibility sizes
+
+Sheets use one of two patterns at accessibility text sizes:
+
+- **Inline dismiss.** When the bar holds only the sheet's dismiss action,
+  `opaqueDismissToolbarItem(_:isPresented:)` removes it at accessibility
+  sizes, and the same action appears in the content as a full-width
+  bordered button that grows with the text and keeps the bar action's
+  enabled state. Scan's Done, Unrecognized Code's Done, Remember Code's Skip
+  and the server editor's Cancel use this pattern.
+- **Capped bar action.** Actions that stay in the bar stop growing at XXXL
+  and show the Large Content Viewer on long press, like system bar buttons
+  (`opaqueDismissToolbarItem` and `opaqueConfirmToolbarItem` in
+  [`ActionButtonStyle.swift`](PrintFarmer/Views/Components/ActionButtonStyle.swift)).
+  Link NFC Tag's Cancel and Create spool, and Offline Queue review's Cancel
+  and Retry as New, use this pattern.
+
+For a new sheet, move a lone dismiss inline and keep a Cancel and confirm
+pair together in the capped bar. Barcode Intake's lone Done is an existing
+exception that still uses a system bar button.
+
 ## Cross-surface conventions
 
 Follow the shared [cross-surface contract](../src/Web/ReactApp/src/design-system/DESIGN-LANGUAGE.md#cross-surface-conventions):
