@@ -134,6 +134,17 @@ final class EdgeContrastRemeasureTests: XCTestCase {
         XCTAssertTrue(outcome.failures.contains { $0.hasPrefix(expected) }, "\(outcome.failures)")
     }
 
+    /// The live surface reports no frame once the row has left the
+    /// accessibility tree during the drag; that must fail, not pass unmeasured.
+    func test_elementThatLeavesTheTreeWhileScrollingFails() throws {
+        let surface = settings()
+        surface.vanishes = "Account"
+
+        let outcome = try EdgeContrastRemeasure.audit(surface)
+
+        XCTAssertEqual(outcome.failures, ["Account: cannot be brought fully into view to re-measure (reached nowhere)"])
+    }
+
     func test_scrollThatIsNotRestoredFails() throws {
         let surface = settings()
         surface.restores = false
@@ -182,6 +193,8 @@ private final class FakeList: EdgeContrastSurface {
     var efficiency: CGFloat = 1
     /// False for a list that stops responding after its first drag.
     var restores = true
+    /// A row that leaves the accessibility tree on the first drag.
+    var vanishes: String?
     private var dragged = false
 
     init(screen: CGRect, top: CGFloat, rows: [String: Row]) {
@@ -207,7 +220,8 @@ private final class FakeList: EdgeContrastSurface {
     }
 
     func frame(of key: String) -> CGRect? {
-        rows[key].map { $0.frame.offsetBy(dx: 0, dy: offset) }
+        guard !(dragged && key == vanishes) else { return nil }
+        return rows[key].map { $0.frame.offsetBy(dx: 0, dy: offset) }
     }
 
     func scroll(_ key: String, by delta: CGFloat) -> CGFloat {

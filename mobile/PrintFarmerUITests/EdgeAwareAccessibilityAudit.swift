@@ -41,8 +41,7 @@ final class XCUIEdgeContrastSurface: EdgeContrastSurface {
     }
 
     func frame(of key: String) -> CGRect? {
-        guard let element = elements[key], element.exists else { return nil }
-        return element.frame
+        elements[key].flatMap(liveFrame)
     }
 
     func scroll(_ key: String, by delta: CGFloat) -> CGFloat {
@@ -60,25 +59,57 @@ final class XCUIEdgeContrastSurface: EdgeContrastSurface {
 }
 
 /// Drags `list` without momentum until `element` has moved `delta` points,
-/// adding what the scroll view absorbed to the next drag. Returns the move.
+/// adding what the scroll view absorbed to the next drag, and returns the
+/// move, measured each time once the element has settled.
+///
+/// The drags are slow because the scroll view keeps the pan's last velocity
+/// at lift and glides on above about 250 pt/s: `.slow` (250) lifted at
+/// 177-269 pt/s and glided up to 131 pt (#4277). If `element` leaves the
+/// accessibility tree the drags stop and the move before that is returned, so
+/// the caller finds no frame instead of a frame query failing the test.
 @MainActor
 @discardableResult
 func dragContent(_ list: XCUIElement, moving element: XCUIElement, by delta: CGFloat) -> CGFloat {
-    let start = element.frame.minY
+    guard let start = settledFrame(element)?.minY else { return 0 }
+    var position = start
     var shortfall: CGFloat = 0
     for _ in 0..<4 {
-        let remaining = delta - (element.frame.minY - start)
+        let remaining = delta - (position - start)
         guard abs(remaining) >= 1 else { break }
         let requested = remaining + (remaining < 0 ? -shortfall : shortfall)
-        let before = element.frame.minY
         let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         from.press(
             forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: requested)),
-            withVelocity: .slow, thenHoldForDuration: 0.3
+            withVelocity: XCUIGestureVelocity(rawValue: 100), thenHoldForDuration: 0.3
         )
-        shortfall = max(0, abs(requested) - abs(element.frame.minY - before))
+        guard let now = settledFrame(element)?.minY else { break }
+        shortfall = max(0, abs(requested) - abs(now - position))
+        position = now
     }
-    return element.frame.minY - start
+    return position - start
+}
+
+/// `element`'s frame once two reads 0.2 s apart agree within half a point, or
+/// the last read if it is still moving after 3 s; nil once it has left the
+/// accessibility tree.
+@MainActor
+func settledFrame(_ element: XCUIElement) -> CGRect? {
+    guard var last = liveFrame(element) else { return nil }
+    for _ in 0..<15 {
+        Thread.sleep(forTimeInterval: 0.2)
+        guard let now = liveFrame(element) else { return nil }
+        if abs(now.minY - last.minY) < 0.5 { return now }
+        last = now
+    }
+    return last
+}
+
+/// `element`'s frame from one snapshot, or nil once it has left the
+/// accessibility tree. Reading `exists` and then `frame` queries twice, and
+/// the second query fails the test if the element left in between.
+@MainActor
+private func liveFrame(_ element: XCUIElement) -> CGRect? {
+    (try? element.snapshot())?.frame
 }
 
 extension XCTestCase {

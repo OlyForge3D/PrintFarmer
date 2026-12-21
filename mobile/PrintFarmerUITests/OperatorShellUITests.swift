@@ -473,10 +473,11 @@ final class OperatorShellUITests: QueueUITestBase {
         let fixture = app.staticTexts["settings.edgeContrastFixture"]
         for _ in 0..<8 where !fixture.exists { list.swipeUp() }
         XCTAssertTrue(fixture.waitForExistence(timeout: 5), "The fixture row must render")
+        let landing = try XCTUnwrap(settledFrame(fixture), "The fixture row must come to rest")
         let screen = app.frame
         // Like the Account header, its frame runs just past the bottom edge. Its glyphs stay on screen: the audit
         // reports text cut by the edge only intermittently and text wholly off screen never.
-        dragContent(list, moving: fixture, by: screen.maxY + 4 - fixture.frame.maxY)
+        dragContent(list, moving: fixture, by: screen.maxY + 4 - landing.maxY)
         let top = app.navigationBars["Settings"].frame.maxY
         XCTAssertEqual(
             EdgeContrastRemeasure.reason(isContrast: true, frame: fixture.frame, screen: screen, top: top), .pastScreenEdge,
