@@ -545,7 +545,7 @@ public class SlicePrintBridgeController(
             {
                 error = "Failed to upload and start print on the target printer.",
                 failedStage = result.FailedStage.ToString(),
-                detail = result.ErrorMessage
+                detail = DispatchClaimService.BackendRejectionDetail(result.FailedStage, result.FailureReason, null),
             });
         }
 

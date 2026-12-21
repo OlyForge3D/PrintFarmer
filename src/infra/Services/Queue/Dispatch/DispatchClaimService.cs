@@ -1474,7 +1474,7 @@ public sealed class DispatchClaimService(
     /// Fixed operator sentence for a backend refusal. Only the PrintFarmer printer name is
     /// interpolated; backend-supplied text never reaches the persisted detail.
     /// </summary>
-    internal static string BackendRejectionDetail(
+    public static string BackendRejectionDetail(
         UploadAndPrintStage failedStage,
         UploadAndPrintFailureReason failureReason,
         string? printerName) =>
