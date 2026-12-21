@@ -2393,7 +2393,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         // One read comes from loadCapabilities, one from the observation task,
         // and a third proves its five-second loop continues without navigation.
         try await waitForHost("Capability completion alone must start and repeat safety refresh", in: controller.view, timeout: .seconds(9)) {
-            fixture.api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count >= initialStatusReads + 3
+            self.safetyStatusReads(fixture.api) >= initialStatusReads + 3
         }
         XCTAssertEqual(selector.selectedSegmentIndex, panel)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -2707,7 +2707,37 @@ final class PrinterDetailPanelsTests: XCTestCase {
     }
 
     private func safetyStatusReads(_ api: MockAPIClient) -> Int {
-        api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count
+        Self.printerStatusReadCount(api.capturedRequests)
+    }
+
+    /// Counts only `GET /api/printers/{id}/status`, the safety evidence read.
+    /// Other `/status` endpoints (auto-dispatch, failure detection) poll on
+    /// their own schedules and must not be mistaken for safety refreshes.
+    static func printerStatusReadCount(_ requests: [URLRequest]) -> Int {
+        requests.filter { request in
+            guard request.httpMethod ?? "GET" == "GET",
+                  let parts = request.url?.path.split(separator: "/", omittingEmptySubsequences: false)
+            else { return false }
+            return parts.count == 5 && parts[0].isEmpty && parts[1] == "api" && parts[2] == "printers"
+                && !parts[3].isEmpty && parts[4] == "status"
+        }.count
+    }
+
+    func testSafetyStatusReadsCountOnlyPrinterStatus() throws {
+        let paths = [
+            "/api/printers/p1/status",
+            "/api/auto-dispatch/p1/status",
+            "/api/auto-dispatch/status",
+            "/api/failure-detection/status",
+            "/api/printers/p1/toolheads/0/status",
+            "/api/printers//status",
+            "/api/printers/p1/status/history",
+        ]
+        let requests = try paths.map { URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test" + $0))) }
+        XCTAssertEqual(Self.printerStatusReadCount(requests), 1)
+        var post = URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test/api/printers/p1/status")))
+        post.httpMethod = "POST"
+        XCTAssertEqual(Self.printerStatusReadCount([post]), 0)
     }
 
     private func detailRequests(_ api: MockAPIClient) -> [URLRequest] {
