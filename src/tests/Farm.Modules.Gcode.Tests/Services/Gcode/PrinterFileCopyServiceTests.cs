@@ -837,6 +837,40 @@ public sealed class PrinterFileCopyServiceTests
                 (granted.HasValue && granted.Value >= minimumAccess);
             return Allowed && LocalAllowed && actorId == actor && groupAllowed;
         }
+
+        public async Task<PrinterFileHistoryAuthority> GetHistoryAuthorityAsync(
+            Guid actorId, IReadOnlyCollection<PrinterFileHistoryCandidate> candidates, CancellationToken ct = default)
+        {
+            HashSet<Guid> readable = [];
+            HashSet<Guid> destinations = [];
+            HashSet<Guid> viewable = [];
+            HashSet<Guid> submittable = [];
+            foreach (PrinterFileHistoryCandidate candidate in candidates)
+            {
+                if (!await CanReadAsync(actorId, candidate.SourcePrinterId, ct))
+                {
+                    continue;
+                }
+
+                _ = readable.Add(candidate.SourcePrinterId);
+                if (candidate.DestinationPrinterId is Guid destination && candidate.Action == PrinterFileAction.Queue)
+                {
+                    _ = destinations.Add(destination);
+                }
+
+                if (candidate.GcodeFileId is Guid asset)
+                {
+                    bool queue = candidate.Action == PrinterFileAction.Queue;
+                    PrinterGroupAccessLevel level = queue ? PrinterGroupAccessLevel.Submit : PrinterGroupAccessLevel.View;
+                    if (await CanAccessLocalAsync(actorId, asset, level, ct))
+                    {
+                        _ = (queue ? submittable : viewable).Add(asset);
+                    }
+                }
+            }
+
+            return new PrinterFileHistoryAuthority(readable, destinations, viewable, submittable);
+        }
     }
 
     private sealed class PublicationFailureInterceptor : SaveChangesInterceptor
