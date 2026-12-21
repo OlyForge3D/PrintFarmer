@@ -137,10 +137,11 @@ Sheets use one of two patterns at accessibility text sizes:
 
 - **Inline dismiss.** When the bar holds only the sheet's dismiss action,
   `opaqueDismissToolbarItem(_:isPresented:)` removes it at accessibility
-  sizes, and the same action appears in the content as a full-width
-  bordered button that grows with the text and keeps the bar action's
-  enabled state. Scan's Done, Unrecognized Code's Done, Remember Code's Skip
-  and the server editor's Cancel use this pattern.
+  sizes, and the same action appears in the content as a bordered button
+  that grows with the text and keeps the bar action's enabled state. In a
+  list or form it is a full-width row: Scan's Done, Remember Code's Skip and
+  the server editor's Cancel. In an unavailable-content view it follows the
+  view's other actions: Unrecognized Code's Done.
 - **Capped bar action.** Actions that stay in the bar stop growing at XXXL
   and show the Large Content Viewer on long press, like system bar buttons
   (`opaqueDismissToolbarItem` and `opaqueConfirmToolbarItem` in
