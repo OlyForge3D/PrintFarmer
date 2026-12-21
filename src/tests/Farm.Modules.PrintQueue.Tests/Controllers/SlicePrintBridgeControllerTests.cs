@@ -79,6 +79,13 @@ public sealed class SlicePrintBridgeControllerTests : IDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         _dispatchClaimMock
+            .Setup(s => s.ReleaseClaimOnBackendRejectionAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<UploadAndPrintStage>(),
+                It.IsAny<UploadAndPrintFailureReason>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _dispatchClaimMock
             .Setup(s => s.RecordUnknownOutcomeAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<string>(),

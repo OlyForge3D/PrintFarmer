@@ -652,13 +652,13 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         string landedPath;
         try
         {
-            (UploadAndPrintStage Stage, string Message)? failure;
+            UploadFailure? failure;
             (failure, landedPath) = await UploadForStartAsync(origin, deviceId, fileName, fileContent, bearer, ct)
                 .ConfigureAwait(false);
             if (failure is { } known)
             {
                 progress?.Report(UploadAndPrintStage.Failed);
-                return UploadAndPrintResult.FailedBeforeStart(known.Stage, known.Message);
+                return UploadAndPrintResult.FailedBeforeStart(known.Stage, known.Message, known.Reason);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -671,12 +671,25 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             // Nothing that could start a print has been sent yet. Any other exception type escapes,
             // and the caller reports it as Unknown so the claim is kept.
             bool timedOut = ex is PrusaConnectLocalApiException { InnerException: OperationCanceledException } or OperationCanceledException;
-            _logger.LogWarning("Prusa Connect Local upload failed before the print was started ({Failure})", ex.GetType().Name);
+            PrusaConnectLocalApiException? apiFailure = ex as PrusaConnectLocalApiException;
+            _logger.LogWarning(
+                "Prusa Connect Local upload failed before the print was started ({Failure}, {PclFailureKind}, HTTP {PclStatus}): {PclTitle} {PclDetail}",
+                ex.GetType().Name,
+                apiFailure?.Kind,
+                (int?)apiFailure?.StatusCode,
+                Bound(apiFailure?.ProblemTitle),
+                Bound(apiFailure?.ProblemDetail));
             progress?.Report(UploadAndPrintStage.Failed);
             string detail = timedOut
                 ? "Prusa Connect Local upload timed out; the print was not started."
                 : "Prusa Connect Local upload did not complete; the print was not started.";
-            return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Uploading, detail);
+            UploadAndPrintFailureReason reason = apiFailure?.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => UploadAndPrintFailureReason.CredentialRejected,
+                HttpStatusCode.Forbidden => UploadAndPrintFailureReason.NotPermitted,
+                _ => UploadAndPrintFailureReason.Unspecified,
+            };
+            return UploadAndPrintResult.FailedBeforeStart(UploadAndPrintStage.Uploading, detail, reason);
         }
 
         progress?.Report(UploadAndPrintStage.StartingPrint);
@@ -709,9 +722,14 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         if (!result.Success)
         {
             _logger.LogWarning(
-                "Prusa Connect Local print start was not confirmed ({Outcome}): {Detail}",
+                "Prusa Connect Local print start was not confirmed ({Outcome}, HTTP {PclStatus}, {PclCode}, {PclTitle}, {PclDetail}, fault {PclFaultCode}, {PclMachineReason})",
                 result.Outcome,
-                result.ErrorMessage);
+                (int)response.StatusCode,
+                Bound(response.Problem?.Code),
+                Bound(response.Problem?.Title),
+                Bound(response.Problem?.Detail),
+                Bound(response.Result?.FaultCode),
+                Bound(response.Result?.MachineReason));
         }
 
         return result;
@@ -748,7 +766,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     }
 
     /// <summary>Checks an upload answer; returns null when the file verifiably landed at <paramref name="requestedPath"/>.</summary>
-    internal static (UploadAndPrintStage Stage, string Message)? CheckUpload(
+    internal static UploadFailure? CheckUpload(
         PclUploadResponse upload,
         string requestedPath,
         long length)
@@ -798,7 +816,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             or "core.printer/COMMAND_REFUSED_WITHOUT_REASON"
             or "core.printer/CAPABILITY_NOT_SUPPORTED";
 
-    private async Task<((UploadAndPrintStage Stage, string Message)? Failure, string LandedPath)> UploadForStartAsync(
+    private async Task<(UploadFailure? Failure, string LandedPath)> UploadForStartAsync(
         Uri origin,
         Guid deviceId,
         string fileName,
@@ -811,7 +829,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         PclStorage? storage = ChooseUploadStorage(storages);
         if (storage is null)
         {
-            return ((UploadAndPrintStage.Uploading, "The printer reports no writable storage; the print was not started."), string.Empty);
+            return (new UploadFailure(UploadAndPrintStage.Uploading, "The printer reports no writable storage; the print was not started.", UploadAndPrintFailureReason.PrinterStorageUnavailable), string.Empty);
         }
 
         MemoryStream? buffered = null;
@@ -830,7 +848,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             long length = body.Length - body.Position;
             if (storage.FreeSpace is long free && free < length)
             {
-                return ((UploadAndPrintStage.Uploading, "The printer storage does not have room for the file; the print was not started."), string.Empty);
+                return (new UploadFailure(UploadAndPrintStage.Uploading, "The printer storage does not have room for the file; the print was not started.", UploadAndPrintFailureReason.PrinterStorageFull), string.Empty);
             }
 
             string requestedPath = storage.Name!.Trim().Trim('/') + "/" + fileName;
@@ -849,7 +867,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             }
             else
             {
-                (UploadAndPrintStage Stage, string Message)? stagingFailure;
+                UploadFailure? stagingFailure;
                 (stagingFailure, upload) = await SendThroughServerStorageAsync(
                     origin, deviceId, fileName, requestedPath, body, length, bearer, ct).ConfigureAwait(false);
                 if (stagingFailure is not null)
@@ -898,7 +916,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     /// Stages the file as a temporary copy in a server storage, then asks the server once to send it
     /// to the printer. The server deletes the temporary copy after the transfer.
     /// </summary>
-    private async Task<((UploadAndPrintStage Stage, string Message)? Failure, PclUploadResponse Upload)> SendThroughServerStorageAsync(
+    private async Task<(UploadFailure? Failure, PclUploadResponse Upload)> SendThroughServerStorageAsync(
         Uri origin,
         Guid deviceId,
         string fileName,
@@ -914,7 +932,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         PclServerStorage? staging = ChooseServerStorage(serverStorages, fileName);
         if (staging is null)
         {
-            return ((UploadAndPrintStage.Uploading, "Prusa Connect Local has no writable server storage to stage the file for this printer; add one in Prusa Connect Local. The print was not started."), none);
+            return (new UploadFailure(UploadAndPrintStage.Uploading, "Prusa Connect Local has no writable server storage to stage the file for this printer; add one in Prusa Connect Local. The print was not started.", UploadAndPrintFailureReason.NoStagingStorage), none);
         }
 
         string stagingName = staging.Name!.Trim();
@@ -958,31 +976,50 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
     }
 
     /// <summary>Explains a refused upload or staging request; the print was never started.</summary>
-    internal static (UploadAndPrintStage Stage, string Message) DescribeUploadRefusal(HttpStatusCode status, PclProblem? problem)
+    internal static UploadFailure DescribeUploadRefusal(HttpStatusCode status, PclProblem? problem)
     {
         string code = Bound(problem?.Code) ?? $"pcl_http_{(int)status}";
-        string message = status switch
+        return status switch
         {
-            HttpStatusCode.Unauthorized =>
+            HttpStatusCode.Unauthorized => new(
+                UploadAndPrintStage.Uploading,
                 $"Prusa Connect Local did not accept the printer's API token ({code}); update the token on the printer. The print was not started.",
-            HttpStatusCode.Forbidden =>
-                $"The Prusa Connect Local API token is not allowed to upload files ({code}); grant it operate on this printer and read_storage and write_storage on the storage kind. The print was not started.",
-            _ when code == "core.printer/TRANSFER_REFUSED" =>
+                UploadAndPrintFailureReason.CredentialRejected),
+            HttpStatusCode.Forbidden => new(
+                UploadAndPrintStage.Uploading,
+                $"Prusa Connect Local did not allow the API token to upload to this printer ({code}); check that the token's scope is Operate or higher and that its account's role allows printing. The print was not started.",
+                UploadAndPrintFailureReason.NotPermitted),
+            _ when code == "core.printer/TRANSFER_REFUSED" => new(
+                UploadAndPrintStage.Uploading,
                 $"The printer refused the file ({code}); check that its storage has room. The print was not started.",
-            _ when code == "core.printer/CAPABILITY_NOT_SUPPORTED" =>
+                UploadAndPrintFailureReason.PrinterStorageFull),
+            _ when code == "core.printer/CAPABILITY_NOT_SUPPORTED" => new(
+                UploadAndPrintStage.Uploading,
                 $"The printer cannot be sent a file this way ({code}); the print was not started.",
-            _ => $"Prusa Connect Local refused the upload ({code}); the print was not started.",
+                UploadAndPrintFailureReason.PrinterCannotReceiveFile),
+            _ => new(UploadAndPrintStage.Uploading, $"Prusa Connect Local refused the upload ({code}); the print was not started."),
         };
-        return (UploadAndPrintStage.Uploading, message);
     }
 
     private void LogRefusal(string step, HttpStatusCode status, PclProblem? problem) =>
         _logger.LogWarning(
-            "Prusa Connect Local refused the {Step} with HTTP {Status} ({Code}): {Detail}",
+            "Prusa Connect Local refused the {Step} with HTTP {PclStatus} ({PclCode}, {PclTitle}, {PclDetail}, problem status {PclProblemStatus})",
             step,
             (int)status,
-            Bound(problem?.Code) ?? "no problem code",
-            Bound(problem?.Detail) ?? Bound(problem?.Title) ?? "no detail");
+            Bound(problem?.Code),
+            Bound(problem?.Title),
+            Bound(problem?.Detail),
+            problem?.Status);
+
+    /// <summary>A failure before any request that could start a print was sent.</summary>
+    internal readonly record struct UploadFailure(
+        UploadAndPrintStage Stage,
+        string Message,
+        UploadAndPrintFailureReason Reason = UploadAndPrintFailureReason.Unspecified)
+    {
+        public static implicit operator UploadFailure((UploadAndPrintStage Stage, string Message) failure) =>
+            new(failure.Stage, failure.Message);
+    }
 
     /// <summary>Prefers USB storage, then the first other storage the printer reports writable.</summary>
     internal static PclStorage? ChooseUploadStorage(PclStorageList storages)

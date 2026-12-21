@@ -1645,8 +1645,49 @@ public class CalibrationAcceptanceMatrixTests : IAsyncDisposable
         ds.ActiveDispatchAttemptId.Should().BeNull();
     }
 
-    // =========================================================================
-    // G7: Terminal lease lifecycle — ack invalidated on job removal
+    [Fact]
+    public async Task G6_BackendRejection_RecordsFixedSentenceNamingPrinterAndStep()
+    {
+        await using AppDbContext seedCtx = CreateContext();
+        (Guid printerId, Guid jobId, _) = await SeedFullCalibrationJobAsync(seedCtx, setAck: true, jobKind: JobKind.Standard);
+        string printerName = (await seedCtx.Printers.SingleAsync(p => p.Id == printerId)).Name;
+
+        await using AppDbContext claimCtx = CreateContext();
+        var claimResult = await CreateClaimService(claimCtx, MakeOnlineIdleReader(printerId)).AcquireClaimAsync(
+            new DispatchClaimRequest(jobId, printerId, "actor", "BedClear", "valid-ack-key", null, null));
+        claimResult.Success.Should().BeTrue();
+
+        await using AppDbContext failCtx = CreateContext();
+        (await CreateClaimService(failCtx).ReleaseClaimOnBackendRejectionAsync(
+            claimResult.Attempt!.Id,
+            UploadAndPrintStage.Uploading,
+            UploadAndPrintFailureReason.NotPermitted,
+            CancellationToken.None)).Should().BeTrue();
+
+        await using AppDbContext verifyCtx = CreateContext();
+        QueueDispatchAttempt attempt = (await verifyCtx.QueueDispatchAttempts.FindAsync(claimResult.Attempt.Id))!;
+        attempt.Outcome.Should().Be(DispatchAttemptOutcome.FailedBeforeStart);
+        attempt.ErrorCode.Should().Be("backend_rejected");
+        attempt.ErrorDetail.Should().Be(
+            $"Upload to {printerName} failed: its server did not allow the API token to upload to this printer. " +
+            "Check that the token's scope is Operate or higher and that its account's role allows printing.");
+        (await verifyCtx.PrintJobs.FindAsync(jobId))!.Status.Should().Be(PrintJobStatus.Assigned);
+    }
+
+    [Theory]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.CredentialRejected, "Upload to col1 failed: its server did not accept the printer's API token.")]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.PrinterStorageFull, "Upload to col1 failed: the printer's storage has no room for the file.")]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.PrinterStorageUnavailable, "Upload to col1 failed: the printer reports no writable storage.")]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.NoStagingStorage, "Upload to col1 failed: its Prusa Connect Local server has no writable storage")]
+    [InlineData(UploadAndPrintStage.Uploading, UploadAndPrintFailureReason.PrinterCannotReceiveFile, "Upload to col1 failed: the printer cannot receive the file")]
+    [InlineData(UploadAndPrintStage.Processing, UploadAndPrintFailureReason.Unspecified, "Upload to col1 failed before the print started.")]
+    [InlineData(UploadAndPrintStage.StartingPrint, UploadAndPrintFailureReason.Unspecified, "col1 refused to start the print.")]
+    public void BackendRejectionDetail_NamesPrinterAndStep(
+        UploadAndPrintStage stage, UploadAndPrintFailureReason reason, string expectedStart)
+    {
+        DispatchClaimService.BackendRejectionDetail(stage, reason, " col1 ").Should().StartWith(expectedStart);
+        DispatchClaimService.BackendRejectionDetail(stage, reason, null).Should().Contain("the printer");
+    }
     // =========================================================================
 
     [Fact]

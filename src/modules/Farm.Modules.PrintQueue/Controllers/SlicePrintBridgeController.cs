@@ -523,10 +523,10 @@ public class SlicePrintBridgeController(
 
         if (!result.Success)
         {
-            bool applied = await dispatchClaimService.ReleaseClaimOnKnownFailureAsync(
+            bool applied = await dispatchClaimService.ReleaseClaimOnBackendRejectionAsync(
                 attemptId,
-                "backend_rejected",
-                result.ErrorMessage ?? "The printer rejected the start command.",
+                result.FailedStage,
+                result.FailureReason,
                 ct);
             if (!applied)
             {

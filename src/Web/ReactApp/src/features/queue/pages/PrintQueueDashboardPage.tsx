@@ -720,6 +720,9 @@ export function PrintQueueDashboardPage() {
               "Check that the printer is idle, then refresh the queue before starting.")
           );
         }
+      } else if (result.kind === "conflict" && result.errorCode === "backend_rejected" && result.detail) {
+        // The server's backend-rejection detail is a fixed sentence that names the printer and what to do.
+        setError({ dispatchMessage: result.detail });
       } else if (result.kind === "conflict") {
         setError(
           dispatchMessage(target, `${result.errorCode}: ${result.detail ?? "Dispatch was not accepted."}`,

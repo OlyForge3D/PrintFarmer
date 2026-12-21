@@ -146,14 +146,15 @@ public sealed class PrusaConnectLocalDispatchTests
         result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
         result.FailedStage.Should().Be(UploadAndPrintStage.Uploading);
         result.ErrorMessage.Should().Contain("no writable server storage");
+        result.FailureReason.Should().Be(UploadAndPrintFailureReason.NoStagingStorage);
         handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN", "not allowed to upload files")]
-    [InlineData(HttpStatusCode.Unauthorized, "core.auth/UNAUTHENTICATED", "did not accept the printer's API token")]
-    [InlineData(HttpStatusCode.Conflict, "core.printer/TRANSFER_REFUSED", "check that its storage has room")]
-    public async Task StagingRefusal_FailsBeforeStart_WithoutSendingOrStarting(HttpStatusCode status, string code, string wording)
+    [InlineData(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN", "not allow the API token to upload to this printer", UploadAndPrintFailureReason.NotPermitted)]
+    [InlineData(HttpStatusCode.Unauthorized, "core.auth/UNAUTHENTICATED", "did not accept the printer's API token", UploadAndPrintFailureReason.CredentialRejected)]
+    [InlineData(HttpStatusCode.Conflict, "core.printer/TRANSFER_REFUSED", "check that its storage has room", UploadAndPrintFailureReason.PrinterStorageFull)]
+    public async Task StagingRefusal_FailsBeforeStart_WithoutSendingOrStarting(HttpStatusCode status, string code, string wording, UploadAndPrintFailureReason reason)
     {
         using var handler = new PclHandler { TakesFileStraight = false, StagingUpload = _ => Problem(status, code) };
         using var client = CreateClient(handler);
@@ -163,6 +164,7 @@ public sealed class PrusaConnectLocalDispatchTests
         result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
         result.FailedStage.Should().Be(UploadAndPrintStage.Uploading);
         result.ErrorMessage.Should().Contain(code).And.Contain(wording);
+        result.FailureReason.Should().Be(reason);
         handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
     }
 
@@ -179,7 +181,8 @@ public sealed class PrusaConnectLocalDispatchTests
         UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
 
         result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
-        result.ErrorMessage.Should().Contain("core.auth/FORBIDDEN").And.Contain("read_storage and write_storage");
+        result.ErrorMessage.Should().Contain("core.auth/FORBIDDEN").And.Contain("Operate or higher");
+        result.FailureReason.Should().Be(UploadAndPrintFailureReason.NotPermitted);
         handler.CommandCount.Should().Be(0);
     }
 

@@ -510,6 +510,20 @@ describe('PrintQueueDashboardPage bed-clear confirmation on start', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('shows a backend rejection sentence as is, without the error code', async () => {
+    const sentence = "Upload to Voron 2.4 failed: its server did not accept the printer's API token. " +
+      "Update the API token in the printer's settings, then start the job again.";
+    dispatchPrintQueueJob.mockResolvedValue({
+      kind: 'conflict', httpStatus: 409, errorCode: 'backend_rejected', detail: sentence,
+    });
+    renderDashboard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start job-1' }));
+
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(screen.queryByText(/backend_rejected/)).not.toBeInTheDocument();
+  });
+
   it('asks to confirm a clear bed from the production HTTP 400 denial without re-reading status', async () => {
     dispatchPrintQueueJob.mockResolvedValue({
       ...busyConflict('Complete'),

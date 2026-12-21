@@ -712,14 +712,25 @@ App
         dispatch attempt persisted. The upload cannot start a print, so any refusal, timeout or
         transport loss here is **FailedBeforeStart**, and so is a transfer that did not end
         `done` with every byte relayed at the requested path. A `warning` is logged, not failed.
-        Refusals are logged with the HTTP status and PCL problem `code`/`detail`; 401 names the
-        token, 403 names the missing permissions and `core.printer/TRANSFER_REFUSED` names
-        printer storage space.
+        Refusals are logged at warning level with structured fields: HTTP status and the PCL
+        problem `code`, `title`, `detail` and `status` (and `fault_code`/`machine_reason` for a
+        refused start); the token is never logged. The client sets a PrintFarmer-authored
+        `UploadAndPrintFailureReason` (401 token rejected, 403 not permitted,
+        `TRANSFER_REFUSED`/too little space, no printer storage, no staging storage,
+        `CAPABILITY_NOT_SUPPORTED`). `IDispatchClaimService.ReleaseClaimOnBackendRejectionAsync`
+        records a fixed sentence for it that names the printer and the failed step, for example
+        *"Upload to col1 failed: its server did not allow the API token to upload to this
+        printer. Check that the token's scope is Operate or higher and that its account's role
+        allows printing."* No backend text is persisted or shown, and the queue and *Queue &
+        Start* errors show that sentence without the `backend_rejected` code.
 
-        **Token permissions.** The PCL API token needs `operate` on each printer (commands,
-        direct uploads and sends) and, on the storage kind, `write_storage` (uploads) and
-        `read_storage` (sending a staged copy). A token without them gets 403 before the
-        print can start. The token travels as `Authorization: Bearer`; PCL also accepts its own
+        **Token permissions.** Use a PCL API token with Operate scope or higher, from an
+        account whose role allows printing; PCL's web UI has no per-storage grants. Upstream
+        source requires `operate` on the printer plus `write_storage` (uploads) and
+        `read_storage` (sending a staged copy) on the storage kind, which an Operate token
+        normally carries. The cause of the 403 observed in issue #4299 with an Admin account
+        and an Operate token is **unconfirmed**; the logged problem document should identify
+        it. The token travels as `Authorization: Bearer`; PCL also accepts its own
         `pcl_` tokens in `X-Api-Key`, which PrintFarmer does not use.
      3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
         and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
