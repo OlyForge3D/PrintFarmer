@@ -2456,9 +2456,11 @@ final class PrinterDetailPanelsTests: XCTestCase {
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .active
         )
         // A restarted observer reads discovery first; the 5s status cadence
-        // does not, so this cannot be satisfied by a cadence tick. The status
-        // read must follow that discovery request: the canonical foreground
-        // reload reads the same status endpoint but never reads discovery.
+        // does not, so this cannot be satisfied by a cadence tick. Canonical
+        // passes never read discovery but do read the same status endpoint,
+        // once per `GET /api/printers/{id}`, so the observer's read is proven
+        // only by a status read after discovery beyond those passes' reads.
+        let printerPath = "/api/printers/\(fixture.printer.id)"
         try await waitForHost(
             "Foreground Filament must restart safety observation", in: controller.view, timeout: .seconds(15)
         ) {
@@ -2466,7 +2468,8 @@ final class PrinterDetailPanelsTests: XCTestCase {
             guard let discovery = requests.firstIndex(where: {
                 $0.url?.path.hasSuffix("/backend-capabilities") == true
             }) else { return false }
-            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > 0
+            let canonicalPasses = requests.filter { $0.httpMethod ?? "GET" == "GET" && $0.url?.path == printerPath }.count
+            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > canonicalPasses
         }
         XCTAssertGreaterThanOrEqual(safetyStatusReads(fixture.api), 2)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
