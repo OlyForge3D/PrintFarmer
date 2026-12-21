@@ -48,9 +48,11 @@ final class CatalogFrameComparisonTests: XCTestCase {
         }
     }
 
-    private var changedPixelLimit: Int {
-        Int(CatalogFrameComparison.maximumChangedPixelFraction * Double(width * height))
-    }
+    // The documented contract, pinned independently of the production
+    // constants so that widening either tolerance fails these tests:
+    // at most 3/255 per channel on at most 0.05% of pixels (10 of 200×100).
+    private let channelLimit = 3
+    private let changedPixelLimit = 10
 
     func test_restoredFrameWithCompositorNoiseMatchesTheAuditedFrame() throws {
         // #4166 run 50724636699: restoration never settled because a few dozen
@@ -71,11 +73,8 @@ final class CatalogFrameComparisonTests: XCTestCase {
     }
 
     func test_aSinglePixelChangedBeyondNoiseFailsRestoration() throws {
-        let delta = CatalogFrameComparison.maximumChannelDelta + 1
-        XCTAssertFalse(CatalogFrameComparison.matches(try frame(), try frame(shiftRed(1, by: delta))))
-        XCTAssertTrue(CatalogFrameComparison.matches(
-            try frame(), try frame(shiftRed(1, by: CatalogFrameComparison.maximumChannelDelta))
-        ))
+        XCTAssertFalse(CatalogFrameComparison.matches(try frame(), try frame(shiftRed(1, by: channelLimit + 1))))
+        XCTAssertTrue(CatalogFrameComparison.matches(try frame(), try frame(shiftRed(1, by: channelLimit))))
     }
 
     func test_aRenderingChangeFailsRestoration() throws {
