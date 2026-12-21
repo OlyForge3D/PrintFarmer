@@ -68,7 +68,18 @@ public sealed class WorkerArtifactUploadSizeTests
         factory.UseKestrel(0);
         // Seed worker identity through the original factory, then use its credentials over Kestrel.
         using HttpClient seedClient = await originalFactory.CreateWorkerClientAsync();
-        using HttpClient client = factory.CreateClient();
+        using HttpClient defaultClient = factory.CreateClient();
+        // The default-limit case is rejected on Content-Length before Kestrel sends
+        // 100 Continue. Don't let the client's timer start writing a rejected body.
+        using HttpClient? defaultLimitClient = enablePolicy ? null : new(new SocketsHttpHandler
+        {
+            Expect100ContinueTimeout = Timeout.InfiniteTimeSpan,
+            UseProxy = false,
+        })
+        {
+            BaseAddress = defaultClient.BaseAddress,
+        };
+        HttpClient client = defaultLimitClient ?? defaultClient;
         if (authenticated)
         {
             foreach (var header in seedClient.DefaultRequestHeaders)

@@ -3167,7 +3167,7 @@ describe('NewSliceJobPage', () => {
       );
     }
 
-    async function submitAndFail() {
+    async function submitAndFail({ fakeJobTimers = false } = {}) {
       const wrappedPage = buildWrappedPage('/slicer?modelId=model-3d-1');
       render(wrappedPage);
 
@@ -3189,9 +3189,13 @@ describe('NewSliceJobPage', () => {
       });
       await act(async () => { latestOnSlice()!(); });
 
-      await waitFor(() => {
-        expect(sliceJobService.submitJob).toHaveBeenCalled();
-      }, { timeout: 3000 });
+      await screen.findByRole('region', { name: 'Slice progress' }, { timeout: 3000 });
+      expect(sliceJobService.submitJob).toHaveBeenCalled();
+
+      // Settle profile loading and submission on real timers before simulating job time.
+      if (fakeJobTimers) {
+        vi.useFakeTimers();
+      }
 
       // Simulate the real-time SignalR event carrying the terminal Failed
       // status (rather than driving the mocked SignalR transport end to end).
@@ -3203,9 +3207,7 @@ describe('NewSliceJobPage', () => {
         });
       });
 
-      await waitFor(() => {
-        expect(screen.getAllByText('Failed').length).toBeGreaterThan(0);
-      });
+      expect(screen.getAllByText('Failed').length).toBeGreaterThan(0);
     }
 
     afterEach(() => {
@@ -3216,9 +3218,8 @@ describe('NewSliceJobPage', () => {
     });
 
     it('keeps the Failed/Retry UI visible — with no stale "Job queued" alert — after resizing to mobile and back', async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await submitAndFail();
+        await submitAndFail({ fakeJobTimers: true });
 
         expect(screen.queryByText(/Job queued/i)).not.toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThan(0);
@@ -3255,9 +3256,8 @@ describe('NewSliceJobPage', () => {
       // Regression guard for the root cause itself, independent of the
       // resize repro: the auto-clear effect must only fire for 'Completed',
       // never 'Failed'.
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await submitAndFail();
+        await submitAndFail({ fakeJobTimers: true });
 
         await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
 
@@ -3269,9 +3269,8 @@ describe('NewSliceJobPage', () => {
     });
 
     it('keeps completed Preview and Download actions visible past the former auto-clear window', async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       try {
-        await submitAndFail();
+        await submitAndFail({ fakeJobTimers: true });
 
         act(() => {
           jobProgressRef.set({
