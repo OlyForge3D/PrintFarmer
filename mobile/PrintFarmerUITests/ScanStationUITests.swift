@@ -335,6 +335,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
                        "VoiceOver must hear the correction on the invalid field.")
+        try loadPair(field, next)
         XCTAssertGreaterThan(next.frame.minY - field.frame.minY, validGap + 8,
                              "The correction must be shown inline below its field.")
         XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true,
@@ -352,10 +353,37 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
                        "Correcting the weight must clear its message.")
+        try loadPair(field, next)
         XCTAssertEqual(next.frame.minY - field.frame.minY, validGap, accuracy: 1)
         guard let gate else { return }
         try requireGate(gate)
         XCTAssertTrue(gate.isEnabled, "A valid weight must re-enable saving.")
+    }
+
+    /// A correction can push the next row out of the loaded rows (the iPad keyboard at the
+    /// largest size), so drag the content up until both rows of a measured pair exist.
+    private func loadPair(_ field: XCUIElement, _ next: XCUIElement) throws {
+        var nudges = 0
+        while nudges < 4 && field.exists && !next.exists {
+            nudges += 1
+            drag(towardTop: true)
+        }
+        // Rows behind the keyboard still report frames, so measuring needs existence only.
+        guard field.exists, next.exists else {
+            XCTFail("Missing measured row: \(field.exists ? next : field)")
+            throw NSError(domain: "WeightValidation", code: 2)
+        }
+    }
+
+    /// A short drag inside the visible band, which scrolls without moving keyboard focus.
+    private func drag(towardTop: Bool) {
+        let band = visibleBand()
+        let window = app.windows.firstMatch
+        let midY = (band.top + band.bottom) / 2
+        let step = min(160, (band.bottom - band.top) / 3)
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.midX, dy: midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: towardTop ? -step : step)))
     }
 
     /// A gate inside a large-text List may be unloaded below the fields; scroll to it.
@@ -416,14 +444,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         var nudges = 0
         while nudges < 8 && field.exists && !isReachable(field) {
             nudges += 1
-            let band = visibleBand()
-            let window = app.windows.firstMatch
-            let midY = (band.top + band.bottom) / 2
-            let step = min(160, (band.bottom - band.top) / 3)
-            let towardTop = field.frame.minY >= band.top
-            let start = window.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: window.frame.midX, dy: midY))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: towardTop ? -step : step)))
+            drag(towardTop: field.frame.minY >= visibleBand().top)
         }
         try spoolRequire(field)
         XCTAssertTrue(isReachable(field), "The row must be visible between the navigation bar and keyboard.")
@@ -831,7 +852,6 @@ final class ScanStationUITests: ScanInteractionTestCase {
         app.launchEnvironment["PRINTFARMER_UITEST_INTAKE_TOKEN"] = token
         return true
     }
-
 }
 
 /// Barcode Intake's new-filament measurement feedback (#4289). Kept out of
@@ -929,17 +949,45 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
     }
 
+    /// Once the filament exists, Retry reuses it, so its entries are locked rather than
+    /// left editable where a change would be ignored or could disable Retry.
+    func testBarcodeIntakeRetryAfterCreatedFilamentKeepsEntriesLocked() throws {
+        let name = try openBarcodeIntakeCreateForm(
+            contentSize: "UICTContentSizeCategoryL", fault: "filament-create-then-alias-unreachable"
+        )
+        let create = app.buttons["mapBarcode.create"]
+        try requireGate(create)
+        XCTAssertTrue(create.isEnabled)
+        create.tap()
+        // The failure scrolls the sheet back to its explanation at the top.
+        XCTAssertTrue(app.staticTexts["mapBarcode.error"].waitForExistence(timeout: 8),
+                      "A definite remember failure is explained in the sheet.")
+        try reveal(name)
+        XCTAssertFalse(name.isEnabled, "The created filament's entries are locked.")
+        attachScreenshot(named: "barcode-intake-locked-retry-standard")
+        let total = weightField("Total weight in grams")
+        try reveal(total)
+        XCTAssertFalse(total.isEnabled, "The created filament's entries are locked.")
+        try requireGate(create)
+        XCTAssertEqual(create.label, "Retry adding spool", "The created filament is offered for Retry.")
+        XCTAssertTrue(create.isEnabled, "Locked entries keep Retry available.")
+        attachScreenshot(named: "barcode-intake-locked-retry-button-standard")
+        create.tap()
+        XCTAssertTrue(app.staticTexts["Imported This Session (1)"].waitForExistence(timeout: 8),
+                      "Retry reuses the created filament and adds one spool.")
+    }
+
     private static let totalMessage = "Total weight must be greater than 0\u{00A0}g."
     private static let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
 
     /// Opens Barcode Intake's new-filament form with a material and name entered.
-    private func openBarcodeIntakeCreateForm(contentSize: String) throws -> XCUIElement {
+    private func openBarcodeIntakeCreateForm(contentSize: String, fault: String? = nil) throws -> XCUIElement {
         XCUIDevice.shared.orientation = .portrait
         relaunchAppForTest(additionalArguments: [
             "--uitesting-scan-code", "X0022Z40I1",
             "-pf_theme_mode", "dark",
             "-UIPreferredContentSizeCategoryName", contentSize,
-        ])
+        ] + (fault.map { ["--uitesting-scan-intake-fault", $0] } ?? []))
         openScanAndScan()
         XCTAssertTrue(app.navigationBars["Remember Code"].waitForExistence(timeout: 8))
         let showCreate = app.buttons["mapBarcode.showCreate"]

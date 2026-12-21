@@ -438,6 +438,13 @@ enum UITestBootstrap {
                 services.barcodeIntakeService = DemoBarcodeIntakeService(fault: .spoolCreateTimeout)
             }
         }
+        // A new filament is created, then the first remember fails definitely (#4289).
+        if let index = arguments.firstIndex(of: scanIntakeFaultLaunchArgument),
+           arguments.indices.contains(index + 1),
+           arguments[index + 1] == "filament-create-then-alias-unreachable" {
+            services.spoolService = DemoSpoolService(createsFilaments: true)
+            services.barcodeIntakeService = DemoBarcodeIntakeService(fault: .aliasSaveUnreachable)
+        }
         if let rawURL = ProcessInfo.processInfo.environment["PRINTFARMER_UITEST_INTAKE_URL"] {
             guard let url = URL(string: rawURL),
                   url.scheme == "http",

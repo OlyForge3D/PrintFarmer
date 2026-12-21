@@ -380,7 +380,7 @@ struct AddSpoolView: View {
                 accessibilityLabel: "Filament density in grams per cubic centimeter",
                 value: $viewModel.densityGPerCm3,
                 unit: "g/cm³",
-                placeholder: "g/cm³",
+                placeholder: "Required",
                 message: viewModel.densityMessage,
                 identifier: "addSpool.density"
             )
@@ -389,7 +389,7 @@ struct AddSpoolView: View {
                 accessibilityLabel: "Filament diameter in millimeters",
                 value: $viewModel.diameterMm,
                 unit: "mm",
-                placeholder: "mm",
+                placeholder: "Required",
                 message: viewModel.diameterMessage,
                 identifier: "addSpool.diameter"
             )
@@ -488,6 +488,7 @@ struct MeasurementEntryRow: View {
     let identifier: String
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
@@ -503,6 +504,8 @@ struct MeasurementEntryRow: View {
                         .keyboardType(.decimalPad)
                         #endif
                         .multilineTextAlignment(.trailing)
+                        // A disabled field keeps primary text, so show a locked value as dimmed.
+                        .foregroundStyle(isEnabled ? Color.primary : Color.pfTextSecondary)
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
                         // VoiceOver reads the correction whenever the field is revisited.
                         .accessibilityLabel(message.map { "\(accessibilityLabel), \($0)" } ?? accessibilityLabel)
@@ -513,7 +516,8 @@ struct MeasurementEntryRow: View {
                 }
             }
             if let message {
-                Text(message)
+                // A word joiner keeps a unit such as "g/cm³" from breaking after its slash.
+                Text(message.replacingOccurrences(of: "/", with: "/\u{2060}"))
                     .font(.footnote)
                     .foregroundStyle(Color.pfError)
                     .fixedSize(horizontal: false, vertical: true)

@@ -464,12 +464,14 @@ private struct UnknownBarcodeView: View {
             }
 
             TextField("Filament Name", text: $filamentName)
+                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
                 .disabled(isNewFilamentLocked)
             TextField("Color Hex", text: $colorHex)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
                 .autocorrectionDisabled()
+                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
                 .disabled(isNewFilamentLocked)
 
             MeasurementEntryRow(
@@ -497,7 +499,7 @@ private struct UnknownBarcodeView: View {
                 accessibilityLabel: "Filament diameter in millimeters",
                 value: $diameterMm,
                 unit: "mm",
-                placeholder: "mm",
+                placeholder: "Required",
                 message: diameterMessage,
                 identifier: "mapBarcode.diameter"
             )
@@ -508,7 +510,7 @@ private struct UnknownBarcodeView: View {
                 accessibilityLabel: "Filament density in grams per cubic centimeter",
                 value: $densityGPerCm3,
                 unit: "g/cm³",
-                placeholder: "g/cm³",
+                placeholder: "Required",
                 message: densityMessage,
                 identifier: "mapBarcode.density"
             )
