@@ -997,7 +997,11 @@ not the stall was already deferred, so late ticks cannot push the 20s or 45s
 abort past XCTest's timeout. The usual checks then run on that tick: if the
 host recovered or the thread turned busy across the gap, the stall aborts
 then. A gap with less main-thread CPU than that means the whole process was
-suspended for at least part of it, and the stall restarts as before.
+suspended for at least part of it, and the stall restarts as before. The share
+is averaged over the gap, so a long main-thread pass followed by a suspension
+(the app backgrounded, or a debugger pausing it) can still be counted and
+abort on resume. No UI test backgrounds the app or attaches a debugger to it,
+and this mistake only ever aborts, so it cannot hide a hang.
 
 #### Runner self-test shutdown scheduling
 

@@ -3336,7 +3336,10 @@ struct UITestMainThreadStallProbe {
         // running, so the stall's deadline must survive the gap. The checks
         // below then defer or abort on this tick as usual, including when the
         // host recovered or the thread turned busy. Less CPU means the process
-        // was suspended for at least part of the gap, so timing restarts.
+        // was suspended for at least part of the gap, so timing restarts. The
+        // share is averaged over the gap, so a long run-loop pass followed by a
+        // suspension (backgrounding, a debugger pause) can still be bridged and
+        // abort on resume; that fails toward aborting and never hides a hang.
         var bridgeGap = false
         if let cpu, let last = recent.last, now > last.time {
             bridgeGap = (cpu - last.cpu) / (now - last.time) >= Self.minimumProgressShare
