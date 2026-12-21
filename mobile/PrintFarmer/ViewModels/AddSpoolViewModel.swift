@@ -94,18 +94,23 @@ final class AddSpoolViewModel {
         }
     }
 
-    static let totalWeightCorrection = "Total weight must be greater than 0\u{00A0}g."
-    static let spoolWeightCorrection = "Spool weight must be 0\u{00A0}g or more."
+    nonisolated static let totalWeightCorrection = "Total weight must be greater than 0\u{00A0}g."
+    nonisolated static let spoolWeightCorrection = "Spool weight must be 0\u{00A0}g or more."
 
-    /// Correction for an invalid total weight, shown on its field (#4126).
-    var totalWeightMessage: String? {
-        totalWeightG.isFinite && totalWeightG > 0 ? nil : Self.totalWeightCorrection
+    /// Correction for an invalid total weight, shown on its field (#4126). Shared with
+    /// Barcode Intake's new-filament form so both explain the same rule (#4289).
+    nonisolated static func totalWeightMessage(for weight: Double) -> String? {
+        weight.isFinite && weight > 0 ? nil : totalWeightCorrection
     }
 
-    /// Correction for an invalid spool weight; zero is valid (#4126).
-    var spoolWeightMessage: String? {
-        spoolWeightG.isFinite && spoolWeightG >= 0 ? nil : Self.spoolWeightCorrection
+    /// Correction for an invalid spool weight; zero is valid (#4126, #4289).
+    nonisolated static func spoolWeightMessage(for weight: Double) -> String? {
+        weight.isFinite && weight >= 0 ? nil : spoolWeightCorrection
     }
+
+    var totalWeightMessage: String? { Self.totalWeightMessage(for: totalWeightG) }
+
+    var spoolWeightMessage: String? { Self.spoolWeightMessage(for: spoolWeightG) }
 
     var isFormValid: Bool {
         guard uncertainCreation == nil else { return false }

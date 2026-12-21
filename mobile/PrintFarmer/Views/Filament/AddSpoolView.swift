@@ -452,14 +452,14 @@ struct AddSpoolView: View {
 
     private var weightSection: some View {
         Section("Weight") {
-            weightRow(
+            WeightEntryRow(
                 title: "Total Weight",
                 accessibilityLabel: "Total weight in grams",
                 value: $viewModel.totalWeightG,
                 message: viewModel.totalWeightMessage,
                 identifier: "addSpool.totalWeight"
             )
-            weightRow(
+            WeightEntryRow(
                 title: "Spool Weight",
                 accessibilityLabel: "Spool weight in grams",
                 value: $viewModel.spoolWeightG,
@@ -468,16 +468,21 @@ struct AddSpoolView: View {
             )
         }
     }
+}
 
-    /// The correction sits inside the field's own row, so showing or clearing it never
-    /// inserts a Form row that could take keyboard focus from the field (#4126).
-    private func weightRow(
-        title: String,
-        accessibilityLabel: String,
-        value: Binding<Double>,
-        message: String?,
-        identifier: String
-    ) -> some View {
+/// A weight field whose correction sits inside the field's own row, so showing or
+/// clearing it never inserts a Form row that could take keyboard focus from the field
+/// (#4126). Shared by Add Spool and Barcode Intake (#4289).
+struct WeightEntryRow: View {
+    let title: String
+    let accessibilityLabel: String
+    @Binding var value: Double
+    let message: String?
+    let identifier: String
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout())
@@ -486,7 +491,7 @@ struct AddSpoolView: View {
                 DynamicTypeText(text: title)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
-                    TextField("grams", value: value.weightEntry, format: WeightEntryFormat())
+                    TextField("grams", value: $value.weightEntry, format: WeightEntryFormat())
                         #if os(iOS)
                         .keyboardType(.decimalPad)
                         #endif

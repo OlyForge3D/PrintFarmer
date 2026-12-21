@@ -256,11 +256,17 @@ private struct UnknownBarcodeView: View {
 
     private let selectionTint = Color.adaptive(light: "#047857", dark: "#6ee7b7")
 
+    private var totalWeightMessage: String? { AddSpoolViewModel.totalWeightMessage(for: totalWeightG) }
+
+    private var spoolWeightMessage: String? { AddSpoolViewModel.spoolWeightMessage(for: spoolWeightG) }
+
     private var canCreateFilament: Bool {
         !filamentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !selectedMaterial.isEmpty
             && densityGPerCm3 > 0
             && diameterMm > 0
+            && totalWeightMessage == nil
+            && spoolWeightMessage == nil
     }
 
     var body: some View {
@@ -453,31 +459,21 @@ private struct UnknownBarcodeView: View {
                 #endif
                 .autocorrectionDisabled()
 
-            HStack {
-                Text("Total Weight")
-                Spacer()
-                TextField("grams", value: $totalWeightG.weightEntry, format: WeightEntryFormat())
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            WeightEntryRow(
+                title: "Total Weight",
+                accessibilityLabel: "Total weight in grams",
+                value: $totalWeightG,
+                message: totalWeightMessage,
+                identifier: "mapBarcode.totalWeight"
+            )
 
-            HStack {
-                Text("Spool Weight")
-                Spacer()
-                TextField("grams", value: $spoolWeightG.weightEntry, format: WeightEntryFormat())
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            WeightEntryRow(
+                title: "Spool Weight",
+                accessibilityLabel: "Spool weight in grams",
+                value: $spoolWeightG,
+                message: spoolWeightMessage,
+                identifier: "mapBarcode.spoolWeight"
+            )
 
             // Spoolman requires both of these on create and rejects the filament with
             // HTTP 422 when either is missing, so they are always sent.
@@ -636,6 +632,10 @@ private struct UnknownBarcodeView: View {
     }
 
     private func createAndSelectFilament() {
+        guard canCreateFilament, !isSaving else { return }
+        // Send the weights that were validated, not whatever is typed during the save.
+        let totalWeight = totalWeightG
+        let spoolWeight = spoolWeightG
         isSaving = true
         errorMessage = nil
         Task { @MainActor in
@@ -652,8 +652,8 @@ private struct UnknownBarcodeView: View {
                     colorHex: colorHex.isEmpty ? nil : colorHex,
                     density: densityGPerCm3,
                     diameter: diameterMm,
-                    weight: totalWeightG,
-                    spoolWeight: spoolWeightG,
+                    weight: totalWeight,
+                    spoolWeight: spoolWeight,
                     // The server's GTIN normalizer strips non-digits, so a
                     // remembered non-GTIN code must never be written as a GTIN.
                     gtin: remembersCode ? nil : barcode

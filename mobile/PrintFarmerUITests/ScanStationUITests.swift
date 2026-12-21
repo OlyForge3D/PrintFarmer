@@ -78,13 +78,13 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
 
         try replaceWeight(total, with: "0")
         attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
-        try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+        try assertWeightExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertFalse(spool.label.contains(spoolMessage))
         XCTAssertEqual(total.value as? String, "0")
         XCTAssertEqual(spool.value as? String, "0")
 
         try replaceWeight(total, with: "750")
-        try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+        try assertWeightCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertEqual(spool.value as? String, "0")
         attachScreenshot(named: "add-spool-restored-total-\(suffix)")
 
@@ -99,59 +99,14 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         // Empty or unparseable entries must not keep a stale weight behind their text.
         for entry in ["", "1.2.3"] {
             try replaceWeight(total, with: entry)
-            try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+            try assertWeightExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
             try replaceWeight(total, with: "750")
-            try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+            try assertWeightCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         }
 
         try spoolTap(app.buttons["addSpool.cancel"])
         XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
         XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Invalid entry must never write a spool.")
-    }
-
-    /// The visible correction is hidden from accessibility (the field's label carries it),
-    /// so prove it is laid out by the spool row moving down within the same section.
-    private func assertTotalExplained(
-        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
-    ) throws {
-        let explained = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label CONTAINS %@", message), object: total
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
-                       "VoiceOver must hear the correction on the invalid field.")
-        XCTAssertGreaterThan(spool.frame.minY - total.frame.minY, validGap + 8,
-                             "The correction must be shown inline below its field.")
-        XCTAssertFalse(app.buttons["addSpool.save"].isEnabled)
-        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true,
-                       "Feedback must not take focus while typing.")
-    }
-
-    private func assertTotalCleared(
-        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
-    ) throws {
-        let cleared = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: total
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
-                       "Correcting the total must clear its message.")
-        XCTAssertEqual(spool.frame.minY - total.frame.minY, validGap, accuracy: 1)
-        XCTAssertTrue(app.buttons["addSpool.save"].isEnabled)
-    }
-
-    private func weightField(_ label: String) -> XCUIElement {
-        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
-    }
-
-    private func replaceWeight(_ field: XCUIElement, with text: String) throws {
-        // Large text keeps off-screen Form rows unloaded; search below first, then above.
-        for _ in 0..<4 where !(field.exists && field.isHittable) { app.swipeUp() }
-        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeDown(velocity: .slow) }
-        try spoolRequire(field)
-        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
-            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        }
-        let existing = (field.value as? String) ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count + 2) + text)
     }
 
     private func prepareAddSpoolFixture(
@@ -369,6 +324,102 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         element.tap()
     }
 
+    /// The visible correction is hidden from accessibility (the field's label carries it),
+    /// so prove it is laid out by the next row moving down within the same section.
+    func assertWeightExplained(
+        _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement
+    ) throws {
+        let explained = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", message), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
+                       "VoiceOver must hear the correction on the invalid field.")
+        XCTAssertGreaterThan(next.frame.minY - field.frame.minY, validGap + 8,
+                             "The correction must be shown inline below its field.")
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true,
+                       "Feedback must not take focus while typing.")
+        try requireGate(gate)
+        XCTAssertFalse(gate.isEnabled, "An invalid weight must disable saving.")
+    }
+
+    func assertWeightCleared(
+        _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement
+    ) throws {
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
+                       "Correcting the weight must clear its message.")
+        XCTAssertEqual(next.frame.minY - field.frame.minY, validGap, accuracy: 1)
+        try requireGate(gate)
+        XCTAssertTrue(gate.isEnabled, "A valid weight must re-enable saving.")
+    }
+
+    /// A gate inside a large-text List may be unloaded below the fields; scroll to it.
+    private func requireGate(_ gate: XCUIElement) throws {
+        for _ in 0..<6 where !gate.exists { app.swipeUp() }
+        guard gate.exists else {
+            XCTFail("Missing save control: \(gate)")
+            throw NSError(domain: "WeightValidation", code: 1)
+        }
+    }
+
+    /// The visible band of a scrolling form: below every navigation bar (a sheet's bar
+    /// overlays its rows) and above the keyboard. XCUI reports rows behind either as hittable.
+    private func visibleBand() -> (top: CGFloat, bottom: CGFloat) {
+        let top = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+        let keyboard = app.keyboards.firstMatch
+        let bottom = keyboard.exists ? keyboard.frame.minY : app.windows.firstMatch.frame.maxY
+        return (top, bottom)
+    }
+
+    private func isReachable(_ field: XCUIElement) -> Bool {
+        guard field.exists, field.isHittable else { return false }
+        let band = visibleBand()
+        return field.frame.minY >= band.top && field.frame.maxY <= band.bottom
+    }
+
+    func weightField(_ label: String) -> XCUIElement {
+        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+    }
+
+    func replaceWeight(_ field: XCUIElement, with text: String) throws {
+        try reveal(field)
+        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+        // A scroll drag can leave the caret mid-value; select what remains and delete it.
+        for attempt in 0..<3 {
+            let current = (field.value as? String) ?? ""
+            if current.isEmpty || current == field.placeholderValue { break }
+            if attempt > 0 { field.doubleTap() }
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
+        }
+        let cleared = (field.value as? String) ?? ""
+        XCTAssertTrue(cleared.isEmpty || cleared == field.placeholderValue, "The field must clear before typing.")
+        if !text.isEmpty { field.typeText(text) }
+    }
+
+    /// Scrolls a form row into the visible band.
+    func reveal(_ field: XCUIElement) throws {
+        // Large text keeps off-screen Form rows unloaded; search below first, then above.
+        for _ in 0..<4 where !field.exists { app.swipeUp() }
+        for _ in 0..<10 where !field.exists { app.swipeDown(velocity: .slow) }
+        // Then nudge it into the visible band with short drags inside that band.
+        for _ in 0..<8 where field.exists && !isReachable(field) {
+            let band = visibleBand()
+            let window = app.windows.firstMatch
+            let midY = (band.top + band.bottom) / 2
+            let step = min(160, (band.bottom - band.top) / 3)
+            let towardTop = field.frame.minY >= band.top
+            let start = window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: window.frame.midX, dy: midY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: towardTop ? -step : step)))
+        }
+        try spoolRequire(field)
+        XCTAssertTrue(isReachable(field), "The row must be visible between the navigation bar and keyboard.")
+    }
+
     func attachScreenshot(named name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -563,6 +614,98 @@ final class ScanStationUITests: ScanInteractionTestCase {
             XCTAssertFalse(app.navigationBars["Remember Code"].exists)
             attachScreenshot(named: "fnsku-new-filament-spool-added")
         }
+    }
+
+    func testBarcodeIntakeInvalidWeightsExplainCorrectionAtStandardText() throws {
+        try exerciseBarcodeIntakeWeightValidation(contentSize: "UICTContentSizeCategoryL")
+    }
+
+    func testBarcodeIntakeInvalidWeightsExplainCorrectionAtLargestText() throws {
+        try exerciseBarcodeIntakeWeightValidation(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+    }
+
+    /// #4289: the new-filament form explains an invalid weight on its own field, as Add
+    /// Spool does, instead of silently omitting it from the created filament.
+    private func exerciseBarcodeIntakeWeightValidation(contentSize: String) throws {
+        let suffix = contentSize.hasSuffix("XXXL") ? "largest" : "standard"
+        XCUIDevice.shared.orientation = .portrait
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-scan-code", "X0022Z40I1",
+            "-pf_theme_mode", "dark",
+            "-UIPreferredContentSizeCategoryName", contentSize,
+        ])
+        openScanAndScan()
+        XCTAssertTrue(app.navigationBars["Remember Code"].waitForExistence(timeout: 8))
+        let showCreate = app.buttons["mapBarcode.showCreate"]
+        // Large text can leave the button below the loaded rows; wait for loading to finish.
+        XCTAssertTrue(app.staticTexts["mapBarcode.code"].waitForExistence(timeout: 8))
+        _ = showCreate.waitForExistence(timeout: 5)
+        try requireField(showCreate)
+        showCreate.tap()
+        let materialField = app.textFields["mapBarcode.material"]
+        if materialField.waitForExistence(timeout: 3) {
+            try requireField(materialField)
+            materialField.tap()
+            materialField.typeText("PLA")
+        } else {
+            let materialPicker = app.buttons["mapBarcode.material"]
+            try requireField(materialPicker)
+            materialPicker.tap()
+            try spoolTap(app.buttons["PLA"].firstMatch)
+        }
+        let name = app.textFields["Filament Name"]
+        try requireField(name)
+        name.tap()
+        name.typeText("Invalid weight check\n")
+
+        let create = app.buttons["mapBarcode.create"]
+        let total = weightField("Total weight in grams")
+        let spool = weightField("Spool weight in grams")
+        let diameter = app.textFields["Filament diameter in millimeters"]
+        let totalMessage = "Total weight must be greater than 0\u{00A0}g."
+        let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
+
+        try replaceWeight(spool, with: "0")
+        XCTAssertFalse(spool.label.contains(spoolMessage), "A zero spool weight is valid.")
+        try replaceWeight(total, with: "1000")
+        let totalGap = spool.frame.minY - total.frame.minY
+
+        try replaceWeight(total, with: "0")
+        attachScreenshot(named: "barcode-intake-invalid-total-\(suffix)")
+        XCTAssertFalse(spool.label.contains(spoolMessage), "Only the invalid field is explained.")
+        try assertWeightExplained(total, next: spool, message: totalMessage, validGap: totalGap, gate: create)
+        try replaceWeight(total, with: "750")
+        try assertWeightCleared(total, next: spool, message: totalMessage, validGap: totalGap, gate: create)
+        // Checking Create scrolled the list; bring the restored row back for the capture.
+        try replaceWeight(total, with: "750")
+        attachScreenshot(named: "barcode-intake-restored-total-\(suffix)")
+
+        // Empty or unparseable entries are explained instead of silently omitted.
+        for entry in ["", "1.2.3"] {
+            try replaceWeight(total, with: entry)
+            try assertWeightExplained(total, next: spool, message: totalMessage, validGap: totalGap, gate: create)
+            try replaceWeight(total, with: "750")
+            try assertWeightCleared(total, next: spool, message: totalMessage, validGap: totalGap, gate: create)
+        }
+
+        try replaceWeight(spool, with: "200")
+        try requireField(diameter)
+        let spoolGap = diameter.frame.minY - spool.frame.minY
+        try replaceWeight(spool, with: "")
+        attachScreenshot(named: "barcode-intake-invalid-spool-\(suffix)")
+        XCTAssertFalse(total.label.contains(totalMessage), "Only the invalid field is explained.")
+        try assertWeightExplained(spool, next: diameter, message: spoolMessage, validGap: spoolGap, gate: create)
+        try replaceWeight(spool, with: "200")
+        try assertWeightCleared(spool, next: diameter, message: spoolMessage, validGap: spoolGap, gate: create)
+        try reveal(total)
+        XCTAssertEqual(total.value as? String, "750", "Correcting one weight must keep the other.")
+        try reveal(name)
+        XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
+    }
+
+    private func requireField(_ field: XCUIElement) throws {
+        for _ in 0..<4 where !(field.exists && field.isHittable) { app.swipeUp() }
+        try spoolRequire(field)
     }
 
     func testFnskuRememberFailureShowsRetryInTheSheetAndRetryAddsOneSpool() {
