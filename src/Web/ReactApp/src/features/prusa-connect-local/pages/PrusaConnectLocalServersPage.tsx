@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { PageTemplate } from '@/common/components/PageTemplate';
 import type { EmbeddablePageProps } from '@/common/components/EmbeddablePageProps';
@@ -46,6 +46,8 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
   const syncMutation = useSyncPrusaConnectLocalServer();
   // The mutation only remembers its latest variables, so concurrent per-row syncs are tracked here.
   const [syncingIds, setSyncingIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Guards duplicate starts synchronously, before the state update re-renders.
+  const syncingRef = useRef(new Set<string>());
   const [requestedServerId, setRequestedServerId] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const { headerProps, sortDataByValues } = useTableSort<'name' | 'url' | 'lastSync'>('name');
@@ -59,7 +61,8 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
   const selectedServer = servers.find((s) => s.id === requestedServerId) ?? servers[0] ?? null;
 
   const handleSync = async (server: PrusaConnectLocalServer) => {
-    if (syncingIds.has(server.id)) return;
+    if (syncingRef.current.has(server.id)) return;
+    syncingRef.current.add(server.id);
     setSyncingIds((ids) => new Set(ids).add(server.id));
     try {
       const result = await syncMutation.mutateAsync(server.id);
@@ -72,6 +75,7 @@ export function PrusaConnectLocalServersPage({ embedded = false }: EmbeddablePag
     } catch (err) {
       toast.error(`Failed to sync ${server.name}: ${getErrorMessage(err, 'Unknown error')}`);
     } finally {
+      syncingRef.current.delete(server.id);
       setSyncingIds((ids) => {
         const next = new Set(ids);
         next.delete(server.id);
@@ -221,6 +225,7 @@ function ServerRowActions({ server, onEdit, onSync, isSyncing }: ServerRowAction
         aria-label={syncLabel}
         aria-busy={isSyncing || undefined}
         disabled={isSyncing}
+        explainedDisabled
         onClick={onSync}
         iconCenter={isSyncing ? <LoadingIcon className="h-4 w-4 pf-animate-spin" /> : <RefreshIcon className="h-4 w-4" />}
       />
