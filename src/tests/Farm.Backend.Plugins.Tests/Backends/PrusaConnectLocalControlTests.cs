@@ -758,7 +758,8 @@ public sealed class PrusaConnectLocalControlTests
         Func<Task> act = async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
 
         (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
-            .Which.Message.Should().NotContain("nozzle target was applied");
+            .Which.Should().Match<PrinterBackendRejectedException>(e =>
+                !e.PartiallyApplied && !e.Message.Contains("nozzle target was applied", StringComparison.Ordinal));
         JsonDocument.Parse(handler.Requests.Should().ContainSingle().Subject.Body!)
             .RootElement.GetProperty("verb").GetString().Should().Be("core.command.set_nozzle_temperature");
     }
@@ -775,8 +776,10 @@ public sealed class PrusaConnectLocalControlTests
         Func<Task> act = async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
 
         (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
-            .Which.Message.Should().StartWith("The nozzle target was applied, but the bed target was not.")
-            .And.Contain("Bed fault");
+            .Which.Should().Match<PrinterBackendRejectedException>(e =>
+                e.PartiallyApplied &&
+                e.Message.StartsWith("The nozzle target was applied, but the bed target was not.", StringComparison.Ordinal) &&
+                e.Message.Contains("Bed fault", StringComparison.Ordinal));
         handler.Requests.Should().HaveCount(2);
     }
 

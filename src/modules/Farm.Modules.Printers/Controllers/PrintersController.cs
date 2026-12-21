@@ -3644,7 +3644,7 @@ public partial class PrintersController(
         await _physicalActuationService!.CompleteDirectAsync(
             lease,
             accepted: false,
-            "backend_control_rejected",
+            exception.PartiallyApplied ? "backend_control_partially_applied" : "backend_control_rejected",
             CancellationToken.None);
         _logger.LogInformation(
             "Printer {PrinterId} refused operation {Operation} ({Code})",

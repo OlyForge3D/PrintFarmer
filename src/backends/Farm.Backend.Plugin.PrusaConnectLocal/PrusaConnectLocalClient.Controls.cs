@@ -357,7 +357,10 @@ public sealed partial class PrusaConnectLocalClient
         {
             throw new PrinterBackendRejectedException(
                 refused.Code,
-                $"The nozzle target was applied, but the bed target was not. {refused.Message}");
+                $"The nozzle target was applied, but the bed target was not. {refused.Message}")
+            {
+                PartiallyApplied = true,
+            };
         }
     }
 

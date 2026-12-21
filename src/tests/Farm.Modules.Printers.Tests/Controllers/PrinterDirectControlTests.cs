@@ -916,7 +916,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
 
         AssertProvenRefusal(response, "The printer refused the command and did not apply it: busy");
-        await AssertAttemptClosedAsRejectedAsync(db);
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_rejected");
     }
 
     [Fact]
@@ -933,7 +933,20 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             printerId, new MoveRequest(1, null, null, null), default);
 
         AssertProvenRefusal(response, "No absolute move. Nothing was sent to the printer.");
-        await AssertAttemptClosedAsRejectedAsync(db);
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_rejected");
+    }
+
+    [Fact]
+    public async Task HomeAsync_PartiallyAppliedRefusal_IsRecordedAsPartiallyApplied()
+    {
+        printers.Setup(service => service.SendHomeAsync(printerId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrinterBackendRejectedException("refused", "The first step was applied, but the second was not.") { PartiallyApplied = true });
+        await using AppDbContext db = CreateContext();
+
+        ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
+
+        AssertProvenRefusal(response, "The first step was applied, but the second was not.");
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_partially_applied");
     }
 
     private static void AssertProvenRefusal(ActionResult<CommandResult> response, string message)
@@ -945,7 +958,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.Equal(message, result.Message);
     }
 
-    private static async Task AssertAttemptClosedAsRejectedAsync(AppDbContext db)
+    private static async Task AssertAttemptClosedAsRejectedAsync(AppDbContext db, string reasonCode)
     {
         PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
         Assert.Null(state.PhysicalControlCommandId);
@@ -953,7 +966,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         Assert.False(await db.QueueDispatchOutbox.AnyAsync(row => row.EventType == PrinterPhysicalActuationService.EventTypeUnknown));
         Assert.Single(await db.QueueDispatchOutbox.Where(row => row.EventType == PrinterPhysicalActuationService.EventTypeFailed).ToListAsync());
         List<string> outcomes = await db.QueueOperationAudits.Select(row => row.Outcome).ToListAsync();
-        Assert.Contains(QueueAuditOutcomes.Failed, outcomes);
+        Assert.Equal(reasonCode, (await db.QueueOperationAudits.SingleAsync(row => row.Outcome == QueueAuditOutcomes.Failed)).ReasonCode);
         Assert.DoesNotContain(QueueAuditOutcomes.Unknown, outcomes);
     }
 
