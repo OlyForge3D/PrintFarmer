@@ -703,7 +703,13 @@ App
      URL, revisions and credential). An unreadable record or one without `capabilities` offers no
      controls and reports movement support as Unknown. Submissions use a fresh key, are sent
      once and never retried, and map to Accepted/Rejected/Unknown exactly like the lifecycle
-     verbs; only Accepted reports success. Physical completion is not verified and nothing is
+     verbs; only Accepted reports success. A Rejected control (and a request that cannot be
+     expressed, below) raises `PrinterBackendRejectedException`; the API answers HTTP 409 with the
+     refusal reason and closes the actuation attempt as failed, so no reconciliation is needed.
+     Unknown still answers 503 and requires checking the printer. If the nozzle target was
+     accepted but the bed target was refused, the 409 says the nozzle target was applied.
+     Backends that cannot prove a refusal keep returning `false` (503, outcome unknown).
+     Physical completion is not verified and nothing is
      polled. Range checks are left to the server (out-of-range values are Rejected before they
      reach the printer). Requests that cannot be expressed are not sent: a combined XY+Z jog
      (separate verbs could half-complete), absolute moves (no verb), fractional temperatures or

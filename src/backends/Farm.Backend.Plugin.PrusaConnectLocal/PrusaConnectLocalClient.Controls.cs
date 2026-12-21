@@ -139,7 +139,7 @@ public sealed partial class PrusaConnectLocalClient
             !double.IsInteger(value) ||
             value is < PrusaConnectLocalSensors.MinChamberTarget or > PrusaConnectLocalSensors.MaxChamberTarget)
         {
-            return Task.FromResult(false);
+            return NotSentAsync($"Only whole-degree chamber targets from {PrusaConnectLocalSensors.MinChamberTarget} to {PrusaConnectLocalSensors.MaxChamberTarget} °C can be set.");
         }
 
         return SendAcceptedAsync(
@@ -276,7 +276,7 @@ public sealed partial class PrusaConnectLocalClient
             !IsFinite(x) || !IsFinite(y) || !IsFinite(z) ||
             !TryFeedrate(f, hasXy ? DefaultXyFeedrate : DefaultZFeedrate, out string? feedrate))
         {
-            return Task.FromResult(false);
+            return NotSentAsync($"Prusa Connect Local moves either X/Y or Z in one command, with finite distances and a feedrate from 1 to {MaxFeedrate} mm/min.");
         }
 
         if (hasXy)
@@ -312,7 +312,7 @@ public sealed partial class PrusaConnectLocalClient
         double? z = null,
         double? f = null,
         PrinterCredential? credential = null,
-        CancellationToken ct = default) => Task.FromResult(false);
+        CancellationToken ct = default) => NotSentAsync("Prusa Connect Local has no absolute-move command.");
 
     /// <inheritdoc />
     /// <remarks>The bed target is sent only after the nozzle target was accepted.</remarks>
@@ -325,7 +325,7 @@ public sealed partial class PrusaConnectLocalClient
     {
         if ((hotendTemp is null && bedTemp is null) || !IsWhole(hotendTemp) || !IsWhole(bedTemp))
         {
-            return false;
+            return await NotSentAsync("Prusa Connect Local accepts whole-degree nozzle and bed targets only.").ConfigureAwait(false);
         }
 
         if (hotendTemp is { } hotend &&
@@ -339,13 +339,26 @@ public sealed partial class PrusaConnectLocalClient
             return false;
         }
 
-        return bedTemp is not { } bed ||
-            await SendAcceptedAsync(
+        if (bedTemp is not { } bed)
+        {
+            return true;
+        }
+
+        try
+        {
+            return await SendAcceptedAsync(
                 baseUrl,
                 PrusaConnectLocalControlVerb.SetBedTemperature,
                 Args(("bed_temperature", Number(bed))),
                 credential,
                 ct).ConfigureAwait(false);
+        }
+        catch (PrinterBackendRejectedException refused) when (hotendTemp is not null)
+        {
+            throw new PrinterBackendRejectedException(
+                refused.Code,
+                $"The nozzle target was applied, but the bed target was not. {refused.Message}");
+        }
     }
 
     /// <inheritdoc />
@@ -358,7 +371,7 @@ public sealed partial class PrusaConnectLocalClient
     {
         if (!double.IsFinite(distanceMm) || feedrateMmPerMinute is < 1 or > MaxFeedrate)
         {
-            return Task.FromResult(false);
+            return NotSentAsync($"Extrusion needs a finite length and a feedrate from 1 to {MaxFeedrate} mm/min.");
         }
 
         return SendAcceptedAsync(
@@ -376,23 +389,40 @@ public sealed partial class PrusaConnectLocalClient
     public Task<bool> SetSpeedFactorAsync(string baseUrl, double percent, PrinterCredential? credential, CancellationToken ct = default) =>
         IsWhole(percent)
             ? SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.SetSpeed, Args(("speed", Number(percent))), credential, ct)
-            : Task.FromResult(false);
+            : NotSentAsync("Prusa Connect Local accepts whole-percent speed overrides only.");
 
     /// <inheritdoc />
     /// <remarks>The printer accepts whole percentages only; fractional values are not sent.</remarks>
     public Task<bool> SetFlowFactorAsync(string baseUrl, double percent, PrinterCredential? credential, CancellationToken ct = default) =>
         IsWhole(percent)
             ? SendAcceptedAsync(baseUrl, PrusaConnectLocalControlVerb.SetFlow, Args(("flow", Number(percent))), credential, ct)
-            : Task.FromResult(false);
+            : NotSentAsync("Prusa Connect Local accepts whole-percent flow overrides only.");
 
     private async Task<bool> SendAcceptedAsync(
         string baseUrl,
         PrusaConnectLocalControlVerb verb,
         IReadOnlyDictionary<string, string>? args,
         PrinterCredential? credential,
-        CancellationToken ct) =>
-        (await SendControlCommandAsync(baseUrl, verb, args, credential, ct).ConfigureAwait(false)).Outcome.Status
-            == BackendControlStatus.Accepted;
+        CancellationToken ct)
+    {
+        BackendControlOutcome outcome =
+            (await SendControlCommandAsync(baseUrl, verb, args, credential, ct).ConfigureAwait(false)).Outcome;
+        return outcome.Status switch
+        {
+            BackendControlStatus.Accepted => true,
+            BackendControlStatus.Rejected => throw new PrinterBackendRejectedException(
+                outcome.ErrorCode ?? "backend_control_rejected",
+                $"The printer refused the command and did not apply it: {outcome.ErrorDetail ?? "no reason was given."}"),
+
+            // Delivery is unknown: never report it as a refusal.
+            _ => false,
+        };
+    }
+
+    private static Task<bool> NotSentAsync(string reason) =>
+        Task.FromException<bool>(new PrinterBackendRejectedException(
+            "pcl_command_not_sendable",
+            $"{reason} Nothing was sent to the printer."));
 
     private static Dictionary<string, string> Args(params (string Name, string Value)[] values) =>
         values.ToDictionary(v => v.Name, v => v.Value, StringComparer.Ordinal);

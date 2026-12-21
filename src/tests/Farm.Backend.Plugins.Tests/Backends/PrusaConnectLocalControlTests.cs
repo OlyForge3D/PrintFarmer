@@ -479,16 +479,18 @@ public sealed class PrusaConnectLocalControlTests
 
     [Theory]
     [MemberData(nameof(ControlWireContract))]
-    public async Task Control_PrinterRefusal_IsFalse_AndNotRetried(string control, string verb, string expectedArgs)
+    public async Task Control_PrinterRefusal_IsReportedAsRejected_AndNotRetried(string control, string verb, string expectedArgs)
     {
         _ = verb;
         _ = expectedArgs;
-        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}"""));
+        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Printer is busy"}"""));
         using var client = CreateClient(handler);
 
-        bool accepted = await InvokeControlAsync(client, control, new PrinterCredential());
+        Func<Task> act = async () => await InvokeControlAsync(client, control, new PrinterCredential());
 
-        accepted.Should().BeFalse();
+        (await act.Should().ThrowAsync<PrinterBackendRejectedException>("the printer answered and refused"))
+            .Which.Should().Match<PrinterBackendRejectedException>(e =>
+                e.Code == "core.printer/COMMAND_REFUSED" && e.Message.Contains("Printer is busy", StringComparison.Ordinal));
         handler.Requests.Should().ContainSingle();
     }
 
@@ -534,27 +536,35 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
-    public async Task ControlsThatCannotBeExpressed_AreNotSent()
+    public async Task ControlsThatCannotBeExpressed_AreRejected_WithoutBeingSent()
     {
         using var handler = new RecordingHandler(_ => throw new InvalidOperationException("No request expected."));
         using var client = CreateClient(handler);
+        Func<Task<bool>>[] unsendable =
+        [
+            async () => await client.MoveAsync(DeviceUrl, x: 1, z: 1), // XY and Z are separate verbs; a split move could half-complete
+            async () => await client.MoveAsync(DeviceUrl),
+            async () => await client.MoveAsync(DeviceUrl, x: double.NaN),
+            async () => await client.MoveAsync(DeviceUrl, x: 1, f: 0),
+            async () => await client.MoveToAsync(DeviceUrl, x: 1), // PCL has no absolute-move verb
+            async () => await client.SetTemperaturesAsync(DeviceUrl),
+            async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215.5),
+            async () => await client.SetSpeedFactorAsync(DeviceUrl, 99.5, null),
+            async () => await client.SetFlowFactorAsync(DeviceUrl, double.PositiveInfinity, null),
+            async () => await client.ExtrudeAsync(DeviceUrl, 5, 0, null),
+            async () => await client.HomeAsync("http://192.0.2.10:8080/"),
+            async () => await client.SetSensorValueAsync(DeviceUrl, "fan", PrinterSensorQuantity.TargetTemperature, 40, null),
+            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.FanSpeed, 40, null),
+            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 40.5, null),
+            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 81, null),
+            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, -1, null),
+        ];
 
-        (await client.MoveAsync(DeviceUrl, x: 1, z: 1)).Should().BeFalse("XY and Z are separate verbs; a split move could half-complete");
-        (await client.MoveAsync(DeviceUrl)).Should().BeFalse();
-        (await client.MoveAsync(DeviceUrl, x: double.NaN)).Should().BeFalse();
-        (await client.MoveAsync(DeviceUrl, x: 1, f: 0)).Should().BeFalse();
-        (await client.MoveToAsync(DeviceUrl, x: 1)).Should().BeFalse("PCL has no absolute-move verb");
-        (await client.SetTemperaturesAsync(DeviceUrl)).Should().BeFalse();
-        (await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215.5)).Should().BeFalse();
-        (await client.SetSpeedFactorAsync(DeviceUrl, 99.5, null)).Should().BeFalse();
-        (await client.SetFlowFactorAsync(DeviceUrl, double.PositiveInfinity, null)).Should().BeFalse();
-        (await client.ExtrudeAsync(DeviceUrl, 5, 0, null)).Should().BeFalse();
-        (await client.HomeAsync("http://192.0.2.10:8080/")).Should().BeFalse();
-        (await client.SetSensorValueAsync(DeviceUrl, "fan", PrinterSensorQuantity.TargetTemperature, 40, null)).Should().BeFalse();
-        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.FanSpeed, 40, null)).Should().BeFalse();
-        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 40.5, null)).Should().BeFalse();
-        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 81, null)).Should().BeFalse();
-        (await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, -1, null)).Should().BeFalse();
+        for (int i = 0; i < unsendable.Length; i++)
+        {
+            await unsendable[i].Should().ThrowAsync<PrinterBackendRejectedException>($"case {i} cannot be expressed, so its outcome is known");
+        }
+
         handler.Requests.Should().BeEmpty();
     }
 
@@ -634,7 +644,8 @@ public sealed class PrusaConnectLocalControlTests
         evidence.GetHomedAxes(new Uri("http://192.0.2.11:8080/"), device).Should().BeNull("evidence is scoped to the server origin");
 
         accept = false;
-        (await client.HomeAsync(DeviceUrl)).Should().BeFalse();
+        Func<Task> refusedHome = async () => await client.HomeAsync(DeviceUrl);
+        await refusedHome.Should().ThrowAsync<PrinterBackendRejectedException>();
         evidence.GetHomedAxes(origin, device).Should().BeNull("a refused home may have left the axes in any state");
     }
 
@@ -744,11 +755,41 @@ public sealed class PrusaConnectLocalControlTests
         using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}"""));
         using var client = CreateClient(handler);
 
-        bool refused = await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
+        Func<Task> act = async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
 
-        refused.Should().BeFalse();
+        (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
+            .Which.Message.Should().NotContain("nozzle target was applied");
         JsonDocument.Parse(handler.Requests.Should().ContainSingle().Subject.Body!)
             .RootElement.GetProperty("verb").GetString().Should().Be("core.command.set_nozzle_temperature");
+    }
+
+    [Fact]
+    public async Task SetTemperatures_RefusedBed_AfterAcceptedNozzle_ReportsThePartialChange()
+    {
+        int call = 0;
+        using var handler = new RecordingHandler(_ => Json(call++ == 0
+            ? """{"ok":true}"""
+            : """{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Bed fault"}"""));
+        using var client = CreateClient(handler);
+
+        Func<Task> act = async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
+
+        (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
+            .Which.Message.Should().StartWith("The nozzle target was applied, but the bed target was not.")
+            .And.Contain("Bed fault");
+        handler.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task SetTemperatures_LostBed_AfterAcceptedNozzle_IsUnknownNotRejected()
+    {
+        int call = 0;
+        using var handler = new RecordingHandler(_ => call++ == 0
+            ? Json("""{"ok":true}""")
+            : throw new HttpRequestException("synthetic"));
+        using var client = CreateClient(handler);
+
+        (await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60)).Should().BeFalse();
     }
 
     [Fact]

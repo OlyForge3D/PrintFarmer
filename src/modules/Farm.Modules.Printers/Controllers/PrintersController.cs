@@ -3083,6 +3083,10 @@ public partial class PrintersController(
             _logger.LogInformation("Printer {PrinterId} rejected unsupported operation {Operation}", printerId, LogSanitizer.Sanitize(operation));
             return StatusCode(StatusCodes.Status502BadGateway, new CommandResult(false, exception.Message));
         }
+        catch (Farm.Infrastructure.Services.Printers.PrinterBackendRejectedException exception)
+        {
+            return await CompleteRejectedDirectControlAsync(begin.Lease, printerId, operation, telemetryOperation, exception);
+        }
         catch (OperationCanceledException)
         {
             await _physicalActuationService!.MarkDirectUnknownAsync(
@@ -3176,6 +3180,10 @@ public partial class PrintersController(
             }
 
             return MapControlOutcome(outcome);
+        }
+        catch (Farm.Infrastructure.Services.Printers.PrinterBackendRejectedException exception)
+        {
+            return await CompleteRejectedDirectControlAsync(begin.Lease, printerId, operation, telemetryOperation, exception);
         }
         catch (OperationCanceledException)
         {
@@ -3622,6 +3630,29 @@ public partial class PrintersController(
 
     private static string? EncodeRowVersion(byte[]? rowVersion) =>
         rowVersion is { Length: > 0 } ? Convert.ToBase64String(rowVersion) : null;
+
+    private async Task<ActionResult<CommandResult>> CompleteRejectedDirectControlAsync(
+        PrinterActuationLease lease,
+        Guid printerId,
+        string operation,
+        string telemetryOperation,
+        Farm.Infrastructure.Services.Printers.PrinterBackendRejectedException exception)
+    {
+        // The backend proved the refusal, so the outcome is known: close the attempt instead of
+        // leaving it for reconciliation. The backend's own code stays in the log, not the ledger.
+        _telemetryService.RecordPrinterOperation(telemetryOperation, printerId.ToString(), false);
+        await _physicalActuationService!.CompleteDirectAsync(
+            lease,
+            accepted: false,
+            "backend_control_rejected",
+            CancellationToken.None);
+        _logger.LogInformation(
+            "Printer {PrinterId} refused operation {Operation} ({Code})",
+            printerId,
+            LogSanitizer.Sanitize(operation),
+            LogSanitizer.Sanitize(exception.Code));
+        return Conflict(new CommandResult(false, exception.Message));
+    }
 
     private ActionResult<CommandResult> MapControlOutcome(Farm.Infrastructure.Services.Printers.PrinterControlOutcome outcome)
     {
