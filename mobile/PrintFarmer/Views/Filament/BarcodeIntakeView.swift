@@ -277,6 +277,9 @@ private struct UnknownBarcodeView: View {
     /// filament, so later edits would be ignored or could block the retry.
     private var isNewFilamentLocked: Bool { isSaving || createdFilament != nil }
 
+    /// Locked for a retry rather than only while saving; shown with a lock and explained.
+    private var isCreatedFilamentLocked: Bool { createdFilament != nil }
+
     var body: some View {
         NavigationStack {
             List {
@@ -405,6 +408,7 @@ private struct UnknownBarcodeView: View {
                 }
             }
             .accessibilityIdentifier("mapBarcode.list")
+            .revealsMeasurementCorrections()
             .navigationTitle(remembersCode ? "Remember Code" : "Map Barcode")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -423,6 +427,13 @@ private struct UnknownBarcodeView: View {
 
     private var createFilamentSection: some View {
         Section("New Filament") {
+            if isCreatedFilamentLocked {
+                Label("Filament created. These entries are locked so Retry adds a spool of it.",
+                      systemImage: "lock.fill")
+                    .font(.footnote)
+                    .foregroundStyle(Color.pfTextSecondary)
+                    .accessibilityIdentifier("mapBarcode.lockedNotice")
+            }
             if materials.isEmpty {
                 TextField("Material (e.g. PLA, PETG)", text: $selectedMaterial)
                     .disabled(isNewFilamentLocked)
@@ -458,23 +469,29 @@ private struct UnknownBarcodeView: View {
                 .disabled(isNewFilamentLocked)
             }
 
-            TextField("Filament Name", text: $filamentName)
-                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
-                .disabled(isNewFilamentLocked)
-            TextField("Color Hex", text: $colorHex)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled()
-                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
-                .disabled(isNewFilamentLocked)
+            // A locked value keeps primary text: dimmed, it read as placeholder text.
+            HStack {
+                TextField("Filament Name", text: $filamentName)
+                    .disabled(isNewFilamentLocked)
+                if isCreatedFilamentLocked { LockedEntryGlyph() }
+            }
+            HStack {
+                TextField("Color Hex", text: $colorHex)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+                    .disabled(isNewFilamentLocked)
+                if isCreatedFilamentLocked { LockedEntryGlyph() }
+            }
 
             MeasurementEntryRow(
                 title: "Total Weight",
                 accessibilityLabel: "Total weight in grams",
                 value: $totalWeightG,
                 message: totalWeightMessage,
-                identifier: "mapBarcode.totalWeight"
+                identifier: "mapBarcode.totalWeight",
+                isLocked: isCreatedFilamentLocked
             )
             .disabled(isNewFilamentLocked)
 
@@ -483,7 +500,8 @@ private struct UnknownBarcodeView: View {
                 accessibilityLabel: "Spool weight in grams",
                 value: $spoolWeightG,
                 message: spoolWeightMessage,
-                identifier: "mapBarcode.spoolWeight"
+                identifier: "mapBarcode.spoolWeight",
+                isLocked: isCreatedFilamentLocked
             )
             .disabled(isNewFilamentLocked)
 
@@ -496,7 +514,8 @@ private struct UnknownBarcodeView: View {
                 unit: "mm",
                 placeholder: "Required",
                 message: diameterMessage,
-                identifier: "mapBarcode.diameter"
+                identifier: "mapBarcode.diameter",
+                isLocked: isCreatedFilamentLocked
             )
             .disabled(isNewFilamentLocked)
 
@@ -507,7 +526,8 @@ private struct UnknownBarcodeView: View {
                 unit: "g/cm³",
                 placeholder: "Required",
                 message: densityMessage,
-                identifier: "mapBarcode.density"
+                identifier: "mapBarcode.density",
+                isLocked: isCreatedFilamentLocked
             )
             .disabled(isNewFilamentLocked)
 
