@@ -140,7 +140,7 @@ The shipped cases are:
 | Primary scanner action | `scan.primary` |
 | Scanner NFC hint | `scan.nfc.hint` |
 | Unrecognized scan Add Spool action | `scan.unrecognized.addSpool` |
-| Unrecognized scan Done at accessibility text sizes | `scan.unrecognized.done` |
+| Unrecognized scan Done, pinned in the footer at accessibility text sizes | `scan.unrecognized.done` |
 | Remembered-code Add Spool confirmation | `barcodeIntake.aliasAddSpool` |
 | Remembered-code Not Now | `barcodeIntake.aliasCancel` |
 | Map/Remember Code scanned value | `mapBarcode.code` |

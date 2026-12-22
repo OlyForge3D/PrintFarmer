@@ -88,13 +88,13 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         XCTAssertTrue(app.staticTexts["Unrecognized Code"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["scan.unrecognized.addSpool"].exists)
         XCTAssertTrue(app.navigationBars["Unrecognized"].buttons["Done"].exists, "Done stays in the toolbar")
-        XCTAssertFalse(app.buttons["scan.unrecognized.done"].exists, "The inline Done is for accessibility sizes")
+        XCTAssertFalse(app.buttons["scan.unrecognized.done"].exists, "The footer Done is for accessibility sizes")
 
         try assertSupportsDynamicType("The unrecognized-code sheet")
     }
 
-    /// At accessibility sizes Done leaves the toolbar, so the inline Done is
-    /// the only way out of an unrecognized code.
+    /// At accessibility sizes Done leaves the toolbar, so the footer Done is
+    /// the only button out of an unrecognized code.
     func testUnrecognizedCodeDoneDismissesAtLargestText() {
         relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "12-34-56", contentSize, largestText])
         scanStubbedCode()
@@ -103,6 +103,38 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         tapSoleInlineAction("scan.unrecognized.done", replacing: "Done", in: app.navigationBars["Unrecognized"])
         XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Done must dismiss the unrecognized code")
         XCTAssertTrue(app.buttons["scan.primary"].waitForExistence(timeout: 5), "Done must return to Scan")
+    }
+
+    /// At accessibility sizes both actions are whole on the first screen,
+    /// before any scroll: Add Spool comes before the explanation, and Done
+    /// stays pinned in the footer while the explanation scrolls under it.
+    /// Swipe-down still dismisses the sheet.
+    func testUnrecognizedCodeActionsNeedNoScrollAtLargestText() {
+        relaunchAppForTest(additionalArguments: ["--uitesting-scan-code", "12-34-56", contentSize, largestText])
+        scanStubbedCode()
+        let title = app.staticTexts["Unrecognized Code"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let addSpool = app.buttons["scan.unrecognized.addSpool"]
+        let done = app.buttons["scan.unrecognized.done"]
+        let explanation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\"12-34-56\"")).firstMatch
+        XCTAssertTrue(explanation.waitForExistence(timeout: 5), "The explanation must render")
+        let screen = app.windows.firstMatch.frame
+        for action in [addSpool, done] {
+            XCTAssertTrue(action.waitForExistence(timeout: 5), "\(action.identifier) must exist")
+            XCTAssertTrue(action.isHittable, "\(action.identifier) must be hittable before any scroll")
+            XCTAssertTrue(screen.contains(action.frame), "\(action.identifier) must be whole on the first screen")
+        }
+        XCTAssertLessThanOrEqual(title.frame.maxY, addSpool.frame.minY, "Add Spool must follow the title")
+        XCTAssertLessThanOrEqual(addSpool.frame.maxY, explanation.frame.minY, "Add Spool must precede the explanation")
+        XCTAssertLessThanOrEqual(addSpool.frame.maxY, done.frame.minY, "The footer must not cover Add Spool")
+        let pinned = done.frame
+        app.swipeUp()
+        XCTAssertEqual(done.frame, pinned, "Done must stay pinned while the explanation scrolls")
+        XCTAssertTrue(done.isHittable, "Done must stay hittable after a scroll")
+        let grab = app.navigationBars["Unrecognized"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: 0, dy: screen.height * 0.6)),
+                   withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Swipe-down must still dismiss the sheet")
     }
 
     func testRememberCodeSupportsDynamicType() throws {

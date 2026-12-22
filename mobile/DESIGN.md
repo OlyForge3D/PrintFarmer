@@ -139,10 +139,14 @@ New and updated sheets use one of two patterns at accessibility text sizes:
   `opaqueDismissToolbarItem(_:isPresented:)` removes it at accessibility
   sizes when given `isPresented: !dynamicTypeSize.isAccessibilitySize`,
   and the same action appears in the content as a bordered button
-  that grows with the text and keeps the bar action's enabled state. In a
-  list or form it is a full-width row: Scan's Done, Remember Code's Skip and
-  the server editor's Cancel. In an unavailable-content view it follows the
-  view's other actions: Unrecognized Code's Done.
+  that grows with the text and keeps the bar action's enabled state. Place
+  it by role: a Skip or Cancel is a full-width row at the top of the sheet,
+  and a Done is pinned full-width in an opaque footer when the actions
+  would otherwise fall below the fold, so it is on the first screen while
+  the content scrolls. Remember Code's
+  Skip and the server editor's Cancel sit at the top; Unrecognized Code's
+  Done is pinned below its explanation, with Add Spool right after the
+  title.
 - **Capped bar action.** Actions that stay in the bar stop growing at XXXL
   and show the Large Content Viewer on long press, like system bar buttons
   (`opaqueDismissToolbarItem` and `opaqueConfirmToolbarItem` in
@@ -153,7 +157,8 @@ New and updated sheets use one of two patterns at accessibility text sizes:
 For a new sheet, move a lone dismiss inline and keep a Cancel and confirm
 pair together in the capped bar. Older sheets that differ are existing
 exceptions, not models: Barcode Intake's Done and Certificate Trust's close
-button stay in the bar as system bar buttons, Job History moves its Done
+button stay in the bar as system bar buttons, Scan's Done is the last row
+of its list, Job History moves its Done
 above the content at the trailing edge, and Add Spool and Spool Picker draw
 their own header with Cancel at every size.
 
