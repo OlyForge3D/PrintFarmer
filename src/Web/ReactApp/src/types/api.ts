@@ -826,6 +826,8 @@ export interface PrinterBackendCapabilitiesDto {
   /** Independent opt-in operation flags; absent on older servers. */
   supportsSpeedFactorControl?: boolean;
   supportsFlowFactorControl?: boolean;
+  /** Smallest speed/flow increment the backend accepts, e.g. 1 for whole percents; absent means 0.01. */
+  runtimeFactorStepPercent?: number;
 }
 
 /**

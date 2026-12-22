@@ -388,6 +388,10 @@ public sealed partial class PrusaConnectLocalClient
     }
 
     /// <inheritdoc />
+    /// <remarks>The printer accepts whole percentages only.</remarks>
+    public double RuntimeFactorStepPercent => 1;
+
+    /// <inheritdoc />
     /// <remarks>The printer accepts whole percentages only; fractional values are not sent.</remarks>
     public Task<bool> SetSpeedFactorAsync(string baseUrl, double percent, PrinterCredential? credential, CancellationToken ct = default) =>
         IsWhole(percent)

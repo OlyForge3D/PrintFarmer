@@ -1332,13 +1332,20 @@ final class PrinterControlsViewModel: ObservableObject {
 
     func canStepRuntimeFactor(_ factor: RuntimeFactor, by delta: Double) -> Bool {
         runtimeFactorUnavailableReason(factor) == nil && canAdjustRuntimeControls
-            && RuntimeFactor.steppedPercent(from: runtimeFactorPercent(factor), delta: delta) != nil
+            && runtimeFactorTarget(factor, by: delta) != nil
     }
 
     /// Steps from the authoritative readback, never from an unconfirmed local value.
     func stepRuntimeFactor(_ factor: RuntimeFactor, by delta: Double) async {
-        guard let target = RuntimeFactor.steppedPercent(from: runtimeFactorPercent(factor), delta: delta) else { return }
+        guard let target = runtimeFactorTarget(factor, by: delta) else { return }
         await setRuntimeFactor(factor, percent: target)
+    }
+
+    private func runtimeFactorTarget(_ factor: RuntimeFactor, by delta: Double) -> Double? {
+        RuntimeFactor.steppedPercent(
+            from: runtimeFactorPercent(factor), delta: delta,
+            granularity: capabilities?.runtimeFactorStepPercent ?? RuntimeFactor.defaultGranularityPercent
+        )
     }
 
     func setRuntimeFactor(_ factor: RuntimeFactor, percent: Double) async {

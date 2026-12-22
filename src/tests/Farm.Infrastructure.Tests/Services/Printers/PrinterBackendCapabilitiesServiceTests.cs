@@ -142,6 +142,8 @@ public class PrinterBackendCapabilitiesServiceTests
             json.RootElement.GetProperty("movementSupportStatus").GetString());
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.GetProperty("supportsSpeedFactorControl").GetBoolean());
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.GetProperty("supportsFlowFactorControl").GetBoolean());
+        Assert.Equal(backend == PrinterBackend.Moonraker ? 0.01 : null, dto.RuntimeFactorStepPercent);
+        Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.TryGetProperty("runtimeFactorStepPercent", out _));
         Assert.Equal(emergencyStop, json.RootElement.GetProperty("supportsEmergencyStop").GetBoolean());
         Assert.Equal(
             VerifiedSafetyDiscoveryState.Unavailable,
@@ -290,7 +292,7 @@ public class PrinterBackendCapabilitiesServiceTests
         Mock<ISupportsControlCapabilityDiscovery> discovery = backendClient.As<ISupportsControlCapabilityDiscovery>();
         backendClient.As<ISupportsMovement>();
         backendClient.As<ISupportsTemperatureControl>();
-        backendClient.As<ISupportsRuntimeFactorControl>();
+        backendClient.As<ISupportsRuntimeFactorControl>().SetupGet(c => c.RuntimeFactorStepPercent).Returns(1);
         backendClient.As<ISupportsPrinterControlCapabilities>()
             .SetupGet(c => c.ControlCapabilities)
             .Returns(new PrinterControlCapabilities { SupportsHoming = true, SupportsBedTemperature = true, SupportedAxes = ["x", "y", "z"] });
@@ -332,7 +334,9 @@ public class PrinterBackendCapabilitiesServiceTests
             Assert.False(dto.SupportsBedTemperature);
             Assert.False(dto.SupportsSpeedFactorControl);
             Assert.True(dto.SupportsFlowFactorControl);
+            Assert.Equal(1, dto.RuntimeFactorStepPercent);
         }
+        Assert.Null(inconclusive.RuntimeFactorStepPercent);
     }
 
     [Fact]

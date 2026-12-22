@@ -183,6 +183,9 @@ public class PrinterBackendCapabilitiesService(
             SupportsFanSpeedReadback = supportsFanReadback,
             SupportsSpeedFactorControl = speedFactor,
             SupportsFlowFactorControl = flowFactor,
+            RuntimeFactorStepPercent = (speedFactor || flowFactor) && controlClient is ISupportsRuntimeFactorControl runtimeFactors
+                ? runtimeFactors.RuntimeFactorStepPercent
+                : null,
             SupportsSensorTelemetry = controlClient is ISupportsSensorTelemetry,
             SupportsSensorControl = controlClient is ISupportsSensorControl,
             SupportsTemperatureControlDuringPrint = temperature && controls.SupportsTemperatureControlDuringPrint,

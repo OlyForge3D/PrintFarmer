@@ -246,6 +246,31 @@ describe('runtime percentage controls', () => {
     await waitFor(() => expect(mocks.flow).toHaveBeenCalledExactlyOnceWith('p1', 95.5));
   });
 
+  it('uses the backend whole-percent step: one arrow step sends the next whole percent and the hint is announced', async () => {
+    mount(printer, { ...capabilities, runtimeFactorStepPercent: 1 });
+    await ready();
+    for (const slider of [speedInput(), flowInput()]) {
+      expect(slider).toHaveAttribute('step', '1');
+      expect(slider).toHaveAccessibleDescription(/Whole percents/);
+    }
+    expect(screen.getAllByText('Whole percents', { exact: true })).toHaveLength(2);
+    fireEvent.change(flowInput(), { target: { value: '95.4' } });
+    fireEvent.blur(flowInput());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter 1 to 200% in whole percents. Nothing sent.');
+    expect(mocks.flow).not.toHaveBeenCalled();
+    fireEvent.keyDown(speedInput(), { key: 'ArrowRight' });
+    fireEvent.change(speedInput(), { target: { value: '126' } });
+    fireEvent.keyUp(speedInput(), { key: 'ArrowRight' });
+    await waitFor(() => expect(mocks.speed).toHaveBeenCalledExactlyOnceWith('p1', 126));
+  });
+
+  it.each([undefined, 0, 0.001, -1, Number.NaN, 250])('falls back to the 0.01 step for an absent or unusable backend step %s', async step => {
+    mount(printer, { ...capabilities, runtimeFactorStepPercent: step });
+    await ready();
+    expect(speedInput()).toHaveAttribute('step', '0.01');
+    expect(screen.queryByText('Whole percents')).not.toBeInTheDocument();
+  });
+
   it('commits once when a keyboard adjustment stops, not for intermediate repeats or the following blur', async () => {
     const user = userEvent.setup();
     mount();

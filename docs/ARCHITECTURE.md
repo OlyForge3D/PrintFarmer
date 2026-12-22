@@ -698,6 +698,9 @@ App
      | Bed target | `core.command.set_bed_temperature` | `bed_temperature` (whole °C) |
      | Speed / flow | `core.command.set_speed` / `core.command.set_flow` | `speed` / `flow` (whole %) |
 
+     Because speed and flow are whole percents, the plugin reports `runtimeFactorStepPercent: 1`
+     on backend capabilities; the web slider and the iOS stepper snap to it.
+
      Each control is advertised only when the device record's `capabilities` list names its verb
      (`ISupportsControlCapabilityDiscovery`, a GET cached for one minute per printer identity,
      URL, revisions and credential). An unreadable record or one without `capabilities` offers no

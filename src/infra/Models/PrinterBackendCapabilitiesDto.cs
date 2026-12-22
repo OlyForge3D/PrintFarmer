@@ -80,6 +80,13 @@ public record PrinterBackendCapabilitiesDto(
     public bool SupportsFlowFactorControl { get; init; }
 
     /// <summary>
+    /// Smallest speed/flow percentage increment the backend accepts (for example 1 for whole
+    /// percents). Omitted when neither override is supported; clients then default to 0.01.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RuntimeFactorStepPercent { get; init; }
+
+    /// <summary>
     /// Whether the backend publishes backend-neutral <c>sensors</c> in status payloads. When false,
     /// <c>sensors</c> is always empty. Independent of the legacy temperature and fan flags.
     /// </summary>

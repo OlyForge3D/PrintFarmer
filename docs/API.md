@@ -318,8 +318,15 @@ offline state.
 
 Read `GET /api/printers/{id}/backend-capabilities` before enabling controls:
 `supportsSpeedFactorControl` and `supportsFlowFactorControl` are independent
-operation flags, currently true only for Moonraker. Other backends report false
-and reject writes with `501`; raw G-code support is not a substitute.
+operation flags, true for Moonraker and for Prusa Connect Local devices that
+declare the speed/flow commands. Other backends report false and reject writes
+with `501`; raw G-code support is not a substitute.
+
+`runtimeFactorStepPercent` (optional) is the smallest increment the backend
+accepts: `0.01` for Moonraker and `1` (whole percents) for Prusa Connect Local.
+It is omitted when neither override is supported; clients treat an absent value
+as `0.01`. A Prusa Connect Local write that is not a whole percent is not sent and
+answers `409` with `errorCode: "backend_control_rejected"`.
 
 | Route | Body | Meaning |
 | --- | --- | --- |

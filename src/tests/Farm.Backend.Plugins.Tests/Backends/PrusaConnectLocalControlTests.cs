@@ -650,6 +650,14 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
+    public void RuntimeFactorStep_IsWholePercent()
+    {
+        using var client = new PrusaConnectLocalClient(new HttpClient(), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true);
+
+        ((ISupportsRuntimeFactorControl)client).RuntimeFactorStepPercent.Should().Be(1);
+    }
+
+    [Fact]
     public async Task HomingEvidence_IsDroppedWhenHomeDeliveryIsUnknown()
     {
         var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
