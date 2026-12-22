@@ -380,6 +380,15 @@ discarding history. A failed paired refresh leaves incompatible files that
 fail verification, not a success-shaped allowance. The command is a deliberate
 local policy edit, not evidence of human approval or permission to merge.
 
+A prose-only edit to a design-context `DESIGN.md` is not a policy change and
+needs no refresh. The scanner reads only that file's frontmatter. When the
+frontmatter bytes are identical and both blobs match their recorded hashes,
+the ratchet accepts the drifted input and lists it in the result's
+`toleratedInputDrift`. A change to the frontmatter, a sidecar,
+`.impeccable/config.json` or any other compared provenance still fails as
+incompatible. The requirement that a `development` baseline pin is already
+on `development` is unchanged.
+
 Approval writers use an exclusive sibling `.lock` file and replace the
 allowance atomically, so concurrent refreshes cannot race the no-increase
 check. A competing writer fails explicitly. After an interrupted process,
