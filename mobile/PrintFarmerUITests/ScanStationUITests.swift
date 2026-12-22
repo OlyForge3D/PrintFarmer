@@ -900,17 +900,15 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
     }
 
-    /// At the largest size every new-filament measurement, including Diameter and Density
-    /// (which used to clip and silently disable Create), explains its correction inline.
-    func testBarcodeIntakeInvalidMeasurementsExplainCorrectionAtLargestText() throws {
+    // The largest-size flow is split in two: on a loaded iPad runner one test covering all
+    // four fields exceeded XCTest's 10-minute allowance and left no retry budget (#4289).
+
+    /// At the largest size Total and Spool weight each explain their correction inline.
+    func testBarcodeIntakeInvalidWeightsExplainCorrectionAtLargestText() throws {
         let name = try openBarcodeIntakeCreateForm(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
-        let create = app.buttons["mapBarcode.create"]
         let total = weightField("Total weight in grams")
         let spool = weightField("Spool weight in grams")
         let diameter = weightField("Filament diameter in millimeters")
-        let density = weightField("Filament density in grams per cubic centimeter")
-        let diameterMessage = "Diameter must be greater than 0\u{00A0}mm."
-        let densityMessage = "Density must be greater than 0\u{00A0}g/cm³."
         try reveal(spool)
         try reveal(total)
         let totalGap = spool.frame.minY - total.frame.minY
@@ -928,7 +926,21 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         try assertWeightExplained(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: nil)
         try replaceWeight(spool, with: "200")
         try assertWeightCleared(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: nil)
+        try reveal(total)
+        XCTAssertEqual(total.value as? String, "750", "Correcting one weight must keep the other.")
+        try reveal(name)
+        XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
+    }
 
+    /// At the largest size Diameter and Density, which used to clip and silently disable
+    /// Create, explain their correction inline.
+    func testBarcodeIntakeInvalidFilamentMeasurementsExplainCorrectionAtLargestText() throws {
+        let name = try openBarcodeIntakeCreateForm(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        let create = app.buttons["mapBarcode.create"]
+        let diameter = weightField("Filament diameter in millimeters")
+        let density = weightField("Filament density in grams per cubic centimeter")
+        let diameterMessage = "Diameter must be greater than 0\u{00A0}mm."
+        let densityMessage = "Density must be greater than 0\u{00A0}g/cm³."
         try reveal(density)
         let diameterGap = density.frame.minY - diameter.frame.minY
         try replaceWeight(diameter, with: "0")
@@ -943,8 +955,8 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         try assertWeightExplained(density, next: create, message: densityMessage, validGap: densityGap, gate: create)
         try replaceWeight(density, with: "1.24")
         try assertWeightCleared(density, next: create, message: densityMessage, validGap: densityGap, gate: create)
-        try reveal(total)
-        XCTAssertEqual(total.value as? String, "750", "Correcting one measurement must keep the others.")
+        try reveal(diameter)
+        XCTAssertEqual(diameter.value as? String, "1.75", "Correcting one measurement must keep the other.")
         try reveal(name)
         XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
     }
