@@ -26,7 +26,9 @@ public record CommandResult(bool Success, string? Message = null)
 
     /// <summary>
     /// Optional machine-readable failure code. <c>backend_control_rejected</c> means the
-    /// printer proved it refused the command, so nothing was applied.
+    /// printer proved it refused the command, so nothing was applied;
+    /// <c>backend_control_partially_applied</c> means an earlier step was applied before a later
+    /// one was refused.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ErrorCode { get; init; }

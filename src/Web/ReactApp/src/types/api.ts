@@ -2823,7 +2823,11 @@ export interface CommandResult {
   message?: string;
   warningCode?: string;
   printerName?: string;
-  /** `backend_control_rejected` when the printer proved it refused the command (nothing applied). */
+  /**
+   * `backend_control_rejected`: the printer proved it refused the command (nothing applied).
+   * `backend_control_partially_applied`: an earlier step was applied before a later one was refused.
+   * Compare for equality; a non-null code does not by itself mean nothing was applied.
+   */
   errorCode?: string;
 }
 
