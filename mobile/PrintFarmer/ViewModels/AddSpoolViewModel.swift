@@ -41,6 +41,16 @@ final class AddSpoolViewModel {
     private(set) var uncertainCreation: String?
     var isViewActive = true
 
+    /// Why the form's entries are locked: the spool exists (Retry Link reuses
+    /// it), or a filament or spool write may already have been applied.
+    var entryLockReason: String? {
+        if createdSpool != nil { return "Spool created. These entries are locked so Retry Link reuses it." }
+        if let uncertainCreation {
+            return "These entries are locked because the \(uncertainCreation) may already have been created."
+        }
+        return nil
+    }
+
     // Scan pre-fill
     var isPrefilledFromScan = false
     private var scannedFilamentId: Int?
