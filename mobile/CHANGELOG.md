@@ -16,17 +16,6 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
-- **Accessibility text sizes (#4165, #4256)** — At the largest text sizes,
-  the empty and error states in Farm, Queue, job detail, notifications,
-  inventory, the spool picker and the QR scanner scroll instead of
-  clipping. Remember Code shows Skip as a full-width button at the top of
-  the sheet. Unrecognized Code puts Add Spool under the title and keeps one
-  full-width Done pinned at the bottom while the explanation scrolls.
-  Remember Code's section headers use darker text in light mode, inventory
-  filter chips say whether they are selected, and Filament's More menu
-  lists its extra materials without a Material heading so each stays
-  addressable on iOS 27.2.
-
 - **Scan and server editor (#4160)** — Done in Scan and Cancel in the server
   editor sit on their own opaque, outlined adaptive background with a
   44-point target, so they stay readable in the navigation bar in light and
@@ -45,6 +34,18 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   at accessibility sizes and show in the Large Content Viewer. Disabled
   labels are dimmed. Retry as New can no longer queue a reviewed write twice
   on a double tap.
+
+- **Accessibility text sizes (#4165, #4256)** — At the largest text sizes,
+  the empty and error states in Farm, Queue, job detail, printer detail,
+  notifications, inventory, the spool picker and the QR scanner scroll
+  instead of clipping, as does Unrecognized Code at standard sizes.
+  Remember Code shows Skip as a full-width button at the top of the sheet.
+  Unrecognized Code puts Add Spool under the title and keeps one
+  full-width Done pinned at the bottom while the explanation scrolls.
+  Remember Code's section headers use darker text in light mode, inventory
+  filter chips say whether they are selected, and Filament's More menu
+  lists its extra materials without a Material heading so each stays
+  addressable on iOS 27.2.
 
 - **Job Detail (#4138)** — Printing shows one Abort button beside Pause,
   without a second full-width Abort below the row.

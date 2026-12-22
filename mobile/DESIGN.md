@@ -158,7 +158,7 @@ For a new sheet, move a lone dismiss inline and keep a Cancel and confirm
 pair together in the capped bar. Older sheets that differ are existing
 exceptions, not models: Barcode Intake's Done and Certificate Trust's close
 button stay in the bar as system bar buttons, Scan's Done is the last row
-of its list, Job History moves its Done
+of its list, Job History puts its Done
 above the content at the trailing edge, and Add Spool and Spool Picker draw
 their own header with Cancel at every size.
 
