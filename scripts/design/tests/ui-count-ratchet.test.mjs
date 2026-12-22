@@ -215,6 +215,7 @@ test('prose-only design markdown drift is reported and tolerated; frontmatter or
     { 'DESIGN.md': `${design.replace('#ffffff', '#000000')}\nProse.\n` },
     { 'DESIGN.md': `${design.replace('colors:', '# Token values.\ncolors:')}\nProse.\n` },
     { 'DESIGN.md': `${design.replaceAll('\n', '\r\n')}\nProse.\n` },
+    { 'DESIGN.md': `\uFEFF${design}\nProse.\n` },
     { '.impeccable/config.json': '{ }' },
   ]) assert.throws(() => run(edits), /Incompatible baseline scope/);
 });
@@ -245,6 +246,8 @@ test('prose tolerance re-verifies blob hashes, rejects duplicate inputs and neve
   assert.throws(() => evaluate(prose, () => Buffer.from('tampered')),
     /Configuration input provenance mismatch: DESIGN\.md/);
   assert.throws(() => evaluate([input('DESIGN.json', '{"extensions":{}}'), input('DESIGN.md', design)]),
+    /Incompatible baseline scope/);
+  assert.throws(() => evaluate([input('DESIGN.json', '{"extensions":{}}'), prose[1]]),
     /Incompatible baseline scope/);
   assert.throws(() => evaluate([...prose, input('DESIGN.md', `${design}\nOther.\n`)]),
     /Duplicate configuration input provenance/);

@@ -386,9 +386,10 @@ design review for UI-classified paths. The scanner reads only that file's
 frontmatter. When the frontmatter bytes are identical and both blobs match
 their recorded hashes, the ratchet accepts the drifted input and lists it in
 the result's `toleratedInputDrift`. A change to the frontmatter (including
-line endings or comments), a sidecar, `.impeccable/config.json` or any other
-compared provenance still fails as incompatible. The requirement that a
-`development` baseline pin is already on `development` is unchanged.
+line endings, comments or a byte-order mark), a sidecar,
+`.impeccable/config.json` or any other compared provenance still fails as
+incompatible. The requirement that a `development` baseline pin is already
+on `development` is unchanged.
 
 Approval writers use an exclusive sibling `.lock` file and replace the
 allowance atomically, so concurrent refreshes cannot race the no-increase

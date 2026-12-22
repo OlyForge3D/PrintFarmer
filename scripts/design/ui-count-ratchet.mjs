@@ -125,7 +125,8 @@ export function validateAllowance(policy, baselineBytes, report) {
 
 function parseText(bytes, label) {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    // Keep a BOM so it counts as a frontmatter byte change, like any other byte difference.
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch (error) {
     throw new Error(`Invalid ${label}: ${error.message}`);
   }
