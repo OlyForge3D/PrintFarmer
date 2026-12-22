@@ -5,9 +5,17 @@ function mutationErrorValue(error: unknown) {
         details?: string;
         statusCode?: number;
         response?: { status?: number };
-        data?: { detail?: string };
+        data?: { detail?: string; errorCode?: string };
       })
     : undefined;
+}
+
+/** Server code for a command the printer proved it refused; nothing was applied. */
+export const BACKEND_CONTROL_REJECTED = 'backend_control_rejected';
+
+export function mutationErrorCode(error: unknown): string | undefined {
+  const code = mutationErrorValue(error)?.data?.errorCode;
+  return typeof code === 'string' ? code : undefined;
 }
 
 export function mutationErrorStatus(error: unknown): number | undefined {

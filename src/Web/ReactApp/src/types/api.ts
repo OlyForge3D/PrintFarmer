@@ -2823,6 +2823,8 @@ export interface CommandResult {
   message?: string;
   warningCode?: string;
   printerName?: string;
+  /** `backend_control_rejected` when the printer proved it refused the command (nothing applied). */
+  errorCode?: string;
 }
 
 export interface ActiveJobCommandResult extends CommandResult {

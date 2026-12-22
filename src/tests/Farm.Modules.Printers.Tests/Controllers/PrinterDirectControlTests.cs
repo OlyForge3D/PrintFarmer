@@ -945,17 +945,19 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
 
         ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
 
-        AssertProvenRefusal(response, "The first step was applied, but the second was not.");
+        AssertProvenRefusal(response, "The first step was applied, but the second was not.", "backend_control_partially_applied");
         await AssertAttemptClosedAsRejectedAsync(db, "backend_control_partially_applied");
     }
 
-    private static void AssertProvenRefusal(ActionResult<CommandResult> response, string message)
+    private static void AssertProvenRefusal(
+        ActionResult<CommandResult> response, string message, string errorCode = "backend_control_rejected")
     {
         ObjectResult error = Assert.IsAssignableFrom<ObjectResult>(response.Result);
         Assert.Equal(409, error.StatusCode);
         CommandResult result = Assert.IsType<CommandResult>(error.Value);
         Assert.False(result.Success);
         Assert.Equal(message, result.Message);
+        Assert.Equal(errorCode, result.ErrorCode);
     }
 
     private static async Task AssertAttemptClosedAsRejectedAsync(AppDbContext db, string reasonCode)

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { CollapsibleSection, Input } from '@/common/components/ui';
 import { getAuthEpoch } from '@/common/auth/authEpoch';
 import { getApiBaseUrl } from '@/common/utils/apiUrlHelpers';
-import { mutationErrorMessage } from '@/common/utils/mutationError';
+import { BACKEND_CONTROL_REJECTED, mutationErrorCode, mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
 import { queryKeys } from '@/common/hooks/queryKeys';
 import { useRuntimeFactors } from '@/features/printers/hooks/use-runtime-factors';
 import { apiClient } from '@/services/api';
@@ -118,8 +118,11 @@ function RuntimeFactorRow({ printerId, kind, observed, blocked, refresh }: {
     } catch (cause) {
       if (!mounted.current || authEpoch !== getAuthEpoch()) return;
       const detail = mutationErrorMessage(cause, `Failed to set ${label.toLowerCase()}`);
+      const refused = mutationErrorStatus(cause) === 409 && mutationErrorCode(cause) === BACKEND_CONTROL_REJECTED;
       setError(true);
-      setMessage(`${detail}. Outcome may be unknown. Check live readback and the printer before adjusting again. Nothing is retried automatically.`);
+      setMessage(refused
+        ? `${detail.replace(/[.\s]+$/, '')}. Nothing was applied; adjust and try again.`
+        : `${detail.replace(/[.\s]+$/, '')}. Outcome may be unknown. Check live readback and the printer before adjusting again. Nothing is retried automatically.`);
       toast.error(detail);
       refresh();
     } finally { busy.current = false; }

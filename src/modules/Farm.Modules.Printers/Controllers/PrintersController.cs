@@ -3640,18 +3640,19 @@ public partial class PrintersController(
     {
         // The backend proved the refusal, so the outcome is known: close the attempt instead of
         // leaving it for reconciliation. The backend's own code stays in the log, not the ledger.
+        string code = exception.PartiallyApplied ? "backend_control_partially_applied" : "backend_control_rejected";
         _telemetryService.RecordPrinterOperation(telemetryOperation, printerId.ToString(), false);
         await _physicalActuationService!.CompleteDirectAsync(
             lease,
             accepted: false,
-            exception.PartiallyApplied ? "backend_control_partially_applied" : "backend_control_rejected",
+            code,
             CancellationToken.None);
         _logger.LogInformation(
             "Printer {PrinterId} refused operation {Operation} ({Code})",
             printerId,
             LogSanitizer.Sanitize(operation),
             LogSanitizer.Sanitize(exception.Code));
-        return Conflict(new CommandResult(false, exception.Message));
+        return Conflict(new CommandResult(false, exception.Message) { ErrorCode = code });
     }
 
     private ActionResult<CommandResult> MapControlOutcome(Farm.Infrastructure.Services.Printers.PrinterControlOutcome outcome)

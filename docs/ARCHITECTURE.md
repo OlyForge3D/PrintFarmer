@@ -705,7 +705,10 @@ App
      once and never retried, and map to Accepted/Rejected/Unknown exactly like the lifecycle
      verbs; only Accepted reports success. A Rejected control (and a request that cannot be
      expressed, below) raises `PrinterBackendRejectedException`; the API answers HTTP 409 with the
-     refusal reason and closes the actuation attempt as failed, so no reconciliation is needed.
+     refusal reason and `errorCode: "backend_control_rejected"` (or
+     `"backend_control_partially_applied"`), and closes the actuation attempt as failed, so no
+     reconciliation is needed. The web controls show a refusal as final ("Nothing was applied")
+     instead of the uncertain-outcome guidance used for 503.
      Unknown still answers 503 and requires checking the printer. If the nozzle target was
      accepted but the bed target was refused, the 409 says the nozzle target was applied.
      Backends that cannot prove a refusal keep returning `false` (503, outcome unknown).
