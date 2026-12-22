@@ -119,16 +119,25 @@ final class ContentUnavailableDynamicTypeUITests: PrintFarmerUITestCase {
         let explanation = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "\"12-34-56\"")).firstMatch
         XCTAssertTrue(explanation.waitForExistence(timeout: 5), "The explanation must render")
         let screen = app.windows.firstMatch.frame
+        let sheet = app.navigationBars["Unrecognized"].frame
         for action in [addSpool, done] {
             XCTAssertTrue(action.waitForExistence(timeout: 5), "\(action.identifier) must exist")
             XCTAssertTrue(action.isHittable, "\(action.identifier) must be hittable before any scroll")
             XCTAssertTrue(screen.contains(action.frame), "\(action.identifier) must be whole on the first screen")
+            // Only the content padding separates a full-width action from the sheet's edges.
+            XCTAssertGreaterThanOrEqual(action.frame.width, sheet.width - 48,
+                                        "\(action.identifier) must span the sheet (sheet \(sheet.width) pt)")
         }
+        XCTAssertEqual(addSpool.frame.width, done.frame.width, accuracy: 1, "Add Spool and Done must share one width")
         XCTAssertLessThanOrEqual(title.frame.maxY, addSpool.frame.minY, "Add Spool must follow the title")
         XCTAssertLessThanOrEqual(addSpool.frame.maxY, explanation.frame.minY, "Add Spool must precede the explanation")
         XCTAssertLessThanOrEqual(addSpool.frame.maxY, done.frame.minY, "The footer must not cover Add Spool")
+        XCTAssertGreaterThan(explanation.frame.maxY, done.frame.minY,
+                             "The explanation must overflow under the footer, or the scroll below proves nothing")
         let pinned = done.frame
+        let explanationTop = explanation.frame.minY
         app.swipeUp()
+        XCTAssertLessThan(explanation.frame.minY, explanationTop - 20, "The explanation must scroll")
         XCTAssertEqual(done.frame, pinned, "Done must stay pinned while the explanation scrolls")
         XCTAssertTrue(done.isHittable, "Done must stay hittable after a scroll")
         let grab = app.navigationBars["Unrecognized"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
