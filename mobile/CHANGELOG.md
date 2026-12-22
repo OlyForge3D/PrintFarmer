@@ -37,8 +37,8 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 - **Accessibility text sizes (#4165, #4256)** — At the largest text sizes,
   the empty and error states in Farm, Queue, job detail, printer detail,
-  notifications, inventory, the spool picker and the QR scanner scroll
-  instead of clipping, as does Unrecognized Code at standard sizes.
+  notifications, inventory, the spool picker, the QR scanner and
+  Unrecognized Code scroll instead of clipping.
   Remember Code shows Skip as a full-width button at the top of the sheet.
   Unrecognized Code puts Add Spool under the title and keeps one
   full-width Done pinned at the bottom while the explanation scrolls.
