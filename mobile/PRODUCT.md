@@ -29,6 +29,8 @@ The mobile app is not a second web console.
 - **Queue**: print jobs and their actionable detail.
   Job History opens full-screen on iPad and remains a sheet on iPhone;
   its detail navigation stays inside that presentation.
+  Job History's Done button sits in a fixed trailing row at the top of
+  its content at every text size, not in the navigation bar.
   Job Detail keeps its wrapping job title in the scroll content at every
   text size, with native back navigation above it.
 - **Filament**: spool inventory, add spool and assignment. Printed-parts

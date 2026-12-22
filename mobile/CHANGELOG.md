@@ -16,6 +16,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Job History Done (#4166)** — Done now stays in one place at the top of
+  Job History at every text size, with its full 44-point target. It used to
+  sit in the navigation bar at standard text sizes and move to a row above
+  the list at accessibility sizes.
+
 - **Scan and server editor (#4160)** — Done in Scan and Cancel in the server
   editor sit on their own opaque, outlined adaptive background with a
   44-point target, so they stay readable in the navigation bar in light and
