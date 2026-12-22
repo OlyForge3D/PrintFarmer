@@ -364,9 +364,11 @@ Validation/unsupported failures use ProblemDetails; command/state outcomes use
 the existing `CommandResult` envelope. A `409` carrying
 `errorCode: "backend_control_rejected"` means the printer proved it refused the
 command, or it could not be expressed and was never sent; it is final, not
-uncertain. Compare `errorCode` for equality: other values (for example
-`backend_control_partially_applied` on multi-step controls) mean part of the
-request was applied. A `503` after dispatch can mean an unknown
+uncertain. Compare `errorCode` for equality and treat each code by its own
+definition: `backend_control_partially_applied` (multi-step controls only, never
+speed or flow) means part of the request was applied. An ownership/fence `409`
+carries no `errorCode`; treat any missing or unrecognised value as not proven
+final. A `503` after dispatch can mean an unknown
 physical outcome; inspect status and the printer before retrying. Automatic
 retries can overwrite another operator's update.
 Backend-owned timeouts return the same `503` unknown-outcome envelope without
