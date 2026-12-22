@@ -17085,6 +17085,51 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         events.Single().EventType.Should().Be(completed ? DispatchClaimService.EventTypeJobCompleted : DispatchClaimService.EventTypeJobFailed);
     }
 
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task TerminalCallback_ProtectedPrinterApiKey_QueriesFilamentUsageWithPlaintextKey()
+    {
+        DirectoryInfo keys = Directory.CreateTempSubdirectory("pf-completion-keys-");
+        try
+        {
+            var protector = new Farm.Infrastructure.Services.Security.SensitiveDataProtector(
+                Microsoft.AspNetCore.DataProtection.DataProtectionProvider.Create(keys),
+                NullLogger<Farm.Infrastructure.Services.Security.SensitiveDataProtector>.Instance);
+            await using AppDbContext seed = CreateContext();
+            (Fixture fixture, _) = await SeedTerminalRaceAsync(seed);
+            Printer printer = await seed.Printers.SingleAsync(p => p.Id == fixture.PrinterId);
+            printer.ApiKey = protector.Protect("backfilled-key");
+            await seed.SaveChangesAsync();
+
+            var backend = new Mock<Farm.Infrastructure.Contracts.Printers.IBackendClient>();
+            var usage = backend.As<ISupportsFilamentUsageQuery>();
+            PrinterCredential? sent = null;
+            usage.Setup(q => q.GetLastJobFilamentUsageGramsAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+                .Callback<string, PrinterCredential?, CancellationToken>((_, credential, _) => sent = credential)
+                .ReturnsAsync(12.5);
+            var factory = new Mock<IBackendClientFactory>();
+            factory.Setup(f => f.GetClient(It.IsAny<int>())).Returns(backend.Object);
+            var spoolman = new Mock<ISpoolmanService>();
+            spoolman.Setup(s => s.GetSpoolByIdAsync(SpoolId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new SpoolmanSpoolDto(SpoolId, "PLA spool", Material, 500, null, false));
+            spoolman.Setup(s => s.ConsumeFilamentAsync(SpoolId, 12.5, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+            await using AppDbContext callback = CreateContext();
+            var completion = new PrintJobCompletionService(callback, CreateHubContext(), NullLogger<PrintJobCompletionService>.Instance,
+                backendFactory: factory.Object, spoolmanService: spoolman.Object, sequenceAllocator: new DbOutboxSequenceAllocator(),
+                sensitiveDataProtector: protector);
+
+            (await completion.MarkCurrentJobAsCompletedAsync(fixture.PrinterId, "complete", new PrinterTerminalObservation("race.gcode")))
+                .Should().BeTrue();
+
+            sent.Should().NotBeNull();
+            sent!.ApiKey.Should().Be("backfilled-key", "a backfilled key must be decrypted before it is sent to the printer");
+        }
+        finally
+        {
+            keys.Delete(recursive: true);
+        }
+    }
+
     private static PrintJobCompletionService CreateCompletionService(AppDbContext db)
     {
         // Minimal hub mock: BroadcastJobQueueUpdateAsync wraps hub calls in try-catch so

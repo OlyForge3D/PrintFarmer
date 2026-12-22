@@ -238,7 +238,7 @@ LibrarySyncChange (append-only sync journal + tombstones)
 **Soft Deletes**: All major entities have `IsActive` boolean flag for soft deletion  
 **Timestamps**: All entities track `CreatedAt` and `ModifiedAt` in UTC  
 **Normalization**: Printer counts denormalized on Location for performance  
-**Encryption**: API keys encrypted at rest in database  
+**Encryption**: Printer API keys and passwords and webhook secrets are encrypted at rest in the database. At startup, legacy plaintext values are protected once; values that cannot be decrypted or stored are left unchanged, counted in the startup log, and flagged (without values or counts) by the `credential-encryption` health check. The check reflects the latest startup run: after re-entering flagged credentials, restart PrintFarmer to clear it. The run has a two-minute budget and never blocks startup; an unfinished run is reported as degraded. Docker deployments must set `DATAPROTECTION_KEYS_PATH` to the persistent key volume so protected values survive container recreation  
 **Cross-Context References**: Some entities (e.g. `ModelCollectionMembership.ModelId`, `OwnerUserId`) reference records owned by another bounded context/DbContext. These are stored as plain GUIDs with **no EF foreign key**; existence is validated at the service layer through the model query abstraction, following the tag/context-boundary precedent.
 
 #### Library Sync Journal (issue #844)
