@@ -351,13 +351,43 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
     /// frame includes the correction. Measured before any drag, which would hide a missing
     /// scroll.
     private func assertCorrectionVisible(_ field: XCUIElement) {
-        let row = app.descendants(matching: .any)["\(field.identifier).row"].firstMatch
+        let rowID = "\(field.identifier).row"
         let form = formContaining(field)
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
-            row.exists && form.exists && row.frame.maxY <= visibleBottom(of: form) + 1
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed,
-                       "The correction below the focused field must not be hidden.")
+        var measured = "the row or its form was not found"
+        let visible = Self.poll(budget: 5) { [self] in
+            guard let geometry = correctionGeometry(rowID: rowID, form: form) else { return false }
+            measured = "row maxY \(geometry.rowBottom), visible bottom \(geometry.visibleBottom)"
+            return geometry.rowBottom <= geometry.visibleBottom + 1
+        }
+        XCTAssertTrue(visible, "The correction below the focused field must not be hidden (\(measured)).")
+    }
+
+    /// Re-evaluates until true or the budget ends, always finishing the evaluation running
+    /// at the deadline. On a loaded runner one evaluation can outlast the budget; XCTWaiter
+    /// abandoned it, failing before any geometry was read (#4317).
+    nonisolated static func poll(budget: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(budget)
+        while true {
+            if condition() { return true }
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+    }
+
+    /// One snapshot each for the form and the keyboard, rather than a query per frame.
+    private func correctionGeometry(rowID: String, form: XCUIElement) -> (rowBottom: CGFloat, visibleBottom: CGFloat)? {
+        guard let formSnapshot = try? form.snapshot(),
+              let row = Self.descendant(of: formSnapshot, identifier: rowID) else { return nil }
+        let keyboardTop = (try? app.keyboards.firstMatch.snapshot())?.frame.minY ?? .greatestFiniteMagnitude
+        return (row.frame.maxY, min(formSnapshot.frame.maxY, keyboardTop))
+    }
+
+    private static func descendant(of snapshot: XCUIElementSnapshot, identifier: String) -> XCUIElementSnapshot? {
+        if snapshot.identifier == identifier { return snapshot }
+        for child in snapshot.children {
+            if let match = descendant(of: child, identifier: identifier) { return match }
+        }
+        return nil
     }
 
     /// Drags the form until the field sits at the bottom of the visible form, where a

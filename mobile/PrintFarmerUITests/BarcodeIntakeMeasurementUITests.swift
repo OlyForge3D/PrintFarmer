@@ -4,6 +4,25 @@ import XCTest
 /// ScanStationUITests: its long large-text flows run in their own shard-1 CI step with a
 /// separate 1440-second budget; shard 2 is already near that limit.
 final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
+    /// #4317: on a loaded runner one visibility evaluation outlasted the 5-second budget and
+    /// XCTWaiter failed before reading any geometry. The evaluation running at the deadline
+    /// must decide the result, and a correction that stays hidden must still fail.
+    func testCorrectionVisibilityPollFinishesEvaluationAtDeadline() {
+        var evaluations = 0
+        XCTAssertTrue(Self.poll(budget: 0.1) {
+            evaluations += 1
+            Thread.sleep(forTimeInterval: 0.3)
+            return true
+        })
+        XCTAssertEqual(evaluations, 1)
+        evaluations = 0
+        XCTAssertFalse(Self.poll(budget: 0.1) {
+            evaluations += 1
+            return false
+        })
+        XCTAssertGreaterThan(evaluations, 0)
+    }
+
     /// #4289: the new-filament form explains an invalid weight on its own field, as Add
     /// Spool does, instead of silently omitting it from the created filament. Create is
     /// checked only at the transitions that matter: reaching it scrolls the list away.
