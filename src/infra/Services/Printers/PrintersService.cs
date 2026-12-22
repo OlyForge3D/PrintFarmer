@@ -3726,7 +3726,8 @@ public class PrintersService(
         if (string.IsNullOrWhiteSpace(printer.OriginalServerUrl) ||
             !Uri.TryCreate(printer.BackendUrl, UriKind.Absolute, out Uri? backend) ||
             !IPAddress.TryParse(backend.Host.Trim('[', ']'), out IPAddress? backendAddress) ||
-            !Uri.TryCreate(printer.OriginalServerUrl, UriKind.Absolute, out Uri? original))
+            !Uri.TryCreate(printer.OriginalServerUrl, UriKind.Absolute, out Uri? original) ||
+            !string.Equals(original.Scheme, backend.Scheme, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

@@ -160,6 +160,7 @@ public class PrintersServiceSnapmakerU1CameraTests
     [InlineData("http://192.0.2.10", "http://octopi.local:8080/webcam/?action=snapshot", false)]
     [InlineData("http://192.0.2.10", "https://octopi.local/webcam/?action=snapshot", false)]
     [InlineData("http://192.0.2.10", "http://other.local/webcam/?action=snapshot", false)]
+    [InlineData("https://192.0.2.10", "http://octopi.local/webcam/?action=snapshot", false)]
     public async Task GetCameraSnapshotAsync_OriginalHostname_SendsKeyOnlyWhenItResolvesToTheBackendAddress(
         string serverUrl, string snapshotUrl, bool expectKey)
     {
