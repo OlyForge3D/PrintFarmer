@@ -63,28 +63,28 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         try selectExistingSpoolFilament()
 
         let save = app.buttons["addSpool.save"]
-        let total = weightField("Total weight in grams")
-        let spool = weightField("Spool weight in grams")
+        let total = measurementField("Total weight in grams")
+        let spool = measurementField("Spool weight in grams")
         let totalMessage = "Total weight must be greater than 0\u{00A0}g."
         let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
 
-        try replaceWeight(spool, with: "0")
+        try replaceMeasurement(spool, with: "0")
         XCTAssertFalse(spool.label.contains(spoolMessage), "A zero spool weight is valid.")
         XCTAssertTrue(save.isEnabled, "A zero spool weight must not disable Save.")
         // Focus the total (still valid) so both weight rows are loaded before measuring.
-        try replaceWeight(total, with: "1000")
+        try replaceMeasurement(total, with: "1000")
         XCTAssertTrue(save.isEnabled)
         let validGap = spool.frame.minY - total.frame.minY
 
-        try replaceWeight(total, with: "0")
+        try replaceMeasurement(total, with: "0")
         attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
-        try assertWeightExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
+        try assertMeasurementExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertFalse(spool.label.contains(spoolMessage))
         XCTAssertEqual(total.value as? String, "0")
         XCTAssertEqual(spool.value as? String, "0")
 
-        try replaceWeight(total, with: "750")
-        try assertWeightCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
+        try replaceMeasurement(total, with: "750")
+        try assertMeasurementCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertEqual(spool.value as? String, "0")
         attachScreenshot(named: "add-spool-restored-total-\(suffix)")
 
@@ -98,10 +98,10 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
 
         // Empty or unparseable entries must not keep a stale weight behind their text.
         for entry in ["", "1.2.3"] {
-            try replaceWeight(total, with: entry)
-            try assertWeightExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
-            try replaceWeight(total, with: "750")
-            try assertWeightCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
+            try replaceMeasurement(total, with: entry)
+            try assertMeasurementExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
+            try replaceMeasurement(total, with: "750")
+            try assertMeasurementCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         }
 
         try spoolTap(app.buttons["addSpool.cancel"])
@@ -327,7 +327,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
     /// The visible correction is hidden from accessibility (the field's label carries it),
     /// so prove it is laid out by the next row moving down within the same section.
     /// Pass a nil gate to skip checking Save/Create when doing so would scroll away.
-    func assertWeightExplained(
+    func assertMeasurementExplained(
         _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement?
     ) throws {
         let explained = XCTNSPredicateExpectation(
@@ -335,6 +335,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
                        "VoiceOver must hear the correction on the invalid field.")
+        assertCorrectionVisible(field)
         try loadPair(field, next)
         XCTAssertGreaterThan(next.frame.minY - field.frame.minY, validGap + 8,
                              "The correction must be shown inline below its field.")
@@ -342,22 +343,63 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
                        "Feedback must not take focus while typing.")
         guard let gate else { return }
         try requireGate(gate)
-        XCTAssertFalse(gate.isEnabled, "An invalid weight must disable saving.")
+        XCTAssertFalse(gate.isEnabled, "An invalid measurement must disable saving.")
     }
 
-    func assertWeightCleared(
+    /// The form scrolls a focused field into view but not its correction below, which the
+    /// keyboard or a keyboard-shortened iPad sheet can hide (#4289). The row container's
+    /// frame includes the correction. Measured before any drag, which would hide a missing
+    /// scroll.
+    private func assertCorrectionVisible(_ field: XCUIElement) {
+        let row = app.descendants(matching: .any)["\(field.identifier).row"].firstMatch
+        let form = formContaining(field)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            row.exists && form.exists && row.frame.maxY <= visibleBottom(of: form) + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed,
+                       "The correction below the focused field must not be hidden.")
+    }
+
+    /// Drags the form until the field sits at the bottom of the visible form, where a
+    /// correction appearing below it starts out hidden unless the form reveals it (#4289).
+    func placeAtVisibleBottom(_ field: XCUIElement) {
+        let form = formContaining(field)
+        guard field.exists, form.exists else { return }
+        let bottom = visibleBottom(of: form)
+        let offset = bottom - 12 - field.frame.maxY
+        guard abs(offset) > 4 else { return }
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.midX, dy: (visibleBand().top + bottom) / 2))
+        // Hold at the end so the drag leaves no momentum to carry the form further.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: offset)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+    }
+
+    private func formContaining(_ field: XCUIElement) -> XCUIElement {
+        app.collectionViews.containing(NSPredicate(format: "identifier == %@", field.identifier)).firstMatch
+    }
+
+    /// The lower of the keyboard's top and the form's bottom (an iPad sheet shortened for
+    /// the keyboard ends above it).
+    private func visibleBottom(of form: XCUIElement) -> CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        return min(form.frame.maxY, keyboard.exists ? keyboard.frame.minY : .greatestFiniteMagnitude)
+    }
+
+    func assertMeasurementCleared(
         _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement?
     ) throws {
         let cleared = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: field
         )
         XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
-                       "Correcting the weight must clear its message.")
+                       "Correcting the measurement must clear its message.")
         try loadPair(field, next)
         XCTAssertEqual(next.frame.minY - field.frame.minY, validGap, accuracy: 1)
         guard let gate else { return }
         try requireGate(gate)
-        XCTAssertTrue(gate.isEnabled, "A valid weight must re-enable saving.")
+        XCTAssertTrue(gate.isEnabled, "A valid measurement must re-enable saving.")
     }
 
     /// A correction can push the next row out of the loaded rows (the iPad keyboard at the
@@ -371,7 +413,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         // Rows behind the keyboard still report frames, so measuring needs existence only.
         guard field.exists, next.exists else {
             XCTFail("Missing measured row: \(field.exists ? next : field)")
-            throw NSError(domain: "WeightValidation", code: 2)
+            throw NSError(domain: "MeasurementValidation", code: 2)
         }
     }
 
@@ -393,7 +435,7 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         while !gate.exists && swipes < 6 { app.swipeUp(); swipes += 1 }
         guard gate.exists else {
             XCTFail("Missing save control: \(gate)")
-            throw NSError(domain: "WeightValidation", code: 1)
+            throw NSError(domain: "MeasurementValidation", code: 1)
         }
     }
 
@@ -412,11 +454,11 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         return field.frame.minY >= band.top && field.frame.maxY <= band.bottom
     }
 
-    func weightField(_ label: String) -> XCUIElement {
+    func measurementField(_ label: String) -> XCUIElement {
         app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
     }
 
-    func replaceWeight(_ field: XCUIElement, with text: String) throws {
+    func replaceMeasurement(_ field: XCUIElement, with text: String) throws {
         try reveal(field)
         if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
@@ -851,302 +893,5 @@ final class ScanStationUITests: ScanInteractionTestCase {
         app.launchEnvironment["PRINTFARMER_UITEST_INTAKE_URL"] = rawURL
         app.launchEnvironment["PRINTFARMER_UITEST_INTAKE_TOKEN"] = token
         return true
-    }
-}
-
-/// Barcode Intake's new-filament measurement feedback (#4289). Kept out of
-/// ScanStationUITests: its long large-text flows run in their own shard-1 CI step with a
-/// separate 1440-second budget; shard 2 is already near that limit.
-final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
-    /// #4289: the new-filament form explains an invalid weight on its own field, as Add
-    /// Spool does, instead of silently omitting it from the created filament. Create is
-    /// checked only at the transitions that matter: reaching it scrolls the list away.
-    func testBarcodeIntakeInvalidWeightsExplainCorrectionAtStandardText() throws {
-        let name = try openBarcodeIntakeCreateForm(contentSize: "UICTContentSizeCategoryL")
-        let create = app.buttons["mapBarcode.create"]
-        let total = weightField("Total weight in grams")
-        let spool = weightField("Spool weight in grams")
-        let diameter = weightField("Filament diameter in millimeters")
-        try reveal(spool)
-        try reveal(total)
-        let totalGap = spool.frame.minY - total.frame.minY
-
-        try replaceWeight(total, with: "0")
-        attachScreenshot(named: "barcode-intake-invalid-total-standard")
-        XCTAssertFalse(spool.label.contains(Self.spoolMessage), "Only the invalid field is explained.")
-        try assertWeightExplained(total, next: spool, message: Self.totalMessage, validGap: totalGap, gate: nil)
-        // Unparseable text is explained too, and tapping the disabled Create writes nothing;
-        // the fixture's create fails visibly, so no error proves nothing was sent.
-        try replaceWeight(total, with: "1.2.3")
-        try assertWeightExplained(total, next: spool, message: Self.totalMessage, validGap: totalGap, gate: create)
-        create.tap()
-        XCTAssertFalse(app.staticTexts["mapBarcode.error"].waitForExistence(timeout: 2),
-                       "An invalid weight must not attempt to create the filament.")
-        try replaceWeight(total, with: "750")
-        try assertWeightCleared(total, next: spool, message: Self.totalMessage, validGap: totalGap, gate: nil)
-        attachScreenshot(named: "barcode-intake-restored-total-standard")
-
-        try reveal(diameter)
-        let spoolGap = diameter.frame.minY - spool.frame.minY
-        try replaceWeight(spool, with: "")
-        attachScreenshot(named: "barcode-intake-invalid-spool-standard")
-        XCTAssertFalse(total.label.contains(Self.totalMessage), "Only the invalid field is explained.")
-        try assertWeightExplained(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: nil)
-        try replaceWeight(spool, with: "0")
-        try assertWeightCleared(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: create)
-        try reveal(total)
-        XCTAssertEqual(total.value as? String, "750", "Correcting one weight must keep the other.")
-        try reveal(name)
-        XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
-    }
-
-    // The largest-size flow is split in two: on a loaded iPad runner one test covering all
-    // four fields exceeded XCTest's 10-minute allowance and left no retry budget (#4289).
-
-    /// At the largest size Total and Spool weight each explain their correction inline.
-    func testBarcodeIntakeInvalidWeightsExplainCorrectionAtLargestText() throws {
-        let name = try openBarcodeIntakeCreateForm(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
-        let total = weightField("Total weight in grams")
-        let spool = weightField("Spool weight in grams")
-        let diameter = weightField("Filament diameter in millimeters")
-        try reveal(spool)
-        try reveal(total)
-        let totalGap = spool.frame.minY - total.frame.minY
-        try replaceWeight(total, with: "0")
-        attachScreenshot(named: "barcode-intake-invalid-total-largest")
-        try assertWeightExplained(total, next: spool, message: Self.totalMessage, validGap: totalGap, gate: nil)
-        try replaceWeight(total, with: "750")
-        try assertWeightCleared(total, next: spool, message: Self.totalMessage, validGap: totalGap, gate: nil)
-        attachScreenshot(named: "barcode-intake-restored-total-largest")
-
-        try reveal(diameter)
-        let spoolGap = diameter.frame.minY - spool.frame.minY
-        try replaceWeight(spool, with: "")
-        attachScreenshot(named: "barcode-intake-invalid-spool-largest")
-        try assertWeightExplained(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: nil)
-        try replaceWeight(spool, with: "200")
-        try assertWeightCleared(spool, next: diameter, message: Self.spoolMessage, validGap: spoolGap, gate: nil)
-        try reveal(total)
-        XCTAssertEqual(total.value as? String, "750", "Correcting one weight must keep the other.")
-        try reveal(name)
-        XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
-    }
-
-    /// At the largest size Diameter and Density, which used to clip and silently disable
-    /// Create, explain their correction inline.
-    func testBarcodeIntakeInvalidFilamentMeasurementsExplainCorrectionAtLargestText() throws {
-        let name = try openBarcodeIntakeCreateForm(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
-        let create = app.buttons["mapBarcode.create"]
-        let diameter = weightField("Filament diameter in millimeters")
-        let density = weightField("Filament density in grams per cubic centimeter")
-        let diameterMessage = "Diameter must be greater than 0\u{00A0}mm."
-        let densityMessage = "Density must be greater than 0\u{00A0}g/cm³."
-        try reveal(diameter)
-        try reveal(density)
-        let diameterGap = density.frame.minY - diameter.frame.minY
-        try replaceWeight(diameter, with: "0")
-        try assertWeightExplained(diameter, next: density, message: diameterMessage, validGap: diameterGap, gate: nil)
-        // Not the 1.75 mm default, so a reset to the default would be caught below.
-        try replaceWeight(diameter, with: "2.85")
-        try assertWeightCleared(diameter, next: density, message: diameterMessage, validGap: diameterGap, gate: nil)
-        try requireGate(create)
-        try reveal(density)
-        let densityGap = create.frame.minY - density.frame.minY
-        try replaceWeight(density, with: "")
-        attachScreenshot(named: "barcode-intake-invalid-density-largest")
-        try assertWeightExplained(density, next: create, message: densityMessage, validGap: densityGap, gate: create)
-        try replaceWeight(density, with: "1.24")
-        try assertWeightCleared(density, next: create, message: densityMessage, validGap: densityGap, gate: create)
-        try reveal(diameter)
-        XCTAssertEqual(diameter.value as? String, "2.85", "Correcting one measurement must keep the other.")
-        try reveal(name)
-        XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
-    }
-
-    /// Once the filament exists, Retry reuses it, so its entries are locked rather than
-    /// left editable where a change would be ignored or could disable Retry.
-    func testBarcodeIntakeRetryAfterCreatedFilamentKeepsEntriesLocked() throws {
-        let name = try openBarcodeIntakeCreateForm(
-            contentSize: "UICTContentSizeCategoryL", fault: "filament-create-then-alias-unreachable"
-        )
-        let create = app.buttons["mapBarcode.create"]
-        try requireGate(create)
-        XCTAssertTrue(create.isEnabled)
-        create.tap()
-        // The failure scrolls the sheet back to its explanation at the top.
-        XCTAssertTrue(app.staticTexts["mapBarcode.error"].waitForExistence(timeout: 8),
-                      "A definite remember failure is explained in the sheet.")
-        try reveal(name)
-        XCTAssertFalse(name.isEnabled, "The created filament's entries are locked.")
-        attachScreenshot(named: "barcode-intake-locked-retry-standard")
-        let total = weightField("Total weight in grams")
-        try reveal(total)
-        XCTAssertFalse(total.isEnabled, "The created filament's entries are locked.")
-        try requireGate(create)
-        XCTAssertEqual(create.label, "Retry adding spool", "The created filament is offered for Retry.")
-        XCTAssertTrue(create.isEnabled, "Locked entries keep Retry available.")
-        attachScreenshot(named: "barcode-intake-locked-retry-button-standard")
-        create.tap()
-        // The fixture fails a second filament creation, and any remember or spool request
-        // for another filament, so this count proves Retry reused the created filament.
-        XCTAssertTrue(app.staticTexts["Imported This Session (1)"].waitForExistence(timeout: 8),
-                      "Retry reuses the created filament and adds one spool.")
-    }
-
-    private static let totalMessage = "Total weight must be greater than 0\u{00A0}g."
-    private static let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
-
-    /// Opens Barcode Intake's new-filament form with a material and name entered.
-    private func openBarcodeIntakeCreateForm(contentSize: String, fault: String? = nil) throws -> XCUIElement {
-        XCUIDevice.shared.orientation = .portrait
-        relaunchAppForTest(additionalArguments: [
-            "--uitesting-scan-code", "X0022Z40I1",
-            "-pf_theme_mode", "dark",
-            "-UIPreferredContentSizeCategoryName", contentSize,
-        ] + (fault.map { ["--uitesting-scan-intake-fault", $0] } ?? []))
-        openScanAndScan()
-        XCTAssertTrue(app.navigationBars["Remember Code"].waitForExistence(timeout: 8))
-        let showCreate = app.buttons["mapBarcode.showCreate"]
-        // Large text can leave the button below the loaded rows; wait for loading to finish.
-        XCTAssertTrue(app.staticTexts["mapBarcode.code"].waitForExistence(timeout: 8))
-        _ = showCreate.waitForExistence(timeout: 5)
-        try requireField(showCreate)
-        showCreate.tap()
-        let materialField = app.textFields["mapBarcode.material"]
-        if materialField.waitForExistence(timeout: 3) {
-            try requireField(materialField)
-            materialField.tap()
-            materialField.typeText("PLA")
-        } else {
-            let materialPicker = app.buttons["mapBarcode.material"]
-            try requireField(materialPicker)
-            materialPicker.tap()
-            try spoolTap(app.buttons["PLA"].firstMatch)
-        }
-        let name = app.textFields["Filament Name"]
-        try requireField(name)
-        name.tap()
-        name.typeText("Invalid weight check\n")
-        return name
-    }
-}
-
-/// iOS 27 toolbar contrast and fit (#4218, #4224, catalog 05-scan). Kept out of
-/// ScanStationUITests so the XCUI shard that runs Scan stays inside its budget.
-@MainActor
-final class ToolbarContrastUITests: ScanInteractionTestCase {
-    /// Catalog 05-scan: the full native audit (as the catalog runs it) changes
-    /// text size live; Scan's rows must not be left over the wrong fill.
-    func testScanSheetPassesNativeContrastAuditAcrossTextSizeRoundTrip() throws {
-        relaunchAppForTest(additionalArguments: [
-            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
-            "-pf_theme_mode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-        ])
-        XCUIDevice.shared.orientation = .portrait
-        try spoolTap(app.buttons["navigation.scan"])
-        try spoolRequire(app.buttons["scan.nfc"])
-        var issues: [String] = []
-        try app.performAccessibilityAudit(for: .all) { issue in
-            if issue.auditType == .contrast {
-                issues.append("\(issue.compactDescription): \(issue.element?.label ?? "unavailable")")
-            }
-            return true
-        }
-        XCTAssertEqual(issues, [])
-    }
-
-    /// #4218, #4224: at AX3 and AX5 the opaque bar actions and inline titles fit.
-    func testOpaqueBarActionsFitAtAccessibilitySizes() throws {
-        continueAfterFailure = true
-        let base = app.launchArguments
-        let sites: [(name: String, arguments: [String], open: String, bar: String, buttons: [String])] = [
-            ("link-nfc-tag", [
-                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
-            ], "scan.nfc", "Link NFC Tag", ["Cancel", "Create spool"]),
-            ("map-barcode", ["--uitesting-scan-code", "4006381333931"], "scan.primary", "Map Barcode", ["Skip"]),
-        ]
-        for size in ["AccessibilityXL", "AccessibilityXXXL"] {
-            for site in sites {
-                app.launchArguments = base
-                relaunchAppForTest(additionalArguments: [
-                    "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
-                    "-pf_theme_mode", "light",
-                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)",
-                ] + site.arguments)
-                XCUIDevice.shared.orientation = .portrait
-                try spoolTap(app.buttons["navigation.scan"])
-                // Accessibility sizes push later Scan rows below the fold.
-                let entry = app.buttons[site.open]
-                for _ in 0..<6 where !(entry.exists && entry.isHittable) {
-                    app.swipeUp()
-                }
-                try spoolTap(entry)
-                let bar = app.navigationBars[site.bar]
-                try spoolRequire(bar)
-                assertNavigationBarFits(
-                    bar, title: site.bar, buttons: site.buttons, in: app, name: "\(site.name)-\(size)"
-                )
-                if site.name == "map-barcode" {
-                    // Skip continues into Barcode Intake, whose title is now inline (#4224).
-                    try spoolTap(bar.buttons["Skip"])
-                    let intake = app.navigationBars["Barcode Intake"]
-                    try spoolRequire(intake)
-                    assertNavigationBarFits(
-                        intake, title: "Barcode Intake", buttons: ["Done with barcode intake"], in: app,
-                        name: "barcode-intake-\(size)"
-                    )
-                }
-            }
-        }
-    }
-
-    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
-    /// clear 4.5:1 against their rendered background, with no native finding.
-    func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {
-        // Report every site and appearance, not only the first failure.
-        continueAfterFailure = true
-        let base = app.launchArguments
-        let sites: [(name: String, arguments: [String], bar: String, labels: [String])] = [
-            ("scan-not-found-done", ["--uitesting-scan-code", "printfarmer://spool/987654"], "Not Found", ["Done"]),
-            ("scan-unrecognized-done", [
-                "--uitesting-scan-code", "printfarmer://printer/00000000-0000-0000-0000-000000000001/ready"
-            ], "Unrecognized", ["Done"]),
-            ("map-barcode-skip", ["--uitesting-scan-code", "4006381333931"], "Map Barcode", ["Skip"]),
-            ("remember-code-skip", ["--uitesting-scan-code", "X0022Z40I1"], "Remember Code", ["Skip"]),
-            ("link-nfc-tag-cancel", [
-                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
-            ], "Link NFC Tag", ["Cancel", "Create spool"]),
-        ]
-        for site in sites {
-            for appearance in ["dark", "light"] {
-                app.launchArguments = base
-                // Remember Code needs the demo intake service, which the
-                // App Store screenshot fixture replaces.
-                let fixture = site.bar == "Remember Code"
-                    ? [] : ["--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"]
-                relaunchAppForTest(additionalArguments: fixture + [
-                    "-pf_theme_mode", appearance,
-                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-                ] + site.arguments)
-                XCUIDevice.shared.orientation = .portrait
-                try spoolTap(app.buttons["navigation.scan"])
-                try spoolTap(app.buttons[site.bar == "Link NFC Tag" ? "scan.nfc" : "scan.primary"])
-                for label in site.labels {
-                    let button = app.navigationBars[site.bar].buttons[label]
-                    try spoolRequire(button)
-                    let name = site.labels.count == 1 ? site.name : "\(site.name)-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"
-                    // Inset past the control's rim and shadow, as #4215 does.
-                    let result = try measureRenderedTextContrast(
-                        of: button, in: app, inset: 6, name: "\(name)-\(appearance)"
-                    )
-                    XCTAssertGreaterThanOrEqual(result.ratio, 4.5, "\(name) in \(appearance) mode")
-                    XCTAssertFalse(
-                        result.auditIssues.contains { $0.contains(": \(label) ") },
-                        "\(name) in \(appearance) mode: \(result.auditIssues)"
-                    )
-                }
-            }
-        }
     }
 }
