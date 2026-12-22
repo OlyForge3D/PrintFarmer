@@ -328,6 +328,13 @@ It is omitted when neither override is supported; clients treat an absent value
 as `0.01`. A Prusa Connect Local write that is not a whole percent is not sent and
 answers `409` with `errorCode: "backend_control_rejected"`.
 
+`runtimeFactorMinimumPercent` (optional) is the smallest speed/flow percentage
+the backend accepts. Prusa Connect Local advertises `20`, so it accepts whole
+percents from 20 to 200; other backends advertise `1`. Like the step, it is
+omitted when neither override is supported, and clients treat an absent value
+as `1`. A Prusa Connect Local write below 20% is not sent and answers `409` with
+`errorCode: "backend_control_rejected"`.
+
 | Route | Body | Meaning |
 | --- | --- | --- |
 | `POST /api/printers/{id}/speed-factor` | `{"percent": 125}` | Speed multiplier 1.25, flow unchanged |
@@ -413,7 +420,8 @@ for printer visibility and active-print queue ownership/fences.
 Each row separates **Observed** readback from the selected slider value.
 Unknown or explicitly cleared telemetry displays **Unknown**, never an assumed
 100%; external observations outside the write range are shown unchanged.
-Sliders show their 1-200% endpoints and accept 0.01% increments. Releasing a mouse,
+Sliders show their 1-200% endpoints and accept 0.01% increments, or the backend's
+advertised minimum and step (20-200% in whole percents for Prusa Connect Local). Releasing a mouse,
 touch or pen drag sends its final value once; intermediate movements do not send.
 Keyboard adjustments commit on key release, or blur for an unfinished keyboard
 edit. Escape or pointer cancellation discards the edit. There are no Apply

@@ -87,6 +87,13 @@ public record PrinterBackendCapabilitiesDto(
     public double? RuntimeFactorStepPercent { get; init; }
 
     /// <summary>
+    /// Smallest speed/flow percentage the backend accepts (for example 20 for Prusa Connect
+    /// Local). Omitted when neither override is supported; clients then default to 1.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? RuntimeFactorMinimumPercent { get; init; }
+
+    /// <summary>
     /// Whether the backend publishes backend-neutral <c>sensors</c> in status payloads. When false,
     /// <c>sensors</c> is always empty. Independent of the legacy temperature and fan flags.
     /// </summary>

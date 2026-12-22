@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { mutationErrorMessage } from '@/common/utils/mutationError';
 import { controlPrinterName, printControlFailure, printControlWarning } from '@/common/utils/print-control-feedback';
 import { apiClient } from '@/services/api';
-import { PrinterBackend, type CommandResult, type MoveRequest, type Printer, type PrinterBackendCapabilitiesDto, type PrinterDetails } from '@/types/api';
+import { PrinterBackend, type CommandResult, type MoveRequest, type Printer, type PrinterBackendCapabilitiesDto, type PrinterDetails, type TempTargets } from '@/types/api';
 import type { FilamentMacroControl } from '@/features/printers/components/MaterialLoadout';
 import { usePrinterMovement } from '@/features/printers/hooks/use-printer-movement';
 import {
@@ -78,9 +78,27 @@ export function usePrinterControls(
   const [extrudeSpeed, setExtrudeSpeed] = useState(DEFAULT_EXTRUDE_SPEED_MMS);
 
   const canMoveNow = canMove(eligibility);
+  const relativeAxes = ['x', 'y', 'z'].filter(axis => support.supportsMovement
+    && (backendCapabilities?.supportedAxes?.includes(axis) ?? true));
+  // Homing is a separate command; its affirmative flags are independent of relative jog support.
+  const supportsHome = backendCapabilities?.supportsHoming === true
+    || backendCapabilities?.supportsHomingXY === true || backendCapabilities?.supportsHomingZ === true;
+  const homeAvailable = canMove({ ...eligibility, support: { ...support, supportsMovement: supportsHome } });
+  const canHomeAll = homeAvailable && backendCapabilities?.supportsHoming === true;
+  const canHomeXY = homeAvailable && backendCapabilities?.supportsHomingXY === true;
+  const canHomeZ = homeAvailable && backendCapabilities?.supportsHomingZ === true;
   const canManualMoveNow = canUseManualMove(eligibility);
   const canDisableMotorsNow = !motion.blocked && backendCapabilities?.supportsDisableMotors !== false && canDisableMotors(eligibility);
   const canExtrudeNow = isOnline && isEnabled && !isPrinting && !isShutdown && backendCapabilities?.supportsExtrusion === true;
+
+  const supportsHotendTemperature = backendCapabilities?.supportsHotendTemperature !== false;
+  const supportsBedTemperature = backendCapabilities?.supportsBedTemperature !== false;
+  const hasWritableHeater = supportsHotendTemperature || supportsBedTemperature;
+  const canSetTemperaturesNow = hasWritableHeater && canSetTemperatures(eligibility);
+  // The dedicated shutdown command addresses all heaters; use targeted zeros for partial support.
+  const supportsHeaterShutdown = backendCapabilities?.supportsHeaterShutdown === true
+    && supportsHotendTemperature && supportsBedTemperature;
+  const canCooldownNow = hasWritableHeater && canCooldown({ ...eligibility, supportsHeaterShutdown });
 
   // Lock synchronously for same-tick clicks. Cancel and Stop only block their
   // own duplicates. Dropped actions are never replayed on settlement.
@@ -155,16 +173,18 @@ export function usePrinterControls(
 
   const applyPreset = async (preset: string, heater?: 'hotend' | 'bed') => {
     const cooldown = preset.toLowerCase() === 'cooldown' && !heater;
-    if (!printerId || temperatureLock.current || !canSetTemperatures(eligibility)
-      || (!cooldown && (isPrinting || isPaused))
-      || (cooldown && !canCooldown({ ...eligibility, supportsHeaterShutdown: backendCapabilities?.supportsHeaterShutdown }))) return;
+    if (!printerId || temperatureLock.current || !canSetTemperaturesNow
+      || (heater === 'hotend' && !supportsHotendTemperature) || (heater === 'bed' && !supportsBedTemperature)
+      || (cooldown ? !canCooldownNow : isPrinting || isPaused)) return;
     const presetTargets = cooldown ? { hotend: 0, bed: 0 } : getPresetTargets(preset);
     if (!presetTargets) {
       toast.error(`Unknown preset: ${preset}`);
       return;
     }
-    const targets = heater ? { [heater]: presetTargets[heater] } : presetTargets;
-    const limitError = cooldown && backendCapabilities?.supportsHeaterShutdown
+    const targets: Partial<TempTargets> = {};
+    if (supportsHotendTemperature && heater !== 'bed') targets.hotend = presetTargets.hotend;
+    if (supportsBedTemperature && heater !== 'hotend') targets.bed = presetTargets.bed;
+    const limitError = cooldown && supportsHeaterShutdown
       ? undefined : temperatureTargetLimitError(targets, printer?.sensors, printerDetails?.capabilities, activeExtruderId);
     if (limitError) {
       toast.error(limitError);
@@ -173,7 +193,7 @@ export function usePrinterControls(
     temperatureLock.current = true;
     setTemperatureActionPending(true);
     try {
-      const result = cooldown && backendCapabilities?.supportsHeaterShutdown
+      const result = cooldown && supportsHeaterShutdown
         ? await apiClient.turnOffHeaters(printerId) : await apiClient.setTemperatures(printerId, targets);
       if (!result.success) toast.error(result.error || result.message || `Failed to apply ${heater ?? preset} preset`);
     } catch (error) {
@@ -199,15 +219,15 @@ export function usePrinterControls(
     }
   };
   const handleMove = async (axis: 'X' | 'Y' | 'Z', distance: number) => {
-    if (!canMoveNow || !Number.isFinite(distance) || !knownHomedAxes(printer?.homedAxes)?.includes(axis.toLowerCase())) return;
-    const move: MoveRequest = { [axis.toLowerCase()]: distance };
+    const key = axis.toLowerCase();
+    if (!canMoveNow || !relativeAxes.includes(key) || !Number.isFinite(distance)
+      || !knownHomedAxes(printer?.homedAxes)?.includes(key)) return;
+    const move: MoveRequest = { [key]: distance };
     await runMovement(() => motion.execute({ kind: 'Jog', ...move }), `Failed to move ${axis}`);
   };
   const handleHome = async (axes?: string) => {
-    const supported = axes === 'xy' ? backendCapabilities?.supportsHomingXY
-      : axes === 'z' ? backendCapabilities?.supportsHomingZ
-        : !axes || axes === 'all' ? backendCapabilities?.supportsHoming : false;
-    if (!canMoveNow || supported !== true) return;
+    const supported = axes === 'xy' ? canHomeXY : axes === 'z' ? canHomeZ : (!axes || axes === 'all') && canHomeAll;
+    if (!supported) return;
     await runMovement(() => motion.execute({ kind: axes === 'xy' ? 'HomeXY' : axes === 'z' ? 'HomeZ' : 'HomeAll' }), 'Failed to home printer');
   };
   const handleMoveTo = async (position: MoveRequest) => {
@@ -246,15 +266,14 @@ export function usePrinterControls(
       moveX, moveY, moveZ, step, extrudeStep, extrudeSpeed,
       homedAxes: printer?.homedAxes,
       movementActionPending,
-      movementUnavailable: backendCapabilities?.supportsRelativeMovement === false,
-      movementSupportStatus: backendCapabilities?.movementSupportStatus,
+      movementUnavailable: backendCapabilities?.supportsRelativeMovement === false && !supportsHome,
+      movementSupportStatus: supportsHome ? 'Supported' as const : backendCapabilities?.movementSupportStatus,
       backend: backendCapabilities?.backend,
       canMove: canMoveNow,
-      canHomeAll: canMoveNow && backendCapabilities?.supportsHoming === true,
-      canHomeXY: canMoveNow && backendCapabilities?.supportsHomingXY === true,
-      canHomeZ: canMoveNow && backendCapabilities?.supportsHomingZ === true,
+      relativeAxes,
+      canHomeAll, canHomeXY, canHomeZ,
       canDisableMotors: !controlActionPending && canDisableMotorsNow,
-      canSetStep: canSetStep(eligibility),
+      canSetStep: relativeAxes.length > 0 && canSetStep(eligibility),
       canManualMove: canManualMoveNow,
       canExtrude: canExtrudeNow,
       onMoveXChange: setMoveX,
@@ -277,8 +296,10 @@ export function usePrinterControls(
       maxHotendTemp: printerDetails?.capabilities?.maxHotendTemp,
       maxBedTemp: printerDetails?.capabilities?.maxBedTemp,
       temperatureActionPending,
-      canSetTemperatures: canSetTemperatures(eligibility),
-      canCooldown: canCooldown({ ...eligibility, supportsHeaterShutdown: backendCapabilities?.supportsHeaterShutdown }),
+      canSetTemperatures: canSetTemperaturesNow,
+      canCooldown: canCooldownNow,
+      supportsHotendTemperature,
+      supportsBedTemperature,
       onApplyPreset: (preset: string) => applyPreset(preset),
       onApplySingleHeaterPreset: (heater: 'hotend' | 'bed', preset: string) => applyPreset(preset, heater),
     },

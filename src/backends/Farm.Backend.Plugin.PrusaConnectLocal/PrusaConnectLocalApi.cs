@@ -162,6 +162,9 @@ internal sealed class PrusaConnectLocalApi
     public static Uri DeviceListUri(Uri origin, int limit, int offset) =>
         new(origin, string.Create(CultureInfo.InvariantCulture, $"api/v1/devices?limit={limit}&offset={offset}"));
 
+    public static Uri CapabilitiesUri(Uri origin, Guid deviceId) =>
+        new(origin, $"api/v1/devices/{deviceId:D}/capabilities");
+
     public static Uri JobsUri(Uri origin, Guid deviceId) =>
         new(origin, $"api/v1/devices/{deviceId:D}/jobs");
 

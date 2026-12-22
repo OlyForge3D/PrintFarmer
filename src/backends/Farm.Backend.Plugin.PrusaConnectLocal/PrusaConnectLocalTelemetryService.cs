@@ -293,6 +293,14 @@ public sealed class PrusaConnectLocalTelemetryService(
         await _publishLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            foreach (Guid printerId in forceOffline)
+            {
+                if (_assignments.TryGetValue(printerId, out Assignment previous))
+                {
+                    HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
+                }
+            }
+
             foreach (Guid printerId in _assignments.Keys.Where(id => !desiredAssignments.ContainsKey(id)).ToList())
             {
                 _assignments.TryRemove(printerId, out _);
@@ -473,7 +481,7 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// <param name="stateObservedStartedUtc">
     /// When the device read behind an online status was issued; offline statuses use the publish time.
     /// </param>
-    /// <param name="homedAxes">Homing evidence for the interactive jog controls; published only while online.</param>
+    /// <param name="readHomedAxes">Reads current evidence for interactive jog controls only.</param>
     /// <param name="sensors">
     /// The complete sensor snapshot while online; null leaves cached sensors in place to be marked unavailable.
     /// </param>
@@ -485,7 +493,7 @@ public sealed class PrusaConnectLocalTelemetryService(
         PrinterStatusUpdate? lastBroadcast,
         CancellationToken ct,
         DateTime? stateObservedStartedUtc = null,
-        string? homedAxes = null,
+        Func<string?>? readHomedAxes = null,
         IReadOnlyList<PrinterSensorDto>? sensors = null)
     {
         DateTime observationStartedAtUtc = stateObservedStartedUtc ?? DateTime.UtcNow;
@@ -497,7 +505,8 @@ public sealed class PrusaConnectLocalTelemetryService(
         string? normalizedState = status.IsOnline && status.State is not null
             ? PrinterStateNormalizer.NormalizeState(status.State)
             : null;
-        PrinterStatusDto cacheUpdate = BuildCacheStatus(printerId, status, normalizedState, spoolInfo) with
+        PrinterStatusDto cacheUpdate = BuildCacheStatus(printerId, status, normalizedState, spoolInfo)
+            .WithReplayHomedAxes(readHomedAxes ?? (static () => null)) with
         {
             ObservationStartedAtUtc = observationStartedAtUtc,
         };
@@ -523,7 +532,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             BedTemp: status.BedTemp,
             HotendTarget: status.HotendTarget,
             BedTarget: status.BedTarget,
-            HomedAxes: status.IsOnline ? homedAxes : null,
+            HomedAxes: (status.IsOnline ? readHomedAxes?.Invoke() : null) ?? string.Empty,
             SpoolInfo: spoolInfo,
             FileName: status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
             SpeedFactorPercent: status.SpeedFactorPercent,
@@ -588,7 +597,10 @@ public sealed class PrusaConnectLocalTelemetryService(
             }
 
             IReadOnlyList<PrinterSensorDto>? sensors = status.IsOnline
-                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.StateObservedStartedUtc)
+                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange, state.StateObservedStartedUtc)
+                : null;
+            Func<string?>? readHomedAxes = status.IsOnline && state.HomingGeneration is { } generation
+                ? () => HomingEvidence.GetHomedAxes(key.Origin, deviceId, generation)
                 : null;
             state.LastBroadcastUpdate = await PublishLockedAsync(
                     printerId,
@@ -597,9 +609,10 @@ public sealed class PrusaConnectLocalTelemetryService(
                     state.LastBroadcastUpdate,
                     ct,
                     status.IsOnline ? state.StateObservedStartedUtc : null,
-                    state.HomedAxes,
+                    readHomedAxes,
                     sensors)
                 .ConfigureAwait(false);
+            state.ReplayHomingGeneration = state.HomingGeneration;
         }
         finally
         {
@@ -665,14 +678,19 @@ public sealed class PrusaConnectLocalTelemetryService(
         /// <summary>The capability epoch last read; a change means the printer reconnected.</summary>
         public ulong? CapabilityEpoch { get; set; }
 
-        /// <summary>Homing evidence to publish, refreshed every tick.</summary>
-        public string? HomedAxes { get; set; }
+        /// <summary>Current generation and the one used by the last cached replay projection.</summary>
+        public object? HomingGeneration { get; set; }
+
+        public object? ReplayHomingGeneration { get; set; }
 
         /// <summary>The device's resolved capability set from the last device read.</summary>
         public List<string>? Capabilities { get; set; }
 
         /// <summary>Verbs the caller may send, from the last device read; null when the server omits them.</summary>
         public List<string>? Verbs { get; set; }
+
+        /// <summary>The chamber target range from the descriptor of <see cref="CapabilityEpoch"/>; null withholds the writable target.</summary>
+        public PrusaConnectLocalChamberTargetRange? ChamberTargetRange { get; set; }
     }
 
     /// <summary>One event stream plus polling loop for a server origin and credential.</summary>
@@ -986,6 +1004,39 @@ public sealed class PrusaConnectLocalTelemetryService(
             }
         }
 
+        /// <summary>
+        /// Keeps the chamber target range for the device's current capability epoch, reading the
+        /// descriptor once per epoch. A failed or mismatched read withholds the writable target and
+        /// is retried on the next device refresh.
+        /// </summary>
+        private async Task<PrusaConnectLocalChamberTargetRange?> ReadChamberTargetRangeAsync(Guid deviceId, DeviceState state, CancellationToken ct)
+        {
+            if (!state.Connected ||
+                state.CapabilityEpoch is not { } epoch ||
+                !PrusaConnectLocalSensors.CanSetChamberTarget(state.Capabilities, state.Verbs))
+            {
+                return null;
+            }
+
+            if (state.ChamberTargetRange is { } cached && cached.CapabilityEpoch == epoch)
+            {
+                return cached;
+            }
+
+            try
+            {
+                PclDeviceCapabilities descriptor = await _pollingApi.GetJsonAsync<PclDeviceCapabilities>(
+                    PrusaConnectLocalApi.CapabilitiesUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
+                return string.Equals(descriptor.DeviceId, deviceId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                    ? PrusaConnectLocalSensors.ReadChamberTargetRange(descriptor, epoch)
+                    : null;
+            }
+            catch (PrusaConnectLocalApiException)
+            {
+                return null;
+            }
+        }
+
         private async Task RefreshDueDevicesAsync(bool streaming, CancellationToken ct)
         {
             IReadOnlyDictionary<Guid, Printer> devices = _devices;
@@ -1034,6 +1085,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         state.CapabilityEpoch = device.CapabilityEpoch;
                         state.Capabilities = device.Capabilities;
                         state.Verbs = device.Verbs;
+                        state.ChamberTargetRange = await ReadChamberTargetRangeAsync(deviceId, state, ct).ConfigureAwait(false);
                         state.State = device.State is null
                             ? null
                             : new Dictionary<string, JsonElement>(
@@ -1115,10 +1167,21 @@ public sealed class PrusaConnectLocalTelemetryService(
                     PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath))
                 : null;
             evidence.ObserveState(_key.Origin, deviceId, mappedState);
-            string? homed = evidence.GetHomedAxes(_key.Origin, deviceId);
-            if (!string.Equals(homed, state.HomedAxes, StringComparison.Ordinal))
+            state.HomingGeneration = mappedState switch
             {
-                state.HomedAxes = homed;
+                "idle" or "ready" or "finished" or "stopped" => evidence.CaptureGeneration(_key.Origin, deviceId),
+                "busy" => evidence.GetGeneration(_key.Origin, deviceId),
+                _ => null,
+            };
+            string? homed = state.HomingGeneration is { } generation
+                ? evidence.GetHomedAxes(_key.Origin, deviceId, generation)
+                : null;
+
+            // Before the first broadcast there is nothing to correct; the normal publish path decides when to send.
+            if (state.LastBroadcastUpdate is { } last &&
+                (!ReferenceEquals(state.HomingGeneration, state.ReplayHomingGeneration) ||
+                 !string.Equals(homed ?? string.Empty, last.HomedAxes, StringComparison.Ordinal)))
+            {
                 state.Dirty = true;
             }
         }
@@ -1156,6 +1219,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         state.State = null;
                         state.Connected = false;
                         state.CurrentJob = null;
+                        _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
                         status = PrusaConnectLocalStateMapper.Offline();
                     }
 

@@ -3198,6 +3198,28 @@ final class PrinterDetailViewModelTests: XCTestCase {
 
         XCTAssertEqual(viewModel.printer?.homedAxes, "xy",
                        "Live homedAxes must propagate so the controls VM can confirm a Home command")
+        XCTAssertEqual(viewModel.statusDetail?.homedAxes, "xy")
+
+        for isOnline in [true, false] {
+            signalR.simulatePrinterUpdate(update)
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertEqual(viewModel.printer?.homedAxes, "xy")
+            XCTAssertEqual(viewModel.statusDetail?.homedAxes, "xy")
+
+            let clear = try JSONDecoder().decode(
+                PrinterStatusUpdate.self,
+                from: Data("""
+                {"id":"\(TestData.testUUID)","isOnline":\(isOnline),"homedAxes":""}
+                """.utf8)
+            )
+            signalR.simulatePrinterUpdate(clear)
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(20))
+
+            XCTAssertEqual(viewModel.printer?.homedAxes, "", "An explicit clear must replace live axes (online: \(isOnline))")
+            XCTAssertEqual(viewModel.statusDetail?.homedAxes, "", "An explicit clear must also replace axes in the merged status detail")
+        }
     }
 
     /// Ignores updates targeting a different printer so the Advanced

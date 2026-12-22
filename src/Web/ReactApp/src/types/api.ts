@@ -797,6 +797,7 @@ export interface PrinterBackendCapabilitiesDto {
   supportsMovement: boolean;
   movementSupportStatus?: PrinterMovementSupportStatus;
   supportsRelativeMovement?: boolean;
+  supportedAxes?: string[];
   supportsAbsoluteMovement?: boolean;
   supportsHoming?: boolean;
   supportsHomingXY?: boolean;
@@ -809,6 +810,8 @@ export interface PrinterBackendCapabilitiesDto {
   supportsFilamentUnload?: boolean;
   supportsFilamentChange?: boolean;
   supportsTemperatureControl: boolean;
+  supportsHotendTemperature?: boolean;
+  supportsBedTemperature?: boolean;
   supportsPrinterInformation: boolean;
   supportsHistory: boolean;
   supportsFilamentControl: boolean;
@@ -828,6 +831,8 @@ export interface PrinterBackendCapabilitiesDto {
   supportsFlowFactorControl?: boolean;
   /** Smallest speed/flow increment the backend accepts, e.g. 1 for whole percents; absent means 0.01. */
   runtimeFactorStepPercent?: number;
+  /** Smallest speed/flow percentage the backend accepts, e.g. 20 for Prusa Connect Local; absent means 1. */
+  runtimeFactorMinimumPercent?: number;
 }
 
 /**

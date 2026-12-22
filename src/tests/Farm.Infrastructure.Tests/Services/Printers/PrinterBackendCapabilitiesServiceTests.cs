@@ -144,6 +144,8 @@ public class PrinterBackendCapabilitiesServiceTests
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.GetProperty("supportsFlowFactorControl").GetBoolean());
         Assert.Equal(backend == PrinterBackend.Moonraker ? 0.01 : null, dto.RuntimeFactorStepPercent);
         Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.TryGetProperty("runtimeFactorStepPercent", out _));
+        Assert.Equal(backend == PrinterBackend.Moonraker ? 1 : null, dto.RuntimeFactorMinimumPercent);
+        Assert.Equal(backend == PrinterBackend.Moonraker, json.RootElement.TryGetProperty("runtimeFactorMinimumPercent", out _));
         Assert.Equal(emergencyStop, json.RootElement.GetProperty("supportsEmergencyStop").GetBoolean());
         Assert.Equal(
             VerifiedSafetyDiscoveryState.Unavailable,
@@ -292,7 +294,9 @@ public class PrinterBackendCapabilitiesServiceTests
         Mock<ISupportsControlCapabilityDiscovery> discovery = backendClient.As<ISupportsControlCapabilityDiscovery>();
         backendClient.As<ISupportsMovement>();
         backendClient.As<ISupportsTemperatureControl>();
-        backendClient.As<ISupportsRuntimeFactorControl>().SetupGet(c => c.RuntimeFactorStepPercent).Returns(1);
+        Mock<ISupportsRuntimeFactorControl> runtimeFactors = backendClient.As<ISupportsRuntimeFactorControl>();
+        runtimeFactors.SetupGet(c => c.RuntimeFactorStepPercent).Returns(1);
+        runtimeFactors.SetupGet(c => c.RuntimeFactorMinimumPercent).Returns(20);
         backendClient.As<ISupportsPrinterControlCapabilities>()
             .SetupGet(c => c.ControlCapabilities)
             .Returns(new PrinterControlCapabilities { SupportsHoming = true, SupportsBedTemperature = true, SupportedAxes = ["x", "y", "z"] });
@@ -335,8 +339,10 @@ public class PrinterBackendCapabilitiesServiceTests
             Assert.False(dto.SupportsSpeedFactorControl);
             Assert.True(dto.SupportsFlowFactorControl);
             Assert.Equal(1, dto.RuntimeFactorStepPercent);
+            Assert.Equal(20, dto.RuntimeFactorMinimumPercent);
         }
         Assert.Null(inconclusive.RuntimeFactorStepPercent);
+        Assert.Null(inconclusive.RuntimeFactorMinimumPercent);
     }
 
     [Fact]

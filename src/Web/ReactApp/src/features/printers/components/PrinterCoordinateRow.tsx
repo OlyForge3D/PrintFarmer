@@ -18,13 +18,14 @@ interface PrinterCoordinateRowProps {
   values: Record<Axis, Coordinate>;
   positions?: Partial<Record<Axis, number | null>>;
   homedAxes?: string;
+  relativeAxes?: readonly string[];
   onChange: (axis: Axis, value: number | '') => void;
   onMove: (axis: Axis, distance: number) => void | Promise<void>;
   onMoveTo?: (position: MoveRequest) => void | Promise<void>;
   disabled: boolean;
 }
 
-export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, onMove, onMoveTo, disabled }: PrinterCoordinateRowProps) {
+export function PrinterCoordinateRow({ values, positions, homedAxes, relativeAxes, onChange, onMove, onMoveTo, disabled }: PrinterCoordinateRowProps) {
   const { mode: helpMode } = usePrinterControlsMode();
   const action = useMotionAction();
   const messageId = useId();
@@ -34,7 +35,10 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
   const initial = useRef<Partial<Record<Axis, Coordinate>>>({});
   const blocked = disabled || action.pending;
   const homed = knownHomedAxes(homedAxes) ?? '';
-  const coordinateBlocked = (axis: Axis) => blocked || !homed.includes(axis.toLowerCase());
+  const coordinateBlocked = (axis: Axis) => blocked || !homed.includes(axis.toLowerCase())
+    || (mode === 'relative' && relativeAxes !== undefined && !relativeAxes.includes(axis.toLowerCase()));
+  const modeBlocked = (next: CoordinateMode) => blocked
+    || (next === 'absolute' ? !onMoveTo : relativeAxes?.length === 0);
 
   const cancel = (axis: Axis) => {
     dirty.current[axis] = false;
@@ -63,7 +67,7 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
   };
 
   const changeMode = (next: CoordinateMode) => {
-    if (blocked || (next === 'absolute' && !onMoveTo)) return;
+    if (modeBlocked(next)) return;
     axes.forEach(cancel);
     setMode(next);
   };
@@ -80,7 +84,7 @@ export function PrinterCoordinateRow({ values, positions, homedAxes, onChange, o
           {(['relative', 'absolute'] as const).map(next => (
             <Button key={next} type="button" size="sm" variant={mode === next ? 'primary' : 'secondary'}
               data-coordinate-mode={next} aria-pressed={mode === next}
-              disabled={blocked || (next === 'absolute' && !onMoveTo)}
+              disabled={modeBlocked(next)}
               onClick={() => changeMode(next)}>
               {next === 'relative' ? 'Relative' : 'Absolute'}
             </Button>

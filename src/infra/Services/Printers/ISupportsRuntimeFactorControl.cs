@@ -13,6 +13,12 @@ public interface ISupportsRuntimeFactorControl
 
     /// <summary>Smallest percentage increment the backend accepts for both overrides.</summary>
     double RuntimeFactorStepPercent => PrinterRuntimeFactorLimits.DefaultStepPercent;
+
+    /// <summary>
+    /// Smallest percentage the backend accepts for both overrides. Never below
+    /// <see cref="PrinterRuntimeFactorLimits.MinimumPercent"/>; the shared maximum still applies.
+    /// </summary>
+    double RuntimeFactorMinimumPercent => PrinterRuntimeFactorLimits.MinimumPercent;
 }
 
 /// <summary>Application write policy, deliberately narrower than firmware's positive-number range.</summary>

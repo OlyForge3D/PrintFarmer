@@ -41,6 +41,7 @@ interface MovementControlSectionProps {
   movementSupportStatus?: PrinterMovementSupportStatus;
   backend?: PrinterBackend;
   canMove: boolean;
+  relativeAxes?: readonly string[];
   canHomeAll?: boolean;
   canHomeXY?: boolean;
   canHomeZ?: boolean;
@@ -83,6 +84,7 @@ export function MovementControlSection({
   movementSupportStatus,
   backend,
   canMove,
+  relativeAxes,
   canHomeAll = canMove,
   canHomeXY = canMove,
   canHomeZ = canMove,
@@ -111,6 +113,9 @@ export function MovementControlSection({
   const isZHomed = isHomedStateKnown && homedAxesLower.includes('z');
   const isXYHomed = isXHomed && isYHomed;
   const isAllHomed = isXYHomed && isZHomed;
+  const canJogX = isXHomed && (relativeAxes?.includes('x') ?? true);
+  const canJogY = isYHomed && (relativeAxes?.includes('y') ?? true);
+  const canJogZ = isZHomed && (relativeAxes?.includes('z') ?? true);
 
   return (
     <div className={layout === 'sidebar' ? undefined : 'mb-2'}>
@@ -137,7 +142,7 @@ export function MovementControlSection({
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isYHomed}
+                disabled={movementActionPending || !canMove || !canJogY}
                 onClick={() => onMove('Y', step)}
                 aria-label="Jog Y positive"
                 padSize="small"
@@ -155,7 +160,7 @@ export function MovementControlSection({
 
               {/* Middle row */}
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isXHomed}
+                disabled={movementActionPending || !canMove || !canJogX}
                 onClick={() => onMove('X', -step)}
                 aria-label="Jog X negative"
                 padSize="small"
@@ -173,7 +178,7 @@ export function MovementControlSection({
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isXHomed}
+                disabled={movementActionPending || !canMove || !canJogX}
                 onClick={() => onMove('X', step)}
                 aria-label="Jog X positive"
                 padSize="small"
@@ -184,7 +189,7 @@ export function MovementControlSection({
               {/* Bottom row */}
               <div></div>
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isYHomed}
+                disabled={movementActionPending || !canMove || !canJogY}
                 onClick={() => onMove('Y', -step)}
                 aria-label="Jog Y negative"
                 padSize="small"
@@ -197,7 +202,7 @@ export function MovementControlSection({
             {/* Z Pad */}
             <div className="flex flex-col gap-1 w-fit">
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isZHomed}
+                disabled={movementActionPending || !canMove || !canJogZ}
                 onClick={() => onMove('Z', step)}
                 aria-label="Jog Z positive"
                 padSize="small"
@@ -215,7 +220,7 @@ export function MovementControlSection({
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
               <MotionControlButton
-                disabled={movementActionPending || !canMove || !isZHomed}
+                disabled={movementActionPending || !canMove || !canJogZ}
                 onClick={() => onMove('Z', -step)}
                 aria-label="Jog Z negative"
                 padSize="small"
@@ -316,6 +321,7 @@ export function MovementControlSection({
         values={{ X: moveX, Y: moveY, Z: moveZ }}
         positions={{ X: printerX, Y: printerY, Z: printerZ }}
         homedAxes={homedAxes}
+        relativeAxes={relativeAxes}
         onChange={(axis, value) => ({ X: onMoveXChange, Y: onMoveYChange, Z: onMoveZChange })[axis](value)}
         disabled={movementActionPending || !canManualMove}
         onMove={onMove}

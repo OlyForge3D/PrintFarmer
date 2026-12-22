@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Services.Printers;
 
@@ -7,7 +7,8 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// <summary>
 /// Maps the device state to backend-neutral sensors. Only the chamber is exposed (CORE One): its
 /// reading and target, and a writable target when the device and caller accept
-/// <c>core.command.set_chamber_target_temp</c> with its <c>chamber.target_temp</c> argument.
+/// <c>core.command.set_chamber_target_temp</c> with its <c>chamber.target_temp</c> argument and the
+/// live capability descriptor supplies that argument's range.
 /// </summary>
 internal static class PrusaConnectLocalSensors
 {
@@ -16,11 +17,41 @@ internal static class PrusaConnectLocalSensors
     internal const string ChamberTargetPath = "/temperature/chamber_target";
     internal const string ChamberTargetArgument = "chamber.target_temp";
 
-    /// <summary>Lowest accepted chamber target (°C); zero turns chamber heating off.</summary>
-    internal const int MinChamberTarget = 0;
+    /// <summary>
+    /// Reads the chamber target range from the server's resolved descriptor. The server refuses a
+    /// value outside it before the driver is reached, and profiles cap it per model (CORE One 55 °C,
+    /// CORE One L 60 °C in prusa3d/prusa-connect 8e1f3838 bounds.json), so no range is assumed: a
+    /// descriptor from another session, or one without a whole-degree maximum, yields null.
+    /// </summary>
+    /// <param name="descriptor">The device's capability descriptor.</param>
+    /// <param name="expectedEpoch">The device record's capability epoch; null accepts the descriptor's own.</param>
+    /// <returns>The accepted whole-degree range, or null when it cannot be established.</returns>
+    internal static PrusaConnectLocalChamberTargetRange? ReadChamberTargetRange(PclDeviceCapabilities? descriptor, ulong? expectedEpoch)
+    {
+        if (descriptor?.CapabilityEpoch is not { } epoch ||
+            (expectedEpoch is not null && expectedEpoch != epoch))
+        {
+            return null;
+        }
 
-    /// <summary>Highest accepted chamber target (°C), per the PCL v0.1.0-beta.4 argument schema.</summary>
-    internal const int MaxChamberTarget = 80;
+        string verb = PrusaConnectLocalApi.ControlVerbName(PrusaConnectLocalControlVerb.SetChamberTargetTemperature);
+        string key = verb + "#" + ChamberTargetArgument;
+        PclDeviceArgument? argument = descriptor.Capabilities?
+            .Where(c => string.Equals(c.Key, verb, StringComparison.Ordinal))
+            .SelectMany(c => c.Arguments ?? [])
+            .FirstOrDefault(a => string.Equals(a.Key, key, StringComparison.Ordinal));
+        if (argument?.Maximum is not { } maximum || !double.IsFinite(maximum) ||
+            (argument.Unit is not null && !string.Equals(argument.Unit, "celsius", StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        // Zero turns chamber heating off; a magnitude-only bound would otherwise admit negatives.
+        double minimum = argument.Minimum is { } m && double.IsFinite(m) ? Math.Max(0, m) : 0;
+        int min = (int)Math.Ceiling(minimum);
+        int max = (int)Math.Floor(maximum);
+        return max < min ? null : new PrusaConnectLocalChamberTargetRange(min, max, epoch);
+    }
 
     /// <summary>
     /// Builds the device's complete sensor snapshot; empty when the device reports no chamber.
@@ -28,12 +59,14 @@ internal static class PrusaConnectLocalSensors
     /// <param name="state">The flat state map; null when offline.</param>
     /// <param name="capabilities">The device's resolved capability set.</param>
     /// <param name="callerVerbs">Verbs the caller may send; null when the server omits them.</param>
+    /// <param name="targetRange">The chamber target range from the live descriptor; null withholds the writable target.</param>
     /// <param name="observedAtUtc">When the state read was issued, dating the measured temperature.</param>
     /// <returns>The normalized sensor list.</returns>
     internal static IReadOnlyList<PrinterSensorDto> Build(
         IReadOnlyDictionary<string, JsonElement>? state,
         IEnumerable<string?>? capabilities,
         IEnumerable<string?>? callerVerbs,
+        PrusaConnectLocalChamberTargetRange? targetRange,
         DateTime? observedAtUtc)
     {
         if (state is null)
@@ -62,11 +95,11 @@ internal static class PrusaConnectLocalSensors
         PrinterSensorDto chamber = new(ChamberSensorId, "Chamber", PrinterSensorKind.Chamber)
         {
             Readings = readings,
-            Writable = CanSetChamberTarget(capabilities, callerVerbs)
+            Writable = targetRange is { } range && CanSetChamberTarget(capabilities, callerVerbs)
                 ? [new PrinterSensorWritableDto(
                     PrinterSensorQuantity.TargetTemperature,
-                    MinChamberTarget,
-                    MaxChamberTarget,
+                    range.Minimum,
+                    range.Maximum,
                     1,
                     PrinterSensorUnit.Celsius)]
                 : [],
@@ -84,3 +117,6 @@ internal static class PrusaConnectLocalSensors
             PrusaConnectLocalControlVerb.SetChamberTargetTemperature,
             ChamberTargetArgument);
 }
+
+/// <summary>A whole-degree chamber target range read from the descriptor of one capability epoch.</summary>
+internal sealed record PrusaConnectLocalChamberTargetRange(int Minimum, int Maximum, ulong CapabilityEpoch);

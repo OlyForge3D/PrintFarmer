@@ -49,6 +49,47 @@ internal sealed class PclDevice
     public Dictionary<string, JsonElement>? State { get; set; }
 }
 
+/// <summary>
+/// The resolved capability descriptor the server validates every command against
+/// (<c>GET /api/v1/devices/{id}/capabilities</c>).
+/// </summary>
+internal sealed class PclDeviceCapabilities
+{
+    public string? DeviceId { get; set; }
+
+    /// <summary>The epoch the descriptor was read under; it describes only that session.</summary>
+    public ulong? CapabilityEpoch { get; set; }
+
+    public bool? ProfileMatched { get; set; }
+
+    public List<PclDeviceCapability>? Capabilities { get; set; }
+}
+
+/// <summary>One verb or feature and the arguments it accepts.</summary>
+internal sealed class PclDeviceCapability
+{
+    public string? Key { get; set; }
+
+    public List<PclDeviceArgument>? Arguments { get; set; }
+}
+
+/// <summary>One verb argument as the server checks it.</summary>
+internal sealed class PclDeviceArgument
+{
+    public string? Name { get; set; }
+
+    /// <summary>The argument's capability key: the verb, a hash sign and the name.</summary>
+    public string? Key { get; set; }
+
+    public string? Type { get; set; }
+
+    public double? Minimum { get; set; }
+
+    public double? Maximum { get; set; }
+
+    public string? Unit { get; set; }
+}
+
 /// <summary>Current and last job for a device.</summary>
 internal sealed class PclDeviceJobs
 {

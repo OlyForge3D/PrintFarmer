@@ -291,6 +291,74 @@ describe.each(['card', 'sidebar'] as const)('shared printer controls on %s', sur
     expect(screen.getByRole('button', { name: 'Jog X positive' })).toBeDisabled();
     expect(commands.homePrinter).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])('sends Home but not Jog on a home-only printer with supportsMovement=%s', async supportsMovement => {
+    render(content({ ...printer, state: 'Idle' }, {
+      ...capabilities, supportsMovement, supportsRelativeMovement: false, supportsAbsoluteMovement: false,
+      supportsHomingXY: false, supportsHomingZ: false, supportedAxes: ['x', 'y', 'z'],
+    }), { wrapper: Wrapper });
+    for (const button of screen.getAllByRole('button', { name: /^Jog [XYZ]/ })) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(screen.getByRole('spinbutton', { name: 'X movement amount' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Home X/Y' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Home Z' })).toBeDisabled();
+    const home = screen.getByRole('button', { name: 'Home all axes' });
+    expect(home).toBeEnabled();
+    fireEvent.click(home);
+    await waitFor(() => expect(commands.homePrinter).toHaveBeenCalledExactlyOnceWith(printer.id));
+    expect(commands.movePrinter).not.toHaveBeenCalled();
+  });
+
+  it('only offers and sends relative moves on declared axes even when XYZ are homed', async () => {
+    render(content({ ...printer, state: 'Idle' }, {
+      ...capabilities, supportedAxes: ['x'], supportsAbsoluteMovement: false,
+    }), { wrapper: Wrapper });
+    for (const button of screen.getAllByRole('button', { name: /^Jog [YZ]/ })) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(screen.getByRole('spinbutton', { name: 'Y movement amount' })).toBeDisabled();
+    expect(screen.getByRole('spinbutton', { name: 'X movement amount' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Jog X negative' }));
+    await waitFor(() => expect(commands.movePrinter).toHaveBeenCalledExactlyOnceWith(printer.id, { x: surface === 'card' ? -1 : -10 }));
+  });
+
+  it.each([
+    ['hotend', 'Extruder', 'Heater Bed', 210],
+    ['bed', 'Heater Bed', 'Extruder', 60],
+  ] as const)('only sends manual, preset, and cooldown targets to the supported %s', async (heater, label, unsupported, preset) => {
+    render(content({ ...printer, state: 'Idle' }, {
+      ...capabilities, supportsHotendTemperature: heater === 'hotend', supportsBedTemperature: heater === 'bed',
+    }), { wrapper: Wrapper });
+    const blocked = screen.getByRole('spinbutton', { name: `${unsupported} target temperature` });
+    expect(blocked).toBeDisabled();
+    fireEvent.change(blocked, { target: { value: '42' } });
+    fireEvent.keyDown(blocked, { key: 'Enter' });
+    expect(commands.setTemperatures).not.toHaveBeenCalled();
+
+    const editable = screen.getByRole('spinbutton', { name: `${label} target temperature` });
+    fireEvent.change(editable, { target: { value: '45' } });
+    fireEvent.keyDown(editable, { key: 'Enter' });
+    await waitFor(() => expect(commands.setTemperatures).toHaveBeenCalledExactlyOnceWith(printer.id, { [heater]: 45 }));
+
+    const presets = screen.getByRole('button', { name: 'Apply temperature preset' });
+    await waitFor(() => expect(presets).toBeEnabled());
+    fireEvent.click(presets);
+    const menu = within(screen.getByRole('menu', { name: 'Temperature presets' }));
+    expect(menu.queryByRole('group', { name: 'Both heaters' })).not.toBeInTheDocument();
+    expect(menu.queryByRole('group', { name: unsupported })).not.toBeInTheDocument();
+    fireEvent.click(menu.getByRole('menuitem', { name: `${label} PLA, ${preset}°C` }));
+    await waitFor(() => expect(commands.setTemperatures).toHaveBeenNthCalledWith(2, printer.id, { [heater]: preset }));
+
+    const cooldown = screen.getByRole('button', { name: 'Cooldown' });
+    await waitFor(() => expect(cooldown).toBeEnabled());
+    fireEvent.click(cooldown);
+    await waitFor(() => expect(commands.setTemperatures).toHaveBeenNthCalledWith(3, printer.id, { [heater]: 0 }));
+    expect(commands.setTemperatures).toHaveBeenCalledTimes(3);
+    expect(commands.turnOffHeaters).not.toHaveBeenCalled();
+  });
 });
 
 describe('shared command handlers', () => {
@@ -410,6 +478,37 @@ describe('shared command handlers', () => {
     expect(commands.setTemperatures).not.toHaveBeenCalled();
     await act(async () => { await result.current.temperatureProps.onApplySingleHeaterPreset('bed', 'PLA'); });
     expect(commands.setTemperatures).toHaveBeenCalledExactlyOnceWith(printer.id, { bed: 60 });
+  });
+
+  it.each([
+    ['omitted', { supportsRelativeMovement: undefined, supportedAxes: undefined }, ['X', 'Y', 'Z']],
+    ['partial', { supportedAxes: ['y'] }, ['Y']],
+    ['empty', { supportedAxes: [] }, []],
+    ['home-only', { supportsRelativeMovement: false, supportedAxes: ['x', 'y', 'z'] }, []],
+  ] satisfies [string, Partial<PrinterBackendCapabilitiesDto>, string[]][])('guards direct jog sends with %s axis capabilities', async (_label, flags, expected) => {
+    const { result } = renderHook(() => usePrinterControls({ ...printer, state: 'Idle' }, { ...capabilities, ...flags }),
+      { wrapper: Wrapper });
+    for (const axis of ['X', 'Y', 'Z'] as const) {
+      await act(async () => { await result.current.movementProps.onMove(axis, 2); });
+    }
+    expect(commands.movePrinter.mock.calls).toEqual(expected.map(axis => [printer.id, { [axis.toLowerCase()]: 2 }]));
+  });
+
+  it.each([
+    ['legacy', {}, { hotend: 210, bed: 60 }, { hotend: 0, bed: 0 }],
+    ['bed only', { supportsHotendTemperature: false, supportsBedTemperature: true, supportsHeaterShutdown: true }, { bed: 60 }, { bed: 0 }],
+    ['neither', { supportsHotendTemperature: false, supportsBedTemperature: false, supportsHeaterShutdown: true }, null, null],
+  ] satisfies [string, Partial<PrinterBackendCapabilitiesDto>, object | null, object | null][])('filters combined presets and cooldown with %s heater capabilities', async (_label, flags, heat, cool) => {
+    const caps = { ...capabilities, ...flags };
+    const { result } = renderHook(() => usePrinterControls({ ...printer, state: 'Idle' }, caps),
+      { wrapper: Wrapper });
+    await act(async () => {
+      if (caps.supportsHotendTemperature === false) await result.current.temperatureProps.onApplySingleHeaterPreset('hotend', 'PLA');
+      await result.current.temperatureProps.onApplyPreset('PLA');
+      await result.current.temperatureProps.onApplyPreset('cooldown');
+    });
+    expect(commands.setTemperatures.mock.calls).toEqual(heat ? [[printer.id, heat], [printer.id, cool]] : []);
+    expect(commands.turnOffHeaters).not.toHaveBeenCalled();
   });
 
   it('retains filament load/unload, extrusion direction and speed conversion', async () => {

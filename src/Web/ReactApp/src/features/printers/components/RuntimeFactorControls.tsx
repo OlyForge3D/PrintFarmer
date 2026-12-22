@@ -29,16 +29,22 @@ function percentStep(value: number | undefined): number {
     : DEFAULT_PERCENT_STEP;
 }
 
+/** Accepts a backend minimum only if it is finite and inside the shared range; otherwise 1. */
+function percentMinimum(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= MIN_PERCENT && value < MAX_PERCENT ? value : MIN_PERCENT;
+}
+
 export function RuntimeFactorControls({ printer, backendCapabilities }: RuntimeFactorControlsProps) {
   if (backendCapabilities?.printerId !== printer.id) return null;
   const speed = backendCapabilities?.supportsSpeedFactorControl === true;
   const flow = backendCapabilities?.supportsFlowFactorControl === true;
   if (!speed && !flow) return null;
   const step = percentStep(backendCapabilities.runtimeFactorStepPercent);
-  return <RuntimeFactors key={`${getApiBaseUrl()}-${printer.id}-${getAuthEpoch()}`} printer={printer} speed={speed} flow={flow} step={step} />;
+  const min = percentMinimum(backendCapabilities.runtimeFactorMinimumPercent);
+  return <RuntimeFactors key={`${getApiBaseUrl()}-${printer.id}-${getAuthEpoch()}`} printer={printer} speed={speed} flow={flow} step={step} min={min} />;
 }
 
-function RuntimeFactors({ printer, speed, flow, step }: { printer: Printer; speed: boolean; flow: boolean; step: number }) {
+function RuntimeFactors({ printer, speed, flow, step, min }: { printer: Printer; speed: boolean; flow: boolean; step: number; min: number }) {
   const telemetry = useRuntimeFactors(printer.id);
   const blocked = !printer.isOnline || telemetry.status?.isOnline === false ? 'Printer is offline'
     : printer.isEnabled === false ? 'Printer is disabled'
@@ -49,9 +55,9 @@ function RuntimeFactors({ printer, speed, flow, step }: { printer: Printer; spee
   return <div className="my-2">
     <CollapsibleSection title="Tuning" keepMounted>
       <div className="space-y-2">
-        {speed && <RuntimeFactorRow key={`speed-${telemetry.epoch}-${blocked}`} printerId={printer.id} kind="speed" step={step}
+        {speed && <RuntimeFactorRow key={`speed-${telemetry.epoch}-${blocked}`} printerId={printer.id} kind="speed" step={step} min={min}
           observed={telemetry.speedFactorPercent} blocked={blocked} refresh={telemetry.refresh} />}
-        {flow && <RuntimeFactorRow key={`flow-${telemetry.epoch}-${blocked}`} printerId={printer.id} kind="flow" step={step}
+        {flow && <RuntimeFactorRow key={`flow-${telemetry.epoch}-${blocked}`} printerId={printer.id} kind="flow" step={step} min={min}
           observed={telemetry.flowFactorPercent} blocked={blocked} refresh={telemetry.refresh} />}
         {telemetry.error && <p role="alert" className="text-xs text-pf-error">Live readback unavailable: {telemetry.error}</p>}
       </div>
@@ -59,8 +65,8 @@ function RuntimeFactors({ printer, speed, flow, step }: { printer: Printer; spee
   </div>;
 }
 
-function RuntimeFactorRow({ printerId, kind, step, observed, blocked, refresh }: {
-  printerId: string; kind: 'speed' | 'flow'; step: number; observed: number | null; blocked: string; refresh: () => void;
+function RuntimeFactorRow({ printerId, kind, step, min, observed, blocked, refresh }: {
+  printerId: string; kind: 'speed' | 'flow'; step: number; min: number; observed: number | null; blocked: string; refresh: () => void;
 }) {
   const label = kind === 'speed' ? 'Speed' : 'Flow';
   const wholePercents = step === 1;
@@ -108,12 +114,12 @@ function RuntimeFactorRow({ printerId, kind, step, observed, blocked, refresh }:
     dirty.current = false;
     pointer.current = false;
     if (blocked || pending || busy.current) return;
-    if (!Number.isFinite(percent) || percent < MIN_PERCENT || percent > MAX_PERCENT ||
+    if (!Number.isFinite(percent) || percent < min || percent > MAX_PERCENT ||
       Math.abs(percent / step - Math.round(percent / step)) > 1e-6) {
       setError(true);
       setMessage(wholePercents
-        ? 'Enter 1 to 200% in whole percents. Nothing sent.'
-        : 'Enter 1 to 200%, with at most two decimal places. Nothing sent.');
+        ? `Enter ${min} to ${MAX_PERCENT}% in whole percents. Nothing sent.`
+        : `Enter ${min} to ${MAX_PERCENT}%, with at most two decimal places. Nothing sent.`);
       return;
     }
     busy.current = true;
@@ -139,7 +145,7 @@ function RuntimeFactorRow({ printerId, kind, step, observed, blocked, refresh }:
       refresh();
     } finally { busy.current = false; }
   };
-  const value = Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, draft ?? observed ?? MIN_PERCENT));
+  const value = Math.max(min, Math.min(MAX_PERCENT, draft ?? observed ?? min));
   return <div className="space-y-1">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <label htmlFor={id} className="text-xs font-medium text-pf-text-primary">{label} %</label>
@@ -150,7 +156,7 @@ function RuntimeFactorRow({ printerId, kind, step, observed, blocked, refresh }:
         </output>
       </div>
     </div>
-    <Input id={id} type="range" min={MIN_PERCENT} max={MAX_PERCENT} step={step} value={value}
+    <Input id={id} type="range" min={min} max={MAX_PERCENT} step={step} value={value}
       disabled={!!blocked || pending} title={blocked || undefined} aria-invalid={error || undefined}
       aria-valuetext={draft !== null ? `${draft}%` : observed === null ? 'Unknown' : `${observed}% observed`}
       aria-describedby={wholePercents ? `${id}-status ${id}-step` : `${id}-status`}
@@ -181,7 +187,7 @@ function RuntimeFactorRow({ printerId, kind, step, observed, blocked, refresh }:
         if (dirty.current && !pointer.current) void send(Number(event.currentTarget.value));
       }} />
     <div className="flex justify-between text-xs text-pf-text-secondary">
-      <span aria-hidden="true">{MIN_PERCENT}%</span>
+      <span aria-hidden="true">{min}%</span>
       {wholePercents && <span id={`${id}-step`}>Whole percents</span>}
       <span aria-hidden="true">{MAX_PERCENT}%</span>
     </div>

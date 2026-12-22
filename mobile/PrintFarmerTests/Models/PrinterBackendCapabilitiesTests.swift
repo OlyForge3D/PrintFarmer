@@ -193,6 +193,27 @@ final class PrinterBackendCapabilitiesTests: XCTestCase {
         XCTAssertFalse(PrinterBackendCapabilities.fallback(for: .moonraker).supportsFlowFactorControl)
     }
 
+    func testRuntimeFactorMinimumDecodesAndBoundsSteps() throws {
+        func decode(_ minimum: String) throws -> PrinterBackendCapabilities {
+            let json = Data("""
+            { \(minimum) "printerId": "550e8400-e29b-41d4-a716-446655440000", "backend": "Moonraker" }
+            """.utf8)
+            return PrinterBackendCapabilities(
+                wire: try JSONDecoder().decode(PrinterBackendCapabilitiesWireDto.self, from: json))
+        }
+        XCTAssertEqual(try decode("\"runtimeFactorMinimumPercent\": 20,").runtimeFactorMinimumPercent, 20)
+        XCTAssertEqual(try decode("").runtimeFactorMinimumPercent, 1, "Absent minimum keeps the shared 1% floor")
+        for invalid in ["0", "-5", "200", "250"] {
+            XCTAssertEqual(
+                try decode("\"runtimeFactorMinimumPercent\": \(invalid),").runtimeFactorMinimumPercent, 1, invalid)
+        }
+        XCTAssertFalse(RuntimeFactor.isValidPercent(19, minimum: 20))
+        XCTAssertTrue(RuntimeFactor.isValidPercent(20, minimum: 20))
+        XCTAssertTrue(RuntimeFactor.isValidPercent(19), "Default minimum is unchanged")
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 22, delta: -5, granularity: 1, minimum: 20), 20)
+        XCTAssertNil(RuntimeFactor.steppedPercent(from: 20, delta: -5, granularity: 1, minimum: 20))
+    }
+
     func testRuntimeFactorValidatesBoundsPrecisionAndSteps() {
         for valid in [1, 87.5, 99.99, 100, 200] {
             XCTAssertTrue(RuntimeFactor.isValidPercent(valid), "\(valid)")

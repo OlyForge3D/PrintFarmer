@@ -298,6 +298,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         _handler.Device = (id, _) => Json(Volatile.Read(ref phase) == 0
             ? ChamberDeviceJson(id, chamberCapabilities, callerVerbs: null)
             : ChamberDeviceJson(id, chamberCapabilities, callerVerbs: ["core.command.pause_print"]));
+        _handler.Capabilities = id => Json(PrusaConnectLocalControlFixtures.CapabilityDescriptor(55, id: id));
 
         await StartAsync(FastTimings);
 
@@ -309,12 +310,29 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         chamber.Readings.Should().Equal(
             new PrinterSensorReadingDto(PrinterSensorQuantity.Temperature, PrinterSensorValue.FromNumber(31.5), PrinterSensorUnit.Celsius),
             new PrinterSensorReadingDto(PrinterSensorQuantity.TargetTemperature, PrinterSensorValue.FromNumber(40), PrinterSensorUnit.Celsius));
-        chamber.Writable.Should().Equal(new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 80, 1, PrinterSensorUnit.Celsius));
+        chamber.Writable.Should().Equal(new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 55, 1, PrinterSensorUnit.Celsius));
         chamber.LastUpdated.Should().Be(first.ObservationStartedAtUtc);
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.Sensors.Count == 1));
+        await WaitUntilAsync(() => _handler.DeviceRequests(DeviceA) >= 3);
+        _handler.CapabilityRequests.Should().ContainSingle("the descriptor is read once per capability epoch");
 
         Volatile.Write(ref phase, 1);
         await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.SensorsReported && s.Sensors.Count == 1 && s.Sensors[0].Writable.Count == 0));
+    }
+
+    [Fact]
+    public async Task ChamberTarget_IsReadOnly_WhenTheCapabilityDescriptorIsUnavailable()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        string[] chamberCapabilities = ["core.command.set_chamber_target_temp", "core.command.set_chamber_target_temp#chamber.target_temp"];
+        _handler.Device = (id, _) => Json(ChamberDeviceJson(id, chamberCapabilities, callerVerbs: null));
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.SensorsReported));
+        PrinterStatusDto first = _published.First(s => s.Id == printer.Id && s.IsOnline && s.SensorsReported);
+        first.Sensors.Should().ContainSingle().Which.Writable.Should().BeEmpty("no range is assumed without the live descriptor");
     }
 
     [Fact]
@@ -339,7 +357,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         SetReply(Reply() with { State = "PRINTING" });
 
-        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null &&
+        await WaitUntilAsync(() => string.IsNullOrEmpty(LastBroadcast(printer).HomedAxes) && LastBroadcast(printer).HomedAxes is not null &&
             string.Equals(LastBroadcast(printer).State, "printing", StringComparison.OrdinalIgnoreCase));
         _homing.GetHomedAxes(origin, device).Should().BeNull();
     }
@@ -362,10 +380,18 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             _ => throw new ArgumentOutOfRangeException(nameof(trigger)),
         });
 
-        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null && _homing.GetHomedAxes(origin, device) == null);
+        bool expectedOnline = trigger is "reconnect" or "epoch-missing";
+        await WaitUntilAsync(() =>
+            string.IsNullOrEmpty(LastBroadcast(printer).HomedAxes) && LastBroadcast(printer).HomedAxes is not null &&
+            LastBroadcast(printer).IsOnline == expectedOnline &&
+            _homing.GetHomedAxes(origin, device) == null);
         if (trigger is "reconnect" or "epoch-missing")
         {
             LastBroadcast(printer).IsOnline.Should().BeTrue("the printer stays online; only the evidence is withdrawn");
+        }
+        else
+        {
+            _published.Last(s => s.Id == printer.Id && !s.IsOnline).ForClientReplay().HomedAxes.Should().BeEmpty();
         }
     }
 
@@ -380,10 +406,10 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
         PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
 
-        _homing.RecordHomed(origin!, device, "xyz");
+        _homing.RecordHomed(origin!, device, "xyz", _homing.CaptureGeneration(origin!, device));
 
         await WaitUntilAsync(() => _homing.GetHomedAxes(origin!, device) == null);
-        _broadcasts.Should().OnlyContain(u => u.HomedAxes == null);
+        _broadcasts.Should().OnlyContain(u => u.HomedAxes == string.Empty);
     }
 
     [Fact]
@@ -395,7 +421,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         Volatile.Write(ref _printers, [successor]);
 
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == successor.Id && u.IsOnline));
-        _broadcasts.Where(u => u.Id == successor.Id).Should().OnlyContain(u => u.HomedAxes == null);
+        _broadcasts.Where(u => u.Id == successor.Id).Should().OnlyContain(u => u.HomedAxes == string.Empty);
         _homing.GetHomedAxes(origin, device).Should().BeNull();
     }
 
@@ -406,8 +432,27 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         _clock.Advance(PrusaConnectLocalHomingEvidence.Lifetime);
 
-        await WaitUntilAsync(() => LastBroadcast(printer).HomedAxes == null);
+        await WaitUntilAsync(() => string.IsNullOrEmpty(LastBroadcast(printer).HomedAxes) && LastBroadcast(printer).HomedAxes is not null);
         LastBroadcast(printer).IsOnline.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task CachedStatus_WhenInteractiveAxesExpire_ReplaysOnlyCurrentAxes()
+    {
+        (Printer printer, Uri origin, Guid device) = await StartHomedAsync();
+        PrinterStatusDto cached = _published.Last(s => s.Id == printer.Id);
+
+        cached.HomedAxes.Should().BeNull();
+        cached.SafetyTelemetry.Should().BeNull();
+        cached.ForClientReplay().HomedAxes.Should().Be("xy");
+        cached.ForClientReplay().SafetyTelemetry.Should().BeNull();
+
+        _clock.Advance(PrusaConnectLocalHomingEvidence.Lifetime);
+        cached.ForClientReplay().HomedAxes.Should().BeEmpty("the same cached observation may be replayed before another telemetry tick");
+
+        _homing.Invalidate(origin, device);
+        _homing.RecordHomed(origin, device, "xyz", _homing.CaptureGeneration(origin, device));
+        cached.ForClientReplay().HomedAxes.Should().BeEmpty("an old cached observation cannot attribute evidence from a new generation");
     }
 
     private async Task<(Printer Printer, Uri Origin, Guid Device)> StartHomedAsync()
@@ -418,7 +463,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         await StartAsync(FastTimings);
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
         PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
-        _homing.RecordHomed(origin!, device, "XY");
+        _homing.RecordHomed(origin!, device, "XY", _homing.CaptureGeneration(origin!, device));
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.HomedAxes == "xy"));
         return (printer, origin!, device);
     }
@@ -477,6 +522,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             ["kind"] = "printer",
             ["id"] = id,
             ["connected"] = true,
+            ["capability_epoch"] = 1,
             ["capabilities"] = capabilities,
             ["verbs"] = callerVerbs,
             ["state"] = new Dictionary<string, object>
@@ -570,6 +616,12 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         public Func<string, HttpRequestMessage, HttpResponseMessage> Device { get; set; } =
             (_, _) => new HttpResponseMessage(HttpStatusCode.NotFound);
 
+        /// <summary>Gets or sets the capability descriptor responder; by default the endpoint is missing.</summary>
+        public Func<string, HttpResponseMessage> Capabilities { get; set; } =
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound);
+
+        public ConcurrentQueue<string> CapabilityRequests { get; } = new();
+
         /// <summary>Gets or sets the event-stream responder; by default the stream is unsupported.</summary>
         public Func<HttpRequestMessage, HttpResponseMessage> Events { get; set; } =
             _ => new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -597,6 +649,14 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             if (path.EndsWith("/jobs", StringComparison.Ordinal))
             {
                 return Task.FromResult(Json("""{"last":null}"""));
+            }
+
+            if (path.EndsWith("/capabilities", StringComparison.Ordinal))
+            {
+                string owner = path[..path.LastIndexOf('/')];
+                owner = owner[(owner.LastIndexOf('/') + 1)..];
+                CapabilityRequests.Enqueue(owner);
+                return Task.FromResult(Capabilities(owner));
             }
 
             string deviceId = path[(path.LastIndexOf('/') + 1)..];

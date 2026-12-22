@@ -639,7 +639,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             {
                 ObjectResult error = Assert.IsType<ObjectResult>(response.Result);
                 Assert.Equal(503, error.StatusCode);
-                Assert.False(Assert.IsType<CommandResult>(error.Value).Success);
+                CommandResult command = Assert.IsType<CommandResult>(error.Value);
+                Assert.False(command.Success);
+                Assert.Null(command.ErrorCode);
             }
         }
 
@@ -654,6 +656,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         if (outcome != "success")
         {
             Assert.False(await verify.QueueDispatchOutbox.AnyAsync(row => row.EventType == PrinterPhysicalActuationService.EventTypeCompleted));
+            Assert.Contains(QueueAuditOutcomes.Unknown, await verify.QueueOperationAudits.Select(row => row.Outcome).ToListAsync());
         }
 
         PrinterActuationResult next = await CreateActuation(verify).AcquireDirectAsync(printerId, userId.ToString(), "move");

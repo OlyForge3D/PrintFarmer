@@ -171,7 +171,7 @@ public class PrinterBackendCapabilitiesService(
             // Interactive controls use native transport support. Verified safety remains
             // separate evidence for automated workflows, not a manual-command prerequisite.
             MovementSupportStatus = movementSupportStatus,
-            SupportsRelativeMovement = movement,
+            SupportsRelativeMovement = movement && (!discoversControls || controls.SupportedAxes.Count > 0),
             SupportsAbsoluteMovement = movement && controls.SupportsAbsoluteMovement,
 
             SupportsDisableMotors = controls.SupportsDisableMotors && controlClient is ISupportsMotorControl,
@@ -185,6 +185,9 @@ public class PrinterBackendCapabilitiesService(
             SupportsFlowFactorControl = flowFactor,
             RuntimeFactorStepPercent = (speedFactor || flowFactor) && controlClient is ISupportsRuntimeFactorControl runtimeFactors
                 ? runtimeFactors.RuntimeFactorStepPercent
+                : null,
+            RuntimeFactorMinimumPercent = (speedFactor || flowFactor) && controlClient is ISupportsRuntimeFactorControl runtimeFactorRange
+                ? runtimeFactorRange.RuntimeFactorMinimumPercent
                 : null,
             SupportsSensorTelemetry = controlClient is ISupportsSensorTelemetry,
             SupportsSensorControl = controlClient is ISupportsSensorControl,

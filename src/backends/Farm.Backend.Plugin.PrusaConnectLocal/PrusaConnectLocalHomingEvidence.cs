@@ -33,14 +33,26 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
     /// <summary>The process-wide store shared by the client and the telemetry service.</summary>
     public static PrusaConnectLocalHomingEvidence Shared { get; } = new(TimeProvider.System);
 
-    /// <summary>Records that the printer accepted a home of <paramref name="axes"/>.</summary>
-    public void RecordHomed(Uri origin, Guid deviceId, string axes)
+    /// <summary>Captures the current evidence generation before a Home submission or replay snapshot.</summary>
+    public object CaptureGeneration(Uri origin, Guid deviceId) =>
+        _entries.GetOrAdd(new DeviceKey(origin, deviceId), static _ => Entry.Create()).Generation;
+
+    /// <summary>Reads the generation if it already exists and has not been invalidated.</summary>
+    public object? GetGeneration(Uri origin, Guid deviceId) =>
+        _entries.TryGetValue(new DeviceKey(origin, deviceId), out Entry? entry) ? entry.Generation : null;
+
+    /// <summary>Records accepted axes only if no invalidation superseded the Home submission.</summary>
+    public void RecordHomed(Uri origin, Guid deviceId, string axes, object generation)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
-        _entries.AddOrUpdate(
-            new DeviceKey(origin, deviceId),
-            _ => Entry.Empty.Home(axes, now),
-            (_, existing) => existing.Home(axes, now));
+        var key = new DeviceKey(origin, deviceId);
+        while (_entries.TryGetValue(key, out Entry? entry) && ReferenceEquals(entry.Generation, generation))
+        {
+            if (_entries.TryUpdate(key, entry.Home(axes, now), entry))
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>Records an accepted motion command, so the busy state it causes keeps the evidence.</summary>
@@ -49,7 +61,7 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
         DateTimeOffset now = timeProvider.GetUtcNow();
         _entries.AddOrUpdate(
             new DeviceKey(origin, deviceId),
-            _ => Entry.Empty with { LastMotionUtc = now },
+            _ => Entry.Create() with { LastMotionUtc = now },
             (_, existing) => existing with { LastMotionUtc = now });
     }
 
@@ -79,19 +91,20 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
         };
         if (!keep)
         {
-            _entries.TryRemove(key, out _);
+            _entries.TryRemove(new KeyValuePair<DeviceKey, Entry>(key, entry));
         }
     }
 
     /// <summary>The axes with live evidence in <c>xyz</c> order, or null when none.</summary>
-    public string? GetHomedAxes(Uri origin, Guid deviceId)
+    public string? GetHomedAxes(Uri origin, Guid deviceId, object? generation = null)
     {
-        if (!_entries.TryGetValue(new DeviceKey(origin, deviceId), out Entry? entry))
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        if (!_entries.TryGetValue(new DeviceKey(origin, deviceId), out Entry? entry) ||
+            (generation is not null && !ReferenceEquals(entry.Generation, generation)))
         {
             return null;
         }
 
-        DateTimeOffset now = timeProvider.GetUtcNow();
         string axes = string.Concat(Axes.Where(axis =>
             entry.HomedUtc.TryGetValue(axis, out DateTimeOffset homed) && now - homed < Lifetime));
         return axes.Length == 0 ? null : axes;
@@ -99,9 +112,9 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
 
     private readonly record struct DeviceKey(Uri Origin, Guid DeviceId);
 
-    private sealed record Entry(IReadOnlyDictionary<char, DateTimeOffset> HomedUtc, DateTimeOffset? LastMotionUtc)
+    private sealed record Entry(object Generation, IReadOnlyDictionary<char, DateTimeOffset> HomedUtc, DateTimeOffset? LastMotionUtc)
     {
-        public static Entry Empty { get; } = new(new Dictionary<char, DateTimeOffset>(), null);
+        public static Entry Create() => new(new object(), new Dictionary<char, DateTimeOffset>(), null);
 
         public Entry Home(string axes, DateTimeOffset now)
         {
@@ -112,7 +125,7 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
             }
 
             // Homing moves the toolhead, so the busy state it causes is attributed to it.
-            return new Entry(homed, now);
+            return new Entry(Generation, homed, now);
         }
     }
 }

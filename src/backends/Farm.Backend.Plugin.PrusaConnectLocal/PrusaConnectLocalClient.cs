@@ -204,6 +204,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         try
         {
             string? bearer = Bearer(credential);
+            DateTime observedAtUtc = DateTime.UtcNow;
             PclDevice device = await _api.GetJsonAsync<PclDevice>(
                 PrusaConnectLocalApi.DeviceUri(origin, deviceId), bearer, ct).ConfigureAwait(false);
             if (device.Connected != true)
@@ -223,11 +224,18 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
                 _logger.LogDebug("Prusa Connect Local job read failed ({Kind})", ex.Kind);
             }
 
+            PrusaConnectLocalChamberTargetRange? chamberRange =
+                device.CapabilityEpoch is { } epoch && PrusaConnectLocalSensors.CanSetChamberTarget(device.Capabilities, device.Verbs)
+                    ? await ReadChamberTargetRangeAsync(origin, deviceId, bearer, epoch, ct).ConfigureAwait(false)
+                    : null;
             return PrusaConnectLocalStateMapper.MapComposite(
                 device.Connected,
                 device.State,
                 current,
-                CurrentJobThumbnailUrl(origin, deviceId, current));
+                CurrentJobThumbnailUrl(origin, deviceId, current)) with
+            {
+                Sensors = PrusaConnectLocalSensors.Build(device.State, device.Capabilities, device.Verbs, chamberRange, observedAtUtc),
+            };
         }
         catch (PrusaConnectLocalApiException ex)
         {
@@ -749,16 +757,10 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
             case BackendControlStatus.Accepted:
                 // The command id is not a print job id, so only the file identity is reported.
                 return UploadAndPrintResult.Ok(backendFileIdentity: landedPath);
-            case BackendControlStatus.Rejected
-                when response.StatusCode != HttpStatusCode.OK ||
-                     (!string.IsNullOrWhiteSpace(response.Result?.FaultCode) && IsProvenStartRefusal(submission.Outcome.ErrorCode)):
+            case BackendControlStatus.Rejected:
                 return UploadAndPrintResult.Fail(
                     UploadAndPrintStage.StartingPrint,
                     $"Prusa Connect Local refused the print start ({submission.Outcome.ErrorCode}): {submission.Outcome.ErrorDetail}");
-            case BackendControlStatus.Rejected:
-                return UploadAndPrintResult.Unknown(
-                    UploadAndPrintStage.StartingPrint,
-                    $"Prusa Connect Local could not confirm the print start ({submission.Outcome.ErrorCode}); it may have started.");
             default:
                 return UploadAndPrintResult.Unknown(
                     UploadAndPrintStage.StartingPrint,
@@ -812,7 +814,7 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
         fileName.IndexOfAny(['/', '\\']) < 0 &&
         !fileName.Any(char.IsControl);
 
-    private static bool IsProvenStartRefusal(string? code) =>
+    private static bool IsProvenPrinterRefusal(string? code) =>
         code is "core.printer/COMMAND_REFUSED"
             or "core.printer/COMMAND_REFUSED_WITHOUT_REASON"
             or "core.printer/CAPABILITY_NOT_SUPPORTED";
@@ -1042,16 +1044,18 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
                 return new(BackendControlOutcome.Accepted(), Bound(result.CommandId), result.Pending == true);
             }
 
-            if (result?.Ok == false && result.Pending != true && result.Duplicate != true)
+            if (result?.Ok == false && result.Pending != true && result.Duplicate != true &&
+                Bound(result.FaultCode) is { } faultCode &&
+                IsProvenPrinterRefusal(faultCode))
             {
                 BackendControlOutcome refused = BackendControlOutcome.Rejected(
-                    Bound(result.FaultCode) ?? "core.printer/COMMAND_REFUSED_WITHOUT_REASON",
+                    faultCode,
                     Bound(result.MachineReason) ?? "The printer refused the command.");
                 return new(refused, Bound(result.CommandId), false);
             }
 
             BackendControlOutcome unreadable = BackendControlOutcome.Unknown(
-                "Prusa Connect Local returned an unreadable command result; check the printer before retrying.");
+                "Prusa Connect Local could not confirm the command outcome; check the printer before retrying.");
             return new(unreadable, null, false);
         }
 

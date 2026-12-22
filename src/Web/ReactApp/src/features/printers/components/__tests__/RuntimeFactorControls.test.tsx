@@ -271,6 +271,41 @@ describe('runtime percentage controls', () => {
     expect(screen.queryByText('Whole percents')).not.toBeInTheDocument();
   });
 
+  it('honours the backend minimum: the slider starts there and a lower value is refused without sending', async () => {
+    mount(printer, { ...capabilities, runtimeFactorStepPercent: 1, runtimeFactorMinimumPercent: 20 });
+    await ready();
+    for (const slider of [speedInput(), flowInput()]) expect(slider).toHaveAttribute('min', '20');
+    expect(screen.getAllByText('20%', { exact: true })).toHaveLength(2);
+    expect(screen.queryByText('1%', { exact: true })).not.toBeInTheDocument();
+    fireEvent.change(flowInput(), { target: { value: '20.5' } });
+    fireEvent.blur(flowInput());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter 20 to 200% in whole percents. Nothing sent.');
+    expect(mocks.flow).not.toHaveBeenCalled();
+    fireEvent.keyDown(speedInput(), { key: 'Home' });
+    fireEvent.change(speedInput(), { target: { value: '20' } });
+    fireEvent.keyUp(speedInput(), { key: 'Home' });
+    await waitFor(() => expect(mocks.speed).toHaveBeenCalledExactlyOnceWith('p1', 20));
+  });
+
+  it('refuses a value below the backend minimum without sending', async () => {
+    mount(printer, { ...capabilities, runtimeFactorStepPercent: 1, runtimeFactorMinimumPercent: 20 });
+    await ready();
+    const slider = speedInput() as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: '30' } });
+    // Emulate a stale or manipulated input that bypasses the native clamp before it commits.
+    slider.min = '1';
+    slider.value = '19';
+    fireEvent.blur(slider);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter 20 to 200% in whole percents. Nothing sent.');
+    expect(mocks.speed).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 0, -5, Number.NaN, 200, 250])('falls back to the 1% minimum for an absent or unusable backend minimum %s', async min => {
+    mount(printer, { ...capabilities, runtimeFactorMinimumPercent: min });
+    await ready();
+    expect(speedInput()).toHaveAttribute('min', '1');
+  });
+
   it('commits once when a keyboard adjustment stops, not for intermediate repeats or the following blur', async () => {
     const user = userEvent.setup();
     mount();

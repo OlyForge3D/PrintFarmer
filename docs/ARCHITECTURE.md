@@ -676,9 +676,10 @@ App
        is not confirmed.
      - **Rejected**: HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it
        sends to the printer, so these prove the command was not delivered. An invalid device URL is
-       rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
-       refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
-       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
+       rejected without a request. HTTP 200 with `ok: false` is Rejected only for the explicit
+       fault codes `core.printer/COMMAND_REFUSED`, `core.printer/COMMAND_REFUSED_WITHOUT_REASON`
+       or `core.printer/CAPABILITY_NOT_SUPPORTED`, and only when neither `pending` nor `duplicate`
+       is true. An absent, unfamiliar or contradictory fault leaves the outcome Unknown.
      - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
        Check the printer before retrying.
 
@@ -702,7 +703,11 @@ App
      | Speed / flow | `core.command.set_speed` / `core.command.set_flow` | `speed` / `flow` (whole %) |
 
      Because speed and flow are whole percents, the plugin reports `runtimeFactorStepPercent: 1`
-     on backend capabilities; the web slider and the iOS stepper snap to it.
+     on backend capabilities; the web slider and the iOS stepper snap to it. The pinned upstream
+     connector refuses speed/flow below 20% (it allows 20–999), so the plugin also reports
+     `runtimeFactorMinimumPercent: 20` and PrintFarmer offers whole percents from 20 to 200 (the
+     shared maximum). A value below 20 is not sent (`pcl_command_not_sendable`). Other backends
+     keep the 1–200 range; an absent minimum means 1.
 
      Each control is advertised only when the device record's `capabilities` list names its verb
      (`ISupportsControlCapabilityDiscovery`, a GET cached for one minute per printer identity,
@@ -715,8 +720,9 @@ App
      `"backend_control_partially_applied"`), and closes the actuation attempt as failed, so no
      reconciliation is needed. The web controls show a refusal as final ("Nothing was applied")
      instead of the uncertain-outcome guidance used for 503.
-     Unknown still answers 503 and requires checking the printer. If the nozzle target was
-     accepted but the bed target was refused, the 409 says the nozzle target was applied.
+     Unknown still answers 503 and requires checking the printer. A refused bed update is
+     reported as partially applied only when the earlier nozzle submission was accepted
+     without a pending flag. If the nozzle was still pending, the combined outcome is Unknown.
      Backends that cannot prove a refusal keep returning `false` (503, outcome unknown).
      Physical completion is not verified and nothing is
      polled. Range checks are left to the server (out-of-range values are Rejected before they
@@ -724,14 +730,21 @@ App
      (separate verbs could half-complete), absolute moves (no verb), fractional temperatures or
      percentages, and non-finite values. When both heater targets are set, the bed target is sent
      only after the nozzle target is accepted. There is no raw G-code verb, emergency stop or
-     motor disable. The chamber (CORE One) is published through the shared Sensors panel as a
-     `chamber` sensor carrying `/temperature/chamber` and `/temperature/chamber_target`; its
-     target is writable (whole degrees, 0–80 °C, 0 turns heating off) only when the device lists
-     `core.command.set_chamber_target_temp` with its `chamber.target_temp` argument and the caller
-     may send that verb. PCL reports no homed-axes state, so an Accepted `core.command.home`
+     motor disable. The chamber (CORE One) is published in REST status and live updates through
+     the shared `chamber` sensor carrying `/temperature/chamber` and `/temperature/chamber_target`; its
+     target is writable (whole degrees, 0 turns heating off) only when the device lists
+     `core.command.set_chamber_target_temp` with its `chamber.target_temp` argument, the caller
+     may send that verb, and the device's live descriptor (`GET /api/v1/devices/{id}/capabilities`)
+     for the current `capability_epoch` gives that argument a maximum. The advertised range and
+     the send-time check both come from that descriptor, because PCL profiles cap it per model
+     (CORE One 55 °C, CORE One L 60 °C); a missing, failed or stale descriptor leaves the target
+     read-only and nothing is sent. PCL reports no homed-axes state, so an Accepted `core.command.home`
      sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
-     only, and published as `homedAxes` on SignalR updates (never cached as safety telemetry) so
-     the web jog buttons enable. The evidence is dropped after 10 minutes, on a refused, cancelled or
+     only, and published as `homedAxes` on live SignalR updates and replay so the jog controls
+     enable. Replay checks the evidence generation and expiry at read time, without adding axes to
+     cached safety telemetry. Empty `homedAxes` explicitly clears the controls, including when
+     offline. A delayed Home response cannot restore invalidated evidence. The evidence is dropped
+     after 10 minutes, on a refused, cancelled or
      lost home, on disconnect, reconnect (any capability-epoch change; a device without an epoch
      never keeps evidence) or unreachability, when the device enters any state other than idle,
      ready, finished or stopped (busy is tolerated within two minutes of a home or jog PrintFarmer

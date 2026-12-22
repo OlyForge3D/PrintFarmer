@@ -24,6 +24,8 @@ interface TemperatureControlSectionProps {
   maxBedTemp?: number;
   temperatureActionPending: boolean;
   canSetTemperatures: boolean;
+  supportsHotendTemperature?: boolean;
+  supportsBedTemperature?: boolean;
   canCooldown: boolean;
   isOnline?: boolean;
   onApplyPreset: (preset: string) => void;
@@ -36,22 +38,25 @@ interface TemperatureControlSectionProps {
 export function TemperatureControlSection({
   printerId, hotendTarget, bedTarget, hotendCurrent, bedCurrent, maxHotendTemp, maxBedTemp,
   temperatureActionPending, canSetTemperatures, canCooldown, onApplyPreset, onApplySingleHeaterPreset,
+  supportsHotendTemperature = true, supportsBedTemperature = true,
   showHeading = true, sensors, additionalRows, isOnline = true, reportedTemperatures, activeExtruderId, presetsDisabled = false,
 }: TemperatureControlSectionProps) {
   const [sending, setSending] = useState(false);
   const busy = temperatureActionPending || sending;
-  const disabled = busy || !canSetTemperatures;
+  const hasWritableHeater = supportsHotendTemperature || supportsBedTemperature;
+  const disabled = busy || !canSetTemperatures || !hasWritableHeater;
   const rows = [
-    { heater: 'hotend' as const, name: HEATER_LABELS.hotend, target: hotendTarget, current: hotendCurrent, max: maxHotendTemp },
-    { heater: 'bed' as const, name: HEATER_LABELS.bed, target: bedTarget, current: bedCurrent, max: maxBedTemp },
+    { heater: 'hotend' as const, name: HEATER_LABELS.hotend, target: hotendTarget, current: hotendCurrent, max: maxHotendTemp, writable: supportsHotendTemperature },
+    { heater: 'bed' as const, name: HEATER_LABELS.bed, target: bedTarget, current: bedCurrent, max: maxBedTemp, writable: supportsBedTemperature },
   ];
   return <div className="min-w-0">
     {showHeading && <h4 className="mb-1 text-xs font-medium text-pf-text-secondary">Temperatures</h4>}
     <div className="mb-1 flex items-center justify-end gap-1 max-md:mb-2 max-md:gap-2" data-temperature-toolbar>
       <Button type="button" variant="ghost" size="sm" aria-label="Cooldown" title="Cooldown"
-        disabled={busy || !canCooldown} className="h-8! min-h-8! w-8 p-0! max-md:min-h-11! max-md:w-11"
+        disabled={busy || !canCooldown || !hasWritableHeater} className="h-8! min-h-8! w-8 p-0! max-md:min-h-11! max-md:w-11"
         onClick={() => onApplyPreset('cooldown')} iconCenter={<SnowflakeIcon className="h-4 w-4" />} />
-      <TemperaturePresetMenu disabled={disabled || presetsDisabled} onApplyPreset={onApplyPreset} onApplySingleHeaterPreset={onApplySingleHeaterPreset} />
+      <TemperaturePresetMenu disabled={disabled || presetsDisabled} onApplyPreset={onApplyPreset} onApplySingleHeaterPreset={onApplySingleHeaterPreset}
+        supportsHotendTemperature={supportsHotendTemperature} supportsBedTemperature={supportsBedTemperature} />
     </div>
     <PrinterThermalTable>
       {rows.map(row => {
@@ -77,7 +82,7 @@ export function TemperatureControlSection({
           current={<span>{Number.isFinite(row.current) ? `${row.current!.toFixed(1)}°C` : ''}</span>}
           target={status => <PrinterValueControl label={`${row.name} target temperature`} current={Number.isFinite(row.target) ? row.target : undefined}
               min={Math.ceil(min)} max={max} step={1} allowZero={allowZero}
-              unit="°C" disabled={!canSetTemperatures} pending={busy} status={status} touchTarget
+              unit="°C" disabled={!canSetTemperatures || !row.writable} pending={busy} status={status} touchTarget
               onSubmit={async value => {
                 setSending(true);
                 try {

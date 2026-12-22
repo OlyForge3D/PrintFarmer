@@ -75,6 +75,21 @@ public record PrinterStatusDto(
     public DateTime? ObservationStartedAtUtc { get; init; }
 
     /// <summary>
+    /// Optional live source for interactive homing evidence on SignalR replay only.
+    /// This does not populate <see cref="HomedAxes"/> or verified-safety telemetry in the cache.
+    /// </summary>
+    [JsonIgnore]
+    private Func<string?>? ReadReplayHomedAxes { get; init; }
+
+    /// <summary>Attaches a reader for interactive homing evidence used only for client replay.</summary>
+    public PrinterStatusDto WithReplayHomedAxes(Func<string?> read) => this with { ReadReplayHomedAxes = read };
+
+    /// <summary>Projects client-only evidence without changing the cached observation.</summary>
+    public PrinterStatusDto ForClientReplay() => ReadReplayHomedAxes is { } read
+        ? this with { HomedAxes = (IsOnline ? read() : null) ?? string.Empty, ReadReplayHomedAxes = null }
+        : this;
+
+    /// <summary>
     /// Wall-clock seconds the active job had been running when the backend reported it, including
     /// pauses and pre-print heating, measured as of <see cref="ObservationStartedAtUtc"/> or later.
     /// Adapters populate this only from a backend metric verified to have those semantics; a metric

@@ -84,7 +84,7 @@ public class PrinterHub(
         PrinterStatusDto? status = statusCache.GetStatus(id);
         if (status != null)
         {
-            await Clients.Caller.SendAsync("printerupdated", status, Context.ConnectionAborted);
+            await Clients.Caller.SendAsync("printerupdated", status.ForClientReplay(), Context.ConnectionAborted);
         }
     }
 
@@ -115,7 +115,7 @@ public class PrinterHub(
         {
             await Clients.Caller.SendAsync(
                 "printerupdated",
-                status,
+                status.ForClientReplay(),
                 Context.ConnectionAborted);
         }
     }
@@ -171,7 +171,6 @@ public class PrinterHub(
                 Context.ConnectionAborted);
 
         var authorized = new List<string>(authorizedIds.Count);
-        var cachedStatuses = new List<PrinterStatusDto>(authorizedIds.Count);
         foreach (Guid id in candidateIds)
         {
             if (!authorizedIds.Contains(id))
@@ -181,17 +180,20 @@ public class PrinterHub(
 
             await Groups.AddToGroupAsync(Context.ConnectionId, AuthorizedHubGroups.Printer(id));
             authorized.Add(originalStringsById[id]);
-
-            PrinterStatusDto? status = statusCache.GetStatus(id);
-            if (status is not null)
-            {
-                cachedStatuses.Add(status);
-            }
         }
 
         // Replay every authorized printer's cached status in a single message instead of
         // one "printerupdated" frame per printer, so the client doesn't trade N subscribe
         // invokes for N status frames (issue #1764).
+        var cachedStatuses = new List<PrinterStatusDto>(authorizedIds.Count);
+        foreach (Guid id in candidateIds.Where(authorizedIds.Contains))
+        {
+            if (statusCache.GetStatus(id) is { } status)
+            {
+                cachedStatuses.Add(status.ForClientReplay());
+            }
+        }
+
         if (cachedStatuses.Count > 0)
         {
             await Clients.Caller.SendAsync("printerstatusesreplayed", cachedStatuses, Context.ConnectionAborted);

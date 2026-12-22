@@ -123,6 +123,45 @@ internal static class PrusaConnectLocalControlFixtures
         chamber: {"verb":"core.command.set_chamber_target_temp","key":"<key>","args":{"chamber.target_temp":"45"}}
         """;
 
+    /// <summary>
+    /// A sanitized <c>GET /api/v1/devices/{id}/capabilities</c> answer shaped like upstream
+    /// devicecapabilities.go; the chamber argument is omitted when <paramref name="chamberMaximum"/> is null.
+    /// </summary>
+    public static string CapabilityDescriptor(double? chamberMaximum, ulong epoch = 1, double? chamberMinimum = 0, string id = DeviceId)
+    {
+        var arguments = new List<Dictionary<string, object?>>();
+        if (chamberMaximum is not null)
+        {
+            var argument = new Dictionary<string, object?>
+            {
+                ["name"] = "chamber.target_temp",
+                ["key"] = "core.command.set_chamber_target_temp#chamber.target_temp",
+                ["type"] = "integer",
+                ["required"] = true,
+                ["maximum"] = chamberMaximum,
+                ["unit"] = "celsius",
+            };
+            if (chamberMinimum is not null)
+            {
+                argument["minimum"] = chamberMinimum;
+            }
+
+            arguments.Add(argument);
+        }
+
+        return JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["device_id"] = id,
+            ["capability_epoch"] = epoch,
+            ["profile_matched"] = true,
+            ["capabilities"] = new object[]
+            {
+                new Dictionary<string, object?> { ["key"] = "core.command.home", ["arguments"] = Array.Empty<object>() },
+                new Dictionary<string, object?> { ["key"] = "core.command.set_chamber_target_temp", ["arguments"] = arguments },
+            },
+        });
+    }
+
     /// <summary>A sanitized device record; <paramref name="callerVerbs"/> is omitted when null.</summary>
     public static string DeviceRecord(IEnumerable<string>? capabilities, IEnumerable<string>? callerVerbs = null, string id = DeviceId)
     {

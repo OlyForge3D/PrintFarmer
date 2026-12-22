@@ -1,4 +1,4 @@
-﻿// <copyright file="PrusaConnectLocalControlTests.cs" company="OlyForge3D">
+// <copyright file="PrusaConnectLocalControlTests.cs" company="OlyForge3D">
 // Copyright (c) OlyForge3D. All rights reserved.
 // </copyright>
 
@@ -119,16 +119,23 @@ public sealed class PrusaConnectLocalControlTests
         legacy.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task PrinterRefusalWithoutReason_IsRejected_WithDefaultCode()
+    [Theory]
+    [InlineData("""{"ok":false}""")]
+    [InlineData("""{"ok":false,"fault_code":"core.printer/TIMED_OUT"}""")]
+    [InlineData("""{"ok":false,"fault_code":"core.printer/OUTCOME_UNKNOWN"}""")]
+    [InlineData("""{"ok":false,"fault_code":"extension.vendor/COMMAND_REFUSED"}""")]
+    public async Task UnprovenPrinterRefusal_IsUnknown(string body)
     {
-        using var handler = new RecordingHandler(_ => Json("""{"ok":false}"""));
+        using var handler = new RecordingHandler(_ => Json(body));
         using var client = CreateClient(handler);
 
-        BackendControlOutcome outcome = await client.PauseWithOutcomeAsync(DeviceUrl);
+        PrusaConnectLocalCommandSubmission submission = await client.SendControlCommandAsync(
+            DeviceUrl, PrusaConnectLocalControlVerb.Home, null);
 
-        outcome.Status.Should().Be(BackendControlStatus.Rejected);
-        outcome.ErrorCode.Should().Be("core.printer/COMMAND_REFUSED_WITHOUT_REASON");
+        submission.Outcome.Status.Should().Be(BackendControlStatus.Unknown);
+        (await client.HomeAsync(DeviceUrl)).Should().BeFalse();
+        (await client.PauseWithOutcomeAsync(DeviceUrl)).Status.Should().Be(BackendControlStatus.Unknown);
+        handler.Requests.Should().HaveCount(3, "the typed control, manual control, and lifecycle call each send once");
     }
 
     [Theory]
@@ -260,7 +267,7 @@ public sealed class PrusaConnectLocalControlTests
     public async Task LongFaultText_IsBounded()
     {
         string reason = new('x', 5000);
-        using var handler = new RecordingHandler(_ => Json($$"""{"ok":false,"fault_code":"c","machine_reason":"{{reason}}"}"""));
+        using var handler = new RecordingHandler(_ => Json($$"""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"{{reason}}"}"""));
         using var client = CreateClient(handler);
 
         BackendControlOutcome outcome = await client.PauseWithOutcomeAsync(DeviceUrl);
@@ -366,8 +373,26 @@ public sealed class PrusaConnectLocalControlTests
         dto.SupportsBedTemperature.Should().BeTrue();
         dto.SupportsSpeedFactorControl.Should().BeTrue();
         dto.SupportsFlowFactorControl.Should().BeTrue();
+        dto.RuntimeFactorMinimumPercent.Should().Be(20);
+        dto.SupportsTemperatureControlDuringPrint.Should().BeTrue();
         dto.SupportsDisableMotors.Should().BeFalse();
         handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
+    }
+
+    [Fact]
+    public async Task Capabilities_HomeOnly_AdvertisesHomeButNotRelativeMovement()
+    {
+        using var handler = new RecordingHandler(_ => Json(PrusaConnectLocalControlFixtures.DeviceRecord(
+            ["core.command.home"])));
+        using var client = CreateClient(handler);
+
+        PrinterBackendCapabilitiesDto dto = await GetCapabilitiesAsync(client);
+
+        dto.SupportsMovement.Should().BeTrue();
+        dto.SupportsHoming.Should().BeTrue();
+        dto.SupportsRelativeMovement.Should().BeFalse();
+        dto.SupportedAxes.Should().BeEmpty();
+        dto.SupportsTemperatureControlDuringPrint.Should().BeFalse("no heater verb is declared");
     }
 
     [Fact]
@@ -449,13 +474,13 @@ public sealed class PrusaConnectLocalControlTests
     [MemberData(nameof(ControlWireContract))]
     public async Task Control_PostsOnlyItsVerbOnce_WithTextArgsFreshKeyAndBearer(string control, string verb, string expectedArgs)
     {
-        using var handler = new RecordingHandler(_ => Json("""{"ok":true,"command_id":"cmd-1"}"""));
+        using var handler = new RecordingHandler(WithChamberDescriptor(_ => Json("""{"ok":true,"command_id":"cmd-1"}""")));
         using var client = CreateClient(handler);
 
         bool accepted = await InvokeControlAsync(client, control, new PrinterCredential { ApiKey = " synthetic-token " });
 
         accepted.Should().BeTrue();
-        RecordedRequest request = handler.Requests.Should().ContainSingle().Subject;
+        RecordedRequest request = handler.Requests.Where(r => r.Method == HttpMethod.Post).Should().ContainSingle().Subject;
         request.Method.Should().Be(HttpMethod.Post);
         request.Uri.Should().Be(new Uri(Origin + CommandsPath.TrimStart('/')));
         request.Authorization.Should().Be(new AuthenticationHeaderValue("Bearer", "synthetic-token"));
@@ -483,7 +508,7 @@ public sealed class PrusaConnectLocalControlTests
     {
         _ = verb;
         _ = expectedArgs;
-        using var handler = new RecordingHandler(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Printer is busy"}"""));
+        using var handler = new RecordingHandler(WithChamberDescriptor(_ => Json("""{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Printer is busy"}""")));
         using var client = CreateClient(handler);
 
         Func<Task> act = async () => await InvokeControlAsync(client, control, new PrinterCredential());
@@ -491,7 +516,7 @@ public sealed class PrusaConnectLocalControlTests
         (await act.Should().ThrowAsync<PrinterBackendRejectedException>("the printer answered and refused"))
             .Which.Should().Match<PrinterBackendRejectedException>(e =>
                 e.Code == "core.printer/COMMAND_REFUSED" && e.Message.Contains("Printer is busy", StringComparison.Ordinal));
-        handler.Requests.Should().ContainSingle();
+        handler.Requests.Where(r => r.Method == HttpMethod.Post).Should().ContainSingle();
     }
 
     [Fact]
@@ -556,8 +581,6 @@ public sealed class PrusaConnectLocalControlTests
             async () => await client.SetSensorValueAsync(DeviceUrl, "fan", PrinterSensorQuantity.TargetTemperature, 40, null),
             async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.FanSpeed, 40, null),
             async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 40.5, null),
-            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 81, null),
-            async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, -1, null),
         ];
 
         for (int i = 0; i < unsendable.Length; i++)
@@ -581,10 +604,11 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Theory]
-    [InlineData(true, null)]
-    [InlineData(false, null)]
-    [InlineData(true, "core.command.pause_print")]
-    public void ChamberSensor_IsWritable_OnlyWhenTheDeviceAndCallerAcceptTheTargetArgument(bool withArgument, string? onlyCallerVerb)
+    [InlineData(true, null, true)]
+    [InlineData(false, null, true)]
+    [InlineData(true, "core.command.pause_print", true)]
+    [InlineData(true, null, false)]
+    public void ChamberSensor_IsWritable_OnlyWhenTheDeviceAndCallerAcceptTheTargetArgument(bool withArgument, string? onlyCallerVerb, bool rangeKnown)
     {
         string[] capabilities = PrusaConnectLocalControlFixtures.CoreOneCapabilities
             .Where(c => withArgument || c != "core.command.set_chamber_target_temp#chamber.target_temp")
@@ -592,7 +616,11 @@ public sealed class PrusaConnectLocalControlTests
         DateTime observedAt = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
 
         IReadOnlyList<PrinterSensorDto> sensors = PrusaConnectLocalSensors.Build(
-            ChamberState(31.5, 40), capabilities, onlyCallerVerb is null ? null : [onlyCallerVerb], observedAt);
+            ChamberState(31.5, 40),
+            capabilities,
+            onlyCallerVerb is null ? null : [onlyCallerVerb],
+            rangeKnown ? new PrusaConnectLocalChamberTargetRange(0, 55, 1) : null,
+            observedAt);
 
         PrinterSensorDto chamber = sensors.Should().ContainSingle().Subject;
         chamber.Should().BeEquivalentTo(new PrinterSensorDto("chamber", "Chamber", PrinterSensorKind.Chamber)
@@ -603,10 +631,83 @@ public sealed class PrusaConnectLocalControlTests
                 new(PrinterSensorQuantity.TargetTemperature, PrinterSensorValue.FromNumber(40), PrinterSensorUnit.Celsius),
             ],
             LastUpdated = observedAt,
-            Writable = withArgument && onlyCallerVerb is null
-                ? [new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 80, 1, PrinterSensorUnit.Celsius)]
+            Writable = withArgument && onlyCallerVerb is null && rangeKnown
+                ? [new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 55, 1, PrinterSensorUnit.Celsius)]
                 : [],
         });
+    }
+
+    public static TheoryData<string, ulong?, int?, int?> ChamberDescriptorRanges => new()
+    {
+        // descriptor JSON, expected epoch, expected min, expected max (null = no range)
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55), 1UL, 0, 55 }, // CORE One profile
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(60), 1UL, 0, 60 }, // CORE One L profile
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(80, chamberMinimum: -80), null, 0, 80 }, // magnitude-only baseline
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55.5, chamberMinimum: 0.5), 1UL, 1, 55 },
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55, epoch: 2), 1UL, null, null }, // another session
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(null), 1UL, null, null }, // argument not described
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace("\"maximum\":55,", "", StringComparison.Ordinal), 1UL, null, null },
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace("celsius", "percent", StringComparison.Ordinal), 1UL, null, null },
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace(",\"capability_epoch\":1", "", StringComparison.Ordinal), null, null, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(ChamberDescriptorRanges))]
+    public void ChamberTargetRange_ComesOnlyFromTheLiveDescriptorOfTheCurrentEpoch(string json, ulong? expectedEpoch, int? min, int? max)
+    {
+        PclDeviceCapabilities descriptor = JsonSerializer.Deserialize<PclDeviceCapabilities>(json, PclJson.Options)!;
+
+        PrusaConnectLocalChamberTargetRange? range = PrusaConnectLocalSensors.ReadChamberTargetRange(descriptor, expectedEpoch);
+
+        if (max is null)
+        {
+            range.Should().BeNull();
+        }
+        else
+        {
+            range.Should().NotBeNull();
+            range!.Minimum.Should().Be(min);
+            range.Maximum.Should().Be(max);
+        }
+    }
+
+    [Theory]
+    [InlineData(56, false)]
+    [InlineData(55, true)]
+    [InlineData(-1, false)]
+    public async Task SetChamberTarget_IsSentOnlyWithinTheLiveDescriptorRange(double value, bool sent)
+    {
+        using var handler = new RecordingHandler(WithChamberDescriptor(_ => Json("""{"ok":true}""")));
+        using var client = CreateClient(handler);
+
+        Func<Task<bool>> act = async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, value, null);
+
+        if (sent)
+        {
+            (await act()).Should().BeTrue();
+        }
+        else
+        {
+            (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
+                .Which.Message.Should().Contain("0 to 55");
+        }
+
+        handler.Requests.Select(r => r.Method).Should().Equal(sent ? [HttpMethod.Get, HttpMethod.Post] : [HttpMethod.Get]);
+        handler.Requests[0].Uri.AbsolutePath.Should().EndWith("/capabilities");
+    }
+
+    [Fact]
+    public async Task SetChamberTarget_WithoutADescriptor_IsNotSent()
+    {
+        using var handler = new RecordingHandler(r => r.Method == HttpMethod.Get
+            ? Problem(HttpStatusCode.NotFound, "core.http/NOT_FOUND")
+            : throw new InvalidOperationException("No command expected."));
+        using var client = CreateClient(handler);
+
+        Func<Task> act = async () => await client.SetSensorValueAsync(DeviceUrl, "chamber", PrinterSensorQuantity.TargetTemperature, 40, null);
+
+        await act.Should().ThrowAsync<PrinterBackendRejectedException>();
+        handler.Requests.Should().ContainSingle().Which.Method.Should().Be(HttpMethod.Get);
     }
 
     [Fact]
@@ -616,9 +717,10 @@ public sealed class PrusaConnectLocalControlTests
                 new Dictionary<string, JsonElement> { ["/temperature/bed"] = JsonSerializer.SerializeToElement(60) },
                 PrusaConnectLocalControlFixtures.CoreOneCapabilities,
                 null,
+                new PrusaConnectLocalChamberTargetRange(0, 55, 1),
                 DateTime.UtcNow)
             .Should().BeEmpty();
-        PrusaConnectLocalSensors.Build(null, PrusaConnectLocalControlFixtures.CoreOneCapabilities, null, DateTime.UtcNow)
+        PrusaConnectLocalSensors.Build(null, PrusaConnectLocalControlFixtures.CoreOneCapabilities, null, new PrusaConnectLocalChamberTargetRange(0, 55, 1), DateTime.UtcNow)
             .Should().BeEmpty();
     }
 
@@ -628,7 +730,7 @@ public sealed class PrusaConnectLocalControlTests
         var clock = new ManualTimeProvider();
         var evidence = new PrusaConnectLocalHomingEvidence(clock);
         bool accept = true;
-        using var handler = new RecordingHandler(_ => Json(accept ? """{"ok":true}""" : """{"ok":false}"""));
+        using var handler = new RecordingHandler(_ => Json(accept ? """{"ok":true}""" : """{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}"""));
         using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
         {
             HomingEvidence = evidence,
@@ -655,6 +757,45 @@ public sealed class PrusaConnectLocalControlTests
         using var client = new PrusaConnectLocalClient(new HttpClient(), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true);
 
         ((ISupportsRuntimeFactorControl)client).RuntimeFactorStepPercent.Should().Be(1);
+        ((ISupportsRuntimeFactorControl)client).RuntimeFactorMinimumPercent.Should().Be(20);
+    }
+
+    [Theory]
+    [InlineData("speed")]
+    [InlineData("flow")]
+    public async Task RuntimeFactorBelowTwentyPercent_IsRejected_WithoutBeingSent(string factor)
+    {
+        using var handler = new RecordingHandler(_ => throw new InvalidOperationException("No request expected."));
+        using var client = CreateClient(handler);
+
+        Func<Task<bool>> act = factor == "speed"
+            ? async () => await client.SetSpeedFactorAsync(DeviceUrl, 19, null)
+            : async () => await client.SetFlowFactorAsync(DeviceUrl, 19, null);
+
+        (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
+            .Which.Should().Match<PrinterBackendRejectedException>(e =>
+                e.Code == "pcl_command_not_sendable" && e.Message.Contains("whole percents from 20 to 200", StringComparison.Ordinal));
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("speed", 20, "20")]
+    [InlineData("speed", 200, "200")]
+    [InlineData("flow", 20, "20")]
+    [InlineData("flow", 200, "200")]
+    public async Task RuntimeFactorAtTheRangeEdges_IsSent(string factor, double percent, string expectedArg)
+    {
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true}"""));
+        using var client = CreateClient(handler);
+
+        bool sent = factor == "speed"
+            ? await client.SetSpeedFactorAsync(DeviceUrl, percent, null)
+            : await client.SetFlowFactorAsync(DeviceUrl, percent, null);
+
+        sent.Should().BeTrue();
+        RecordedRequest post = handler.Requests.Should().ContainSingle(r => r.Method == HttpMethod.Post).Subject;
+        using JsonDocument body = JsonDocument.Parse(post.Body!);
+        body.RootElement.GetProperty("args").GetProperty(factor).GetString().Should().Be(expectedArg);
     }
 
     [Fact]
@@ -666,7 +807,7 @@ public sealed class PrusaConnectLocalControlTests
         {
             HomingEvidence = evidence,
         };
-        evidence.RecordHomed(new Uri(Origin), Guid.Parse(DeviceId), "xyz");
+        SeedHomed(evidence, new Uri(Origin), Guid.Parse(DeviceId));
 
         (await client.HomeAsync(DeviceUrl)).Should().BeFalse();
 
@@ -683,13 +824,38 @@ public sealed class PrusaConnectLocalControlTests
         {
             HomingEvidence = evidence,
         };
-        evidence.RecordHomed(new Uri(Origin), Guid.Parse(DeviceId), "xyz");
+        SeedHomed(evidence, new Uri(Origin), Guid.Parse(DeviceId));
 
         Func<Task> act = async () => await client.HomeAsync(DeviceUrl, null, cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         handler.Calls.Should().Be(1, "the home was in flight when it was cancelled");
         evidence.GetHomedAxes(new Uri(Origin), Guid.Parse(DeviceId)).Should().BeNull("its delivery is unknown");
+    }
+
+    [Fact]
+    public async Task HomeAsync_AcceptanceAfterInvalidation_DoesNotRestoreOldAxes()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new AwaitingHomeHandler(entered, released);
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+
+        Task<bool> home = client.HomeAsync(DeviceUrl);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        evidence.Invalidate(origin, device);
+        evidence.ObserveState(origin, device, "idle");
+        SeedHomed(evidence, origin, device, "z");
+        released.SetResult();
+
+        (await home).Should().BeTrue("the command was accepted even though its evidence is stale");
+        evidence.GetHomedAxes(origin, device).Should().Be("z", "the old response must not restore X and Y in the new generation");
     }
 
     [Theory]
@@ -707,7 +873,7 @@ public sealed class PrusaConnectLocalControlTests
         var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
         Uri origin = new(Origin);
         Guid device = Guid.Parse(DeviceId);
-        evidence.RecordHomed(origin, device, "xyz");
+        SeedHomed(evidence, origin, device);
 
         evidence.ObserveState(origin, device, state);
 
@@ -721,7 +887,7 @@ public sealed class PrusaConnectLocalControlTests
         var evidence = new PrusaConnectLocalHomingEvidence(clock);
         Uri origin = new(Origin);
         Guid device = Guid.Parse(DeviceId);
-        evidence.RecordHomed(origin, device, "xyz");
+        SeedHomed(evidence, origin, device);
 
         clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace - TimeSpan.FromSeconds(1));
         evidence.ObserveState(origin, device, "busy");
@@ -735,11 +901,30 @@ public sealed class PrusaConnectLocalControlTests
         clock.Advance(PrusaConnectLocalHomingEvidence.Lifetime);
         evidence.GetHomedAxes(origin, device).Should().BeNull("evidence is bounded because PCL reports no motors-off signal");
 
-        evidence.RecordHomed(origin, device, "xyz");
+        SeedHomed(evidence, origin, device);
         clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
         evidence.ObserveState(origin, device, "busy");
         evidence.GetHomedAxes(origin, device).Should().BeNull("an unexplained busy state may be motion PrintFarmer did not send");
     }
+
+    [Fact]
+    public void ObserveState_WhenNewHomeReplacesInspectedEntry_DoesNotRemoveIt()
+    {
+        var clock = new ManualTimeProvider();
+        var evidence = new PrusaConnectLocalHomingEvidence(clock);
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        SeedHomed(evidence, origin, device, "z");
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
+        clock.OnNextRead = () => SeedHomed(evidence, origin, device, "xy");
+
+        evidence.ObserveState(origin, device, "busy");
+
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz", "only the old entry was evaluated as unexplained motion");
+    }
+
+    private static void SeedHomed(PrusaConnectLocalHomingEvidence evidence, Uri origin, Guid device, string axes = "xyz") =>
+        evidence.RecordHomed(origin, device, axes, evidence.CaptureGeneration(origin, device));
 
     private static Dictionary<string, JsonElement> ChamberState(double temperature, double target) => new(StringComparer.Ordinal)
     {
@@ -752,7 +937,15 @@ public sealed class PrusaConnectLocalControlTests
     {
         private DateTimeOffset _now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
 
-        public override DateTimeOffset GetUtcNow() => _now;
+        public Action? OnNextRead { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Action? onRead = OnNextRead;
+            OnNextRead = null;
+            onRead?.Invoke();
+            return _now;
+        }
 
         public void Advance(TimeSpan by) => _now += by;
     }
@@ -792,6 +985,19 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
+    public async Task SetTemperatures_RefusedBed_AfterPendingNozzle_IsUnknownNotRejected()
+    {
+        int call = 0;
+        using var handler = new RecordingHandler(_ => Json(call++ == 0
+            ? """{"ok":true,"pending":true}"""
+            : """{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Bed fault"}"""));
+        using var client = CreateClient(handler);
+
+        (await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60)).Should().BeFalse();
+        handler.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task SetTemperatures_LostBed_AfterAcceptedNozzle_IsUnknownNotRejected()
     {
         int call = 0;
@@ -819,7 +1025,7 @@ public sealed class PrusaConnectLocalControlTests
     [Fact]
     public async Task ControlRequests_MatchWireSnapshot()
     {
-        using var handler = new RecordingHandler(_ => Json("""{"ok":true}"""));
+        using var handler = new RecordingHandler(WithChamberDescriptor(_ => Json("""{"ok":true}""")));
         using var client = CreateClient(handler);
         List<string> lines = [];
 
@@ -849,6 +1055,7 @@ public sealed class PrusaConnectLocalControlTests
             SupportsHomingXY = true,
             SupportsHomingZ = true,
             SupportsBedTemperature = true,
+            SupportsTemperatureControlDuringPrint = true,
         });
     }
 
@@ -917,6 +1124,12 @@ public sealed class PrusaConnectLocalControlTests
             _ => throw new ArgumentOutOfRangeException(nameof(operation)),
         };
 
+    /// <summary>Answers capability descriptor reads with a CORE One chamber range (0-55 °C); everything else goes to <paramref name="respond"/>.</summary>
+    private static Func<HttpRequestMessage, HttpResponseMessage> WithChamberDescriptor(Func<HttpRequestMessage, HttpResponseMessage> respond) =>
+        request => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/capabilities", StringComparison.Ordinal)
+            ? Json(PrusaConnectLocalControlFixtures.CapabilityDescriptor(55))
+            : respond(request);
+
     private static PrusaConnectLocalClient CreateClient(HttpMessageHandler handler) =>
         new(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true);
 
@@ -956,6 +1169,16 @@ public sealed class PrusaConnectLocalControlTests
             onEntered?.Invoke();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    private sealed class AwaitingHomeHandler(TaskCompletionSource entered, TaskCompletionSource released) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            entered.SetResult();
+            await released.Task.WaitAsync(cancellationToken);
+            return Json("""{"ok":true}""");
         }
     }
 }

@@ -1344,18 +1344,25 @@ final class PrinterControlsViewModel: ObservableObject {
     private func runtimeFactorTarget(_ factor: RuntimeFactor, by delta: Double) -> Double? {
         RuntimeFactor.steppedPercent(
             from: runtimeFactorPercent(factor), delta: delta,
-            granularity: capabilities?.runtimeFactorStepPercent ?? RuntimeFactor.defaultGranularityPercent
+            granularity: capabilities?.runtimeFactorStepPercent ?? RuntimeFactor.defaultGranularityPercent,
+            minimum: runtimeFactorMinimumPercent
         )
+    }
+
+    private var runtimeFactorMinimumPercent: Double {
+        capabilities?.runtimeFactorMinimumPercent ?? RuntimeFactor.minimumPercent
     }
 
     func setRuntimeFactor(_ factor: RuntimeFactor, percent: Double) async {
         let command = ControlCommand(kind: .runtimeFactor(factor, percent: percent), startedAt: clock())
         guard beginCommand(command) else { return }
         defer { endCommand(command) }
-        guard supportsRuntimeFactor(factor), RuntimeFactor.isValidPercent(percent) else {
+        let minimum = RuntimeFactor.minimum(runtimeFactorMinimumPercent)
+        guard supportsRuntimeFactor(factor), RuntimeFactor.isValidPercent(percent, minimum: minimum) else {
             setError(
                 command: command,
-                message: "\(factor.title) requires confirmed backend support and a value from 1 to 200 percent.",
+                message: "\(factor.title) requires confirmed backend support and a value from "
+                    + "\(minimum.formatted()) to 200 percent.",
                 isRetryable: false
             )
             return
