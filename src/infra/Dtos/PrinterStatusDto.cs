@@ -77,6 +77,7 @@ public record PrinterStatusDto(
     /// <summary>
     /// Optional live source for interactive homing evidence on SignalR replay only.
     /// This does not populate <see cref="HomedAxes"/> or verified-safety telemetry in the cache.
+    /// Record equality includes this delegate, so do not compare whole statuses to detect changes.
     /// </summary>
     [JsonIgnore]
     private Func<string?>? ReadReplayHomedAxes { get; init; }

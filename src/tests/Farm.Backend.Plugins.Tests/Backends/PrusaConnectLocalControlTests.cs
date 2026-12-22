@@ -649,6 +649,8 @@ public sealed class PrusaConnectLocalControlTests
         { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace("\"maximum\":55,", "", StringComparison.Ordinal), 1UL, null, null },
         { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace("celsius", "percent", StringComparison.Ordinal), 1UL, null, null },
         { PrusaConnectLocalControlFixtures.CapabilityDescriptor(55).Replace(",\"capability_epoch\":1", "", StringComparison.Ordinal), null, null, null },
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(80, profileMatched: false), 1UL, null, null }, // driver baseline only
+        { PrusaConnectLocalControlFixtures.CapabilityDescriptor(80, profileMatched: null), 1UL, null, null },
     };
 
     [Theory]

@@ -340,8 +340,11 @@ as `1`. A Prusa Connect Local write below 20% is not sent and answers `409` with
 | `POST /api/printers/{id}/speed-factor` | `{"percent": 125}` | Speed multiplier 1.25, flow unchanged |
 | `POST /api/printers/{id}/flow-factor` | `{"percent": 87.5}` | Extrusion multiplier 0.875, speed unchanged |
 
-Both accept finite **1 through 200 percent**, inclusive, with at most two decimal
-places; `100` restores the normal multiplier. These are conservative application
+Both share a validation envelope of finite **1 through 200 percent**, inclusive, with at most two decimal
+places; `100` restores the normal multiplier. A backend can narrow it: the capabilities
+response's `runtimeFactorMinimumPercent` and `runtimeFactorStepPercent` (for example, Prusa
+Connect Local accepts whole percents from 20 only) take precedence, and values outside them are
+refused without being sent. These are conservative application
 write limits, not firmware limits or a guarantee of print quality/safety on every
 machine. Klipper accepts positive percentages without an upper bound. Readback
 may legitimately exceed the application's write range after an external change;

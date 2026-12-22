@@ -21,7 +21,8 @@ internal static class PrusaConnectLocalSensors
     /// Reads the chamber target range from the server's resolved descriptor. The server refuses a
     /// value outside it before the driver is reached, and profiles cap it per model (CORE One 55 °C,
     /// CORE One L 60 °C in prusa3d/prusa-connect 8e1f3838 bounds.json), so no range is assumed: a
-    /// descriptor from another session, or one without a whole-degree maximum, yields null.
+    /// descriptor from another session or an unmatched profile (the generic driver baseline), or one
+    /// without a whole-degree maximum, yields null.
     /// </summary>
     /// <param name="descriptor">The device's capability descriptor.</param>
     /// <param name="expectedEpoch">The device record's capability epoch; null accepts the descriptor's own.</param>
@@ -29,8 +30,10 @@ internal static class PrusaConnectLocalSensors
     internal static PrusaConnectLocalChamberTargetRange? ReadChamberTargetRange(PclDeviceCapabilities? descriptor, ulong? expectedEpoch)
     {
         if (descriptor?.CapabilityEpoch is not { } epoch ||
-            (expectedEpoch is not null && expectedEpoch != epoch))
+            (expectedEpoch is not null && expectedEpoch != epoch) ||
+            descriptor.ProfileMatched != true)
         {
+            // Without a matched profile the driver baseline applies, which is not a per-model limit.
             return null;
         }
 

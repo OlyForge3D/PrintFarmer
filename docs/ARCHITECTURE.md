@@ -735,7 +735,7 @@ App
      target is writable (whole degrees, 0 turns heating off) only when the device lists
      `core.command.set_chamber_target_temp` with its `chamber.target_temp` argument, the caller
      may send that verb, and the device's live descriptor (`GET /api/v1/devices/{id}/capabilities`)
-     for the current `capability_epoch` gives that argument a maximum. The advertised range and
+     for the current `capability_epoch` reports a matched profile (`profile_matched: true`) and gives that argument a maximum. The advertised range and
      the send-time check both come from that descriptor, because PCL profiles cap it per model
      (CORE One 55 °C, CORE One L 60 °C); a missing, failed or stale descriptor leaves the target
      read-only and nothing is sent. PCL reports no homed-axes state, so an Accepted `core.command.home`

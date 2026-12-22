@@ -127,7 +127,7 @@ internal static class PrusaConnectLocalControlFixtures
     /// A sanitized <c>GET /api/v1/devices/{id}/capabilities</c> answer shaped like upstream
     /// devicecapabilities.go; the chamber argument is omitted when <paramref name="chamberMaximum"/> is null.
     /// </summary>
-    public static string CapabilityDescriptor(double? chamberMaximum, ulong epoch = 1, double? chamberMinimum = 0, string id = DeviceId)
+    public static string CapabilityDescriptor(double? chamberMaximum, ulong epoch = 1, double? chamberMinimum = 0, string id = DeviceId, bool? profileMatched = true)
     {
         var arguments = new List<Dictionary<string, object?>>();
         if (chamberMaximum is not null)
@@ -149,17 +149,22 @@ internal static class PrusaConnectLocalControlFixtures
             arguments.Add(argument);
         }
 
-        return JsonSerializer.Serialize(new Dictionary<string, object?>
+        var descriptor = new Dictionary<string, object?>
         {
             ["device_id"] = id,
             ["capability_epoch"] = epoch,
-            ["profile_matched"] = true,
             ["capabilities"] = new object[]
             {
                 new Dictionary<string, object?> { ["key"] = "core.command.home", ["arguments"] = Array.Empty<object>() },
                 new Dictionary<string, object?> { ["key"] = "core.command.set_chamber_target_temp", ["arguments"] = arguments },
             },
-        });
+        };
+        if (profileMatched is not null)
+        {
+            descriptor["profile_matched"] = profileMatched;
+        }
+
+        return JsonSerializer.Serialize(descriptor);
     }
 
     /// <summary>A sanitized device record; <paramref name="callerVerbs"/> is omitted when null.</summary>
