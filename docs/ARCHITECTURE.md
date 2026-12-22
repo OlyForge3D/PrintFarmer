@@ -238,7 +238,7 @@ LibrarySyncChange (append-only sync journal + tombstones)
 **Soft Deletes**: All major entities have `IsActive` boolean flag for soft deletion  
 **Timestamps**: All entities track `CreatedAt` and `ModifiedAt` in UTC  
 **Normalization**: Printer counts denormalized on Location for performance  
-**Encryption**: API keys encrypted at rest in database  
+**Encryption**: Printer API keys and passwords and webhook secrets are encrypted at rest in the database. At startup, legacy plaintext values are protected once; values that cannot be decrypted or stored are left unchanged, counted in the startup log, and flagged (without values or counts) by the `credential-encryption` health check. The check reflects the latest startup run: after re-entering flagged credentials, restart PrintFarmer to clear it. The run has a two-minute budget and never blocks startup; an unfinished run is reported as degraded. Docker deployments must set `DATAPROTECTION_KEYS_PATH` to the persistent key volume so protected values survive container recreation  
 **Cross-Context References**: Some entities (e.g. `ModelCollectionMembership.ModelId`, `OwnerUserId`) reference records owned by another bounded context/DbContext. These are stored as plain GUIDs with **no EF foreign key**; existence is validated at the service layer through the model query abstraction, following the tag/context-boundary precedent.
 
 #### Library Sync Journal (issue #844)
@@ -662,6 +662,9 @@ App
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
    - Authentication: when the server requires it, store the bearer token in the printer's
      API key field. It is sent as `Authorization: Bearer <token>` and is never logged.
+   - *Open printer* links to the server's printer page, `<origin>/printers/<device-uuid>`, on
+     the server's own scheme and port. Switching a printer to PCL clears the earlier backend's
+     web UI port; undoing the switch restores it.
    - Reads are GET-only through the vetted egress client. The plugin reads devices, jobs, job
      history, storages, files and thumbnails. It never requests a file-list refresh.
    - Lifecycle controls (pinned to the PCL v0.1.0-beta.4 command contract): Pause, Resume and
@@ -748,12 +751,44 @@ App
      1. `GET .../storages` picks the printer's writable `usb` storage, else the first other
         writable storage. No writable storage, too little reported free space or a failed read
         fails before start.
-     2. `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code with an
-        exact `Content-Length` (non-seekable content is buffered first). `replace` matches the
+     2. `GET .../devices/<id>` reads the printer's capabilities. A printer that declares both
+        `core.feature.file_upload` and `core.feature.file_upload_sequential` takes the file
+        straight: `PUT .../files/content?path=<storage>/<name>&replace=true` streams the G-code
+        with an exact `Content-Length` (non-seekable content is buffered first). Buddy firmware
+        never declares the sequential feature (upstream ADR-20261202-jw7), and PCL
+        refuses that route for it with 409 `core.printer/CAPABILITY_NOT_SUPPORTED` (issue #4299),
+        so for such printers the file is staged like the PCL web UI does:
+        `GET /api/v1/storages` picks the first server storage with `write: true` whose
+        `allowed_extensions` is empty or contains the file's extension (none fails before start),
+        `PUT /api/v1/storages/<storage>/content?path=<name>&temporary=true` uploads a temporary
+        copy, and `POST .../files` (`send-device-file`, `{ path, source, storage, replace: true }`)
+        asks the server once to send it to the printer. The server deletes the temporary copy
+        after the transfer. `replace` matches the
         same-name overwrite of the other backends, so the landed path equals the name the
         dispatch attempt persisted. The upload cannot start a print, so any refusal, timeout or
         transport loss here is **FailedBeforeStart**, and so is a transfer that did not end
         `done` with every byte relayed at the requested path. A `warning` is logged, not failed.
+        Refusals are logged at warning level with structured fields: HTTP status and the PCL
+        problem `code`, `title`, `detail` and `status` (and `fault_code`/`machine_reason` for a
+        refused start); the token is never logged. The client sets a PrintFarmer-authored
+        `UploadAndPrintFailureReason` (401 token rejected, 403 not permitted,
+        `TRANSFER_REFUSED`/too little space, no printer storage, no staging storage,
+        `CAPABILITY_NOT_SUPPORTED`). `IDispatchClaimService.ReleaseClaimOnBackendRejectionAsync`
+        records a fixed sentence for it that names the printer and the failed step, for example
+        *"Upload to col1 failed: its Prusa Connect Local server did not accept the API token.
+        Update the token under Edit server, then start the job again."* No backend text is
+        persisted or shown, and the queue and *Queue & Start* errors show that sentence without
+        the `backend_rejected` code. A 403 says only that the server refused the upload.
+        Refused storage and device reads (`GET /api/v1/storages`, the device GET) are mapped and
+        logged the same way.
+
+        **Token permissions.** The PCL API token is configured on the server (*Edit server*).
+        Upstream source requires `operate` on the printer plus `write_storage` (uploads) and
+        `read_storage` (sending a staged copy) on the storage kind. The cause of the 403
+        observed in issue #4299 with an Admin account and an Operate token is **unconfirmed**;
+        the logged problem document should identify it. The token travels as
+        `Authorization: Bearer`; PCL also accepts its own `pcl_` tokens in `X-Api-Key`, which
+        PrintFarmer does not use.
      3. `POST .../commands` with `core.command.start_print`, `args.path` set to the landed path
         and a fresh idempotency key, sent once and never retried. HTTP 200 with `ok: true` is
         **Accepted** and reports the landed path as the backend file identity (the command id is

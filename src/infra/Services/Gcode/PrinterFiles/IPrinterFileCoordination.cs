@@ -38,6 +38,51 @@ public interface IPrinterFileAccessService
         IReadOnlyCollection<Guid> gcodeFileIds,
         PrinterGroupAccessLevel minimumAccess = PrinterGroupAccessLevel.View,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Set-based operation-history authority. For each candidate,
+    /// <see cref="PrinterFileHistoryAuthority.Allows"/> equals <see cref="CanReadAsync"/> (Copy) or
+    /// <see cref="CanActAsync"/> (Queue) on its printers, and, when it names a local asset,
+    /// <see cref="CanAccessLocalAsync"/> at View (Copy) or Submit (Queue). Uses a bounded number of
+    /// queries independent of the candidate count and never caches authority across calls.
+    /// </summary>
+    Task<PrinterFileHistoryAuthority> GetHistoryAuthorityAsync(
+        Guid actorId,
+        IReadOnlyCollection<PrinterFileHistoryCandidate> candidates,
+        CancellationToken ct = default);
+}
+
+/// <summary>The authorization-relevant shape of one Copy or Queue history row.</summary>
+public sealed record PrinterFileHistoryCandidate(
+    PrinterFileAction Action,
+    Guid SourcePrinterId,
+    Guid? DestinationPrinterId,
+    Guid? GcodeFileId);
+
+/// <summary>Operation-history authority for one actor at one point in time.</summary>
+public sealed record PrinterFileHistoryAuthority(
+    IReadOnlySet<Guid> Readable,
+    IReadOnlySet<Guid> QueueDestinations,
+    IReadOnlySet<Guid> ViewableLocal,
+    IReadOnlySet<Guid> SubmittableLocal)
+{
+    public static PrinterFileHistoryAuthority None { get; } =
+        new(new HashSet<Guid>(), new HashSet<Guid>(), new HashSet<Guid>(), new HashSet<Guid>());
+
+    public bool Allows(PrinterFileHistoryCandidate candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        return candidate.Action switch
+        {
+            PrinterFileAction.Copy => Readable.Contains(candidate.SourcePrinterId) &&
+                (candidate.GcodeFileId is not Guid copied || ViewableLocal.Contains(copied)),
+            PrinterFileAction.Queue => Readable.Contains(candidate.SourcePrinterId) &&
+                candidate.DestinationPrinterId is Guid destination &&
+                QueueDestinations.Contains(destination) &&
+                (candidate.GcodeFileId is not Guid queued || SubmittableLocal.Contains(queued)),
+            _ => false,
+        };
+    }
 }
 
 /// <summary>Per-printer catalog authority for one actor at one point in time.</summary>

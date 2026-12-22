@@ -146,7 +146,7 @@ struct BarcodeIntakeView: View {
             .accessibilityIdentifier("barcodeIntake.list")
             .navigationTitle("Barcode Intake")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+            .accessibilitySizedTitleDisplayMode()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -256,12 +256,26 @@ private struct UnknownBarcodeView: View {
 
     private let selectionTint = Color.adaptive(light: "#047857", dark: "#6ee7b7")
 
+    private var totalWeightMessage: String? { FilamentEntryRules.totalWeightMessage(for: totalWeightG) }
+
+    private var spoolWeightMessage: String? { FilamentEntryRules.spoolWeightMessage(for: spoolWeightG) }
+
+    private var densityMessage: String? { FilamentEntryRules.densityMessage(for: densityGPerCm3) }
+
+    private var diameterMessage: String? { FilamentEntryRules.diameterMessage(for: diameterMm) }
+
     private var canCreateFilament: Bool {
         !filamentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !selectedMaterial.isEmpty
-            && densityGPerCm3 > 0
-            && diameterMm > 0
+            && densityMessage == nil
+            && diameterMessage == nil
+            && totalWeightMessage == nil
+            && spoolWeightMessage == nil
     }
+
+    /// Entries are fixed while saving and once the filament exists: a retry reuses that
+    /// filament, so later edits would be ignored or could block the retry.
+    private var isNewFilamentLocked: Bool { isSaving || createdFilament != nil }
 
     var body: some View {
         NavigationStack {
@@ -398,12 +412,7 @@ private struct UnknownBarcodeView: View {
             .onChange(of: selection.material) { _, _ in clearFailedSelection() }
             .onChange(of: selection.vendor) { _, _ in clearFailedSelection() }
             .onChange(of: selection.filamentId) { _, _ in clearFailedSelection() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Skip") { dismiss() }
-                        .disabled(isSaving)
-                }
-            }
+            .opaqueDismissToolbarItem("Skip", isEnabled: !isSaving) { dismiss() }
             .task {
                 guard !isLoading else { return }
                 isLoading = true
@@ -416,6 +425,7 @@ private struct UnknownBarcodeView: View {
         Section("New Filament") {
             if materials.isEmpty {
                 TextField("Material (e.g. PLA, PETG)", text: $selectedMaterial)
+                    .disabled(isNewFilamentLocked)
                     .accessibilityIdentifier("mapBarcode.material")
             } else {
                 Picker("Material", selection: $selectedMaterial) {
@@ -429,6 +439,7 @@ private struct UnknownBarcodeView: View {
                 .onChange(of: selectedMaterial) { _, newMaterial in
                     applyMaterialDensity(for: newMaterial)
                 }
+                .disabled(isNewFilamentLocked)
                 .accessibilityIdentifier("mapBarcode.material")
             }
 
@@ -444,70 +455,61 @@ private struct UnknownBarcodeView: View {
                         Text(vendor.name).tag(Optional(vendor.id))
                     }
                 }
+                .disabled(isNewFilamentLocked)
             }
 
             TextField("Filament Name", text: $filamentName)
+                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
+                .disabled(isNewFilamentLocked)
             TextField("Color Hex", text: $colorHex)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 #endif
                 .autocorrectionDisabled()
+                .foregroundStyle(isNewFilamentLocked ? Color.pfTextSecondary : Color.primary)
+                .disabled(isNewFilamentLocked)
 
-            HStack {
-                Text("Total Weight")
-                Spacer()
-                TextField("grams", value: $totalWeightG.weightEntry, format: WeightEntryFormat())
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            MeasurementEntryRow(
+                title: "Total Weight",
+                accessibilityLabel: "Total weight in grams",
+                value: $totalWeightG,
+                message: totalWeightMessage,
+                identifier: "mapBarcode.totalWeight"
+            )
+            .disabled(isNewFilamentLocked)
 
-            HStack {
-                Text("Spool Weight")
-                Spacer()
-                TextField("grams", value: $spoolWeightG.weightEntry, format: WeightEntryFormat())
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                Text("g")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            MeasurementEntryRow(
+                title: "Spool Weight",
+                accessibilityLabel: "Spool weight in grams",
+                value: $spoolWeightG,
+                message: spoolWeightMessage,
+                identifier: "mapBarcode.spoolWeight"
+            )
+            .disabled(isNewFilamentLocked)
 
             // Spoolman requires both of these on create and rejects the filament with
             // HTTP 422 when either is missing, so they are always sent.
-            HStack {
-                Text("Diameter")
-                Spacer()
-                TextField("mm", value: $diameterMm, format: .number)
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                    .accessibilityLabel("Filament diameter in millimeters")
-                Text("mm")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            MeasurementEntryRow(
+                title: "Diameter",
+                accessibilityLabel: "Filament diameter in millimeters",
+                value: $diameterMm,
+                unit: "mm",
+                placeholder: "Required",
+                message: diameterMessage,
+                identifier: "mapBarcode.diameter"
+            )
+            .disabled(isNewFilamentLocked)
 
-            HStack {
-                Text("Density")
-                Spacer()
-                TextField("g/cm³", value: $densityGPerCm3, format: .number)
-                    #if os(iOS)
-                    .keyboardType(.decimalPad)
-                    #endif
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 100)
-                    .accessibilityLabel("Filament density in grams per cubic centimeter")
-                Text("g/cm³")
-                    .foregroundStyle(Color.pfTextSecondary)
-            }
+            MeasurementEntryRow(
+                title: "Density",
+                accessibilityLabel: "Filament density in grams per cubic centimeter",
+                value: $densityGPerCm3,
+                unit: "g/cm³",
+                placeholder: "Required",
+                message: densityMessage,
+                identifier: "mapBarcode.density"
+            )
+            .disabled(isNewFilamentLocked)
 
             Button {
                 createAndSelectFilament()
@@ -636,6 +638,21 @@ private struct UnknownBarcodeView: View {
     }
 
     private func createAndSelectFilament() {
+        guard canCreateFilament, !isSaving else { return }
+        // Build the request from the entries that were validated, before the save starts.
+        let request = SpoolmanFilamentRequest.newFilament(
+            name: filamentName.trimmingCharacters(in: .whitespacesAndNewlines),
+            material: selectedMaterial,
+            vendorId: selectedVendorId,
+            colorHex: colorHex.isEmpty ? nil : colorHex,
+            density: densityGPerCm3,
+            diameter: diameterMm,
+            weight: totalWeightG,
+            spoolWeight: spoolWeightG,
+            // The server's GTIN normalizer strips non-digits, so a
+            // remembered non-GTIN code must never be written as a GTIN.
+            gtin: remembersCode ? nil : barcode
+        )
         isSaving = true
         errorMessage = nil
         Task { @MainActor in
@@ -644,20 +661,6 @@ private struct UnknownBarcodeView: View {
                     await finishSelecting(createdFilament)
                     return
                 }
-                let trimmedName = filamentName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let request = SpoolmanFilamentRequest.newFilament(
-                    name: trimmedName,
-                    material: selectedMaterial,
-                    vendorId: selectedVendorId,
-                    colorHex: colorHex.isEmpty ? nil : colorHex,
-                    density: densityGPerCm3,
-                    diameter: diameterMm,
-                    weight: totalWeightG,
-                    spoolWeight: spoolWeightG,
-                    // The server's GTIN normalizer strips non-digits, so a
-                    // remembered non-GTIN code must never be written as a GTIN.
-                    gtin: remembersCode ? nil : barcode
-                )
                 let filament = try await spoolService.createFilament(request)
                 createdFilament = filament
                 await finishSelecting(filament)

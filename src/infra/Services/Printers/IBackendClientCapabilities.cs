@@ -109,6 +109,34 @@ public enum UploadAndPrintOutcome
 }
 
 /// <summary>
+/// PrintFarmer-authored reason for an upload-and-start failure. Callers turn it into fixed
+/// operator sentences, so no backend-supplied text is ever shown or persisted.
+/// </summary>
+public enum UploadAndPrintFailureReason
+{
+    /// <summary>No specific reason is known.</summary>
+    Unspecified,
+
+    /// <summary>The printer server did not accept the configured API token (HTTP 401).</summary>
+    CredentialRejected,
+
+    /// <summary>The API token was not allowed to upload to this printer (HTTP 403).</summary>
+    NotPermitted,
+
+    /// <summary>The printer's storage has no room for the file.</summary>
+    PrinterStorageFull,
+
+    /// <summary>The printer reports no writable storage.</summary>
+    PrinterStorageUnavailable,
+
+    /// <summary>The printer server has no writable storage to stage the file in.</summary>
+    NoStagingStorage,
+
+    /// <summary>The printer cannot receive a file over the route that was used.</summary>
+    PrinterCannotReceiveFile,
+}
+
+/// <summary>
 /// Result of a combined upload-and-start-print operation.
 /// </summary>
 /// <param name="Success">Whether both upload and start-print succeeded.</param>
@@ -117,13 +145,15 @@ public enum UploadAndPrintOutcome
 /// <param name="Outcome">Typed physical outcome used to decide whether retry is safe.</param>
 /// <param name="BackendJobId">Real provider identity returned by the backend, when available.</param>
 /// <param name="BackendFileIdentity">Provider file/path identity, distinct from a history UID.</param>
+/// <param name="FailureReason">PrintFarmer-authored failure reason for operator messages.</param>
 public sealed record UploadAndPrintResult(
     bool Success,
     UploadAndPrintStage FailedStage = UploadAndPrintStage.Completed,
     string? ErrorMessage = null,
     UploadAndPrintOutcome Outcome = UploadAndPrintOutcome.Accepted,
     string? BackendJobId = null,
-    string? BackendFileIdentity = null)
+    string? BackendFileIdentity = null,
+    UploadAndPrintFailureReason FailureReason = UploadAndPrintFailureReason.Unspecified)
 {
     /// <summary>Creates a successful result.</summary>
     public static UploadAndPrintResult Ok(
@@ -142,8 +172,9 @@ public sealed record UploadAndPrintResult(
     /// <summary>Creates a known failure before a start-capable request was sent.</summary>
     public static UploadAndPrintResult FailedBeforeStart(
         UploadAndPrintStage stage,
-        string? message = null) =>
-        new(false, stage, message, UploadAndPrintOutcome.FailedBeforeStart);
+        string? message = null,
+        UploadAndPrintFailureReason reason = UploadAndPrintFailureReason.Unspecified) =>
+        new(false, stage, message, UploadAndPrintOutcome.FailedBeforeStart, FailureReason: reason);
 
     /// <summary>Creates an outcome that may have started a physical print.</summary>
     public static UploadAndPrintResult Unknown(

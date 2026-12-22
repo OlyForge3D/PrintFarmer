@@ -12,10 +12,18 @@ final class DemoBarcodeIntakeService: BarcodeIntakeServiceProtocol, @unchecked S
     }
 
     private let fault: Fault?
+    /// UI tests only: remembering or adding a spool for any other filament fails visibly.
+    private let requiredFilamentId: Int?
     private var aliasSaveFailed = false
 
-    init(fault: Fault? = nil) {
+    init(fault: Fault? = nil, requiredFilamentId: Int? = nil) {
         self.fault = fault
+        self.requiredFilamentId = requiredFilamentId
+    }
+
+    private func requireExpectedFilament(_ filamentId: Int) throws {
+        guard let requiredFilamentId, filamentId != requiredFilamentId else { return }
+        throw ServiceError.notImplemented("filament #\(filamentId) is not the UI-test fixture's filament")
     }
 
     private let demoFilament = SpoolmanFilament(
@@ -62,6 +70,7 @@ final class DemoBarcodeIntakeService: BarcodeIntakeServiceProtocol, @unchecked S
     }
 
     func saveCodeAlias(code: String, filamentId: Int) async throws -> ScanCodeAlias {
+        try requireExpectedFilament(filamentId)
         let failNow = lock.withLock {
             guard fault == .aliasSaveUnreachable, !aliasSaveFailed else { return false }
             aliasSaveFailed = true
@@ -73,6 +82,7 @@ final class DemoBarcodeIntakeService: BarcodeIntakeServiceProtocol, @unchecked S
     }
 
     func createSpool(filamentId: Int) async throws -> SpoolmanSpool {
+        try requireExpectedFilament(filamentId)
         if fault == .spoolCreateTimeout { throw NetworkError.timeout }
         return try await importSpool(barcode: "", fields: SpoolImportFields())
     }

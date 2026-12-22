@@ -128,6 +128,102 @@ describe('PrusaConnectLocalServersPage', () => {
     expect(screen.getByText('Newly added printers start with auto-dispatch off.')).toBeInTheDocument();
   });
 
+  it('offers Edit and Sync on every server row without a visible Selected label', async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const serverTable = await screen.findByRole('table', { name: 'Servers' });
+    await screen.findByRole('table', { name: 'Devices from North lab' });
+    const [, northRow, overflowRow] = within(serverTable).getAllByRole('row');
+    for (const [row, name] of [[northRow, 'North lab'], [overflowRow, 'Overflow lab']] as const) {
+      expect(within(row).getByRole('button', { name: `Edit ${name}` })).toHaveAttribute('title', `Edit ${name}`);
+      expect(within(row).getByRole('button', { name: `Sync ${name}` })).toHaveAttribute('title', `Sync ${name}`);
+    }
+    expect(screen.queryByText('Selected')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit server' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+
+    await user.click(within(overflowRow).getByRole('button', { name: 'Edit Overflow lab' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(/Name/)).toHaveValue('Overflow lab');
+    expect(screen.getByRole('button', { name: 'Show devices for North lab', hidden: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  /** Each sync request stays pending until the test settles it. */
+  function holdSyncs() {
+    const pending = new Map<string, { resolve: (value: unknown) => void; reject: (reason: unknown) => void }>();
+    api.post.mockImplementation((url: string) => new Promise((resolve, reject) => {
+      pending.set(url.split('/').at(-2)!, { resolve, reject });
+    }));
+    return pending;
+  }
+
+  const syncResult = (serverId: string) => ({ data: { serverId, succeeded: true, error: null, devicesSeen: 0, enrolled: 0, adopted: 0, conflicts: 0 } });
+
+  it('tracks concurrent syncs per server, keeping each row busy until its own sync settles', async () => {
+    const pending = holdSyncs();
+    const user = userEvent.setup();
+    renderPage();
+
+    const serverTable = await screen.findByRole('table', { name: 'Servers' });
+    await user.click(within(serverTable).getByRole('button', { name: 'Sync Overflow lab' }));
+    await user.click(within(serverTable).getByRole('button', { name: 'Sync North lab' }));
+
+    const overflowBusy = within(serverTable).getByRole('button', { name: 'Syncing Overflow lab' });
+    expect(overflowBusy).toHaveAttribute('aria-disabled', 'true');
+    expect(overflowBusy).toHaveAttribute('aria-busy', 'true');
+    const northBusy = within(serverTable).getByRole('button', { name: 'Syncing North lab' });
+    expect(northBusy).toHaveAttribute('aria-busy', 'true');
+    // The busy button stays focusable, so keyboard focus is not lost.
+    expect(northBusy).toHaveFocus();
+
+    await user.click(overflowBusy);
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual([`${BASE}/overflow/sync`, `${BASE}/north/sync`]);
+
+    await act(async () => pending.get('north')!.resolve(syncResult('north')));
+    expect(await within(serverTable).findByRole('button', { name: 'Sync North lab' })).not.toHaveAttribute('aria-disabled');
+    expect(within(serverTable).getByRole('button', { name: 'Syncing Overflow lab' })).toHaveAttribute('aria-busy', 'true');
+
+    await act(async () => pending.get('overflow')!.resolve(syncResult('overflow')));
+    expect(await within(serverTable).findByRole('button', { name: 'Sync Overflow lab' })).not.toHaveAttribute('aria-busy');
+    expect(toast.success).toHaveBeenCalledWith('Synced Overflow lab: 0 devices, 0 added.');
+  });
+
+  it('re-enables a row whose sync request fails', async () => {
+    const pending = holdSyncs();
+    const user = userEvent.setup();
+    renderPage();
+
+    const serverTable = await screen.findByRole('table', { name: 'Servers' });
+    await user.click(within(serverTable).getByRole('button', { name: 'Sync Overflow lab' }));
+    await act(async () => pending.get('overflow')!.reject(new Error('Network down')));
+
+    const sync = await within(serverTable).findByRole('button', { name: 'Sync Overflow lab' });
+    expect(sync).not.toHaveAttribute('aria-disabled');
+    expect(sync).not.toHaveAttribute('aria-busy');
+    expect(toast.error).toHaveBeenCalledWith('Failed to sync Overflow lab: Network down');
+  });
+
+  it('shows the edit dialog as syncing only for its own server', async () => {
+    holdSyncs();
+    const user = userEvent.setup();
+    renderPage();
+
+    const serverTable = await screen.findByRole('table', { name: 'Servers' });
+    await user.click(within(serverTable).getByRole('button', { name: 'Sync North lab' }));
+
+    await user.click(within(serverTable).getByRole('button', { name: 'Edit Overflow lab' }));
+    let dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: 'Sync now' })).toBeEnabled();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(within(serverTable).getByRole('button', { name: 'Edit North lab' }));
+    dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Please wait…' })).toBeDisabled();
+  });
+
   it('retries a failed device through the ledger retry endpoint', async () => {
     api.post.mockResolvedValue({ data: devices[3] });
     renderPage();
@@ -143,7 +239,7 @@ describe('PrusaConnectLocalServersPage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit North lab' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText('API key')).toHaveValue('');
     await user.click(within(dialog).getByRole('button', { name: 'Test connection' }));
@@ -207,7 +303,7 @@ describe('PrusaConnectLocalServersPage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit North lab' }));
     const dialog = await screen.findByRole('dialog');
     const deviceFetches = () => api.get.mock.calls.filter(([url]) => url === `${BASE}/north/devices`).length;
     const before = deviceFetches();
@@ -222,7 +318,7 @@ describe('PrusaConnectLocalServersPage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit North lab' }));
     const dialog = await screen.findByRole('dialog');
     const url = within(dialog).getByLabelText(/URL/);
     await user.clear(url);
@@ -244,7 +340,7 @@ describe('PrusaConnectLocalServersPage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit North lab' }));
     const dialog = await screen.findByRole('dialog');
     const url = within(dialog).getByLabelText(/URL/);
     await user.clear(url);
@@ -261,7 +357,7 @@ describe('PrusaConnectLocalServersPage', () => {
     const user = userEvent.setup();
     renderPage();
 
-    await user.click(await screen.findByRole('button', { name: 'Edit server' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit North lab' }));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: 'Test connection' }));
     await user.type(within(dialog).getByLabelText(/URL/), '/other');
@@ -277,7 +373,7 @@ describe('PrusaConnectLocalServersPage', () => {
     api.post.mockResolvedValue({ data: { serverId: 'north', succeeded: false, error: 'Authentication failed. Check the API key.', devicesSeen: 0, enrolled: 0, adopted: 0, conflicts: 0 } });
     renderPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sync North lab' }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to sync North lab: Authentication failed. Check the API key.'));
     expect(api.post).toHaveBeenCalledWith(`${BASE}/north/sync`);
@@ -455,7 +551,7 @@ describe('PrusaConnectLocalServersPage', () => {
     });
     renderPage();
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sync North lab' }));
 
     const serverRow = within(await screen.findByRole('table', { name: 'Servers' })).getAllByRole('row')[1];
     await waitFor(() => expect(serverRow).toHaveTextContent('Warning'));

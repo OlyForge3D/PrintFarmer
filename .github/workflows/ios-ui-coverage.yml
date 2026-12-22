@@ -34,7 +34,7 @@ jobs:
     name: iOS capture and accessibility (${{ matrix.family }})
     needs: contract
     runs-on: xcode-27
-    timeout-minutes: 151
+    timeout-minutes: 169
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -82,6 +82,12 @@ jobs:
           xcodebuild -version | tee build/ui-coverage/xcode.txt
           test "$(head -n 1 build/ui-coverage/xcode.txt)" = "Xcode 27.2"
           test "$(sed -n '2s/^Build version //p' build/ui-coverage/xcode.txt)" = "27B52"
+      # A fresh hosted VM indexes its volume and the build output while the
+      # catalog starts; turning indexing off removes that I/O storm (#4248, #4268).
+      - name: Turn off Spotlight indexing
+        timeout-minutes: 2
+        run: python3 scripts/wait-for-host-quiescence.py --spotlight-only
+
       - name: Prepare approved simulator
         id: simulator
         timeout-minutes: 10
@@ -131,9 +137,20 @@ jobs:
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             build-for-testing 2>&1 | tee build/ui-coverage/build.log
+      # Diagnostics never fail the job: a starved host may outlast the step (#4308).
       - name: Snapshot host load before capture
         timeout-minutes: 3
-        run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
+        continue-on-error: true
+        # The shell records the crash-report window even if Python never starts.
+        run: |
+          mkdir -p "build/ui-coverage/diagnostics" && date +%s > "build/ui-coverage/diagnostics/started-epoch"
+          python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
+
+      # XCTest launch handshakes and AX queries starve at host load in the
+      # hundreds right after boot; start capture once the host settles (#4248, #4268).
+      - name: Wait for host to settle before capture
+        timeout-minutes: 16
+        run: python3 scripts/wait-for-host-quiescence.py --output build/ui-coverage/diagnostics/quiescence.json
       # Hosted runners vary: the operator set needs about 2330 s on a fast
       # runner and ran 14-18% slower per test on slow ones (on the prior and
       # current runtimes alike), overrunning the old 2700 s budget. 3300 s covers a 1.4x
@@ -227,6 +244,7 @@ jobs:
       - name: Retain simulator crash reports and host load
         if: always()
         timeout-minutes: 3
+        continue-on-error: true
         run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label after --collect-reports
       - name: Retain evidence and blockers
         if: always()

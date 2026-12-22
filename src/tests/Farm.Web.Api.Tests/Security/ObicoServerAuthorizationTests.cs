@@ -210,6 +210,27 @@ public sealed class ObicoServerAuthorizationTests : IAsyncLifetime, IDisposable
         await factory.DisposeAsync();
     }
 
+    [Fact]
+    public async Task VettedEgress_ProductionPrimaryHandler_DisablesRedirectsAndCookies()
+    {
+        // Camera snapshots, printer backends, and probes share this handler, so it must neither
+        // follow redirects (egress-vetting bypass) nor keep a cookie jar shared across hosts.
+        ObicoTestFactory factory = new();
+        IHttpMessageHandlerFactory handlerFactory = factory.Services.GetRequiredService<IHttpMessageHandlerFactory>();
+
+        HttpMessageHandler handler = handlerFactory.CreateHandler("VettedEgress");
+        while (handler is DelegatingHandler delegating && delegating.InnerHandler is not null)
+        {
+            handler = delegating.InnerHandler;
+        }
+
+        HttpClientHandler primary = handler.Should().BeOfType<HttpClientHandler>().Subject;
+        primary.AllowAutoRedirect.Should().BeFalse();
+        primary.UseCookies.Should().BeFalse();
+
+        await factory.DisposeAsync();
+    }
+
     private async Task<Guid> SeedObicoServerAsync()
     {
         using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();

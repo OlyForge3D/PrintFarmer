@@ -202,6 +202,57 @@ internal sealed class PclSendFileResult
     public PclTransfer? Transfer { get; set; }
 }
 
+/// <summary>The server's own storages (<c>GET /api/v1/storages</c>).</summary>
+internal sealed class PclServerStorageList
+{
+    public List<PclServerStorage>? Items { get; set; }
+}
+
+/// <summary>A storage resource declared on the Prusa Connect Local server.</summary>
+internal sealed class PclServerStorage
+{
+    public string? Name { get; set; }
+
+    /// <summary>Whether the storage accepts uploads.</summary>
+    public bool? Write { get; set; }
+
+    /// <summary>Extensions the storage type accepts; empty when it states no restriction.</summary>
+    public List<string>? AllowedExtensions { get; set; }
+}
+
+/// <summary>The answer to a server storage upload (<c>PUT /api/v1/storages/{storage}/content</c>).</summary>
+internal sealed class PclSavedObject
+{
+    public long? Bytes { get; set; }
+
+    /// <summary>Where the file was written, relative to the storage root.</summary>
+    public string? Path { get; set; }
+
+    public string? Sha256 { get; set; }
+}
+
+/// <summary>The status and parsed body of a server storage upload.</summary>
+/// <param name="StatusCode">The HTTP status returned by the server.</param>
+/// <param name="Result">The saved object for HTTP 200; null when absent or malformed.</param>
+/// <param name="Problem">The problem document for an error status, when supplied.</param>
+internal sealed record PclStorageUploadResponse(System.Net.HttpStatusCode StatusCode, PclSavedObject? Result, PclProblem? Problem);
+
+/// <summary>A request to send a server-held file to a printer (<c>POST /api/v1/devices/{id}/files</c>).</summary>
+internal sealed class PclDeviceUpload
+{
+    /// <summary>Where the file lands on the printer, storage-prefixed.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>The file's path inside <see cref="Storage"/>.</summary>
+    public string? Source { get; set; }
+
+    /// <summary>The server storage holding the file.</summary>
+    public string? Storage { get; set; }
+
+    /// <summary>Replace a file the printer already holds at <see cref="Path"/>.</summary>
+    public bool Replace { get; set; }
+}
+
 /// <summary>A file transfer to a printer, as it ended.</summary>
 internal sealed class PclTransfer
 {

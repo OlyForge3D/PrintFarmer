@@ -375,20 +375,24 @@ struct AddSpoolView: View {
 
     private var filamentPropertiesSection: some View {
         Section("New Filament Properties") {
-            HStack {
-                Text("Density (g/cm³)")
-                TextField("Density", value: $viewModel.densityGPerCm3, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament density in grams per cubic centimeter")
-            }
-            HStack {
-                Text("Diameter (mm)")
-                TextField("Diameter", value: $viewModel.diameterMm, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament diameter in millimeters")
-            }
+            MeasurementEntryRow(
+                title: "Density",
+                accessibilityLabel: "Filament density in grams per cubic centimeter",
+                value: $viewModel.densityGPerCm3,
+                unit: "g/cm³",
+                placeholder: "Required",
+                message: viewModel.densityMessage,
+                identifier: "addSpool.density"
+            )
+            MeasurementEntryRow(
+                title: "Diameter",
+                accessibilityLabel: "Filament diameter in millimeters",
+                value: $viewModel.diameterMm,
+                unit: "mm",
+                placeholder: "Required",
+                message: viewModel.diameterMessage,
+                identifier: "addSpool.diameter"
+            )
             Text("Confirm the name, material, color, density and diameter before saving. A new filament will be created first.")
                 .font(.caption)
                 .foregroundStyle(Color.pfTextSecondary)
@@ -452,14 +456,14 @@ struct AddSpoolView: View {
 
     private var weightSection: some View {
         Section("Weight") {
-            weightRow(
+            MeasurementEntryRow(
                 title: "Total Weight",
                 accessibilityLabel: "Total weight in grams",
                 value: $viewModel.totalWeightG,
                 message: viewModel.totalWeightMessage,
                 identifier: "addSpool.totalWeight"
             )
-            weightRow(
+            MeasurementEntryRow(
                 title: "Spool Weight",
                 accessibilityLabel: "Spool weight in grams",
                 value: $viewModel.spoolWeightG,
@@ -468,16 +472,25 @@ struct AddSpoolView: View {
             )
         }
     }
+}
 
-    /// The correction sits inside the field's own row, so showing or clearing it never
-    /// inserts a Form row that could take keyboard focus from the field (#4126).
-    private func weightRow(
-        title: String,
-        accessibilityLabel: String,
-        value: Binding<Double>,
-        message: String?,
-        identifier: String
-    ) -> some View {
+/// A numeric field whose correction sits inside the field's own row, so showing or
+/// clearing it never inserts a Form row that could take keyboard focus from the field
+/// (#4126). At accessibility sizes the title stacks above a full-width field. Shared by
+/// Add Spool and Barcode Intake (#4289).
+struct MeasurementEntryRow: View {
+    let title: String
+    let accessibilityLabel: String
+    @Binding var value: Double
+    var unit = "g"
+    var placeholder = "grams"
+    let message: String?
+    let identifier: String
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout())
@@ -486,22 +499,25 @@ struct AddSpoolView: View {
                 DynamicTypeText(text: title)
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
                 HStack {
-                    TextField("grams", value: value.weightEntry, format: WeightEntryFormat())
+                    TextField(placeholder, value: $value.weightEntry, format: WeightEntryFormat())
                         #if os(iOS)
                         .keyboardType(.decimalPad)
                         #endif
                         .multilineTextAlignment(.trailing)
+                        // A disabled field keeps primary text, so show a locked value as dimmed.
+                        .foregroundStyle(isEnabled ? Color.primary : Color.pfTextSecondary)
                         .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
                         // VoiceOver reads the correction whenever the field is revisited.
                         .accessibilityLabel(message.map { "\(accessibilityLabel), \($0)" } ?? accessibilityLabel)
                         .accessibilityIdentifier(identifier)
-                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
+                    DynamicTypeText(text: unit, textColor: .secondaryLabel)
                         .fixedSize(horizontal: true, vertical: false)
                         .accessibilityHidden(true)
                 }
             }
             if let message {
-                Text(message)
+                // A word joiner keeps a unit such as "g/cm³" from breaking after its slash.
+                Text(message.replacingOccurrences(of: "/", with: "/\u{2060}"))
                     .font(.footnote)
                     .foregroundStyle(Color.pfError)
                     .fixedSize(horizontal: false, vertical: true)
@@ -512,9 +528,10 @@ struct AddSpoolView: View {
     }
 }
 
-/// Weight entry that never leaves a stale value behind its text (#4126). A numeric
-/// field keeps its last parsed value when emptied or given unparseable text; this
-/// style parses both to nil, which `weightEntry` stores as an invalid NaN weight.
+/// Measurement entry (weights, density, diameter) that never leaves a stale value behind
+/// its text (#4126, #4289). A numeric field keeps its last parsed value when emptied or
+/// given unparseable text; this style parses both to nil, which `weightEntry` stores as
+/// an invalid NaN value.
 struct WeightEntryFormat: ParseableFormatStyle {
     var parseStrategy: Strategy { Strategy() }
 

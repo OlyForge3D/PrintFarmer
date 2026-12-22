@@ -272,6 +272,10 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
     if (!('errorCode' in result)) {
       throw new Error('Dispatch returned an unexpected outcome.');
     }
+    if (result.errorCode === 'backend_rejected' && result.detail) {
+      // A fixed server sentence that already names the printer and what to do.
+      throw new Error(result.detail);
+    }
     throw new Error(
       `${result.errorCode}: ${result.detail ?? 'Dispatch was not accepted.'}${
         result.job?.dispatchResult?.isRetryable

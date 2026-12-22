@@ -84,9 +84,11 @@ final class OfflineQueueStatusViewModel {
     /// it in place of the reviewed item. Never re-sends the old key/body.
     func confirmRetryAsNew() async {
         guard let review else { return }
+        // Consume the review before suspending, so a second confirm while the
+        // first is in flight cannot mint a second new intent.
+        self.review = nil
         let renewed = review.makeRenewedOperation()
         _ = await queue.retryAsNew(replacing: review.entry.id, with: renewed)
-        self.review = nil
         await refresh()
     }
 

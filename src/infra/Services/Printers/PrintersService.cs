@@ -66,6 +66,7 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <param name="spoolmanStatusCache">Optional shared status-path spool cache (issue #2338) used by <see cref="GetAllCompleteDtosAsync"/>'s DB fallback to coalesce repeated spool lookups and bound their concurrency/timeout; null falls back to direct (uncached) <see cref="Farm.Infrastructure.Services.Interfaces.ISpoolmanService"/> reads</param>
 /// <param name="cameraSyncTrigger">Optional trigger that queues plugin camera discovery for newly created printers (issue #3328)</param>
 /// <param name="spoolBindingMutationGate">Optional coordination with central spool deletion.</param>
+/// <param name="egressGuard">Vets configured camera snapshot destinations; snapshot fetches fail closed without it.</param>
 /// <exception cref="ArgumentNullException">Thrown if any dependency is null</exception>
 public class PrintersService(
     IUnitOfWork unitOfWork,
@@ -91,7 +92,8 @@ public class PrintersService(
     Farm.Infrastructure.Services.Queue.IQueueSubscriptionMembershipNotifier? membershipNotifier = null,
     Farm.Infrastructure.Services.Spoolman.ISpoolmanStatusCache? spoolmanStatusCache = null,
     Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
-    SpoolBindingMutationGate? spoolBindingMutationGate = null) : IPrintersService
+    SpoolBindingMutationGate? spoolBindingMutationGate = null,
+    Farm.Infrastructure.Network.IEgressGuard? egressGuard = null) : IPrintersService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     private readonly AppDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -3621,8 +3623,9 @@ public class PrintersService(
             if (!string.IsNullOrWhiteSpace(snapshotUrl))
             {
                 // A Prusa Connect Local API key is a server bearer token; never send it to a configured camera.
-                string? apiKey = (PrinterBackend)p.Backend == PrinterBackend.PrusaConnectLocal ? null : p.ApiKey;
-                return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, ct).ConfigureAwait(false);
+                // Other backend keys are only sent to the printer backend's own origin (scheme, host, port).
+                string? apiKey = (PrinterBackend)p.Backend != PrinterBackend.PrusaConnectLocal ? p.ApiKey : null;
+                return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, p, ct).ConfigureAwait(false);
             }
 
             return null;
@@ -3654,26 +3657,99 @@ public class PrintersService(
         return null;
     }
 
-    private async Task<byte[]?> FetchBytesFromUrlAsync(string url, string? apiKey, CancellationToken ct)
+    private const int MaximumConfiguredSnapshotBytes = 32 * 1024 * 1024;
+
+    private static readonly TimeSpan ConfiguredSnapshotTimeout = TimeSpan.FromSeconds(15);
+
+    private async Task<byte[]?> FetchBytesFromUrlAsync(string url, string? apiKey, Printer printer, CancellationToken ct)
     {
+        if (egressGuard is null)
+        {
+            // Without destination vetting the fetch fails closed.
+            return null;
+        }
+
+        // The deadline covers destination vetting (DNS resolution) as well as the HTTP exchange.
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ConfiguredSnapshotTimeout);
         try
         {
-            HttpClient client = _httpClientFactory.CreateClient();
-            using HttpRequestMessage req = new(HttpMethod.Get, url);
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            Farm.Infrastructure.Network.EgressCheckResult egress = await egressGuard.CheckAsync(url, timeout.Token).ConfigureAwait(false);
+            if (!egress.IsAllowed || egress.Uri is null || egress.ResolvedAddress is null)
+            {
+                _logger.LogDebug("Configured camera snapshot destination was not allowed");
+                return null;
+            }
+
+            HttpClient client = _httpClientFactory.CreateClient("VettedEgress");
+            using HttpRequestMessage req = new(
+                HttpMethod.Get,
+                Farm.Infrastructure.Network.EgressGuard.CreatePinnedUri(egress.Uri, egress.ResolvedAddress));
+            req.Headers.Host = egress.Uri.Authority;
+            if (!string.IsNullOrWhiteSpace(apiKey) && IsBackendOrigin(url, egress.ResolvedAddress, printer))
             {
                 // Typical servers expect the API key in X-Api-Key header
                 _ = req.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
             }
 
-            using HttpResponseMessage resp = await client.SendAsync(req, ct).ConfigureAwait(false);
-            return !resp.IsSuccessStatusCode ? null : await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            using HttpResponseMessage resp = await client
+                .SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            return !resp.IsSuccessStatusCode
+                ? null
+                : await Farm.Infrastructure.Services.FailureDetection.BoundedHttpContentReader
+                    .ReadAsByteArrayAsync(resp.Content, MaximumConfiguredSnapshotBytes, timeout.Token)
+                    .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             _logger.LogDebug("Failed to fetch configured camera snapshot: {ExceptionType}", ex.GetType().Name);
             return null;
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="url"/> targets the printer backend: the stored backend origin, or the
+    /// originally entered hostname at the backend port when it resolved to the stored backend address.
+    /// </summary>
+    internal static bool IsBackendOrigin(string url, IPAddress resolvedAddress, Printer printer)
+    {
+        if (IsSameOrigin(url, printer.BackendUrl))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(printer.OriginalServerUrl) ||
+            !Uri.TryCreate(printer.BackendUrl, UriKind.Absolute, out Uri? backend) ||
+            !IPAddress.TryParse(backend.Host.Trim('[', ']'), out IPAddress? backendAddress) ||
+            !Uri.TryCreate(printer.OriginalServerUrl, UriKind.Absolute, out Uri? original) ||
+            !string.Equals(original.Scheme, backend.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string originalBackendUrl = new UriBuilder(original) { Port = printer.BackendPort, UserName = string.Empty, Password = string.Empty }.Uri.ToString();
+        return IsSameOrigin(url, originalBackendUrl) && Normalize(resolvedAddress).Equals(Normalize(backendAddress));
+
+        static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+    }
+
+    internal static bool IsSameOrigin(string url, string? backendUrl)
+    {
+        if (string.IsNullOrWhiteSpace(backendUrl) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out Uri? target) ||
+            !Uri.TryCreate(backendUrl, UriKind.Absolute, out Uri? backend))
+        {
+            return false;
+        }
+
+        return string.Equals(target.Scheme, backend.Scheme, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(target.IdnHost, backend.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+            target.Port == backend.Port;
     }
 
     public async Task<(string? StreamUrl, string? SnapshotUrl)> GetCameraUrlsForPrinterAsync(Guid id, CancellationToken ct)

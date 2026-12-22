@@ -63,6 +63,9 @@ internal sealed class PrusaConnectLocalApiException : HttpRequestException
 
     /// <summary>The RFC 9457 problem detail, when supplied.</summary>
     public string? ProblemDetail { get; }
+
+    /// <summary>The Prusa Connect Local problem code, when supplied.</summary>
+    public string? ProblemCode { get; init; }
 }
 
 /// <summary>The only command verbs this backend may send. There is deliberately no raw G-code verb.</summary>
@@ -107,12 +110,14 @@ internal sealed record PclUploadResponse(HttpStatusCode StatusCode, PclSendFileR
 /// </summary>
 /// <remarks>
 /// Reads are created by <see cref="SendGetAsync"/>, which only constructs
-/// <see cref="HttpMethod.Get"/> messages. There are exactly four write paths, none of which
+/// <see cref="HttpMethod.Get"/> messages. There are exactly six write paths, none of which
 /// retries: <see cref="SendLifecycleCommandAsync"/> POSTs one of the
 /// <see cref="PrusaConnectLocalLifecycleVerb"/> values, <see cref="SendControlCommandAsync"/> POSTs
 /// one of the <see cref="PrusaConnectLocalControlVerb"/> values, <see cref="SendStartPrintCommandAsync"/>
-/// POSTs <c>core.command.start_print</c> for one file path, and <see cref="UploadFileContentAsync"/>
-/// PUTs G-code bytes to printer storage (which cannot itself start a print). The bearer token is
+/// POSTs <c>core.command.start_print</c> for one file path, <see cref="UploadFileContentAsync"/>
+/// PUTs G-code bytes to printer storage, <see cref="UploadToServerStorageAsync"/> PUTs them as a
+/// temporary copy into a server storage, and <see cref="SendDeviceFileAsync"/> asks the server to
+/// send such a copy to printer storage. None of the last three can start a print. The bearer token is
 /// attached only when supplied and is never logged. The transport borrows the injected (vetted
 /// egress) client and owns no disposable state.
 /// </remarks>
@@ -210,6 +215,21 @@ internal sealed class PrusaConnectLocalApi
     /// </summary>
     public static Uri FileContentUri(Uri origin, Guid deviceId, string path) =>
         new(origin, $"api/v1/devices/{deviceId:D}/files/content?path={Uri.EscapeDataString(path)}&replace=true");
+
+    /// <summary>The server's own storage resources.</summary>
+    public static Uri ServerStoragesUri(Uri origin) =>
+        new(origin, "api/v1/storages");
+
+    /// <summary>
+    /// Temporary-copy upload target in a server storage. The server picks the folder and uses
+    /// only the file name, so a temporary copy never collides with another.
+    /// </summary>
+    public static Uri ServerStorageTemporaryContentUri(Uri origin, string storage, string fileName) =>
+        new(origin, $"api/v1/storages/{Uri.EscapeDataString(storage)}/content?path={Uri.EscapeDataString(fileName)}&temporary=true");
+
+    /// <summary>Sends a server-held file to a printer (<c>send-device-file</c>).</summary>
+    public static Uri SendDeviceFileUri(Uri origin, Guid deviceId) =>
+        new(origin, $"api/v1/devices/{deviceId:D}/files");
 
     /// <summary>The wire verb that starts a print of a file the printer holds.</summary>
     public const string StartPrintVerb = "core.command.start_print";
@@ -329,6 +349,104 @@ internal sealed class PrusaConnectLocalApi
         ArgumentNullException.ThrowIfNull(content);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         return WithTimeoutAsync(token => UploadFileContentCoreAsync(fileContentUri, content, length, bearerToken, token), timeout, ct);
+    }
+
+    /// <summary>
+    /// Streams <paramref name="length"/> bytes of <paramref name="content"/> into a server storage as
+    /// a temporary copy once, under <paramref name="timeout"/>. Nothing reaches the printer. Timeouts
+    /// and transport failures surface as <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP
+    /// statuses are returned to the caller. The caller keeps ownership of <paramref name="content"/>.
+    /// </summary>
+    public Task<PclStorageUploadResponse> UploadToServerStorageAsync(
+        Uri storageContentUri,
+        Stream content,
+        long length,
+        string? bearerToken,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(storageContentUri);
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        return WithTimeoutAsync(
+            async token =>
+            {
+                using HttpRequestMessage request = CreateRequest(HttpMethod.Put, storageContentUri, bearerToken);
+                request.Content = new StreamContent(new NonOwningStream(content));
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                request.Content.Headers.ContentLength = length;
+                (HttpStatusCode status, PclSavedObject? result, PclProblem? problem) =
+                    await SendForJsonAnswerAsync<PclSavedObject>(request, token).ConfigureAwait(false);
+                return new PclStorageUploadResponse(status, result, problem);
+            },
+            timeout,
+            ct);
+    }
+
+    /// <summary>
+    /// Asks the server once to send a file it holds to the printer (<c>send-device-file</c>), under
+    /// <paramref name="timeout"/>. The server answers when the transfer ends; the transfer cannot
+    /// start a print. Timeouts and transport failures surface as
+    /// <see cref="PrusaConnectLocalFailureKind.Unreachable"/>; HTTP statuses are returned to the caller.
+    /// </summary>
+    public Task<PclUploadResponse> SendDeviceFileAsync(
+        Uri sendDeviceFileUri,
+        PclDeviceUpload upload,
+        string? bearerToken,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(sendDeviceFileUri);
+        ArgumentNullException.ThrowIfNull(upload);
+        string body = JsonSerializer.Serialize(upload, PclJson.Options);
+        return WithTimeoutAsync(
+            async token =>
+            {
+                using HttpRequestMessage request = CreateRequest(HttpMethod.Post, sendDeviceFileUri, bearerToken);
+                request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+                (HttpStatusCode status, PclSendFileResult? result, PclProblem? problem) =
+                    await SendForJsonAnswerAsync<PclSendFileResult>(request, token).ConfigureAwait(false);
+                return new PclUploadResponse(status, result, problem);
+            },
+            timeout,
+            ct);
+    }
+
+    private static HttpRequestMessage CreateRequest(HttpMethod method, Uri uri, string? bearerToken)
+    {
+        HttpRequestMessage request = new(method, uri);
+        request.Headers.Accept.ParseAdd("application/json");
+        if (!string.IsNullOrEmpty(bearerToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        }
+
+        return request;
+    }
+
+    /// <summary>Sends a write once; a 200 body is parsed best-effort, any other status yields its problem document.</summary>
+    private async Task<(HttpStatusCode Status, T? Result, PclProblem? Problem)> SendForJsonAnswerAsync<T>(
+        HttpRequestMessage request,
+        CancellationToken ct)
+        where T : class
+    {
+        using HttpResponseMessage response = await _httpClient
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
+            return (response.StatusCode, null, problem);
+        }
+
+        byte[] body = await ReadBoundedAsync(response.Content, MaxJsonBytes, ct).ConfigureAwait(false);
+        try
+        {
+            return (response.StatusCode, JsonSerializer.Deserialize<T>(body, PclJson.Options), null);
+        }
+        catch (JsonException)
+        {
+            return (response.StatusCode, null, null);
+        }
     }
 
     private async Task<PclUploadResponse> UploadFileContentCoreAsync(
@@ -522,15 +640,18 @@ internal sealed class PrusaConnectLocalApi
             return;
         }
 
-        (string? title, string? detail) = await TryReadProblemAsync(response, ct).ConfigureAwait(false);
+        PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
         HttpStatusCode status = response.StatusCode;
         PrusaConnectLocalFailureKind kind = Classify(status);
         throw new PrusaConnectLocalApiException(
             kind,
             status,
             string.Create(CultureInfo.InvariantCulture, $"Prusa Connect Local returned HTTP {(int)status}."),
-            title,
-            detail);
+            problem?.Title,
+            problem?.Detail)
+        {
+            ProblemCode = problem?.Code,
+        };
     }
 
     /// <summary>Maps an HTTP status to a failure kind.</summary>
@@ -576,14 +697,6 @@ internal sealed class PrusaConnectLocalApi
 
             return buffer.ToArray();
         }
-    }
-
-    private static async Task<(string? Title, string? Detail)> TryReadProblemAsync(
-        HttpResponseMessage response,
-        CancellationToken ct)
-    {
-        PclProblem? problem = await TryReadProblemDocumentAsync(response, ct).ConfigureAwait(false);
-        return (problem?.Title, problem?.Detail);
     }
 
     private static async Task<PclProblem?> TryReadProblemDocumentAsync(

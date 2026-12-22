@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -77,6 +78,25 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
             self.assertIn("bad \ufffd byte", text)
             self.assertIn("## missing:", text)
             self.assertIn("unavailable:", text)
+
+    def test_hung_host_commands_share_one_bounded_budget(self):
+        sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+        commands = (("first", sleeper), ("second", sleeper), ("third", sleeper),
+                    ("echo", [sys.executable, "-c", "print('host ok')"]))
+        with patch.object(collector, "COMMAND_TIMEOUT_SECONDS", 1), \
+                patch.object(collector, "HOST_COMMAND_BUDGET_SECONDS", 1.5), \
+                patch.object(collector, "HOST_COMMANDS", commands):
+            started = time.monotonic()
+            self.collect("before", now=1000)
+            elapsed = time.monotonic() - started
+        text = (self.output / "host-before.txt").read_text()
+        self.assertLess(elapsed, 10)
+        self.assertIn("## first:", text)
+        # At least the last two are skipped; a starved host may also exhaust
+        # the budget before the second sleeper starts.
+        self.assertGreaterEqual(text.count("skipped: host command budget exhausted"), 2)
+        self.assertTrue(text.rstrip().endswith("skipped: host command budget exhausted"))
+        self.assertNotIn("\nhost ok\n", text)
 
     def test_after_without_before_collects_nothing_older_than_itself(self):
         self.report("PrintFarmer-stale.ips", 500)
@@ -156,6 +176,13 @@ class CollectIosDiagnosticsTests(unittest.TestCase):
                 self.assertLess(max(tests), after[0])
                 self.assertLess(after[0], upload[0])
                 self.assertIn("if: always()", steps[after[0]])
+                # Diagnostics must never fail the job they describe (#4308).
+                self.assertIn("continue-on-error: true", steps[before[0]])
+                output_dir = command.split("--output ", 1)[1].strip('"')
+                self.assertIn(f'date +%s > "{output_dir}/started-epoch"', steps[before[0]])
+                self.assertLess(steps[before[0]].index("started-epoch"),
+                                steps[before[0]].index("collect-ios-diagnostics.py"))
+                self.assertIn("continue-on-error: true", steps[after[0]])
                 self.assertIn("if: always()", steps[upload[0]])
                 self.assertIn(upload_path, steps[upload[0]])
 
