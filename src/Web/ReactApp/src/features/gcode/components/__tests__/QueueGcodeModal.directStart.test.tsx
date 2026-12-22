@@ -205,6 +205,22 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     }
   });
 
+  it('shows a backend rejection sentence as is, without the error code', async () => {
+      const sentence = 'Upload to Printer 1 failed: the printer reports no writable storage. ' +
+        'Check that its USB drive is inserted and writable, then start the job again.';
+      api.dispatchPrintQueueJob.mockResolvedValue({
+        kind: 'conflict', httpStatus: 409, errorCode: 'backend_rejected', detail: sentence,
+      });
+      await act(async () => {
+        render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>);
+      });
+      fireEvent.click(screen.getByLabelText('Auto-assign best available printer (recommended)'));
+      fireEvent.change(screen.getByLabelText('Select printer for benchy.gcode'), { target: { value: 'printer-1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      expect(await screen.findByText(sentence)).toBeInTheDocument();
+      expect(screen.queryByText(/backend_rejected/)).not.toBeInTheDocument();
+  });
+
   it('recovers the blocking copy without enqueueing or dispatching the new print again', async () => {
       const owner = { printerId: 'printer-1', printerName: 'Printer 1', jobId: 'old-job', dispatchAttemptId: 'old-attempt' };
       api.dispatchPrintQueueJob.mockResolvedValue({ kind: 'conflict', recovery: owner });

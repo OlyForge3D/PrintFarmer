@@ -73,22 +73,177 @@ public sealed class PrusaConnectLocalDispatchTests
         stages.Should().Equal(UploadAndPrintStage.Uploading, UploadAndPrintStage.StartingPrint, UploadAndPrintStage.Completed);
         handler.Requests.Select(r => (r.Method.Method, r.Uri.AbsolutePath)).Should().Equal(
             ("GET", DevicePath + "/storages"),
+            ("GET", DevicePath),
             ("PUT", DevicePath + "/files/content"),
             ("POST", DevicePath + "/commands"));
         handler.Requests.Should().OnlyContain(r => Equals(r.Authorization, new AuthenticationHeaderValue("Bearer", "synthetic-token")));
 
-        RecordedRequest put = handler.Requests[1];
+        RecordedRequest put = handler.Requests[2];
         put.Uri.Query.Should().Be("?path=usb%2Fpart.bgcode&replace=true");
         put.ContentType.Should().Be("application/octet-stream");
         put.ContentLength.Should().Be(Gcode.Length);
         put.Body.Should().Equal(Gcode);
 
-        using JsonDocument command = JsonDocument.Parse(handler.Requests[2].Body);
+        using JsonDocument command = JsonDocument.Parse(handler.Requests[3].Body);
         command.RootElement.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("verb", "key", "args");
         command.RootElement.GetProperty("verb").GetString().Should().Be("core.command.start_print");
         command.RootElement.GetProperty("key").GetString().Should().MatchRegex("^[0-9a-f]{32}$");
         command.RootElement.GetProperty("args").EnumerateObject()
             .Select(p => (p.Name, p.Value.GetString())).Should().Equal(("path", "usb/part.bgcode"));
+    }
+
+    [Fact]
+    public async Task Dispatch_PrinterWithoutSequentialUpload_StagesOnServer_ThenSendsFile_ThenOneStartPrint()
+    {
+        // Reproduces #4299: Buddy printers lack core.feature.file_upload_sequential, so Prusa Connect
+        // Local refuses PUT /devices/{id}/files/content with 409 core.printer/CAPABILITY_NOT_SUPPORTED.
+        using var handler = new PclHandler
+        {
+            TakesFileStraight = false,
+            Upload = _ => Problem(HttpStatusCode.Conflict, "core.printer/CAPABILITY_NOT_SUPPORTED"),
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(
+            DeviceUrl, "part.gcode", new MemoryStream(Gcode), new PrinterCredential { ApiKey = "synthetic-token" });
+
+        result.Should().Be(UploadAndPrintResult.Ok(backendFileIdentity: "usb/part.gcode"));
+        handler.Requests.Select(r => (r.Method.Method, r.Uri.AbsolutePath)).Should().Equal(
+            ("GET", DevicePath + "/storages"),
+            ("GET", DevicePath),
+            ("GET", "/api/v1/storages"),
+            ("PUT", "/api/v1/storages/local/content"),
+            ("POST", DevicePath + "/files"),
+            ("POST", DevicePath + "/commands"));
+        handler.Requests.Should().OnlyContain(r => Equals(r.Authorization, new AuthenticationHeaderValue("Bearer", "synthetic-token")));
+
+        RecordedRequest staged = handler.Requests[3];
+        staged.Uri.Query.Should().Be("?path=part.gcode&temporary=true");
+        staged.ContentType.Should().Be("application/octet-stream");
+        staged.ContentLength.Should().Be(Gcode.Length);
+        staged.Body.Should().Equal(Gcode);
+
+        using JsonDocument send = JsonDocument.Parse(handler.Requests[4].Body);
+        send.RootElement.GetProperty("path").GetString().Should().Be("usb/part.gcode");
+        send.RootElement.GetProperty("source").GetString().Should().Be(".incoming/01J0/part.gcode");
+        send.RootElement.GetProperty("storage").GetString().Should().Be("local");
+        send.RootElement.GetProperty("replace").GetBoolean().Should().BeTrue();
+        handler.CommandCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Dispatch_PrinterWithoutSequentialUpload_AndNoWritableServerStorage_FailsBeforeStart()
+    {
+        using var handler = new PclHandler
+        {
+            TakesFileStraight = false,
+            ServerStoragesJson = """{"items":[{"name":"archive","write":false,"allowed_extensions":[]},{"name":"models","write":true,"allowed_extensions":[".stl"]}]}""",
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailedStage.Should().Be(UploadAndPrintStage.Uploading);
+        result.ErrorMessage.Should().Contain("no writable server storage");
+        result.FailureReason.Should().Be(UploadAndPrintFailureReason.NoStagingStorage);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN", "refused the upload", UploadAndPrintFailureReason.NotPermitted)]
+    [InlineData(HttpStatusCode.Unauthorized, "core.auth/UNAUTHENTICATED", "update the token under Edit server", UploadAndPrintFailureReason.CredentialRejected)]
+    [InlineData(HttpStatusCode.Conflict, "core.printer/TRANSFER_REFUSED", "check that its storage has room", UploadAndPrintFailureReason.PrinterStorageFull)]
+    public async Task StagingRefusal_FailsBeforeStart_WithoutSendingOrStarting(HttpStatusCode status, string code, string wording, UploadAndPrintFailureReason reason)
+    {
+        using var handler = new PclHandler { TakesFileStraight = false, StagingUpload = _ => Problem(status, code) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailedStage.Should().Be(UploadAndPrintStage.Uploading);
+        result.ErrorMessage.Should().Contain(code).And.Contain(wording);
+        result.FailureReason.Should().Be(reason);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task SendFileRefusal_FailsBeforeStart_WithoutStartCommand()
+    {
+        using var handler = new PclHandler
+        {
+            TakesFileStraight = false,
+            SendFile = _ => Problem(HttpStatusCode.Forbidden, "core.auth/FORBIDDEN"),
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.ErrorMessage.Should().Contain("core.auth/FORBIDDEN").And.Contain("refused the upload");
+        result.FailureReason.Should().Be(UploadAndPrintFailureReason.NotPermitted);
+        handler.CommandCount.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, UploadAndPrintFailureReason.NotPermitted)]
+    [InlineData(HttpStatusCode.Unauthorized, UploadAndPrintFailureReason.CredentialRejected)]
+    public async Task ServerStorageListRefusal_FailsBeforeStart_WithPermissionReason(
+        HttpStatusCode status, UploadAndPrintFailureReason reason)
+    {
+        using var handler = new PclHandler
+        {
+            TakesFileStraight = false,
+            ServerStorageList = _ => Problem(status, "core.auth/FORBIDDEN"),
+        };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailureReason.Should().Be(reason);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task DeviceReadFailure_FailsBeforeStart_WithoutUploadOrStart()
+    {
+        using var handler = new PclHandler { Device = _ => new HttpResponseMessage(HttpStatusCode.BadGateway) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put || r.Method == HttpMethod.Post);
+    }
+
+    [Theory]
+    [InlineData("""{"bytes":22,"path":".incoming/01J0/part.gcode","sha256":"00"}""")]
+    [InlineData("""{"bytes":23,"sha256":"00"}""")]
+    public async Task UnreadableStagingAnswer_FailsBeforeStart_WithoutSendingOrStarting(string answer)
+    {
+        using var handler = new PclHandler { TakesFileStraight = false, StagingUpload = _ => Json(answer) };
+        using var client = CreateClient(handler);
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.FailedStage.Should().Be(UploadAndPrintStage.Processing);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task SendFileDeadline_FailsBeforeStart_WithoutStartCommand()
+    {
+        using var handler = new PclHandler { TakesFileStraight = false, HangOnSendFile = true };
+        using var client = CreateClient(handler, new BackendTimeoutSettings { FileUploadTimeoutSeconds = 1 });
+
+        UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
+
+        result.Outcome.Should().Be(UploadAndPrintOutcome.FailedBeforeStart);
+        result.ErrorMessage.Should().Contain("timed out");
+        handler.CommandCount.Should().Be(0);
     }
 
     [Fact]
@@ -101,8 +256,8 @@ public sealed class PrusaConnectLocalDispatchTests
             DeviceUrl, "part.gcode", new NonSeekableStream(Gcode));
 
         result.Outcome.Should().Be(UploadAndPrintOutcome.Accepted);
-        handler.Requests[1].ContentLength.Should().Be(Gcode.Length);
-        handler.Requests[1].Body.Should().Equal(Gcode);
+        handler.Requests[2].ContentLength.Should().Be(Gcode.Length);
+        handler.Requests[2].Body.Should().Equal(Gcode);
     }
 
     [Theory]
@@ -235,7 +390,7 @@ public sealed class PrusaConnectLocalDispatchTests
         UploadAndPrintResult result = await client.UploadAndStartPrintAsync(DeviceUrl, "part.gcode", new MemoryStream(Gcode));
 
         result.BackendFileIdentity.Should().Be("local/part.gcode");
-        handler.Requests[1].Uri.Query.Should().Be("?path=local%2Fpart.gcode&replace=true");
+        handler.Requests[2].Uri.Query.Should().Be("?path=local%2Fpart.gcode&replace=true");
     }
 
     [Theory]
@@ -537,6 +692,21 @@ public sealed class PrusaConnectLocalDispatchTests
 
         public Func<HttpRequestMessage, HttpResponseMessage>? Command { get; init; }
 
+        public Func<HttpRequestMessage, HttpResponseMessage>? StagingUpload { get; init; }
+
+        public Func<HttpRequestMessage, HttpResponseMessage>? SendFile { get; init; }
+
+        public Func<HttpRequestMessage, HttpResponseMessage>? ServerStorageList { get; init; }
+
+        public Func<HttpRequestMessage, HttpResponseMessage>? Device { get; init; }
+
+        public bool HangOnSendFile { get; init; }
+
+        public bool TakesFileStraight { get; init; } = true;
+
+        public string ServerStoragesJson { get; init; } =
+            """{"items":[{"name":"archive","write":true,"allowed_extensions":[".stl"]},{"name":"local","write":true,"allowed_extensions":[".gcode",".bgcode"]}]}""";
+
         public string UploadedPath { get; init; } = "usb/part.gcode";
 
         public bool HangOnUpload { get; init; }
@@ -545,7 +715,7 @@ public sealed class PrusaConnectLocalDispatchTests
 
         public List<RecordedRequest> Requests { get; } = [];
 
-        public int CommandCount => Requests.Count(r => r.Method == HttpMethod.Post);
+        public int CommandCount => Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == DevicePath + "/commands");
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -559,6 +729,41 @@ public sealed class PrusaConnectLocalDispatchTests
                 body));
 
             string path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path == DevicePath)
+            {
+                if (Device is not null)
+                {
+                    return Device(request);
+                }
+
+                string capabilities = TakesFileStraight
+                    ? """["core.feature.file_upload","core.feature.file_upload_sequential","core.command.start_print"]"""
+                    : """["core.feature.file_upload","core.command.start_print"]""";
+                return Json($$"""{"id":"{{DeviceId}}","kind":"prusa.xbuddy","capabilities":{{capabilities}}}""");
+            }
+
+            if (request.Method == HttpMethod.Get && path == "/api/v1/storages")
+            {
+                return ServerStorageList?.Invoke(request) ?? Json(ServerStoragesJson);
+            }
+
+            if (request.Method == HttpMethod.Put && path.StartsWith("/api/v1/storages/", StringComparison.Ordinal))
+            {
+                return StagingUpload?.Invoke(request) ?? Json(
+                    $$"""{"bytes":{{body.Length}},"path":".incoming/01J0/part.gcode","sha256":"00"}""");
+            }
+
+            if (request.Method == HttpMethod.Post && path == DevicePath + "/files")
+            {
+                if (HangOnSendFile)
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+
+                return SendFile?.Invoke(request) ?? Json(
+                    $$$"""{"path":"{{{UploadedPath}}}","transfer":{"transfer_id":"t-2","state":"done","bytes_total":{{{Gcode.Length}}},"bytes_sent":{{{Gcode.Length}}}}}""");
+            }
+
             if (request.Method == HttpMethod.Get && path == DevicePath + "/storages")
             {
                 return Storages?.Invoke(request) ?? Json(StoragesJson);

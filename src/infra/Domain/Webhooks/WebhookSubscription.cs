@@ -5,6 +5,9 @@
 /// </summary>
 public class WebhookSubscription
 {
+    /// <summary>Maximum plaintext secret length; the stored ciphertext is longer.</summary>
+    public const int MaxSecretLength = 256;
+
     public Guid Id { get; set; } = Guid.NewGuid();
 
     /// <summary>

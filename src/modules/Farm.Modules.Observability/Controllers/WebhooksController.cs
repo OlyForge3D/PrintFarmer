@@ -70,6 +70,11 @@ public class WebhooksController(
             return BadRequest(new { message = "A valid absolute URL is required" });
         }
 
+        if (dto.Secret?.Trim().Length > WebhookSubscription.MaxSecretLength)
+        {
+            return BadRequest(new { message = $"Secret must be at most {WebhookSubscription.MaxSecretLength} characters" });
+        }
+
         var webhook = new WebhookSubscription
         {
             Name = dto.Name.Trim(),
@@ -117,6 +122,11 @@ public class WebhooksController(
 
         if (dto.Secret is not null)
         {
+            if (dto.Secret.Trim().Length > WebhookSubscription.MaxSecretLength)
+            {
+                return BadRequest(new { message = $"Secret must be at most {WebhookSubscription.MaxSecretLength} characters" });
+            }
+
             webhook.Secret = dto.Secret.Trim();
         }
 

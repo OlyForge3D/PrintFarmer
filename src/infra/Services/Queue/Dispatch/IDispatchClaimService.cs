@@ -237,6 +237,22 @@ public interface IDispatchClaimService
     Task<bool> ReleaseClaimOnKnownFailureAsync(Guid attemptId, string errorCode, string errorDetail, CancellationToken ct = default);
 
     /// <summary>
+    /// Releases an active claim after a backend refused an upload-and-start request (error code
+    /// <c>backend_rejected</c>). The recorded detail is a fixed PrintFarmer sentence chosen from
+    /// <paramref name="failureReason"/> and <paramref name="failedStage"/> that names the printer;
+    /// backend-supplied text is never recorded.
+    /// </summary>
+    /// <param name="attemptId">ID of the attempt to release.</param>
+    /// <param name="failedStage">The upload-and-start stage that failed.</param>
+    /// <param name="failureReason">The PrintFarmer-authored failure reason.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<bool> ReleaseClaimOnBackendRejectionAsync(
+        Guid attemptId,
+        Farm.Infrastructure.Services.Printers.UploadAndPrintStage failedStage,
+        Farm.Infrastructure.Services.Printers.UploadAndPrintFailureReason failureReason,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Records a confirmed backend acceptance, advancing the job to Printing.
     /// </summary>
     /// <param name="attemptId">ID of the attempt to mark accepted.</param>

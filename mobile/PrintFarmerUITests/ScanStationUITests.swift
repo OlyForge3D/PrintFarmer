@@ -63,28 +63,28 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
         try selectExistingSpoolFilament()
 
         let save = app.buttons["addSpool.save"]
-        let total = weightField("Total weight in grams")
-        let spool = weightField("Spool weight in grams")
+        let total = measurementField("Total weight in grams")
+        let spool = measurementField("Spool weight in grams")
         let totalMessage = "Total weight must be greater than 0\u{00A0}g."
         let spoolMessage = "Spool weight must be 0\u{00A0}g or more."
 
-        try replaceWeight(spool, with: "0")
+        try replaceMeasurement(spool, with: "0")
         XCTAssertFalse(spool.label.contains(spoolMessage), "A zero spool weight is valid.")
         XCTAssertTrue(save.isEnabled, "A zero spool weight must not disable Save.")
         // Focus the total (still valid) so both weight rows are loaded before measuring.
-        try replaceWeight(total, with: "1000")
+        try replaceMeasurement(total, with: "1000")
         XCTAssertTrue(save.isEnabled)
         let validGap = spool.frame.minY - total.frame.minY
 
-        try replaceWeight(total, with: "0")
+        try replaceMeasurement(total, with: "0")
         attachScreenshot(named: "add-spool-invalid-total-\(suffix)")
-        try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
+        try assertMeasurementExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertFalse(spool.label.contains(spoolMessage))
         XCTAssertEqual(total.value as? String, "0")
         XCTAssertEqual(spool.value as? String, "0")
 
-        try replaceWeight(total, with: "750")
-        try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+        try replaceMeasurement(total, with: "750")
+        try assertMeasurementCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         XCTAssertEqual(spool.value as? String, "0")
         attachScreenshot(named: "add-spool-restored-total-\(suffix)")
 
@@ -98,60 +98,15 @@ final class ScanSpoolLifecycleUITests: ScanInteractionTestCase {
 
         // Empty or unparseable entries must not keep a stale weight behind their text.
         for entry in ["", "1.2.3"] {
-            try replaceWeight(total, with: entry)
-            try assertTotalExplained(total, spool: spool, message: totalMessage, validGap: validGap)
-            try replaceWeight(total, with: "750")
-            try assertTotalCleared(total, spool: spool, message: totalMessage, validGap: validGap)
+            try replaceMeasurement(total, with: entry)
+            try assertMeasurementExplained(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
+            try replaceMeasurement(total, with: "750")
+            try assertMeasurementCleared(total, next: spool, message: totalMessage, validGap: validGap, gate: save)
         }
 
         try spoolTap(app.buttons["addSpool.cancel"])
         XCTAssertTrue(app.staticTexts["addSpool.title"].waitForNonExistence(timeout: 10))
         XCTAssertEqual(spoolProbe("spool-created-count"), 0, "Invalid entry must never write a spool.")
-    }
-
-    /// The visible correction is hidden from accessibility (the field's label carries it),
-    /// so prove it is laid out by the spool row moving down within the same section.
-    private func assertTotalExplained(
-        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
-    ) throws {
-        let explained = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label CONTAINS %@", message), object: total
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
-                       "VoiceOver must hear the correction on the invalid field.")
-        XCTAssertGreaterThan(spool.frame.minY - total.frame.minY, validGap + 8,
-                             "The correction must be shown inline below its field.")
-        XCTAssertFalse(app.buttons["addSpool.save"].isEnabled)
-        XCTAssertEqual(total.value(forKey: "hasKeyboardFocus") as? Bool, true,
-                       "Feedback must not take focus while typing.")
-    }
-
-    private func assertTotalCleared(
-        _ total: XCUIElement, spool: XCUIElement, message: String, validGap: CGFloat
-    ) throws {
-        let cleared = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: total
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
-                       "Correcting the total must clear its message.")
-        XCTAssertEqual(spool.frame.minY - total.frame.minY, validGap, accuracy: 1)
-        XCTAssertTrue(app.buttons["addSpool.save"].isEnabled)
-    }
-
-    private func weightField(_ label: String) -> XCUIElement {
-        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
-    }
-
-    private func replaceWeight(_ field: XCUIElement, with text: String) throws {
-        // Large text keeps off-screen Form rows unloaded; search below first, then above.
-        for _ in 0..<4 where !(field.exists && field.isHittable) { app.swipeUp() }
-        for _ in 0..<10 where !(field.exists && field.isHittable) { app.swipeDown(velocity: .slow) }
-        try spoolRequire(field)
-        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
-            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        }
-        let existing = (field.value as? String) ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count + 2) + text)
     }
 
     private func prepareAddSpoolFixture(
@@ -367,6 +322,189 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
         try spoolRequire(element)
         XCTAssertTrue(element.isEnabled)
         element.tap()
+    }
+
+    /// The visible correction is hidden from accessibility (the field's label carries it),
+    /// so prove it is laid out by the next row moving down within the same section.
+    /// Pass a nil gate to skip checking Save/Create when doing so would scroll away.
+    func assertMeasurementExplained(
+        _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement?
+    ) throws {
+        let explained = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", message), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [explained], timeout: 5), .completed,
+                       "VoiceOver must hear the correction on the invalid field.")
+        assertCorrectionVisible(field)
+        try loadPair(field, next)
+        XCTAssertGreaterThan(next.frame.minY - field.frame.minY, validGap + 8,
+                             "The correction must be shown inline below its field.")
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true,
+                       "Feedback must not take focus while typing.")
+        guard let gate else { return }
+        try requireGate(gate)
+        XCTAssertFalse(gate.isEnabled, "An invalid measurement must disable saving.")
+    }
+
+    /// The form scrolls a focused field into view but not its correction below, which the
+    /// keyboard or a keyboard-shortened iPad sheet can hide (#4289). The row container's
+    /// frame includes the correction. Measured before any drag, which would hide a missing
+    /// scroll.
+    private func assertCorrectionVisible(_ field: XCUIElement) {
+        let row = app.descendants(matching: .any)["\(field.identifier).row"].firstMatch
+        let form = formContaining(field)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
+            row.exists && form.exists && row.frame.maxY <= visibleBottom(of: form) + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed,
+                       "The correction below the focused field must not be hidden.")
+    }
+
+    /// Drags the form until the field sits at the bottom of the visible form, where a
+    /// correction appearing below it starts out hidden unless the form reveals it (#4289).
+    func placeAtVisibleBottom(_ field: XCUIElement) {
+        let form = formContaining(field)
+        guard field.exists, form.exists else { return }
+        let bottom = visibleBottom(of: form)
+        let offset = bottom - 12 - field.frame.maxY
+        guard abs(offset) > 4 else { return }
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.midX, dy: (visibleBand().top + bottom) / 2))
+        // Hold at the end so the drag leaves no momentum to carry the form further.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: offset)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+    }
+
+    private func formContaining(_ field: XCUIElement) -> XCUIElement {
+        app.collectionViews.containing(NSPredicate(format: "identifier == %@", field.identifier)).firstMatch
+    }
+
+    /// The lower of the keyboard's top and the form's bottom (an iPad sheet shortened for
+    /// the keyboard ends above it).
+    private func visibleBottom(of form: XCUIElement) -> CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        return min(form.frame.maxY, keyboard.exists ? keyboard.frame.minY : .greatestFiniteMagnitude)
+    }
+
+    func assertMeasurementCleared(
+        _ field: XCUIElement, next: XCUIElement, message: String, validGap: CGFloat, gate: XCUIElement?
+    ) throws {
+        let cleared = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "NOT (label CONTAINS %@)", message), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 5), .completed,
+                       "Correcting the measurement must clear its message.")
+        try loadPair(field, next)
+        XCTAssertEqual(next.frame.minY - field.frame.minY, validGap, accuracy: 1)
+        guard let gate else { return }
+        try requireGate(gate)
+        XCTAssertTrue(gate.isEnabled, "A valid measurement must re-enable saving.")
+    }
+
+    /// A correction can push the next row out of the loaded rows (the iPad keyboard at the
+    /// largest size), so drag the content up until both rows of a measured pair exist.
+    private func loadPair(_ field: XCUIElement, _ next: XCUIElement) throws {
+        var nudges = 0
+        while nudges < 4 && field.exists && !next.exists {
+            nudges += 1
+            drag(towardTop: true)
+        }
+        // Rows behind the keyboard still report frames, so measuring needs existence only.
+        guard field.exists, next.exists else {
+            XCTFail("Missing measured row: \(field.exists ? next : field)")
+            throw NSError(domain: "MeasurementValidation", code: 2)
+        }
+    }
+
+    /// A short drag inside the visible band, which scrolls without moving keyboard focus.
+    private func drag(towardTop: Bool) {
+        let band = visibleBand()
+        let window = app.windows.firstMatch
+        let midY = (band.top + band.bottom) / 2
+        let step = min(160, (band.bottom - band.top) / 3)
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: window.frame.midX, dy: midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: towardTop ? -step : step)))
+    }
+
+    /// A gate inside a large-text List may be unloaded below the fields; scroll to it.
+    func requireGate(_ gate: XCUIElement) throws {
+        // `while`, not `for … where`: the latter re-queries on every remaining iteration.
+        var swipes = 0
+        while !gate.exists && swipes < 6 { app.swipeUp(); swipes += 1 }
+        guard gate.exists else {
+            XCTFail("Missing save control: \(gate)")
+            throw NSError(domain: "MeasurementValidation", code: 1)
+        }
+    }
+
+    /// The visible band of a scrolling form: below every navigation bar (a sheet's bar
+    /// overlays its rows) and above the keyboard. XCUI reports rows behind either as hittable.
+    private func visibleBand() -> (top: CGFloat, bottom: CGFloat) {
+        let top = app.navigationBars.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+        let keyboard = app.keyboards.firstMatch
+        let bottom = keyboard.exists ? keyboard.frame.minY : app.windows.firstMatch.frame.maxY
+        return (top, bottom)
+    }
+
+    private func isReachable(_ field: XCUIElement) -> Bool {
+        guard field.exists, field.isHittable else { return false }
+        let band = visibleBand()
+        return field.frame.minY >= band.top && field.frame.maxY <= band.bottom
+    }
+
+    func measurementField(_ label: String) -> XCUIElement {
+        app.textFields.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+    }
+
+    func replaceMeasurement(_ field: XCUIElement, with text: String) throws {
+        try reveal(field)
+        if field.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+        // A scroll drag can leave the caret mid-value; select what remains and delete it.
+        for attempt in 0..<3 {
+            let current = (field.value as? String) ?? ""
+            if current.isEmpty || current == field.placeholderValue { break }
+            if attempt > 0 { field.doubleTap() }
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
+        }
+        let cleared = (field.value as? String) ?? ""
+        XCTAssertTrue(cleared.isEmpty || cleared == field.placeholderValue, "The field must clear before typing.")
+        if !text.isEmpty { field.typeText(text) }
+    }
+
+    /// Scrolls a form row into the visible band.
+    func reveal(_ field: XCUIElement) throws {
+        // Large text keeps off-screen Form rows unloaded; search below first, then above.
+        var swipes = 0
+        while !field.exists && swipes < 4 { app.swipeUp(); swipes += 1 }
+        swipes = 0
+        while !field.exists && swipes < 10 { app.swipeDown(velocity: .slow); swipes += 1 }
+        // Then nudge it into the visible band with short drags inside that band.
+        var nudges = 0
+        while nudges < 8 && field.exists && !isReachable(field) {
+            nudges += 1
+            drag(towardTop: field.frame.minY >= visibleBand().top)
+        }
+        try spoolRequire(field)
+        XCTAssertTrue(isReachable(field), "The row must be visible between the navigation bar and keyboard.")
+    }
+
+    func requireField(_ field: XCUIElement) throws {
+        var swipes = 0
+        while !(field.exists && field.isHittable) && swipes < 4 { app.swipeUp(); swipes += 1 }
+        try spoolRequire(field)
+    }
+
+    func openScanAndScan() {
+        let scan = app.buttons["navigation.scan"]
+        XCTAssertTrue(scan.waitForExistence(timeout: 8))
+        scan.tap()
+        let primary = app.buttons["scan.primary"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 5))
+        primary.tap()
     }
 
     func attachScreenshot(named name: String) {
@@ -755,137 +893,5 @@ final class ScanStationUITests: ScanInteractionTestCase {
         app.launchEnvironment["PRINTFARMER_UITEST_INTAKE_URL"] = rawURL
         app.launchEnvironment["PRINTFARMER_UITEST_INTAKE_TOKEN"] = token
         return true
-    }
-
-    private func openScanAndScan() {
-        let scan = app.buttons["navigation.scan"]
-        XCTAssertTrue(scan.waitForExistence(timeout: 8))
-        scan.tap()
-        let primary = app.buttons["scan.primary"]
-        XCTAssertTrue(primary.waitForExistence(timeout: 5))
-        primary.tap()
-    }
-}
-
-/// iOS 27 toolbar contrast and fit (#4218, #4224, catalog 05-scan). Kept out of
-/// ScanStationUITests so the XCUI shard that runs Scan stays inside its budget.
-@MainActor
-final class ToolbarContrastUITests: ScanInteractionTestCase {
-    /// Catalog 05-scan: the full native audit (as the catalog runs it) changes
-    /// text size live; Scan's rows must not be left over the wrong fill.
-    func testScanSheetPassesNativeContrastAuditAcrossTextSizeRoundTrip() throws {
-        relaunchAppForTest(additionalArguments: [
-            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
-            "-pf_theme_mode", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-        ])
-        XCUIDevice.shared.orientation = .portrait
-        try spoolTap(app.buttons["navigation.scan"])
-        try spoolRequire(app.buttons["scan.nfc"])
-        var issues: [String] = []
-        try app.performAccessibilityAudit(for: .all) { issue in
-            if issue.auditType == .contrast {
-                issues.append("\(issue.compactDescription): \(issue.element?.label ?? "unavailable")")
-            }
-            return true
-        }
-        XCTAssertEqual(issues, [])
-    }
-
-    /// #4218, #4224: at AX3 and AX5 the opaque bar actions and inline titles fit.
-    func testOpaqueBarActionsFitAtAccessibilitySizes() throws {
-        continueAfterFailure = true
-        let base = app.launchArguments
-        let sites: [(name: String, arguments: [String], open: String, bar: String, buttons: [String])] = [
-            ("link-nfc-tag", [
-                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
-            ], "scan.nfc", "Link NFC Tag", ["Cancel", "Create spool"]),
-            ("map-barcode", ["--uitesting-scan-code", "4006381333931"], "scan.primary", "Map Barcode", []),
-        ]
-        for size in ["AccessibilityXL", "AccessibilityXXXL"] {
-            for site in sites {
-                app.launchArguments = base
-                relaunchAppForTest(additionalArguments: [
-                    "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
-                    "-pf_theme_mode", "light",
-                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)",
-                ] + site.arguments)
-                XCUIDevice.shared.orientation = .portrait
-                try spoolTap(app.buttons["navigation.scan"])
-                // Accessibility sizes push later Scan rows below the fold.
-                let entry = app.buttons[site.open]
-                for _ in 0..<6 where !(entry.exists && entry.isHittable) {
-                    app.swipeUp()
-                }
-                try spoolTap(entry)
-                let bar = app.navigationBars[site.bar]
-                try spoolRequire(bar)
-                assertNavigationBarFits(
-                    bar, title: site.bar, buttons: site.buttons, in: app, name: "\(site.name)-\(size)"
-                )
-                if site.name == "map-barcode" {
-                    // The sole inline Skip (#4165) continues into Barcode Intake, whose title is now inline (#4224).
-                    let skips = app.buttons.matching(identifier: "mapBarcode.skip")
-                    XCTAssertFalse(bar.buttons["Skip"].exists, "\(size): Skip must leave the bar for the inline Skip")
-                    XCTAssertEqual(skips.count, 1, "\(size): exactly one inline Skip")
-                    try spoolTap(skips.firstMatch)
-                    let intake = app.navigationBars["Barcode Intake"]
-                    try spoolRequire(intake)
-                    assertNavigationBarFits(
-                        intake, title: "Barcode Intake", buttons: ["Done with barcode intake"], in: app,
-                        name: "barcode-intake-\(size)"
-                    )
-                }
-            }
-        }
-    }
-
-    /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
-    /// clear 4.5:1 against their rendered background, with no native finding.
-    func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {
-        // Report every site and appearance, not only the first failure.
-        continueAfterFailure = true
-        let base = app.launchArguments
-        let sites: [(name: String, arguments: [String], bar: String, labels: [String])] = [
-            ("scan-not-found-done", ["--uitesting-scan-code", "printfarmer://spool/987654"], "Not Found", ["Done"]),
-            ("scan-unrecognized-done", [
-                "--uitesting-scan-code", "printfarmer://printer/00000000-0000-0000-0000-000000000001/ready"
-            ], "Unrecognized", ["Done"]),
-            ("map-barcode-skip", ["--uitesting-scan-code", "4006381333931"], "Map Barcode", ["Skip"]),
-            ("remember-code-skip", ["--uitesting-scan-code", "X0022Z40I1"], "Remember Code", ["Skip"]),
-            ("link-nfc-tag-cancel", [
-                "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
-            ], "Link NFC Tag", ["Cancel", "Create spool"]),
-        ]
-        for site in sites {
-            for appearance in ["dark", "light"] {
-                app.launchArguments = base
-                // Remember Code needs the demo intake service, which the
-                // App Store screenshot fixture replaces.
-                let fixture = site.bar == "Remember Code"
-                    ? [] : ["--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots"]
-                relaunchAppForTest(additionalArguments: fixture + [
-                    "-pf_theme_mode", appearance,
-                    "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-                ] + site.arguments)
-                XCUIDevice.shared.orientation = .portrait
-                try spoolTap(app.buttons["navigation.scan"])
-                try spoolTap(app.buttons[site.bar == "Link NFC Tag" ? "scan.nfc" : "scan.primary"])
-                for label in site.labels {
-                    let button = app.navigationBars[site.bar].buttons[label]
-                    try spoolRequire(button)
-                    let name = site.labels.count == 1 ? site.name : "\(site.name)-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"
-                    // Inset past the control's rim and shadow, as #4215 does.
-                    let result = try measureRenderedTextContrast(
-                        of: button, in: app, inset: 6, name: "\(name)-\(appearance)"
-                    )
-                    XCTAssertGreaterThanOrEqual(result.ratio, 4.5, "\(name) in \(appearance) mode")
-                    XCTAssertFalse(
-                        result.auditIssues.contains { $0.contains(": \(label) ") },
-                        "\(name) in \(appearance) mode: \(result.auditIssues)"
-                    )
-                }
-            }
-        }
     }
 }

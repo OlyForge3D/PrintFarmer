@@ -259,6 +259,7 @@ class EventTests(unittest.TestCase):
         shared = [
             "PrintFarmerUITests/LoginFlowUITests",
             "PrintFarmerUITests/OperatorShellUITests",
+            "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
             "PrintFarmerUITests/QueueReorderUITests",
@@ -292,6 +293,22 @@ class EventTests(unittest.TestCase):
             login_step,
         )
         self.assertIn("test-without-building", login_step)
+        barcode_step = workflow.split(
+            "      - name: Run barcode intake measurement XCUI\n", 1,
+        )[1]
+        barcode_step = barcode_step.split("\n      - name:", 1)[0]
+        self.assertIn("id: barcode-intake-xcui", barcode_step)
+        self.assertIn(
+            "if: ${{ matrix.shard == 1 && !cancelled() && "
+            "(success() || steps.login-xcui.conclusion == 'failure') }}",
+            barcode_step,
+        )
+        self.assertIn(
+            "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+            barcode_step,
+        )
+        self.assertIn("timeout-minutes: 25", barcode_step)
+        self.assertIn("test-without-building", barcode_step)
         lifecycle_step = workflow.split("      - name: Run scan lifecycle XCUI\n", 1)[1]
         lifecycle_step = lifecycle_step.split("\n      - name:", 1)[0]
         self.assertIn("if: matrix.shard == 2", lifecycle_step)
@@ -304,6 +321,7 @@ class EventTests(unittest.TestCase):
         shard_step = shard_step.split("\n      - name:", 1)[0]
         self.assertIn(
             "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
+            "|| steps.barcode-intake-xcui.conclusion == 'failure' "
             "|| steps.scan-lifecycle.conclusion == 'failure') }}",
             shard_step,
         )
@@ -321,6 +339,7 @@ class EventTests(unittest.TestCase):
                     selectors_by_shard[key][1:],
                     [
                         "PrintFarmerUITests/OperatorShellUITests",
+                        "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
                     ],
                 )
 
@@ -1043,11 +1062,20 @@ class RunnerTests(unittest.TestCase):
                 0,
             ),
             (
+                "Run barcode intake measurement XCUI",
+                "ipad-1",
+                "build-ipad-1/BarcodeIntake",
+                "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+                "failed",
+                65,
+            ),
+            (
                 "Run XCUI shard",
                 "iphone-1",
                 "build-iphone-1/XCUIShard",
                 "-only-testing:PrintFarmerUITests/LoginFlowUITests "
                 "-only-testing:PrintFarmerUITests/AttentionActionsUITests "
+                "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests "
                 "-only-testing:PrintFarmerUITests/OperatorShellUITests "
                 "-only-testing:PrintFarmerUITests/TwoModesOperatorShellUITests/testFloorModeShowsRequiredCompactDestinations",
                 "success",
@@ -1148,6 +1176,11 @@ class RunnerTests(unittest.TestCase):
                         args,
                     )
                     expected_selectors = expected_selectors[1:]
+                if key is not None and key.endswith("-1") and step == "Run XCUI shard":
+                    dedicated = "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
+                    self.assertNotIn(dedicated, args)
+                    self.assertNotIn("", args)
+                    expected_selectors.remove(dedicated)
                 for selector in expected_selectors:
                     self.assertIn(selector, args)
                 for suffix in (".log", ".events.jsonl", ".timing.json"):

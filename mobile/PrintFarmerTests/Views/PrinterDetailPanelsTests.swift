@@ -2369,13 +2369,26 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let barrier = AsyncBarrier()
         defer { barrier.close() }
         let fixture = try detailHostFixture(verifiedMaterial: true, capabilityBarrier: barrier)
+        let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
         let controller = DetailHostingController(rootView: try host(
-            PrinterDetailView(printerId: fixture.printer.id),
+            PrinterDetailView(viewModel: detail),
             services: fixture.services, registry: fixture.registry
         ))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         try await selectControls(in: controller, timeout: .seconds(15))
+        // The pager appears when the canonical load publishes the printer, before
+        // that load necessarily sends its own printer status read. On a starved
+        // host that read can land after an early baseline, so wait for the
+        // canonical pass to finish first. `>= 1` rather than `== 1`: the barrier
+        // holds every capability request, so no safety read can be sent in this
+        // window and every printer status read here belongs to a canonical pass.
+        try await waitForHost(
+            "The canonical detail load must finish before the safety baseline", in: controller.view,
+            timeout: .seconds(15)
+        ) {
+            !detail.isLoading && self.safetyStatusReads(fixture.api) >= 1
+        }
         let statusReadsBeforeCapabilityLoad = safetyStatusReads(fixture.api)
         let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first)
         selector.selectedSegmentIndex = panel
@@ -2386,14 +2399,15 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(
             safetyStatusReads(fixture.api),
             statusReadsBeforeCapabilityLoad,
-            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open."
+            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open. "
+                + "Status requests: \(fixture.api.capturedRequests.compactMap(\.url?.path).filter { $0.hasSuffix("/status") })"
         )
         let initialStatusReads = safetyStatusReads(fixture.api)
         barrier.release()
         // One read comes from loadCapabilities, one from the observation task,
         // and a third proves its five-second loop continues without navigation.
         try await waitForHost("Capability completion alone must start and repeat safety refresh", in: controller.view, timeout: .seconds(9)) {
-            fixture.api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count >= initialStatusReads + 3
+            self.safetyStatusReads(fixture.api) >= initialStatusReads + 3
         }
         XCTAssertEqual(selector.selectedSegmentIndex, panel)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -2429,8 +2443,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 }
             }
         }
-        let readsBeforeForeground = safetyStatusReads(fixture.api)
-        let discoveryReadsBeforeForeground = capabilityRequests(fixture.api).count
+        let requestsBeforeForeground = fixture.api.capturedRequests.count
         controller.rootView = try host(
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .background
         )
@@ -2443,12 +2456,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .active
         )
         // A restarted observer reads discovery first; the 5s status cadence
-        // does not, so this cannot be satisfied by a cadence tick.
+        // does not, so this cannot be satisfied by a cadence tick. Canonical
+        // passes never read discovery but do read the same status endpoint,
+        // once per `GET /api/printers/{id}`, so the observer's read is proven
+        // only by a status read after discovery beyond those passes' reads.
+        let printerPath = "/api/printers/\(fixture.printer.id)"
         try await waitForHost(
             "Foreground Filament must restart safety observation", in: controller.view, timeout: .seconds(15)
         ) {
-            self.capabilityRequests(fixture.api).count > discoveryReadsBeforeForeground
-                && self.safetyStatusReads(fixture.api) > readsBeforeForeground
+            let requests = Array(fixture.api.capturedRequests.dropFirst(requestsBeforeForeground))
+            guard let discovery = requests.firstIndex(where: {
+                $0.url?.path.hasSuffix("/backend-capabilities") == true
+            }) else { return false }
+            let canonicalPasses = requests.filter { $0.httpMethod ?? "GET" == "GET" && $0.url?.path == printerPath }.count
+            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > canonicalPasses
         }
         XCTAssertGreaterThanOrEqual(safetyStatusReads(fixture.api), 2)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -2707,7 +2728,38 @@ final class PrinterDetailPanelsTests: XCTestCase {
     }
 
     private func safetyStatusReads(_ api: MockAPIClient) -> Int {
-        api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count
+        Self.printerStatusReadCount(api.capturedRequests)
+    }
+
+    /// Counts `GET /api/printers/{id}/status`, the endpoint safety evidence is
+    /// read from. The canonical detail load reads it too, so this is a superset
+    /// of safety reads; other `/status` endpoints (auto-dispatch, failure
+    /// detection) are never counted.
+    static func printerStatusReadCount(_ requests: [URLRequest]) -> Int {
+        requests.filter { request in
+            guard request.httpMethod ?? "GET" == "GET",
+                  let parts = request.url?.path.split(separator: "/", omittingEmptySubsequences: false)
+            else { return false }
+            return parts.count == 5 && parts[0].isEmpty && parts[1] == "api" && parts[2] == "printers"
+                && !parts[3].isEmpty && parts[4] == "status"
+        }.count
+    }
+
+    func testSafetyStatusReadsCountOnlyPrinterStatus() throws {
+        let paths = [
+            "/api/printers/p1/status",
+            "/api/auto-dispatch/p1/status",
+            "/api/auto-dispatch/status",
+            "/api/failure-detection/status",
+            "/api/printers/p1/toolheads/0/status",
+            "/api/printers//status",
+            "/api/printers/p1/status/history",
+        ]
+        let requests = try paths.map { URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test" + $0))) }
+        XCTAssertEqual(Self.printerStatusReadCount(requests), 1)
+        var post = URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test/api/printers/p1/status")))
+        post.httpMethod = "POST"
+        XCTAssertEqual(Self.printerStatusReadCount([post]), 0)
     }
 
     private func detailRequests(_ api: MockAPIClient) -> [URLRequest] {

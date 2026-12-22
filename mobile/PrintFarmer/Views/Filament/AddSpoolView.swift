@@ -63,6 +63,7 @@ struct AddSpoolView: View {
                         }
                     }
                 }
+                .revealsMeasurementCorrections()
             }
             .toolbar(.hidden, for: .navigationBar)
             .task {
@@ -375,20 +376,24 @@ struct AddSpoolView: View {
 
     private var filamentPropertiesSection: some View {
         Section("New Filament Properties") {
-            HStack {
-                Text("Density (g/cm³)")
-                TextField("Density", value: $viewModel.densityGPerCm3, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament density in grams per cubic centimeter")
-            }
-            HStack {
-                Text("Diameter (mm)")
-                TextField("Diameter", value: $viewModel.diameterMm, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament diameter in millimeters")
-            }
+            MeasurementEntryRow(
+                title: "Density",
+                accessibilityLabel: "Filament density in grams per cubic centimeter",
+                value: $viewModel.densityGPerCm3,
+                unit: "g/cm³",
+                placeholder: "Required",
+                message: viewModel.densityMessage,
+                identifier: "addSpool.density"
+            )
+            MeasurementEntryRow(
+                title: "Diameter",
+                accessibilityLabel: "Filament diameter in millimeters",
+                value: $viewModel.diameterMm,
+                unit: "mm",
+                placeholder: "Required",
+                message: viewModel.diameterMessage,
+                identifier: "addSpool.diameter"
+            )
             Text("Confirm the name, material, color, density and diameter before saving. A new filament will be created first.")
                 .font(.caption)
                 .foregroundStyle(Color.pfTextSecondary)
@@ -450,98 +455,33 @@ struct AddSpoolView: View {
 
     // MARK: - Weight
 
+    private var isWeightLocked: Bool { viewModel.entryLockReason != nil }
+
     private var weightSection: some View {
-        Section("Weight") {
-            weightRow(
+        Section {
+            MeasurementEntryRow(
                 title: "Total Weight",
                 accessibilityLabel: "Total weight in grams",
                 value: $viewModel.totalWeightG,
                 message: viewModel.totalWeightMessage,
-                identifier: "addSpool.totalWeight"
+                identifier: "addSpool.totalWeight",
+                isLocked: isWeightLocked
             )
-            weightRow(
+            MeasurementEntryRow(
                 title: "Spool Weight",
                 accessibilityLabel: "Spool weight in grams",
                 value: $viewModel.spoolWeightG,
                 message: viewModel.spoolWeightMessage,
-                identifier: "addSpool.spoolWeight"
+                identifier: "addSpool.spoolWeight",
+                isLocked: isWeightLocked
             )
-        }
-    }
-
-    /// The correction sits inside the field's own row, so showing or clearing it never
-    /// inserts a Form row that could take keyboard focus from the field (#4126).
-    private func weightRow(
-        title: String,
-        accessibilityLabel: String,
-        value: Binding<Double>,
-        message: String?,
-        identifier: String
-    ) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout())
-        return VStack(alignment: .leading, spacing: 4) {
-            layout {
-                DynamicTypeText(text: title)
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                HStack {
-                    TextField("grams", value: value.weightEntry, format: WeightEntryFormat())
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
-                        // VoiceOver reads the correction whenever the field is revisited.
-                        .accessibilityLabel(message.map { "\(accessibilityLabel), \($0)" } ?? accessibilityLabel)
-                        .accessibilityIdentifier(identifier)
-                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityHidden(true)
-                }
-            }
-            if let message {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(Color.pfError)
-                    .fixedSize(horizontal: false, vertical: true)
-                    // The field's label already carries the correction; avoid a second reading.
-                    .accessibilityHidden(true)
+        } header: {
+            Text("Weight")
+        } footer: {
+            if let reason = viewModel.entryLockReason {
+                Label(reason, systemImage: "lock.fill")
+                    .accessibilityIdentifier("addSpool.lockedNotice")
             }
         }
-    }
-}
-
-/// Weight entry that never leaves a stale value behind its text (#4126). A numeric
-/// field keeps its last parsed value when emptied or given unparseable text; this
-/// style parses both to nil, which `weightEntry` stores as an invalid NaN weight.
-struct WeightEntryFormat: ParseableFormatStyle {
-    var parseStrategy: Strategy { Strategy() }
-
-    func format(_ value: Double?) -> String {
-        value.map { $0.formatted(.number) } ?? ""
-    }
-
-    struct Strategy: ParseStrategy {
-        func parse(_ value: String) throws -> Double? {
-            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            // Unlike the number format style, NumberFormatter rejects trailing text
-            // such as "1.2.3" or "12g" instead of keeping a parsed prefix.
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.locale = .autoupdatingCurrent
-            return formatter.number(from: text)?.doubleValue
-        }
-    }
-}
-
-extension Binding where Value == Double {
-    /// Presents NaN as an empty entry and stores a missing entry as NaN.
-    var weightEntry: Binding<Double?> {
-        Binding<Double?>(
-            get: { wrappedValue.isNaN ? nil : wrappedValue },
-            set: { wrappedValue = $0 ?? .nan }
-        )
     }
 }

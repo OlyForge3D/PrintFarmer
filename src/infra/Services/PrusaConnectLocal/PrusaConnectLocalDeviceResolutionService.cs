@@ -469,6 +469,7 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
         printer.ServerUrl = deviceUrl;
         printer.OriginalServerUrl = deviceUrl;
         printer.BackendPort = origin.Port;
+        printer.FrontendPort = null;
         printer.ApiKey = apiKey is null ? null : protector.Protect(apiKey);
         printer.Username = null;
         printer.Password = null;
@@ -661,7 +662,9 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
         int BackendPort,
         string? ApiKey,
         string? Username,
-        string? Password)
+        string? Password,
+        int? FrontendPort = null,
+        bool FrontendPortCaptured = false)
     {
         public static ConnectionSnapshot From(Printer printer) => new(
             printer.Backend,
@@ -670,7 +673,9 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             printer.BackendPort,
             printer.ApiKey,
             printer.Username,
-            printer.Password);
+            printer.Password,
+            printer.FrontendPort,
+            FrontendPortCaptured: true);
 
         public void ApplyTo(Printer printer)
         {
@@ -681,6 +686,12 @@ public sealed class PrusaConnectLocalDeviceResolutionService(
             printer.ApiKey = ApiKey;
             printer.Username = Username;
             printer.Password = Password;
+
+            // A snapshot taken before the frontend port was captured leaves it unchanged.
+            if (FrontendPortCaptured)
+            {
+                printer.FrontendPort = FrontendPort;
+            }
         }
     }
 }
