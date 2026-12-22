@@ -123,15 +123,59 @@ export function validateAllowance(policy, baselineBytes, report) {
   return counts;
 }
 
-export function evaluateCountCeiling(policy, baselineBytes, approved, current) {
+function parseText(bytes, label) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (error) {
+    throw new Error(`Invalid ${label}: ${error.message}`);
+  }
+}
+
+// Same delimiters as the vendor parseFrontmatter and validateDesignFrontmatter that the scanner uses.
+function designFrontmatter(bytes, label) {
+  const lines = parseText(bytes, label).split(/(?<=\n)/);
+  if (lines[0]?.trim() !== '---') return undefined;
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
+  return end === -1 ? undefined : lines.slice(0, end + 1).join('');
+}
+
+// The scanner reads only the frontmatter of a design-context markdown, so a drifted input whose
+// frontmatter bytes are unchanged is prose-only and cannot change findings. Every other drifted
+// input (frontmatter, sidecar, shared config) still requires a deliberate refresh.
+function proseOnlyInputDrift(approved, current, readBlob) {
+  if (!readBlob) return [];
+  const markdown = new Set(approved.provenance.designContexts.map(context => context?.markdown).filter(Boolean));
+  const approvedInputs = new Map(approved.provenance.config.inputs.map(input => [input.file, input]));
+  const drift = [];
+  for (const input of current.provenance.config.inputs) {
+    const previous = approvedInputs.get(input.file);
+    if (!previous || !markdown.has(input.file) ||
+      previous.gitBlob === input.gitBlob && previous.sha256 === input.sha256) continue;
+    const [before, after] = [previous, input].map(entry => {
+      const bytes = readBlob(entry.gitBlob);
+      if (digest(bytes) !== entry.sha256) throw new Error(`Configuration input provenance mismatch: ${entry.file}.`);
+      return designFrontmatter(bytes, entry.file);
+    });
+    if (before !== undefined && before === after) {
+      drift.push({ file: input.file, approvedGitBlob: previous.gitBlob, currentGitBlob: input.gitBlob });
+    }
+  }
+  return drift;
+}
+
+export function evaluateCountCeiling(policy, baselineBytes, approved, current, { readBlob } = {}) {
   const snapshot = validateAllowance(policy, baselineBytes, approved);
   const observed = findingCounts(current);
+  const toleratedInputDrift = proseOnlyInputDrift(approved, current, readBlob);
+  const tolerated = new Set(toleratedInputDrift.map(input => input.file));
+  const inputs = report => JSON.stringify(report.provenance.config.inputs
+    .map(input => tolerated.has(input.file) ? { file: input.file } : input));
   if (JSON.stringify(current.coverage.roots) !== JSON.stringify(approved.coverage.roots) ||
     JSON.stringify(current.provenance.detector) !== JSON.stringify(approved.provenance.detector) ||
     JSON.stringify(current.provenance.ruleRegistry) !== JSON.stringify(approved.provenance.ruleRegistry) ||
     JSON.stringify(current.provenance.tooling.files) !== JSON.stringify(approved.provenance.tooling.files) ||
     JSON.stringify(current.provenance.config.effective) !== JSON.stringify(approved.provenance.config.effective) ||
-    JSON.stringify(current.provenance.config.inputs) !== JSON.stringify(approved.provenance.config.inputs) ||
+    inputs(current) !== inputs(approved) ||
     JSON.stringify(current.provenance.designContexts) !== JSON.stringify(approved.provenance.designContexts)) {
     throw new Error('Incompatible baseline scope, rules, tooling or effective policy; deliberate refresh required.');
   }
@@ -146,6 +190,7 @@ export function evaluateCountCeiling(policy, baselineBytes, approved, current) {
     observed,
     delta: observed.total - snapshot.total,
     limitation: 'Same-total swaps and severity redistribution are allowed; this is not a per-file, rule or occurrence ratchet.',
+    toleratedInputDrift,
     report: current,
   };
 }
@@ -201,7 +246,8 @@ export function runCountRatchet({ root = repositoryRoot, trustedBase, head, prov
     throw new Error('Approved baseline cannot be reproduced from its immutable source/config/tooling provenance.');
   }
   const current = runBaseline({ root, commit: head, policyCommit: trustedBase });
-  const result = evaluateCountCeiling(policy, bytes, approved, current);
+  const result = evaluateCountCeiling(policy, bytes, approved, current,
+    { readBlob: oid => readGit(root, ['cat-file', 'blob', oid]) });
   return { ...result, trustedBase, baselineSha256: policy.baselineSha256 };
 }
 

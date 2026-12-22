@@ -195,6 +195,28 @@ test('provenance base rejects orphaned or missing pins while squash promotions s
   }
 });
 
+test('prose-only design markdown drift is reported and tolerated; frontmatter or other input drift still needs a refresh', t => {
+  const f = fixture(t);
+  const design = '---\nname: Fixture\ncolors:\n  accent: "#ffffff"\n---\n';
+  const run = edits => {
+    const head = f.target(edits);
+    f.git(['checkout', '--quiet', '--detach', head]);
+    try {
+      return runCountRatchet({ root: f.directory, trustedBase: head, head, provenanceBase: f.base });
+    } finally {
+      f.git(['checkout', '--quiet', '--detach', f.base]);
+    }
+  };
+  const prose = run({ 'DESIGN.md': `${design}\n## Guidance\n\nProse the scanner never reads.\n` });
+  assert.equal(prose.status, 'pass');
+  assert.deepEqual(prose.toleratedInputDrift.map(input => input.file), ['DESIGN.md']);
+  assert.notEqual(prose.toleratedInputDrift[0].currentGitBlob, prose.toleratedInputDrift[0].approvedGitBlob);
+  for (const edits of [
+    { 'DESIGN.md': `${design.replace('#ffffff', '#000000')}\nProse.\n` },
+    { '.impeccable/config.json': '{ }' },
+  ]) assert.throws(() => run(edits), /Incompatible baseline scope/);
+});
+
 test('PR-added shared and inline waivers cannot buy a lower total or hide new debt', t => {
   const f = fixture(t);
   const head = f.target({
