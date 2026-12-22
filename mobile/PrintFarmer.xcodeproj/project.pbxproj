@@ -286,6 +286,7 @@
 		F4289A00000000000000C002 /* MeasurementEntryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4289A00000000000000C001 /* MeasurementEntryRow.swift */; };
 		F4289A00000000000000C004 /* BarcodeIntakeMeasurementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4289A00000000000000C003 /* BarcodeIntakeMeasurementUITests.swift */; };
 		F4289A00000000000000C006 /* ToolbarContrastUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4289A00000000000000C005 /* ToolbarContrastUITests.swift */; };
+		F4317A00000000000000C002 /* CorrectionVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4317A00000000000000C001 /* CorrectionVisibility.swift */; };
 		F24210000000000000000004 /* AccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F24210000000000000000003 /* AccountView.swift */; };
 		D610P5000000000000000006 /* ServerSwitcherViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D610P5000000000000000005 /* ServerSwitcherViewModelTests.swift */; };
 		D610F2000000000000000002 /* ServerCredentialsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D610F2000000000000000001 /* ServerCredentialsStore.swift */; };
@@ -818,6 +819,7 @@
 		F4289A00000000000000C001 /* MeasurementEntryRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeasurementEntryRow.swift; sourceTree = "<group>"; };
 		F4289A00000000000000C003 /* BarcodeIntakeMeasurementUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BarcodeIntakeMeasurementUITests.swift; sourceTree = "<group>"; };
 		F4289A00000000000000C005 /* ToolbarContrastUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ToolbarContrastUITests.swift; sourceTree = "<group>"; };
+		F4317A00000000000000C001 /* CorrectionVisibility.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CorrectionVisibility.swift; sourceTree = "<group>"; };
 		F24210000000000000000003 /* AccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountView.swift; sourceTree = "<group>"; };
 		D610P5000000000000000005 /* ServerSwitcherViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSwitcherViewModelTests.swift; sourceTree = "<group>"; };
 		D6121AF27098BBC7AC438846 /* LocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationService.swift; sourceTree = "<group>"; };
@@ -1661,6 +1663,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				BFA5D2196733D3B1FD478041 /* ScanStationUITests.swift */,
 				F4289A00000000000000C003 /* BarcodeIntakeMeasurementUITests.swift */,
 				F4289A00000000000000C005 /* ToolbarContrastUITests.swift */,
+				F4317A00000000000000C001 /* CorrectionVisibility.swift */,
 				F7940001000000000000C001 /* JobDetailIPadNavigationUITests.swift */,
 				F7950001000000000000C001 /* QueueReorderUITests.swift */,
 				F3561001000000000000C001 /* PrinterDetailHeaderUITests.swift */,
@@ -2199,6 +2202,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				7C577362C4221D29A187CCD3 /* ScanStationUITests.swift in Sources */,
 				F4289A00000000000000C004 /* BarcodeIntakeMeasurementUITests.swift in Sources */,
 				F4289A00000000000000C006 /* ToolbarContrastUITests.swift in Sources */,
+				F4317A00000000000000C002 /* CorrectionVisibility.swift in Sources */,
 				F7940002000000000000C001 /* JobDetailIPadNavigationUITests.swift in Sources */,
 				F7950002000000000000C001 /* QueueReorderUITests.swift in Sources */,
 				F3561002000000000000C001 /* PrinterDetailHeaderUITests.swift in Sources */,

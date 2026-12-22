@@ -353,33 +353,31 @@ class ScanInteractionTestCase: PrintFarmerUITestCase {
     private func assertCorrectionVisible(_ field: XCUIElement) {
         let rowID = "\(field.identifier).row"
         let form = formContaining(field)
-        var measured = "the row or its form was not found"
-        let visible = Self.poll(budget: 5) { [self] in
+        var measured: CorrectionVisibility.Geometry?
+        let result = CorrectionVisibility.poll(budget: 5) { [self] in
             guard let geometry = correctionGeometry(rowID: rowID, form: form) else { return false }
-            measured = "row maxY \(geometry.rowBottom), visible bottom \(geometry.visibleBottom)"
-            return geometry.rowBottom <= geometry.visibleBottom + 1
+            measured = geometry
+            return CorrectionVisibility.isVisible(geometry) == true
         }
-        XCTAssertTrue(visible, "The correction below the focused field must not be hidden (\(measured)).")
-    }
-
-    /// Re-evaluates until true or the budget ends, always finishing the evaluation running
-    /// at the deadline. On a loaded runner one evaluation can outlast the budget; XCTWaiter
-    /// abandoned it, failing before any geometry was read (#4317).
-    nonisolated static func poll(budget: TimeInterval, _ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(budget)
-        while true {
-            if condition() { return true }
-            if Date() >= deadline { return false }
-            Thread.sleep(forTimeInterval: 0.25)
-        }
+        XCTAssertTrue(result.passed, "The correction below the focused field must not be hidden "
+            + "(last measured: \(measured.map(String.init(describing:)) ?? "row or form not found"); "
+            + "\(result.evaluations) evaluations in \(result.elapsed)s).")
     }
 
     /// One snapshot each for the form and the keyboard, rather than a query per frame.
-    private func correctionGeometry(rowID: String, form: XCUIElement) -> (rowBottom: CGFloat, visibleBottom: CGFloat)? {
+    private func correctionGeometry(rowID: String, form: XCUIElement) -> CorrectionVisibility.Geometry? {
         guard let formSnapshot = try? form.snapshot(),
               let row = Self.descendant(of: formSnapshot, identifier: rowID) else { return nil }
-        let keyboardTop = (try? app.keyboards.firstMatch.snapshot())?.frame.minY ?? .greatestFiniteMagnitude
-        return (row.frame.maxY, min(formSnapshot.frame.maxY, keyboardTop))
+        let keyboard = app.keyboards.firstMatch
+        let state: CorrectionVisibility.Keyboard
+        if let snapshot = try? keyboard.snapshot() {
+            state = .top(snapshot.frame.minY)
+        } else {
+            state = keyboard.exists ? .unobserved : .absent
+        }
+        return CorrectionVisibility.Geometry(
+            rowBottom: row.frame.maxY, formBottom: formSnapshot.frame.maxY, keyboard: state
+        )
     }
 
     private static func descendant(of snapshot: XCUIElementSnapshot, identifier: String) -> XCUIElementSnapshot? {
