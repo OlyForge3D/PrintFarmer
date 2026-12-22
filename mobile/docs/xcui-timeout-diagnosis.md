@@ -38,6 +38,14 @@ budget, XCTest watchdogs, finalization limit and failed-test retry policy.
 The second step still executes if the lifecycle step fails; each invocation
 retains its own result, log, events, timing and retry artifacts. Matrix and
 shell-contract tests guard selection of both classes without duplication.
+Barcode Intake's new-filament measurement cases (#4289) live in
+`BarcodeIntakeMeasurementUITests` and run in a dedicated shard-1 step,
+`barcode-intake-xcui`, after Login. CI run 50726472111 showed the class taking
+about 735 seconds, which left the shared shard-1 invocation only about 41
+seconds of its 1440-second budget for retries. The step therefore keeps its own
+budget, 25-minute limit and retry, result, log, events and timing artifacts.
+The shard step omits the class and still runs if the step fails. Adding the
+class to shard 2 would push `ScanStationUITests` toward the limit.
 
 The same run's iPad shard-4 preview-retry failure is separate. Its first and
 retry attempts never left Farm after tapping a partially visible printer
@@ -45,6 +53,16 @@ card at the largest text size. The test now uses the existing dock-aware
 Farm-card helper and asserts the exact printer destination before checking
 preview recovery. The retry behavior and minimum 44pt controls remain
 required; geometry comparisons allow only 1e-9pt floating-point noise.
+
+PR #4286 first added its iOS 27 toolbar contrast and fit cases to
+`ScanStationUITests`. In run `50663829973` they reported 451 seconds on iPad
+and 381 on iPhone, and the iPad shard-2 invocation exhausted its 1440-second
+budget (1397 seconds of completed tests; iPhone finished at 1307). Those
+cases now live in `ToolbarContrastUITests` and run in shard 3, whose
+invocation used the least time in that run: 494 seconds on iPad and 454 on
+iPhone, including 458 and 380 seconds of tests. Adding the moved cases
+projects invocations of about 945 and 835 seconds, leaving about 495 and 605
+seconds of the 1440-second invocation budget.
 
 ### Farm card disappearance invalidation (#3620)
 
@@ -103,8 +121,8 @@ the app console:
 | Run `49625175780`, iPad job `152885475055`, head `cbcb84d0` | PID `36333`; stalled thread 0 (`98952`); watchdog thread 11 (`99050`) | 24.40s; event synthesized 25.14s | 25.57s to 45.44s (19.87s) | 45.41s (21:54:32.113602Z) | Passed, 37.661s, 1.06s post-tap idle |
 
 Each idle wait ended when XCTest logged `Unable to monitor event loop` or
-`Unable to monitor animations` after the abort. The watchdog
-(`UITestBootstrap.swift:3187-3213`) samples a main-run-loop heartbeat once per
+`Unable to monitor animations` after the abort. `UITestMainThreadWatchdog`
+in `UITestBootstrap.swift` samples a main-run-loop heartbeat once per
 second and aborts after contiguous samples totalling 20 seconds
 (`UITestMainThreadHeartbeat.stallLimit`) in which the heartbeat has not advanced.
 These intervals reflect that threshold; they are not a measured compile. Thread
@@ -918,6 +936,90 @@ The wrapper never deletes artifacts. Normal failures retain complete `.xcresult`
 bundles and text logs. An exceptional forced stop can leave a partial bundle;
 raw logs, stream and timing JSON are still retained/uploaded with `if: always()`.
 This does not promise Xcode can finish a valid bundle after a hard kill.
+Each attempt's timing records `result_bundle_finalized` (whether `Info.plist`
+exists) and prints a distinct `IOS_RUNNER` infrastructure line when a failed
+attempt leaves no finalized bundle: xcodebuild can exit on its interrupt
+without writing one (#4227). On Darwin, signalling a process group that holds
+only zombies fails with `EPERM`; the runner treats that like `ESRCH`, so a
+timed-out invocation still writes its timing report.
+
+#### Host load and crash-report retention (#4248)
+
+Timing JSON includes `host_load`: 1/5/15-minute load samples every 30s, plus
+the CPU count. XCUI shards and the catalog job also run
+`scripts/collect-ios-diagnostics.py` before and after their tests. The
+`diagnostics/` artifact folder keeps `host-before.txt` / `host-after.txt`
+(`uptime`, `sysctl`, `vm_stat`, `top`) and copies `PrintFarmer*` `.ips`,
+`.crash` and `.hang` reports written meanwhile from the host's
+`~/Library/Logs/DiagnosticReports`. Collection runs even when the job passes,
+because a watchdog abort can pass on retry. It never fails the step.
+
+The watchdog's abort message reports main-thread CPU time over the stalled
+window and host load. Near 0% CPU means the main thread was blocked; near
+100% means it was busy. A low share with load above the CPU count means it was
+runnable but starved.
+
+#### Post-boot host starvation (#4248, #4268)
+
+The diagnostics above identified the cause of both the watchdog aborts
+(#4248) and XCTest losing a relaunched app's process ID while its heartbeat
+was alive (#4268). Hosted xcode-27 VMs start XCUI about 10 minutes after
+boot. In run 50544686632 the first XCUI step began at load 327 (iPhone) and
+512 (iPad) on 3 CPUs, with 0% idle, Spotlight (`mds`, `mds_stores`) stuck in
+I/O, 97 GB read since boot, swap-outs, and the new simulator's first-boot
+daemons running. Load peaked at 619 and decayed to about 12 within 15
+minutes. Both failures fell in that window: in #4248 the aborts came 4 and 8
+minutes into the first test step, and in #4268 the app's first heartbeat
+arrived 185s into the launch.
+
+Two harness changes keep tests out of the storm:
+
+- `scripts/wait-for-host-quiescence.py --spotlight-only` turns off Spotlight
+  indexing (`sudo -n mdutil -a -i off`) right after checkout, before the
+  build writes DerivedData.
+- `scripts/wait-for-host-quiescence.py` (without `--spotlight-only`, so it
+  never changes indexing) runs after the build.
+  It holds the first XCUI or catalog test until the one-minute load stays at
+  or below 6 per CPU for two 15s samples, or 15 minutes pass. That leaves
+  margin above the roughly 4 per CPU a settled host reaches, well below the
+  100+ per CPU of the storm. The threshold is provisional: retune it from
+  `diagnostics/quiescence.json`, which records every sample and the wait. The
+  gate never fails the job. On timeout, or if load cannot be read, it warns
+  and the tests run.
+
+On this change's first catalog run (iPhone, run 50650484975) load was still
+333 after the build with Spotlight off, so indexing is not the whole storm.
+The gate held capture for 377s until load1 reached 12.6. Peak load during
+capture then fell from 436 to 131, and test time from 2096s to 1915s.
+
+Job ceilings grew by the full 18 minutes of the two new steps (XCUI 120 to
+138 minutes, catalog 151 to 169 minutes), so existing slack is unchanged.
+
+The watchdog keeps its 20s limit and defers a stall to 45s only when host load
+explains it: load1 at least twice the CPU count, and a main thread that kept
+at least a quarter of its fair share of the CPUs (CPUs / load1), and never
+less than 0.3% of a CPU, but less than half a CPU. The share must hold both over
+the whole stall and over the last 5 seconds, so a thread that burst early and
+then blocked aborts at 20s. #4248 measured XCTest's own
+accessibility traversal on the app's main thread running 100-800x slower than
+elsewhere in the shard. At load 300-600 on 3 CPUs that is about 0.5-1% of a
+CPU, its fair share. A blocked thread (deadlock or wait) accumulates almost no
+CPU and still aborts at 20s, as does a thread holding half a CPU or more, or
+any stall on a host below twice its CPU count. Under heavy load a busy main
+thread cannot be told apart from a starved one, so it is deferred too. Every
+stall still aborts by 45s, before XCTest's 60s snapshot timeout, with a
+backtrace, and the abort text says when a stall was deferred. A starved
+watchdog can itself tick late. A gap longer than 3s still counts toward the
+stall when the main thread kept at least 0.3% of a CPU across it, whether or
+not the stall was already deferred, so late ticks cannot push the 20s or 45s
+abort past XCTest's timeout. The usual checks then run on that tick: if the
+host recovered or the thread turned busy across the gap, the stall aborts
+then. A gap with less main-thread CPU than that means the whole process was
+suspended for at least part of it, and the stall restarts as before. The share
+is averaged over the gap, so a long main-thread pass followed by a suspension
+(the app backgrounded, or a debugger pausing it) can still be counted and
+abort on resume. No UI test backgrounds the app or attaches a debugger to it,
+and this mistake only ever aborts, so it cannot hide a hang.
 
 #### Runner self-test shutdown scheduling
 

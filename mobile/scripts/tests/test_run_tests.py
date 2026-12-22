@@ -226,7 +226,9 @@ class EventTests(unittest.TestCase):
             "(needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}",
             matrix,
         )
-        self.assertNotIn("needs.select.result == 'success'", matrix)
+        # Any spelling of an equality on the selector result would let a crashed
+        # selector skip XCUI as success (R4231-V01).
+        self.assertNotRegex(matrix, r"needs\.select\.result\s*==")
         shards = re.findall(
             r"^          - key: (?P<key>\S+)\n"
             r"            family: (?P<family>iPhone|iPad)\n"
@@ -257,13 +259,17 @@ class EventTests(unittest.TestCase):
         shared = [
             "PrintFarmerUITests/LoginFlowUITests",
             "PrintFarmerUITests/OperatorShellUITests",
+            "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
             "PrintFarmerUITests/ScanSpoolLifecycleUITests",
             "PrintFarmerUITests/ScanStationUITests",
+            "PrintFarmerUITests/QueueReorderUITests",
             "PrintFarmerUITests/PrinterListUITests",
+            "PrintFarmerUITests/FarmSearchTapUITests",
             "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
             "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType",
             "PrintFarmerUITests/FilamentCoverageUITests",
+            "PrintFarmerUITests/ToolbarContrastUITests",
             "PrintFarmerUITests/ColdOfflineShellUITests",
             "PrintFarmerUITests/UIWaitBudgetTests",
             "PrintFarmerUITests/PrinterDetailHeaderUITests",
@@ -283,6 +289,22 @@ class EventTests(unittest.TestCase):
             login_step,
         )
         self.assertIn("test-without-building", login_step)
+        barcode_step = workflow.split(
+            "      - name: Run barcode intake measurement XCUI\n", 1,
+        )[1]
+        barcode_step = barcode_step.split("\n      - name:", 1)[0]
+        self.assertIn("id: barcode-intake-xcui", barcode_step)
+        self.assertIn(
+            "if: ${{ matrix.shard == 1 && !cancelled() && "
+            "(success() || steps.login-xcui.conclusion == 'failure') }}",
+            barcode_step,
+        )
+        self.assertIn(
+            "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+            barcode_step,
+        )
+        self.assertIn("timeout-minutes: 25", barcode_step)
+        self.assertIn("test-without-building", barcode_step)
         lifecycle_step = workflow.split("      - name: Run scan lifecycle XCUI\n", 1)[1]
         lifecycle_step = lifecycle_step.split("\n      - name:", 1)[0]
         self.assertIn("if: matrix.shard == 2", lifecycle_step)
@@ -295,6 +317,7 @@ class EventTests(unittest.TestCase):
         shard_step = shard_step.split("\n      - name:", 1)[0]
         self.assertIn(
             "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
+            "|| steps.barcode-intake-xcui.conclusion == 'failure' "
             "|| steps.scan-lifecycle.conclusion == 'failure') }}",
             shard_step,
         )
@@ -312,6 +335,7 @@ class EventTests(unittest.TestCase):
                     selectors_by_shard[key][1:],
                     [
                         "PrintFarmerUITests/OperatorShellUITests",
+                        "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
                     ],
                 )
 
@@ -321,6 +345,7 @@ class EventTests(unittest.TestCase):
                 [
                     "PrintFarmerUITests/ScanSpoolLifecycleUITests",
                     "PrintFarmerUITests/ScanStationUITests",
+                    "PrintFarmerUITests/QueueReorderUITests",
                 ],
             )
 
@@ -438,9 +463,14 @@ class RunnerTests(unittest.TestCase):
             "marker=Path(os.environ['RUNNER_TEST_MARKER'])\n"
             "attempt=int(marker.read_text()) if marker.exists() else 0\n"
             "marker.write_text(str(attempt+1))\n"
+            "def finalize():\n"
+            "    unfinalized=os.environ.get('RUNNER_TEST_UNFINALIZED')\n"
+            "    if not unfinalized or (unfinalized=='first' and attempt>0):\n"
+            "        (bundle/'Info.plist').write_text('finalized')\n"
             "def interrupt(sig, frame):\n"
             "    (bundle/'flushed').write_text('interrupted')\n"
             "    time.sleep(float(os.environ.get('RUNNER_TEST_FLUSH_DELAY', '0')))\n"
+            "    finalize()\n"
             "    sys.exit(0)\n"
             "signal.signal(signal.SIGINT, interrupt)\n"
             "def emit(name):\n"
@@ -486,6 +516,7 @@ class RunnerTests(unittest.TestCase):
             "mode=='setup-error' or (mode.startswith('retry') and "
             "((attempt==0 and status in ('Failure','Failed')) or "
             "(attempt>0 and retry_status in ('Failure','Failed')))))\n"
+            "finalize()\n"
             "sys.exit(65 if failed else 42 if mode=='other-failure' else 0)\n"
         )
         self.stub.chmod(0o755)
@@ -550,6 +581,16 @@ class RunnerTests(unittest.TestCase):
         self.assertAlmostEqual(summary["invocation_seconds"],
                                summary["reported_test_seconds"] +
                                summary["non_test_overhead_seconds"])
+        self.assertTrue(summary["result_bundle_finalized"])
+        # Host load brackets every invocation so slow-runner starvation is visible (#4248).
+        host_load = summary["attempt_results"][0]["host_load"]
+        self.assertEqual(host_load["cpu_count"], os.cpu_count())
+        self.assertGreaterEqual(len(host_load["samples"]), 2)
+        self.assertEqual(host_load["samples"][0]["seconds"], 0)
+        self.assertEqual(
+            host_load["max_load1"],
+            max(sample["load1"] for sample in host_load["samples"]),
+        )
 
     def test_native_failures_are_not_hidden(self):
         code, summary = self.invoke("failed", status="Failure")
@@ -586,6 +627,18 @@ class RunnerTests(unittest.TestCase):
                          self.OUTCOME_INVOCATION_TIMEOUT)
         self.assertEqual(summary["finalization_budget_seconds"],
                          self.OUTCOME_FINALIZATION_TIMEOUT)
+
+    def test_unfinalized_first_bundle_is_not_hidden_by_a_finalized_retry(self):
+        code, summary = self.invoke(
+            "retry-success", status="Failure", retry_failed_tests=True,
+            extra_environment={"RUNNER_TEST_UNFINALIZED": "first"},
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [attempt["result_bundle_finalized"] for attempt in summary["attempt_results"]],
+            [False, True],
+        )
+        self.assertFalse(summary["result_bundle_finalized"])
 
     def test_unexpected_full_shard_retry_is_rejected_and_retained(self):
         self.bundle = self.directory / "FullShard.xcresult"
@@ -747,6 +800,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary["xcodebuild_exit_codes"], [0])
         self.assertEqual(summary["termination_reason"], "post-test-timeout")
         self.assertEqual((self.bundle / "flushed").read_text(), "interrupted")
+        self.assertTrue(summary["result_bundle_finalized"])
         self.assertEqual(summary["flush_seconds_included"], 2)
         self.assertEqual(summary["finalization_budget_seconds"], 2.5)
         self.assertLess(summary["post_last_test_seconds"], 3)
@@ -834,6 +888,87 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary["xcodebuild_exit_codes"], [-signal.SIGKILL])
         self.assertEqual(summary["tests"][0]["identifier"], "Probe/test()")
         self.assertTrue(self.bundle.with_suffix(".events.jsonl").read_text())
+
+    def test_unfinalized_bundle_message_names_the_infrastructure_failure(self):
+        marker = self.directory / "attempt-count"
+        environment = {
+            "RUNNER_TEST_MODE": "hang", "RUNNER_TEST_MARKER": str(marker),
+            "RUNNER_TEST_UNFINALIZED": "1",
+            "RUNNER_TEST_START": event("testStarted"),
+            "RUNNER_TEST_FINISH": event("testFinished"),
+            "RUNNER_INVOCATION_START": event("invocationStarted"),
+            "RUNNER_ACTION_START": event("actionStarted"),
+            "RUNNER_ACTION_END": event("actionFinished"),
+            "RUNNER_TEST_END": event("invocationFinished"),
+        }
+        output = io.StringIO()
+        with patch.dict(os.environ, environment), patch("sys.stdout", new=output):
+            code = runner.run(
+                self.arguments, invocation_timeout=5, finalization_timeout=2.5,
+                flush_seconds=2, poll_seconds=0.01, executable=str(self.stub),
+            )
+        self.assertEqual(code, 124)
+        self.assertIn(
+            f"IOS_RUNNER: attempt=1 result bundle {self.bundle} was not finalized",
+            output.getvalue(),
+        )
+        self.assertIn("infrastructure failure, not a test result", output.getvalue())
+        summary = json.loads(self.bundle.with_suffix(".timing.json").read_text())
+        self.assertFalse(summary["result_bundle_finalized"])
+        self.assertFalse(summary["attempt_results"][0]["result_bundle_finalized"])
+
+    def test_darwin_eperm_from_zombie_process_group_does_not_lose_timing(self):
+        # Observed on run 50409700530: after xcodebuild exited on SIGINT, the
+        # follow-up killpg(SIGKILL) raised EPERM because only zombies remained,
+        # aborting the runner before it wrote timing.json (#4227).
+        clock = type("Clock", (), {})()
+        clock.seconds = 0.0
+
+        class Process:
+            pid = 23456
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self):
+                return self.returncode
+
+        process = Process()
+        signals = []
+
+        def popen(command, start_new_session, env):
+            stream_path = Path(command[command.index("-resultStreamPath") + 1])
+            stream_path.write_text(event("invocationStarted") + event("actionStarted")
+                                   + event("testStarted"))
+            return process
+
+        def killpg(pid, sig):
+            signals.append(sig)
+            if process.returncode is not None:
+                raise PermissionError(1, "Operation not permitted")
+            if sig == signal.SIGINT:
+                process.returncode = 0
+
+        def sleep(seconds):
+            clock.seconds += seconds
+
+        with patch.object(runner.time, "monotonic", side_effect=lambda: clock.seconds), \
+                patch.object(runner.time, "sleep", side_effect=sleep), \
+                patch.object(runner.subprocess, "Popen", side_effect=popen), \
+                patch.object(runner.os, "killpg", side_effect=killpg), \
+                patch("sys.stdout", new=io.StringIO()):
+            code = runner.run(
+                self.arguments, invocation_timeout=self.TIGHT_INVOCATION_TIMEOUT,
+                finalization_timeout=self.TIGHT_FINALIZATION_TIMEOUT,
+                flush_seconds=0.1, poll_seconds=0.01,
+            )
+
+        self.assertEqual(code, 124)
+        self.assertEqual(signals, [signal.SIGINT, signal.SIGKILL])
+        summary = json.loads(self.bundle.with_suffix(".timing.json").read_text())
+        self.assertEqual(summary["termination_reason"], "invocation-timeout")
+        self.assertFalse(summary["result_bundle_finalized"])
 
     def test_hard_stop_bounds_unresponsive_process_and_descendant(self):
         code, summary = self.invoke(
@@ -923,11 +1058,20 @@ class RunnerTests(unittest.TestCase):
                 0,
             ),
             (
+                "Run barcode intake measurement XCUI",
+                "ipad-1",
+                "build-ipad-1/BarcodeIntake",
+                "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+                "failed",
+                65,
+            ),
+            (
                 "Run XCUI shard",
                 "iphone-1",
                 "build-iphone-1/XCUIShard",
                 "-only-testing:PrintFarmerUITests/LoginFlowUITests "
                 "-only-testing:PrintFarmerUITests/AttentionActionsUITests "
+                "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests "
                 "-only-testing:PrintFarmerUITests/OperatorShellUITests "
                 "-only-testing:PrintFarmerUITests/TwoModesOperatorShellUITests/testFloorModeShowsRequiredCompactDestinations",
                 "success",
@@ -946,7 +1090,8 @@ class RunnerTests(unittest.TestCase):
                 "ipad-2",
                 "build-ipad-2/XCUIShard",
                 "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests "
-                "-only-testing:PrintFarmerUITests/ScanStationUITests",
+                "-only-testing:PrintFarmerUITests/ScanStationUITests "
+                "-only-testing:PrintFarmerUITests/QueueReorderUITests",
                 "success",
                 0,
             ),
@@ -1027,6 +1172,11 @@ class RunnerTests(unittest.TestCase):
                         args,
                     )
                     expected_selectors = expected_selectors[1:]
+                if key is not None and key.endswith("-1") and step == "Run XCUI shard":
+                    dedicated = "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
+                    self.assertNotIn(dedicated, args)
+                    self.assertNotIn("", args)
+                    expected_selectors.remove(dedicated)
                 for selector in expected_selectors:
                     self.assertIn(selector, args)
                 for suffix in (".log", ".events.jsonl", ".timing.json"):

@@ -104,6 +104,7 @@ public sealed class JobDispatchServiceTests : IDisposable
         Mock<IFilamentCoverageBroadcaster> broadcaster = new(MockBehavior.Strict);
         var service = new JobDispatchService(
             new Mock<IDispatchScorer>(MockBehavior.Strict).Object,
+            new Mock<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict).Object,
             management.Object,
             SpoolmanWithFilament(73).Object,
             _db,
@@ -149,6 +150,7 @@ public sealed class JobDispatchServiceTests : IDisposable
         PartOutputSnapshotService snapshots = CreateRealSnapshotService();
         var service = new JobDispatchService(
             new Mock<IDispatchScorer>(MockBehavior.Strict).Object,
+            new Mock<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict).Object,
             management.Object,
             SpoolmanWithFilament(73).Object,
             _db,
@@ -279,6 +281,59 @@ public sealed class JobDispatchServiceTests : IDisposable
         _db.ChangeTracker.Clear();
         (await _db.PrintJobs.SingleAsync(job => job.Id == _jobId))
             .AssignedPrinterId.Should().Be(_printerId);
+        management.VerifyAll();
+    }
+
+    [Fact]
+    public async Task DispatchBedClearConfirmedJobAsync_ScoresWithInjectedBedClearScorer()
+    {
+        var dispatchState = new PrinterDispatchState
+        {
+            PrinterId = _printerId,
+            AutoDispatchState = AutoDispatchState.PendingReady,
+        };
+        _db.PrinterDispatchStates.Add(dispatchState);
+        await _db.SaveChangesAsync();
+        PrintJob reviewedJob = await _db.PrintJobs.SingleAsync(job => job.Id == _jobId);
+        Mock<IPrintJobManagementService> management = new(MockBehavior.Strict);
+        management
+            .Setup(service => service.DispatchReviewedJobAsync(
+                _jobId.ToString(),
+                "operator",
+                It.IsAny<string>(),
+                It.Is<byte[]>(version => version.Length > 0),
+                null,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QueuedPrintJobDto
+            {
+                Id = _jobId.ToString(),
+                AssignedPrinterId = _printerId.ToString(),
+                Status = nameof(PrintJobStatus.Printing),
+            });
+        Mock<IBedClearConfirmedDispatchScorer> bedClearScorer = new(MockBehavior.Strict);
+        bedClearScorer
+            .Setup(service => service.ScorePrinterForBedClearConfirmedJobAsync(
+                _jobId,
+                _printerId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Score());
+        JobDispatchService service = CreateService(
+            management,
+            Broadcaster(),
+            SpoolmanWithFilament(73),
+            scorer: new Mock<IDispatchScorer>(MockBehavior.Strict),
+            bedClearScorer: bedClearScorer);
+
+        QueuedPrintJobDto result = await service.DispatchBedClearConfirmedJobAsync(
+            _jobId,
+            _printerId,
+            "operator",
+            Convert.ToBase64String(reviewedJob.RowVersion ?? []),
+            dispatchState.RowVersion?.ToArray() ?? [],
+            filamentOverride: null);
+
+        result.Status.Should().Be(nameof(PrintJobStatus.Printing));
+        bedClearScorer.VerifyAll();
         management.VerifyAll();
     }
 
@@ -448,6 +503,7 @@ public sealed class JobDispatchServiceTests : IDisposable
         Mock<IFilamentCoverageBroadcaster> broadcaster,
         Mock<ISpoolmanService> spoolman,
         Mock<IDispatchScorer>? scorer = null,
+        Mock<IBedClearConfirmedDispatchScorer>? bedClearScorer = null,
         Mock<IPartOutputSnapshotService>? snapshots = null,
         TimeProvider? timeProvider = null)
     {
@@ -459,6 +515,7 @@ public sealed class JobDispatchServiceTests : IDisposable
             .ReturnsAsync(false);
         return new(
             (scorer ?? new Mock<IDispatchScorer>(MockBehavior.Strict)).Object,
+            (bedClearScorer ?? new Mock<IBedClearConfirmedDispatchScorer>(MockBehavior.Strict)).Object,
             management.Object,
             spoolman.Object,
             _db,

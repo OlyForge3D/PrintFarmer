@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import PrintFarmer
 
@@ -249,6 +250,66 @@ final class AddSpoolViewModelTests: XCTestCase {
         XCTAssertEqual(service.createSpoolCallCount, 0)
     }
 
+    func testWeightCorrectionsNameTheInvalidFieldAndClearOnRestore() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage, "A zero spool weight is valid.")
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [0, -100, Double.nan, Double.infinity] {
+            viewModel.totalWeightG = invalid
+            XCTAssertEqual(viewModel.totalWeightMessage, FilamentEntryRules.totalWeightCorrection)
+            XCTAssertNil(viewModel.spoolWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.totalWeightG = 750
+        XCTAssertNil(viewModel.totalWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+
+        for invalid in [-1, Double.nan, -Double.infinity] {
+            viewModel.spoolWeightG = invalid
+            XCTAssertEqual(viewModel.spoolWeightMessage, FilamentEntryRules.spoolWeightCorrection)
+            XCTAssertNil(viewModel.totalWeightMessage)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.spoolWeightG = 0
+        XCTAssertNil(viewModel.spoolWeightMessage)
+        XCTAssertTrue(viewModel.isFormValid)
+        XCTAssertEqual(viewModel.selectedFilamentId, 42, "Corrections must keep the selection.")
+
+        await viewModel.saveSpool()
+        XCTAssertEqual(service.createSpoolCallCount, 1)
+        XCTAssertEqual(service.createSpoolCalledWith?.initialWeight, 750)
+    }
+
+    func testNewFilamentDensityAndDiameterAreExplainedInsteadOfSilentlyDisablingSave() async {
+        prepareNewFilament()
+        for invalid in [0, -1, Double.nan, Double.infinity] {
+            (viewModel.densityGPerCm3, viewModel.diameterMm) = (invalid, invalid)
+            XCTAssertEqual(viewModel.densityMessage, FilamentEntryRules.densityCorrection)
+            XCTAssertEqual(viewModel.diameterMessage, FilamentEntryRules.diameterCorrection)
+            XCTAssertFalse(viewModel.isFormValid)
+        }
+        viewModel.densityGPerCm3 = 1.24
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, FilamentEntryRules.diameterCorrection)
+        XCTAssertEqual(service.createFilamentCallCount + service.createSpoolCallCount, 0)
+        viewModel.diameterMm = 1.75
+        XCTAssertTrue(viewModel.isFormValid, "Restoring valid values re-enables Save.")
+    }
+
+    func testDirectSaveNamesTheInvalidWeight() async {
+        viewModel.selectedFilamentId = 42
+        viewModel.spoolWeightG = -1
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, FilamentEntryRules.spoolWeightCorrection)
+        viewModel.spoolWeightG = 0
+        viewModel.totalWeightG = .nan
+        await viewModel.saveSpool()
+        XCTAssertEqual(viewModel.errorMessage, FilamentEntryRules.totalWeightCorrection)
+        XCTAssertEqual(service.createSpoolCallCount, 0)
+    }
+
     func testZeroSpoolWeightStillOmitsOptionalSpoolWeight() async {
         viewModel.selectedFilamentId = 42
         viewModel.spoolWeightG = 0
@@ -263,6 +324,7 @@ final class AddSpoolViewModelTests: XCTestCase {
         await viewModel.saveSpool()
         XCTAssertEqual(service.createSpoolCallCount, 0)
         XCTAssertNil(viewModel.uncertainCreation)
+        XCTAssertNil(viewModel.entryLockReason)
         XCTAssertEqual(viewModel.filamentName, " PLA Red ")
         service.createFilamentError = nil
         await viewModel.saveSpool()
@@ -293,6 +355,10 @@ final class AddSpoolViewModelTests: XCTestCase {
         XCTAssertEqual(service.createFilamentCallCount, 1)
         XCTAssertEqual(service.createSpoolCallCount, 0)
         XCTAssertEqual(viewModel.uncertainCreation, "filament")
+        XCTAssertEqual(
+            viewModel.entryLockReason,
+            "These entries are locked because the filament may already have been created."
+        )
         XCTAssertTrue(viewModel.errorMessage?.contains("Check Filament inventory") == true)
         XCTAssertEqual(viewModel.filamentName, " PLA Red ")
     }
@@ -305,6 +371,10 @@ final class AddSpoolViewModelTests: XCTestCase {
         await viewModel.saveSpool()
         XCTAssertEqual(service.createSpoolCallCount, 1)
         XCTAssertEqual(viewModel.uncertainCreation, "spool")
+        XCTAssertEqual(
+            viewModel.entryLockReason,
+            "These entries are locked because the spool may already have been created."
+        )
         XCTAssertFalse(viewModel.didSave)
         XCTAssertFalse(viewModel.isFormValid)
     }
@@ -333,6 +403,7 @@ final class AddSpoolViewModelTests: XCTestCase {
         XCTAssertFalse(viewModel.didSave)
         XCTAssertNil(viewModel.uncertainCreation)
         XCTAssertEqual(viewModel.createdSpool?.id, 101)
+        XCTAssertEqual(viewModel.entryLockReason, "Spool created. These entries are locked so Retry Link reuses it.")
         var linkedSpoolID: Int?
         await viewModel.saveSpool { spool in linkedSpoolID = spool.id }
         XCTAssertTrue(viewModel.didSave)
@@ -511,5 +582,29 @@ final class AddSpoolViewModelTests: XCTestCase {
             location: nil, lotNumber: nil, archived: false, price: nil,
             comment: nil, hasNfcTag: nil, usedPercent: 0, remainingPercent: 100
         )
+    }
+}
+
+/// #4126, #4289: measurement entry parsing shared by Add Spool and Barcode Intake.
+@MainActor
+final class MeasurementEntryFormatTests: XCTestCase {
+    func testMeasurementEntryNeverKeepsAStaleValueBehindItsText() throws {
+        let strategy = MeasurementEntryFormat().parseStrategy
+        for text in ["", "  ", "abc", "1.2.3", "12g"] {
+            XCTAssertNil(try strategy.parse(text), "'\(text)' must not parse to a weight")
+        }
+        XCTAssertEqual(try strategy.parse("750"), 750)
+        XCTAssertEqual(try strategy.parse("1."), 1, "A decimal point mid-entry must not flash a correction.")
+        XCTAssertEqual(try strategy.parse("0.5"), 0.5)
+        XCTAssertEqual(try strategy.parse(MeasurementEntryFormat().format(1000)), 1000)
+        XCTAssertEqual(MeasurementEntryFormat().format(nil), "")
+
+        var stored = 1000.0
+        let entry = Binding(get: { stored }, set: { stored = $0 }).measurementEntry
+        entry.wrappedValue = nil
+        XCTAssertTrue(stored.isNaN, "A missing entry must be stored as an invalid weight.")
+        XCTAssertNil(entry.wrappedValue)
+        entry.wrappedValue = 750
+        XCTAssertEqual(stored, 750)
     }
 }

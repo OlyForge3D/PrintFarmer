@@ -84,6 +84,10 @@
     <ProjectReference Include=".\..\backends\Farm.Backend.Plugin.FlashForge\Farm.Backend.Plugin.FlashForge.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include=".\..\backends\Farm.Backend.Plugin.PrusaConnectLocal\Farm.Backend.Plugin.PrusaConnectLocal.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
     </ProjectReference>    <!-- Slicer plugin projects: build before the API project but do not link their assemblies
          directly — they are loaded at runtime from the plugins/slicer directory. -->
     <ProjectReference Include="..\slicer\Farm.Slicer.Module.Api\Farm.Slicer.Module.Api.csproj">
@@ -174,6 +178,7 @@
       <_BackendPluginDll Include="$(MSBuildThisFileDirectory)..\backends\Farm.Backend.Plugin.OctoPrint\bin\$(Configuration)\$(TargetFramework)\*.dll" />
       <_BackendPluginDll Include="$(MSBuildThisFileDirectory)..\backends\Farm.Backend.Plugin.Sdcp\bin\$(Configuration)\$(TargetFramework)\*.dll" />
       <_BackendPluginDll Include="$(MSBuildThisFileDirectory)..\backends\Farm.Backend.Plugin.FlashForge\bin\$(Configuration)\$(TargetFramework)\*.dll" />
+      <_BackendPluginDll Include="$(MSBuildThisFileDirectory)..\backends\Farm.Backend.Plugin.PrusaConnectLocal\bin\$(Configuration)\$(TargetFramework)\*.dll" />
       <_BackendPluginDll
         Include="$(MSBuildThisFileDirectory)..\backends\Farm.Backend.Plugin.TestEmulator\bin\$(Configuration)\$(TargetFramework)\*.dll"
         Condition="'$(Configuration)' == 'Debug'" />

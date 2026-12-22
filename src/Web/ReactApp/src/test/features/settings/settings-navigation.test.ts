@@ -60,7 +60,7 @@ describe('getSettingsCategoryDestinations', () => {
     ]],
     ['roles', ['users.roles']],
     ['users', ['users.accounts']],
-    ['printers', ['hardware.printer-groups']],
+    ['printers', ['hardware.printer-groups', 'integrations.prusa-connect-local']],
     ['nfc_devices', ['hardware.nfc']],
     ['bed_type', ['slicing.bed-types']],
     ['telegram', ['integrations.connections']],

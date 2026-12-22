@@ -39,6 +39,9 @@ struct RootView: View {
     @State private var disconnectTask: Task<Void, Never>?
     @State private var staleRegistrySignOutTask: Task<Void, Never>?
     @State private var certificateTrustPresentation = CertificateTrustPresentation.shared
+    #if DEBUG
+    @State private var catalogOfflineReview = UITestBootstrap.catalogOfflineWriteReview(in: CommandLine.arguments)
+    #endif
     /// Mirrors the active server across generation bumps so a first-server
     /// registration can be told apart from a genuine switch (#2480).
     @State private var observedActiveServerID: UUID?
@@ -196,6 +199,12 @@ struct RootView: View {
                 certificateTrustPresentation.respond(accepted: accepted)
             }
         }
+        #if DEBUG
+        .sheet(item: $catalogOfflineReview) { review in
+            // Presentation only: no queue, fetch, or retry.
+            OfflineWriteReviewSheet(review: review, onCancel: { catalogOfflineReview = nil }, onRetryAsNew: {})
+        }
+        #endif
     }
 
     /// Re-arms live connectivity when the app returns to the foreground.

@@ -1,0 +1,460 @@
+﻿// <copyright file="PrusaConnectLocalTelemetryServiceTests.cs" company="OlyForge3D">
+// Copyright (c) OlyForge3D. All rights reserved.
+// </copyright>
+
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using Farm.Backend.Plugin.PrusaConnectLocal;
+using Farm.Infrastructure;
+using Farm.Infrastructure.Domain;
+using Farm.Infrastructure.Repositories.Printers;
+using Farm.Infrastructure.Repositories.UnitOfWork;
+using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.SignalR;
+using Farm.Infrastructure.Services.Spoolman;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace Farm.Backend.Plugins.Tests.Backends;
+
+/// <summary>
+/// Behavioural tests for <see cref="PrusaConnectLocalTelemetryService"/> failure handling, stream
+/// supervision and printer-to-device ownership. Timings are shortened; all fixtures are synthetic.
+/// </summary>
+public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
+{
+    private const string Origin = "http://192.0.2.10:8080";
+    private const string DeviceA = "11111111-2222-4333-8444-555555555555";
+    private const string DeviceB = "11111111-2222-4333-8444-666666666666";
+
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(15);
+
+    private static readonly PrusaConnectLocalTelemetryTimings FastTimings = new()
+    {
+        ReconcileInterval = TimeSpan.FromMilliseconds(50),
+        TickInterval = TimeSpan.FromMilliseconds(10),
+        DeviceRefreshInterval = TimeSpan.FromMilliseconds(20),
+        ActiveJobRefreshInterval = TimeSpan.FromMilliseconds(20),
+        PollingFallbackInterval = TimeSpan.FromMilliseconds(20),
+        MinReconnectDelay = TimeSpan.FromMilliseconds(20),
+        MaxReconnectDelay = TimeSpan.FromMilliseconds(50),
+        StreamIdleTimeout = TimeSpan.FromMinutes(5),
+        StreamDrainTimeout = TimeSpan.FromSeconds(1),
+        PollingRequestTimeout = TimeSpan.FromSeconds(5),
+    };
+
+    private readonly ConcurrentQueue<PrinterStatusDto> _published = new();
+    private readonly RoutingHandler _handler = new();
+    private List<Printer> _printers = [];
+    private PrusaConnectLocalTelemetryService? _service;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_service is not null)
+        {
+            await _service.StopAsync(CancellationToken.None);
+            _service.Dispose();
+        }
+
+        _handler.Dispose();
+    }
+
+    [Fact]
+    public async Task UnexpectedRefreshException_DoesNotStopTelemetry_AndNeverLeavesOnlineCached()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        int calls = 0;
+        _handler.Device = (_, _) =>
+        {
+            // Online, then an unexpected (non-HTTP) fault on every refresh for a while, then online again.
+            int call = Interlocked.Increment(ref calls);
+            return call is > 1 and <= 6
+                ? throw new InvalidOperationException("synthetic unexpected failure")
+                : Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        };
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).SkipWhile(o => o).Any(o => o));
+
+        List<bool> sequence = OnlineSequence(printer.Id);
+        int firstOffline = sequence.IndexOf(false);
+        firstOffline.Should().BePositive("the printer was online before the faults began");
+        sequence.Take(firstOffline).Should().OnlyContain(online => online);
+        sequence.Skip(firstOffline).Should().Contain(true, "refreshes must continue after the unexpected exception");
+        Volatile.Read(ref calls).Should().BeGreaterThan(6);
+    }
+
+    [Fact]
+    public async Task NeverReachablePrinter_IsPublishedOfflineAfterFailureThreshold()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => throw new HttpRequestException("synthetic unreachable");
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).Count > 0);
+        OnlineSequence(printer.Id).Should().OnlyContain(online => !online);
+        _published.Where(s => s.Id == printer.Id).Should().OnlyContain(s => s.State == null);
+        _handler.DeviceRequests(DeviceA).Should().BeGreaterThanOrEqualTo(PrusaConnectLocalTelemetryService.OfflineFailureThreshold);
+    }
+
+    [Fact]
+    public async Task SilentEventStream_IsCancelledAndReconnectedWithLastEventId()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        ConcurrentQueue<StallingEventStream> streams = new();
+        _handler.Events = _ =>
+        {
+            StallingEventStream stream = new("id: 42\nevent: com.example.unrelated\ndata: {}\n\n"u8.ToArray());
+            streams.Enqueue(stream);
+            HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+
+        await StartAsync(FastTimings with { StreamIdleTimeout = TimeSpan.FromMilliseconds(150) });
+
+        await WaitUntilAsync(() => _handler.EventRequests.Count >= 2);
+
+        StallingEventStream first = streams.First();
+        await first.Cancelled.WaitAsync(WaitTimeout);
+        _handler.EventRequests.First().Should().BeNull("the first connection has no event id yet");
+        _handler.EventRequests.Skip(1).First().Should().Be("42", "reconnects resume from the last event id");
+        _handler.Methods.Should().OnlyContain(m => m == HttpMethod.Get, "Prusa Connect Local telemetry is read-only");
+    }
+
+    [Fact]
+    public async Task ImmediatelyFailingEventStream_ReconnectBackoffGrowsToCap()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        _handler.Events = _ => new HttpResponseMessage(HttpStatusCode.NotFound);
+        ConcurrentQueue<TimeSpan> delays = new();
+
+        await StartAsync(
+            FastTimings with { MinReconnectDelay = TimeSpan.FromMilliseconds(10), MaxReconnectDelay = TimeSpan.FromMilliseconds(80) },
+            delays.Enqueue);
+
+        await WaitUntilAsync(() => delays.Count >= 5);
+        delays.Take(5).Select(d => d.TotalMilliseconds).Should().Equal(
+            [10, 20, 40, 80, 80],
+            "a stream that fails before delivering any event must not reset the backoff");
+    }
+
+    [Fact]
+    public async Task EventStreamThatDeliveredAnEvent_ResetsReconnectBackoff()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (_, _) => Json(DeviceJson(DeviceA, connected: true, "IDLE"));
+        _handler.Events = _ =>
+        {
+            HttpResponseMessage response = new(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent("id: 7\nevent: com.example.unrelated\ndata: {}\n\n"u8.ToArray()),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+        ConcurrentQueue<TimeSpan> delays = new();
+
+        await StartAsync(
+            FastTimings with { MinReconnectDelay = TimeSpan.FromMilliseconds(10), MaxReconnectDelay = TimeSpan.FromMilliseconds(80) },
+            delays.Enqueue);
+
+        await WaitUntilAsync(() => delays.Count >= 3);
+        delays.Take(3).Should().OnlyContain(d => d == TimeSpan.FromMilliseconds(10));
+    }
+
+    [Fact]
+    public async Task DisabledPrinter_IsNotPolledAndIsPublishedOffline()
+    {
+        Printer disabled = CreatePrinter(1, DeviceA);
+        disabled.IsEnabled = false;
+        Printer enabled = CreatePrinter(2, DeviceB);
+        _printers = [disabled, enabled];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE"));
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => OnlineSequence(enabled.Id).Contains(true) && OnlineSequence(disabled.Id).Count > 0);
+        OnlineSequence(disabled.Id).Should().OnlyContain(online => !online);
+        _handler.DeviceRequests(DeviceA).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task DuplicateDeviceMapping_LowestIdOwnsDevice_OthersArePublishedOffline()
+    {
+        Printer owner = CreatePrinter(1, DeviceA);
+        Printer duplicate = CreatePrinter(2, DeviceA);
+
+        // A different credential must not create a second owner for the same physical device.
+        duplicate.Credential = new PrinterCredential { ApiKey = "synthetic-other-token" };
+        _printers = [duplicate, owner];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE"));
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => OnlineSequence(owner.Id).Contains(true) && OnlineSequence(duplicate.Id).Count > 0);
+        OnlineSequence(duplicate.Id).Should().OnlyContain(online => !online);
+        _handler.Authorizations.Should().NotContain("Bearer synthetic-other-token");
+    }
+
+    [Fact]
+    public async Task RemovedPrinter_IsPublishedOfflineAfterBeingOnline()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "PRINTING"));
+
+        await StartAsync(FastTimings);
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).Contains(true));
+
+        _printers = [];
+
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).SkipWhile(o => !o).Contains(false));
+        OnlineSequence(printer.Id).Last().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PrinterDisabledAfterBeingOnline_IsPublishedOfflineAndNoLongerPolled()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE"));
+
+        await StartAsync(FastTimings);
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).Contains(true));
+
+        Printer disabled = CreatePrinter(1, DeviceA);
+        disabled.IsEnabled = false;
+        _printers = [disabled];
+
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).SkipWhile(o => !o).Contains(false));
+        await Task.Delay(200);
+        int requestsAfterDisable = _handler.DeviceRequests(DeviceA);
+        await Task.Delay(200);
+        _handler.DeviceRequests(DeviceA).Should().Be(requestsAfterDisable);
+        OnlineSequence(printer.Id).Last().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ObservationTime_IsCapturedBeforeTheDeviceRead_AndNotAdvancedByDeltas()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        ConcurrentQueue<DateTime> arrivals = new();
+        _handler.Device = (id, _) =>
+        {
+            arrivals.Enqueue(DateTime.UtcNow);
+            Thread.Sleep(150);
+            return Json(DeviceJson(id, connected: true, "IDLE"));
+        };
+        string sample = $$$"""{"type":"{{{PrusaConnectLocalApi.TelemetryEventType}}}","subject":"device:{{{DeviceA}}}","data":{"path":"/temperature/bed","value":30.0}}""";
+        _handler.Events = _ =>
+        {
+            // Deltas only apply to a seeded snapshot, so connect after the first device read.
+            Thread.Sleep(500);
+            byte[] events = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(1, 20).Select(
+                i => $"id: {i}\nevent: {PrusaConnectLocalApi.TelemetryEventType}\ndata: {sample}\n\n")));
+            HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(new StallingEventStream(events)) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+
+        await StartAsync(FastTimings with { DeviceRefreshInterval = TimeSpan.FromHours(1), ActiveJobRefreshInterval = TimeSpan.FromHours(1) });
+
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.BedTemp == 30.0));
+        List<PrinterStatusDto> online = _published.Where(s => s.Id == printer.Id && s.IsOnline).ToList();
+        DateTime firstArrival = arrivals.First();
+        online[0].ObservationStartedAtUtc.Should().NotBeNull().And.BeOnOrBefore(firstArrival, "the stamp precedes the device read");
+        arrivals.Should().ContainSingle("the device is not refreshed again within the test");
+        online.Select(s => s.ObservationStartedAtUtc).Distinct().Should().ContainSingle(
+            "event-stream deltas republish the cached state without making it look newer");
+    }
+
+    private static Printer CreatePrinter(int ordinal, string deviceId) => new()
+    {
+        Id = new Guid($"00000000-0000-0000-0000-{ordinal:D12}"),
+        Name = $"Synthetic PCL {ordinal}",
+        ServerUrl = $"{Origin}/api/v1/devices/{deviceId}",
+        Backend = (int)PrinterBackend.PrusaConnectLocal,
+    };
+
+    private static string DeviceJson(string id, bool connected, string state) =>
+        $$$"""
+        {"kind":"printer","id":"{{{id}}}","connected":{{{(connected ? "true" : "false")}}},"state":{"/state":"{{{state}}}","/temperature/bed":24.0}}
+        """;
+
+    private static HttpResponseMessage Json(string json) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using CancellationTokenSource timeout = new(WaitTimeout);
+        while (!condition())
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+    }
+
+    private List<bool> OnlineSequence(Guid printerId) =>
+        _published.Where(s => s.Id == printerId).Select(s => s.IsOnline).ToList();
+
+    private Task StartAsync(PrusaConnectLocalTelemetryTimings timings, Action<TimeSpan>? reconnectScheduled = null)
+    {
+        Mock<IPrintersRepository> printers = new(MockBehavior.Loose);
+        printers
+            .Setup(r => r.GetByBackendWithToolheadsAsync(PrinterBackend.PrusaConnectLocal, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => [.. Volatile.Read(ref _printers)]);
+        Mock<IUnitOfWork> unitOfWork = new(MockBehavior.Loose);
+        unitOfWork.Setup(u => u.Printers).Returns(printers.Object);
+
+        ManagedSpoolProviderHelper spoolProvider = new(
+            new Mock<ISpoolmanStatusCache>(MockBehavior.Loose).Object,
+            NullLogger<ManagedSpoolProviderHelper>.Instance);
+        Mock<IServiceProvider> serviceProvider = new(MockBehavior.Loose);
+        serviceProvider.Setup(p => p.GetService(typeof(IUnitOfWork))).Returns(unitOfWork.Object);
+        serviceProvider.Setup(p => p.GetService(typeof(ManagedSpoolProviderHelper))).Returns(spoolProvider);
+        Mock<IServiceScope> scope = new(MockBehavior.Loose);
+        scope.Setup(s => s.ServiceProvider).Returns(serviceProvider.Object);
+        Mock<IServiceScopeFactory> scopeFactory = new(MockBehavior.Loose);
+        scopeFactory.Setup(f => f.CreateScope()).Returns(scope.Object);
+
+        Mock<IHubClients> clients = new();
+        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(new Mock<IClientProxy>(MockBehavior.Loose).Object);
+        Mock<IHubContext<PrinterHub>> hub = new();
+        hub.Setup(h => h.Clients).Returns(clients.Object);
+
+        Mock<IHttpClientFactory> httpClientFactory = new();
+        httpClientFactory
+            .Setup(f => f.CreateClient("VettedEgress"))
+            .Returns(() => new HttpClient(_handler, disposeHandler: false));
+
+        Mock<IPrinterStatusCacheWriter> cacheWriter = new(MockBehavior.Loose);
+        cacheWriter
+            .Setup(w => w.UpdateStatus(It.IsAny<PrinterStatusDto>(), It.IsAny<long?>()))
+            .Callback<PrinterStatusDto, long?>((status, _) => _published.Enqueue(status));
+
+        _service = new PrusaConnectLocalTelemetryService(
+            hub.Object,
+            scopeFactory.Object,
+            httpClientFactory.Object,
+            NullLogger<PrusaConnectLocalTelemetryService>.Instance,
+            cacheWriter.Object)
+        {
+            Timings = timings,
+            StreamReconnectScheduled = reconnectScheduled,
+        };
+        return _service.StartAsync(CancellationToken.None);
+    }
+
+    /// <summary>Routes synthetic Prusa Connect Local endpoints and records what was requested.</summary>
+    private sealed class RoutingHandler : HttpMessageHandler
+    {
+        private readonly ConcurrentDictionary<string, int> _deviceRequests = new(StringComparer.Ordinal);
+
+        public Func<string, HttpRequestMessage, HttpResponseMessage> Device { get; set; } =
+            (_, _) => new HttpResponseMessage(HttpStatusCode.NotFound);
+
+        /// <summary>Gets or sets the event-stream responder; by default the stream is unsupported.</summary>
+        public Func<HttpRequestMessage, HttpResponseMessage> Events { get; set; } =
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound);
+
+        /// <summary>Gets the <c>Last-Event-ID</c> header sent with each event-stream request.</summary>
+        public ConcurrentQueue<string?> EventRequests { get; } = new();
+
+        public ConcurrentQueue<string?> Authorizations { get; } = new();
+
+        public ConcurrentQueue<HttpMethod> Methods { get; } = new();
+
+        public int DeviceRequests(string deviceId) => _deviceRequests.GetValueOrDefault(deviceId);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Methods.Enqueue(request.Method);
+            Authorizations.Enqueue(request.Headers.Authorization?.ToString());
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/events")
+            {
+                EventRequests.Enqueue(request.Headers.TryGetValues("Last-Event-ID", out IEnumerable<string>? ids) ? ids.Single() : null);
+                return Task.FromResult(Events(request));
+            }
+
+            if (path.EndsWith("/jobs", StringComparison.Ordinal))
+            {
+                return Task.FromResult(Json("""{"last":null}"""));
+            }
+
+            string deviceId = path[(path.LastIndexOf('/') + 1)..];
+            _deviceRequests.AddOrUpdate(deviceId, 1, (_, count) => count + 1);
+            return Task.FromResult(Device(deviceId, request));
+        }
+    }
+
+    /// <summary>An event stream that sends a prefix and then never produces another byte.</summary>
+    private sealed class StallingEventStream(byte[] prefix) : Stream
+    {
+        private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _offset;
+
+        public Task Cancelled => _cancelled.Task;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset < prefix.Length)
+            {
+                int count = Math.Min(buffer.Length, prefix.Length - _offset);
+                prefix.AsMemory(_offset, count).CopyTo(buffer);
+                _offset += count;
+                return count;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _cancelled.TrySetResult();
+                throw;
+            }
+
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

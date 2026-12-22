@@ -7,6 +7,44 @@ enum RootNavigationChrome {
     static let accountContainerIdentifier = "account.root"
 }
 
+#if os(iOS)
+/// Uses a large title at accessibility text sizes. On iOS 27.2 and later, changing
+/// title modes during live text resizing leaves the list 35 points higher, so the
+/// title stays inline there (#4223, #4224).
+private struct AccessibilitySizedTitleDisplayMode: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content.navigationBarTitleDisplayMode(titleDisplayMode)
+    }
+
+    private var titleDisplayMode: NavigationBarItem.TitleDisplayMode {
+        if #available(iOS 27.2, *) {
+            return .inline
+        }
+        return dynamicTypeSize.isAccessibilitySize ? .large : .inline
+    }
+}
+
+extension View {
+    func accessibilitySizedTitleDisplayMode() -> some View {
+        modifier(AccessibilitySizedTitleDisplayMode())
+    }
+}
+#endif
+
+/// Nested sheets normally share the outer barrier. History explicitly
+/// restores the compact router for editable destinations in its stack.
+private struct TabSheetHost<Presented: View>: View {
+    @Environment(\.compactSheetRouter) private var router
+    @State private var id = UUID()
+    let presentation: (@escaping () -> Void, @escaping () -> Void) -> Presented
+
+    var body: some View {
+        presentation({ router?.tabSheetPresented(id) }, { router?.tabSheetDismissed(id) })
+    }
+}
+
 extension View {
     @MainActor
     @ViewBuilder
@@ -33,6 +71,48 @@ extension View {
             fullScreenCover(item: item, onDismiss: onDismiss, content: content)
         } else {
             sheet(item: item, onDismiss: onDismiss, content: content)
+        }
+    }
+
+    @MainActor
+    func tabFullScreenSheet<SheetContent: View>(
+        isPresented: Binding<Bool>,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> SheetContent
+    ) -> some View {
+        TabSheetHost { appeared, dismissed in
+            self.iPadFullScreenSheet(isPresented: isPresented, onDismiss: {
+                onDismiss?()
+                dismissed()
+            }) {
+                content().environment(\.compactSheetRouter, nil).onAppear(perform: appeared)
+            }
+        }
+    }
+
+    @MainActor
+    @ViewBuilder
+    func tabSheet<Item: Identifiable, SheetContent: View>(
+        item: Binding<Item?>,
+        fullScreenOnPad: Bool = false,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> SheetContent
+    ) -> some View {
+        TabSheetHost { appeared, dismissed in
+            let finish = {
+                onDismiss?()
+                dismissed()
+            }
+            let presented = { (value: Item) in
+                content(value).environment(\.compactSheetRouter, nil).onAppear(perform: appeared)
+            }
+            return Group {
+                if fullScreenOnPad {
+                    self.iPadFullScreenSheet(item: item, onDismiss: finish, content: presented)
+                } else {
+                    self.sheet(item: item, onDismiss: finish, content: presented)
+                }
+            }
         }
     }
 

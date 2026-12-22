@@ -43,6 +43,106 @@ struct PrinterDetailSafetyRefreshCadence {
     }
 }
 
+/// A picker closes on selection, before its assignment has completed. Keep
+/// the tab's route barrier until the operator can see the response.
+@MainActor @Observable
+final class PrinterSpoolAssignment {
+    enum Selection {
+        case picker(SpoolmanSpool, toolhead: Int?)
+        case nfc(Int)
+        case scanNFC
+    }
+
+    private var barrier: UUID?
+    private(set) var showsAcceptance = false
+    private var awaitingError = false
+    private enum ScanPresentation { case editor, error }
+    private var scanPresentation: ScanPresentation?
+
+    func submit(
+        _ selection: Selection, model: PrinterDetailViewModel, router: AppRouter?
+    ) -> Task<Void, Never> {
+        if barrier != nil {
+            model.actionError = "Wait for the current spool assignment to finish."
+            return Task {}
+        }
+        let id = UUID()
+        let epoch = model.actionLifecycleEpoch
+        barrier = id
+        router?.tabSheetPresented(id)
+        return Task {
+            guard barrier == id else { return }
+            guard !Task.isCancelled, model.actionLifecycleEpoch == epoch else {
+                release(router)
+                return
+            }
+            var accepted = false
+            switch selection {
+            case .picker(let spool, .some(let toolhead)):
+                await model.bindToolheadSpool(spool, at: toolhead) { accepted = true }
+            case .picker(let spool, nil):
+                await model.setActiveSpool(spool) { accepted = true }
+            case .nfc(let id):
+                await model.loadSpoolById(id) { accepted = true }
+            case .scanNFC:
+                let match = await model.handleNFCScanToLoad()
+                guard barrier == id else { return }
+                guard !Task.isCancelled, model.isViewActive, model.actionLifecycleEpoch == epoch else {
+                    release(router)
+                    return
+                }
+                guard let match else {
+                    // Bridge the interval before the editor registers its own sheet.
+                    if router != nil && model.nfcScanError != nil {
+                        scanPresentation = .error
+                    } else if router != nil && (model.pendingNFCTagLink != nil || model.showScannedDataSheet) {
+                        scanPresentation = .editor
+                    } else {
+                        release(router)
+                    }
+                    return
+                }
+                await model.loadSpoolById(match) { accepted = true }
+            }
+            guard barrier == id else { return }
+            guard !Task.isCancelled, model.isViewActive, model.actionLifecycleEpoch == epoch, let router else {
+                release(router)
+                return
+            }
+            awaitingError = model.actionError != nil
+            showsAcceptance = accepted && router.hasDeferredRoute
+            if !awaitingError && !showsAcceptance { release(router) }
+        }
+    }
+
+    func scanEditorDismissed(_ router: AppRouter?) {
+        if scanPresentation == .editor { release(router) }
+    }
+
+    func scanErrorAcknowledged(_ router: AppRouter?) {
+        if scanPresentation == .error { release(router) }
+    }
+
+    func acknowledgeError(_ router: AppRouter?) {
+        guard awaitingError else { return }
+        awaitingError = false
+        if !showsAcceptance { release(router) }
+    }
+
+    func acknowledge(_ router: AppRouter?) {
+        if showsAcceptance && !awaitingError { release(router) }
+    }
+
+    func release(_ router: AppRouter?) {
+        guard let barrier else { return }
+        self.barrier = nil
+        scanPresentation = nil
+        showsAcceptance = false
+        awaitingError = false
+        router?.tabSheetDismissed(barrier)
+    }
+}
+
 struct PrinterDetailView: View {
     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "PrinterDetail")
     @Environment(ServiceContainer.self) private var services
@@ -50,13 +150,19 @@ struct PrinterDetailView: View {
     @Environment(AuthViewModel.self) private var authViewModel
     @Environment(ServerRegistry.self) private var serverRegistry
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.shellTab) private var shellTab
+    @Environment(\.compactSheetRouter) private var compactSheetRouter
+    @Environment(\.isShellTabSelected) private var isShellTabSelected
     @State private var viewModel: PrinterDetailViewModel
     @State private var coverageViewModel: PrinterFilamentCoverageViewModel
     @State private var spoolLookup = PrinterDetailSpoolLookup()
     @State private var activeTasks: [Task<Void, Never>] = []
     @State private var readyVisit: (epoch: Int, generation: Int)?
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
+    @State private var pickedSpool: (selection: PrinterSpoolAssignment.Selection, generation: Int)?
+    @State private var spoolAssignment: PrinterSpoolAssignment
     @State private var showsFilamentLoadConfirmation = false
     @State private var showsFilamentUnloadConfirmation = false
     @State private var printPreviewImage: UIImage?
@@ -68,6 +174,7 @@ struct PrinterDetailView: View {
     // `.status` whenever this view is (re)constructed for a printer/server,
     // matching `viewModel`/`coverageViewModel`'s own per-identity lifetime.
     @State private var selectedPanel: PrinterDetailPanel = .status
+    @State private var emergencyStopFeedbackHeight: CGFloat = 0
     // The command owner outlives page visibility and access changes.
     @State private var controlsViewModel: PrinterControlsViewModel?
     @State private var controlsComposition: PrinterControlsComposition?
@@ -116,11 +223,50 @@ struct PrinterDetailView: View {
                 emergencyStopFillsAvailableWidth: fillsWidth,
                 onSelect: { kind in handleRunAction(kind) }
             )
-            PrintControlFeedbackView(feedback: viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
+            emergencyStopFeedback(viewModel.printControls.feedback.filter { $0.kind == .emergencyStop })
         }
         .frame(maxWidth: .infinity, alignment: fillsWidth ? .center : .trailing)
         .padding(.horizontal)
         .padding(.vertical, 6)
+    }
+
+    /// The bottom inset shrinks the pager and header. Unbounded feedback at
+    /// accessibility sizes left the pager no height, which removed Emergency
+    /// Stop (#4162). At those sizes one line keeps the outcome legible and the
+    /// selected panel on short phones; longer feedback scrolls.
+    private var emergencyStopFeedbackMaximumHeight: CGFloat {
+        guard dynamicTypeSize.isAccessibilitySize else { return 96 }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        return ceil(UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).lineHeight)
+    }
+
+    @ViewBuilder
+    private func emergencyStopFeedback(_ feedback: [PrintControlFeedback<PrinterRunActionKind>]) -> some View {
+        if !feedback.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(feedback, id: \.kind) { response in
+                        Label(
+                            response.outcomeFirstMessage,
+                            systemImage: response.accepted ? "info.circle" : "exclamationmark.triangle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(response.accepted ? Color.pfTextPrimary : Color.pfError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(response.message)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { emergencyStopFeedbackHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.visible)
+            .scrollIndicatorsFlash(trigger: feedback.map(\.message))
+            .frame(height: min(emergencyStopFeedbackHeight, emergencyStopFeedbackMaximumHeight))
+            .accessibilityIdentifier("printer.detail.emergencyStop.feedback")
+            .onDisappear { emergencyStopFeedbackHeight = 0 }
+        }
     }
 
     /// Pager neighbors stay mounted; camera work requires visible Status
@@ -136,8 +282,9 @@ struct PrinterDetailView: View {
         self.init(viewModel: PrinterDetailViewModel(printerId: printerId))
     }
 
-    init(viewModel: PrinterDetailViewModel) {
+    init(viewModel: PrinterDetailViewModel, spoolAssignment: PrinterSpoolAssignment? = nil) {
         self.printerId = viewModel.printerId
+        _spoolAssignment = State(initialValue: spoolAssignment ?? PrinterSpoolAssignment())
         _viewModel = State(initialValue: viewModel)
         _coverageViewModel = State(initialValue: PrinterFilamentCoverageViewModel(printerId: viewModel.printerId))
     }
@@ -146,22 +293,40 @@ struct PrinterDetailView: View {
         finalContent
     }
 
+    private func selectSpool(_ selection: PrinterSpoolAssignment.Selection) {
+        if compactSheetRouter != nil {
+            pickedSpool = (selection, services.activeServerGeneration)
+        } else {
+            activeTasks.append(spoolAssignment.submit(selection, model: viewModel, router: nil))
+        }
+    }
+
+    private func submitAfterDismissal() {
+        guard let pickedSpool else { return }
+        self.pickedSpool = nil
+        guard pickedSpool.generation == services.activeServerGeneration else { return }
+        if case .picker(_, .some) = pickedSpool.selection, !guidedSwapEnabled { return }
+        activeTasks.append(spoolAssignment.submit(pickedSpool.selection, model: viewModel, router: compactSheetRouter))
+    }
+
     private var finalContent: some View {
         lifecycleContent
-            .iPadFullScreenSheet(isPresented: $viewModel.showSpoolPicker) {
+            .tabFullScreenSheet(isPresented: $viewModel.showSpoolPicker, onDismiss: {
+                guidedSwapTarget = nil
+                submitAfterDismissal()
+            }) {
                 SpoolPickerView { spool in
-                    let task = Task {
-                        if let target = guidedSwapTarget {
-                            await viewModel.bindToolheadSpool(spool, at: target.toolheadIndex)
-                            guidedSwapTarget = nil
-                        } else {
-                            await viewModel.setActiveSpool(spool)
-                        }
-                    }
-                    activeTasks.append(task)
+                    selectSpool(.picker(spool, toolhead: guidedSwapTarget?.toolheadIndex))
                 }
             }
-            .iPadFullScreenSheet(isPresented: $viewModel.showScannedDataSheet) {
+            .alert("Spool Assignment", isPresented: .constant(spoolAssignment.showsAcceptance && viewModel.actionError == nil)) {
+                Button("OK") { spoolAssignment.acknowledge(compactSheetRouter) }
+            } message: {
+                Text("Spool assignment accepted.")
+            }
+            .tabFullScreenSheet(isPresented: $viewModel.showScannedDataSheet, onDismiss: {
+                spoolAssignment.scanEditorDismissed(compactSheetRouter)
+            }) {
                 if let data = viewModel.nfcScannedData {
                     AddSpoolView(scannedData: data)
                         .onDisappear {
@@ -170,13 +335,19 @@ struct PrinterDetailView: View {
                         }
                 }
             }
-            .sheet(item: $viewModel.pendingNFCTagLink) { tag in
+            .tabSheet(item: $viewModel.pendingNFCTagLink, onDismiss: {
+                spoolAssignment.scanEditorDismissed(compactSheetRouter)
+                submitAfterDismissal()
+            }) { tag in
                 NFCTagLinkView(
-                        uid: tag.uid,
-                        scannedData: viewModel.nfcTagLinkData,
-                        spoolService: services.spoolService
+                    uid: tag.uid,
+                    scannedData: viewModel.nfcTagLinkData,
+                    spoolService: services.spoolService
                 ) { spool in
-                        viewModel.completeNFCTagLink(to: spool)
+                    guard viewModel.pendingNFCTagLink?.id == tag.id else { return }
+                    selectSpool(.nfc(spool.id))
+                    viewModel.pendingNFCTagLink = nil
+                    viewModel.nfcTagLinkData = nil
                 }
             }
             .alert("Scan Error", isPresented: .constant(viewModel.nfcScanError != nil)) {
@@ -200,7 +371,7 @@ struct PrinterDetailView: View {
         for model: PrinterDetailViewModel, track: @escaping (Task<Void, Never>) -> Void
     ) -> some View {
         Button("Cancel", role: .cancel) {
-            model.reviewedReadyStatus = nil
+            model.dismissReadyConfirmation()
         }
         Button("Mark Ready") {
             track(Task { await model.markPrinterReady() })
@@ -210,7 +381,10 @@ struct PrinterDetailView: View {
     private var lifecycleContent: some View {
         commandContent
             .task {
-                readyVisit = (router.navigationEpoch, services.activeServerGeneration)
+                // Queue can push this same printer without changing the Farm visit.
+                if shellTab == .farm {
+                    readyVisit = (router.navigationEpoch, services.activeServerGeneration)
+                }
                 await configureDetail()
             }
             .task(id: filamentCoverageEnabled) {
@@ -227,6 +401,7 @@ struct PrinterDetailView: View {
                 spoolLookup.invalidate()
                 activeTasks.forEach { $0.cancel() }
                 activeTasks.removeAll()
+                spoolAssignment.release(compactSheetRouter)
                 safetyObservationTask?.cancel()
                 safetyObservationTask = nil
                 safetyObservationPanel = nil
@@ -236,6 +411,12 @@ struct PrinterDetailView: View {
             }
             .onChange(of: viewModel.currentJobThumbnailUrl) { _, path in
                 if cameraSelectionForPath != path { cameraSelectionForPath = nil }
+            }
+            .onChange(of: viewModel.nfcScanError) { _, error in
+                if error == nil { spoolAssignment.scanErrorAcknowledged(compactSheetRouter) }
+            }
+            .onChange(of: isShellTabSelected) { _, selected in
+                handleTabSelection(selected)
             }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
@@ -282,7 +463,10 @@ struct PrinterDetailView: View {
                 Text(action.message)
             }
             .alert("Action Failed", isPresented: .constant(viewModel.actionError != nil)) {
-                Button("OK") { viewModel.actionError = nil }
+                Button("OK") {
+                    viewModel.actionError = nil
+                    spoolAssignment.acknowledgeError(compactSheetRouter)
+                }
             } message: {
                 if let error = viewModel.actionError {
                     Text(error)
@@ -343,11 +527,11 @@ struct PrinterDetailView: View {
             }
     }
 
+    /// One row at every text size: at accessibility sizes the web link is an
+    /// icon, so the printer identity and panel selector keep their height on
+    /// short phones (#4162).
     private var detailHeader: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
+        HStack(spacing: 12) {
             Button {
                 Self.returnToFarm(router: router)
             } label: {
@@ -374,20 +558,14 @@ struct PrinterDetailView: View {
             }
             #endif
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                Spacer(minLength: 0)
-            }
+            Spacer(minLength: 0)
 
             if let nativeWebURL = viewModel.nativeWebURL {
                 Link(destination: nativeWebURL) {
-                    Text("Open in web ↗")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.pfTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    PrinterDetailWebLinkLabel()
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open in web")
                 .accessibilityIdentifier("printer.detail.web")
                 .accessibilityHint("Opens the printer's native web interface.")
             }
@@ -442,6 +620,28 @@ struct PrinterDetailView: View {
             guard isConfirmed else { return }
             let task = Task { await consumePendingRouterIntents() }
             activeTasks.append(task)
+        }
+    }
+
+    private func handleTabSelection(_ selected: Bool) {
+        guard viewModel.isViewActive else { return }
+        if selected {
+            viewModel.refreshAfterTabReturn()
+            activeTasks.append(Task { await consumePendingRouterIntents() })
+            return
+        }
+        showsFilamentLoadConfirmation = false
+        showsFilamentUnloadConfirmation = false
+        viewModel.showConfirmation = false
+        // Only park a prompt that has not been confirmed. A submitted Ready
+        // and its observation remain owned by this same detail.
+        if viewModel.showNFCReadyConfirmation {
+            viewModel.dismissReadyConfirmation()
+            if readyVisit?.epoch == router.navigationEpoch,
+               readyVisit?.generation == services.activeServerGeneration,
+               router.pendingNFCReadyPrinterId == nil {
+                router.pendingNFCReadyPrinterId = printerId
+            }
         }
     }
 
@@ -502,24 +702,26 @@ struct PrinterDetailView: View {
     /// Deep-link intents stay parked on the router until the printer is
     /// confirmed; the confirmation transition replays them (#3528 B02/B06).
     private func consumePendingRouterIntents() async {
-        guard !Task.isCancelled, viewModel.isViewActive,
+        guard shellTab == .farm, !Task.isCancelled, viewModel.isViewActive,
               !viewModel.isShowingCachedPrinter, viewModel.printer != nil else { return }
         if let pendingId = router.pendingNFCReadyPrinterId, pendingId == viewModel.printerId {
             // An outgoing detail can finish its operator reads after another
             // notification for this printer has already parked a new intent.
             guard let visit = readyVisit else { return }
-            func isCurrent() -> Bool {
+            func sameVisit() -> Bool {
                 router.navigationEpoch == visit.epoch && services.activeServerGeneration == visit.generation
             }
-            guard isCurrent() else { return }
+            guard sameVisit(), router.selectedTab == .farm else { return }
             router.pendingNFCReadyPrinterId = nil
-            let staged = await viewModel.prepareReadyConfirmation(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent(), viewModel.isViewActive else { return }
+            let staged = await viewModel.prepareReadyConfirmation {
+                sameVisit() && router.selectedTab == .farm
+            }
+            guard !Task.isCancelled, sameVisit(), viewModel.isViewActive else { return }
             if !staged, router.pendingNFCReadyPrinterId == nil {
                 router.pendingNFCReadyPrinterId = pendingId
             }
         }
-        if let target = router.pendingFilamentSwap, target.printerId == viewModel.printerId {
+        if router.selectedTab == .farm, let target = router.pendingFilamentSwap, target.printerId == viewModel.printerId {
             router.pendingFilamentSwap = nil
             if guidedSwapEnabled {
                 guidedSwapTarget = target
@@ -646,7 +848,7 @@ struct PrinterDetailView: View {
             let task = Task { await viewModel.clearActiveSpoolAssignment() }
             activeTasks.append(task)
         case .scanNFC:
-            viewModel.handleNFCScanToLoad()
+            activeTasks.append(spoolAssignment.submit(.scanNFC, model: viewModel, router: compactSheetRouter))
         case .guidedSwap:
             // Not offered from this surface (see PrinterDetailFilamentActionMapping);
             // only reachable via the existing NFC deep link.
@@ -846,13 +1048,13 @@ struct PrinterDetailView: View {
     }
 
     @ViewBuilder
-    private var readyNotice: some View {
+    private func readyNotice(onQueue: Bool = false) -> some View {
         let followUp = viewModel.readyFollowUp
         if viewModel.isSubmittingReady {
             Label("Submitting Ready request…", systemImage: "arrow.up.circle")
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
-        } else if viewModel.readyNeedsRefresh {
+        } else if viewModel.readyNeedsRefresh || (onQueue && viewModel.queueNeedsRefresh && !viewModel.readyBlocksStart) {
             HStack {
                 if viewModel.isLoading {
                     Label("Refreshing printer and queue…", systemImage: "arrow.triangle.2.circlepath")
@@ -909,11 +1111,15 @@ struct PrinterDetailView: View {
             let columns = PrinterDetailLayout.usesColumns(
                 width: geometry.size.width, dynamicTypeSize: dynamicTypeSize
             )
+            let compactCamera = sizeClass == .compact && geometry.size.width >= 375
+                && dynamicTypeSize <= .large && cameraSelectionForPath != nil
+                && cameraSelectionForPath == viewModel.currentJobThumbnailUrl
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    readyNotice
+                    readyNotice()
                     cameraSection(
                         printer,
+                        compactCamera: compactCamera,
                         maxMediaHeight: PrinterDetailCameraLayout.maximumHeight(containerHeight: geometry.size.height)
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -932,7 +1138,9 @@ struct PrinterDetailView: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding()
+                .padding(.horizontal)
+                .padding(.top, compactCamera ? 8 : nil)
+                .padding(.bottom)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("printer.detail.status.content")
             }
@@ -1188,7 +1396,7 @@ struct PrinterDetailView: View {
 
     private func queueSection(_ printer: Printer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            readyNotice
+            readyNotice(onQueue: true)
             let active = viewModel.displayedQueueJobs.filter {
                 ["starting", "printing", "paused"].contains($0.job.status.lowercased())
             }
@@ -1198,7 +1406,7 @@ struct PrinterDetailView: View {
             let queued = viewModel.nextQueuedJobs
 
             if active.isEmpty && assigned.isEmpty && queued.isEmpty {
-                if !viewModel.readyAwaitingQueue {
+                if !viewModel.readyAwaitingQueue && !viewModel.queueNeedsRefresh {
                     operatorEmptyState(icon: "tray", message: "No active or queued jobs for this printer")
                 }
             } else {
@@ -1335,7 +1543,7 @@ struct PrinterDetailView: View {
             .tint(Color.pfSuccess)
             .disabled(!printer.isOnline || !viewModel.isIdle
                       || viewModel.isDispatching || viewModel.isPerformingAction
-                      || viewModel.readyBlocksStart
+                      || viewModel.readyBlocksStart || viewModel.queueNeedsRefresh
                       || viewModel.isShowingCachedPrinter
                       || job.job.rowVersion?.isEmpty != false)
             .disabled(!(authViewModel.currentUser?.permissions.contains("queue:start") == true
@@ -1348,8 +1556,7 @@ struct PrinterDetailView: View {
     }
 
     static func returnToFarm(router: AppRouter) {
-        router.invalidatePendingNavigation()
-        router.selectedTab = .farm
+        router.returnToFarmRoot()
     }
 
     private func matchTint(_ state: PrinterDetailViewModel.QueueMatchState) -> Color {
@@ -1385,13 +1592,25 @@ struct PrinterDetailView: View {
         let retry: Int
     }
 
-    private func cameraSection(_ printer: Printer, maxMediaHeight: CGFloat) -> some View {
+    private func cameraSection(_ printer: Printer, compactCamera: Bool, maxMediaHeight: CGFloat) -> some View {
         let hasCamera = hasUsableCamera(for: printer)
         let previewPath = viewModel.currentJobThumbnailUrl
         let previewImage = printPreviewPath == previewPath ? printPreviewImage : nil
         let previewPending = previewPath != nil && printPreviewPath != previewPath
         let offersPreview = previewPending || previewImage != nil
         let showsPreview = offersPreview && (!hasCamera || cameraSelectionForPath != previewPath)
+        let inlineSwitch = compactCamera && hasCamera && offersPreview && !showsPreview
+        let mediaSwitch = Button {
+            cameraSelectionForPath = showsPreview ? previewPath : nil
+        } label: {
+            Label(showsPreview ? "Show camera" : "Show model",
+                  systemImage: showsPreview ? "video" : "cube")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: inlineSwitch ? nil : .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(Color.pfTextPrimary)
+        .accessibilityIdentifier("printer.detail.media.switch")
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(showsPreview ? "Print preview" : "Camera")
@@ -1402,6 +1621,10 @@ struct PrinterDetailView: View {
                     .accessibilityIdentifier("printer.detail.camera.title")
 
                 Spacer(minLength: 0)
+
+                if inlineSwitch {
+                    mediaSwitch
+                }
 
                 if !hasCamera, !showsPreview {
                     // Collapsed: no empty media card when there is nothing to show.
@@ -1480,17 +1703,9 @@ struct PrinterDetailView: View {
                     .overlay(alignment: .bottomTrailing) { cameraModeToggle() }
             }
             if hasCamera, offersPreview {
-                Button {
-                    cameraSelectionForPath = showsPreview ? previewPath : nil
-                } label: {
-                    Label(showsPreview ? "Show camera" : "Show model",
-                          systemImage: showsPreview ? "video" : "cube")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
+                if !inlineSwitch {
+                    mediaSwitch
                 }
-                .foregroundStyle(Color.pfTextPrimary)
-                .accessibilityIdentifier("printer.detail.media.switch")
             } else if previewPath != nil, !offersPreview {
                 Button {
                     cameraSelectionForPath = nil
@@ -1907,5 +2122,29 @@ struct PrinterDetailControlsUnavailable: View {
             .accessibilityLabel("Controls")
             .accessibilityHint("Available when the printer is online.")
             .accessibilityIdentifier("printer.detail.control.unavailable")
+    }
+}
+
+/// The detail header's web link. At accessibility sizes it is an icon so the
+/// header stays one row and the identity and panel selector keep their height
+/// on short phones (#4162). Callers supply the "Open in web" label.
+struct PrinterDetailWebLinkLabel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.body.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+            } else {
+                Text("Open in web ↗")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44)
+            }
+        }
+        .foregroundStyle(Color.pfTextSecondary)
+        .contentShape(Rectangle())
     }
 }

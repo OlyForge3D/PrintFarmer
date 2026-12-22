@@ -132,6 +132,8 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 var bottom = farmScroll.frame.maxY
                 let scan = app.buttons["navigation.scan"]
                 if scan.exists { bottom = min(bottom, scan.frame.minY - 8) }
+                let inlineSearch = app.textFields["farm.search.field"]
+                if inlineSearch.exists { bottom = min(bottom, inlineSearch.frame.minY - 8) }
                 let keyboard = app.keyboards.firstMatch
                 if keyboard.exists { bottom = min(bottom, keyboard.frame.minY - 8) }
                 return farmScroll.frame.contains(point) && point.y < bottom ? point : nil
@@ -139,10 +141,14 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             // Search by name rather than scrolling through the full grid to locate a target card.
             if tapPoint() == nil, let name = Self.fixturePrinterNames[printerID] {
                 searchFarm(name)
+                // The app-owned field dismisses the keyboard on Return; native search may keep it on iPad.
+                if app.textFields["farm.search.field"].exists {
+                    XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+                }
                 _ = printerCard.waitForExistence(timeout: 8)
             }
             guard let point = tapPoint() else {
-                XCTFail("The top of the printer card must be on screen before tapping")
+                XCTFail("The top of the printer card must be visible above the Scan dock and keyboard before tapping")
                 return
             }
             app.coordinate(withNormalizedOffset: .zero)
@@ -152,30 +158,52 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
 
         /// Filters the Farm by name so a target card can be located without scrolling the full grid.
         /// Submitting dismisses the keyboard so it stops covering cards and the dock.
-        func searchFarm(_ query: String) {
+        func searchFarm(_ query: String, beforeSubmit: (() -> Void)? = nil) {
             let searchButton = app.buttons["farm.search"]
-            let field = app.searchFields.firstMatch
-            func presentField() {
-                if !field.exists {
+            let inline = app.textFields["farm.search.field"]
+            let native = app.searchFields.element
+            let either = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'farm.search.field' OR elementType == %d",
+                XCUIElement.ElementType.searchField.rawValue
+            )).firstMatch
+            func presentField() -> XCUIElement {
+                if !inline.exists && !native.exists {
                     XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
                     searchButton.tap()
                 }
-                XCTAssertTrue(field.waitForExistence(timeout: 8))
+                // iOS 27.2 at accessibility sizes inserts the app-owned field; wait before choosing.
+                XCTAssertTrue(either.waitForExistence(timeout: 8))
+                let field = inline.exists ? inline : native
                 field.tap()
+                return field
             }
-            presentField()
-            // Tapping places the caret mid-text, so clear with the field's own button.
-            let clear = field.buttons["Clear text"]
+            var field = presentField()
+            let clear = inline.exists ? app.buttons["farm.search.clear"] : field.buttons["Clear text"]
             if clear.exists {
+                let clearsInline = inline.exists
                 clear.tap()
-                presentField()
+                if clearsInline {
+                    // Clear must keep the inline field editing, not close search (#4240).
+                    XCTAssertTrue(
+                        inline.waitForExistence(timeout: 2) && app.keyboards.element.waitForExistence(timeout: 8),
+                        "Clear must keep the search field and keyboard"
+                    )
+                } else {
+                    field = presentField()
+                }
             }
             let current = (field.value as? String) ?? ""
             XCTAssertTrue(
                 current.isEmpty || current == field.placeholderValue,
                 "Farm search must be empty before typing a new query, found '\(current)'."
             )
-            field.typeText(query + "\n")
+            if let beforeSubmit {
+                field.typeText(query)
+                beforeSubmit()
+                field.typeText("\n")
+            } else {
+                field.typeText(query + "\n")
+            }
         }
 
         static let fixturePrinterNames = [
@@ -1665,6 +1693,120 @@ final class Issue3484MissingRuntimeFactorsUITests: PrinterDetailPanelsUITests.Is
 }
 
 @MainActor
+final class FarmSearchTapUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
+    private let printerID = "10000000-0001-0000-0000-000000000001"
+
+    override var contentSizeCategory: String {
+        "UICTContentSizeCategoryAccessibilityXL"
+    }
+
+    override var additionalLaunchArguments: [String] {
+        var arguments = super.additionalLaunchArguments + ["--uitesting-issue3259-control-idle"]
+        if name.contains("testNativeFloatingSearchStillBlocksFormerBand") {
+            arguments.append("--uitesting-native-farm-search")
+        }
+        return arguments
+    }
+
+    func testReturnLetsTapReachPrinterInsideFormerFloatingSearchBand() throws {
+        let (card, band) = try submitSearchInsideFloatingBand()
+        let destination = app.staticTexts["printer.detail.destination.\(printerID)"]
+        tap(band)
+        XCTAssertTrue(destination.waitForExistence(timeout: 8), "The tap inside the former band must open the printer")
+
+        // Returning to the filtered Farm must keep the query without reopening the keyboard.
+        let back = app.buttons["printer.detail.farm"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        back.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
+        XCTAssertFalse(app.keyboards.element.waitForExistence(timeout: 2), "Returning to Farm must not refocus search")
+        attachScreen("farm-search-after-back")
+
+        // Editing the kept query directly must not hide the field when it empties.
+        let field = app.textFields["farm.search.field"]
+        field.tap()
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.exists, "Clearing a directly edited query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.exists, "Clearing a directly edited query must keep the keyboard")
+
+        // Clear on a kept query that is not being edited must start a new search, not cancel.
+        field.typeText("Prusa MK4 #1\n")
+        XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+        app.buttons["farm.search.clear"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 2), "Clear on a submitted query must keep the search field")
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Clear on a submitted query must keep editing")
+    }
+
+    /// Canary for #4255: with the workaround disabled, the native bar must still swallow the tap.
+    /// When this fails, the OS no longer reproduces #4240 and the workaround can be removed.
+    func testNativeFloatingSearchStillBlocksFormerBand() throws {
+        guard #available(iOS 27.2, *) else {
+            throw XCTSkip("#4240 does not reproduce before iOS 27.2")
+        }
+        let (_, band) = try submitSearchInsideFloatingBand(requiresKeyboardOnFirstTap: false)
+        XCTAssertFalse(app.textFields["farm.search.field"].exists, "The canary must exercise the native search bar")
+        tap(band)
+        XCTAssertFalse(
+            app.staticTexts["printer.detail.destination.\(printerID)"].waitForExistence(timeout: 4),
+            "iOS no longer reproduces #4240: verify on the shipping OS and remove the workaround (#4255)"
+        )
+    }
+
+    /// Searches at an accessibility size, submits, and returns the matching card plus the part
+    /// of it inside the search field's keyboard-up frame.
+    private func submitSearchInsideFloatingBand(
+        requiresKeyboardOnFirstTap: Bool = true
+    ) throws -> (XCUIElement, CGRect) {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            throw XCTSkip("#4240 and its mitigation are compact-width only")
+        }
+        let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
+        XCTAssertTrue(farm.waitForExistence(timeout: 8))
+        farm.tap()
+        let searchButton = app.buttons["farm.search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
+        searchButton.tap()
+        if requiresKeyboardOnFirstTap {
+            XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 8), "Search must open the keyboard on the first tap")
+        }
+        var keyboardUpField = CGRect.null
+        searchFarm("Prusa MK4 #1") {
+            XCTAssertTrue(self.app.keyboards.element.waitForExistence(timeout: 8))
+            let inline = self.app.textFields["farm.search.field"]
+            keyboardUpField = (inline.exists ? inline : self.app.searchFields.element).frame
+            self.attachScreen("farm-search-editing")
+        }
+        XCTAssertTrue(app.keyboards.element.waitForNonExistence(timeout: 8))
+
+        let card = app.buttons["farm-card-\(printerID)"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["farm-card-10000000-0001-0000-0000-000000000002"].exists)
+
+        // iOS 27.2's native floating bar kept intercepting touches at its keyboard-up frame (#4240).
+        let window = app.windows.element(boundBy: 0).frame
+        XCTAssertFalse(keyboardUpField.isNull, "The keyboard-up search field frame must be recorded")
+        let geometry = XCTAttachment(string: "device=\(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.model) window=\(window) " +
+            "keyboardUpField=\(keyboardUpField) card=\(card.frame)")
+        geometry.name = "farm-search-geometry"
+        geometry.lifetime = .keepAlways
+        add(geometry)
+        let overlap = keyboardUpField.insetBy(dx: 8, dy: 8).intersection(card.frame.insetBy(dx: 8, dy: 8))
+        XCTAssertFalse(overlap.isEmpty, "The regression tap must hit the card inside the former band")
+        attachScreen("farm-search-submitted")
+        return (card, overlap)
+    }
+
+    private func tap(_ rect: CGRect) {
+        let window = app.windows.element(boundBy: 0).frame
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: rect.midX - window.minX, dy: rect.midY - window.minY))
+            .tap()
+    }
+}
+
+@MainActor
 final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests.Issue3259MockupTestBase {
     override var contentSizeCategory: String {
         "UICTContentSizeCategoryAccessibilityXXXL"
@@ -1680,7 +1822,8 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(selector.waitForExistence(timeout: 8))
         selector.buttons["Filament"].tap()
         let change = app.buttons.matching(NSPredicate(format: "identifier CONTAINS %@", "/printer/change")).firstMatch
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.filament"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 8))
         for _ in 0..<40 where !change.isHittable {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
@@ -1727,7 +1870,62 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
         XCTAssertTrue(app.descendants(matching: .any)["printer.detail.panel.filament"].waitForExistence(timeout: 10))
     }
 
-    func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
+    func testHeatPresetsAndEditorsStayReachableAtEveryAccessibilitySize() throws {
+        let sizes: [UIContentSizeCategory] = [
+            .accessibilityExtraExtraExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraLarge,
+            .accessibilityLarge, .accessibilityMedium
+        ]
+        let index = try XCTUnwrap(app.launchArguments.firstIndex(of: "-UIPreferredContentSizeCategoryName"))
+        for size in sizes {
+            if app.launchArguments[index + 1] != size.rawValue {
+                app.launchArguments[index + 1] = size.rawValue
+                relaunchAppForTest(additionalArguments: [])
+            }
+            let scroll = openIdleControl()
+            let heat = app.buttons["printer.controls.segment.heat"]
+            XCTAssertTrue(heat.waitForExistence(timeout: 8) && heat.isHittable)
+            heat.tap()
+            XCTAssertTrue(app.buttons["Preheat for PLA"].waitForExistence(timeout: 8) && heat.isSelected)
+            let stop = app.buttons["printer.detail.control.emergencyStop"]
+            XCTAssertTrue(stop.waitForExistence(timeout: 8) && stop.isHittable)
+            attachScreen("heat-\(size.rawValue)-initial")
+            let stopFrame = stop.frame
+            let viewport = scroll.frame
+            // Heat shares PrinterInstrumentPanelControls.maximumJogPadWidth on wide screens.
+            let presetColumnWidth = min(viewport.width, 480)
+            let bottom = min(stopFrame.minY, viewport.maxY)
+            let controls = [
+                app.buttons["Preheat for PLA"], app.buttons["Preheat for PETG"], app.buttons["Preheat for ABS"],
+                app.buttons["printer.controls.preheat.more"], app.buttons["Cool down"],
+                app.textFields["printer.controls.hotend.target"], app.textFields["printer.controls.bed.target"]
+            ]
+            for (slot, control) in controls.enumerated() {
+                // Drag in the panel's outer gutter, never on a command or a field.
+                let start = scroll.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: 10, dy: (bottom - viewport.minY) * 0.75))
+                let end = start.withOffset(CGVector(dx: 0, dy: -min(110, (bottom - viewport.minY) / 4)))
+                var moved = false
+                for _ in 0..<20 {
+                    if control.isHittable && control.frame.maxY <= bottom { break }
+                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+                    moved = true
+                }
+                let name = "heat-\(size.rawValue)-\(slot)"
+                if moved { attachScreen(name) }
+                XCTAssertTrue(control.isEnabled && control.isHittable, name)
+                XCTAssertGreaterThanOrEqual(control.frame.minY, viewport.minY, name)
+                XCTAssertLessThanOrEqual(control.frame.maxY, bottom, name)
+                XCTAssertGreaterThanOrEqual(control.frame.height, 44, name)
+                if slot < 5 {
+                    XCTAssertGreaterThan(control.frame.width, presetColumnWidth * 0.75, name)
+                }
+                XCTAssertTrue(stop.isHittable, name)
+                XCTAssertEqual(stop.frame, stopFrame, name)
+            }
+        }
+    }
+
+    private func openIdleControl() -> XCUIElement {
         openFarmCard("10000000-0001-0000-0000-000000000001")
         let control = app.buttons["printer.detail.panel.select.control"]
         if control.waitForExistence(timeout: 3) {
@@ -1737,8 +1935,14 @@ final class Issue3259ControlIdleAccessibilityUITests: PrinterDetailPanelsUITests
             XCTAssertTrue(selector.waitForExistence(timeout: 8))
             selector.buttons["Control"].tap()
         }
-        let scroll = app.scrollViews.containing(.other, identifier: "printer.controls.instrument-panel").firstMatch
+        let scroll = app.scrollViews["printer.detail.panel.control"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 8))
+        XCTAssertTrue(scroll.otherElements["printer.controls.instrument-panel"].waitForExistence(timeout: 8))
+        return scroll
+    }
+
+    func testPositionReadoutsAndMotionControlsAtLargestTextSize() {
+        let scroll = openIdleControl()
         func scrollDown() {
             let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

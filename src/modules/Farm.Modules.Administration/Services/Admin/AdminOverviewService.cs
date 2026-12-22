@@ -617,6 +617,7 @@ public sealed class AdminOverviewService : IAdminOverviewService
         "spoolman" => "Spoolman integration is not healthy",
         "obico" => "Obico failure detection is not healthy",
         "printguard" => "PrintGuard failure detection is not healthy",
+        "credential-encryption" => "Some stored credentials need attention",
         "comprehensive" => "Core systems are not healthy",
         _ => $"Health check '{entryName}' is not healthy",
     };

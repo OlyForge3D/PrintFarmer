@@ -218,6 +218,133 @@ public sealed class PrinterFileAccessServiceTests
         await AssertCatalogMatchesSingleChecksAsync(fixture);
     }
 
+    [Theory]
+    [InlineData("full")]
+    [InlineData("noQueueWrite")]
+    [InlineData("noCopy")]
+    [InlineData("noRead")]
+    [InlineData("queueWriteDenied")]
+    [InlineData("admin")]
+    [InlineData("adminExpired")]
+    [InlineData("inactiveUser")]
+    [InlineData("libraryRevoked")]
+    [InlineData("libraryReadDenied")]
+    public async Task HistoryAuthority_MixedLivePermissions_MatchesSingleResourceChecks(string profile)
+    {
+        await using var fixture = new Fixture();
+        await fixture.SeedAsync();
+        await fixture.SeedAccessMatrixAsync();
+        fixture.Grants.AddRange([("printer_files", "read"), ("printer_files", "copy"), ("queue", "write")]);
+        switch (profile)
+        {
+            case "noQueueWrite":
+                fixture.Grants.Remove(("queue", "write"));
+                break;
+            case "noCopy":
+                fixture.Grants.Remove(("printer_files", "copy"));
+                break;
+            case "noRead":
+                fixture.Grants.Remove(("printer_files", "read"));
+                break;
+            case "queueWriteDenied":
+                fixture.Denies.Add(("queue", "write"));
+                break;
+            case "admin":
+            case "adminExpired":
+                fixture.Grants.Clear();
+                fixture.Db.UserRoles.Add(new UserRole
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = fixture.Actor,
+                    Role = new Role { Id = Guid.NewGuid(), Name = "farm_admin", IsActive = true },
+                    IsActive = true,
+                    ExpiresAt = profile == "adminExpired" ? DateTime.UtcNow.AddDays(-1) : null,
+                });
+                break;
+            case "inactiveUser":
+                (await fixture.Db.Users.SingleAsync()).IsActive = false;
+                break;
+            case "libraryRevoked":
+                fixture.Grants.Remove(("gcode_library", "create"));
+                break;
+            case "libraryReadDenied":
+                fixture.Denies.Add(("gcode_library", "read"));
+                break;
+        }
+
+        await fixture.Db.SaveChangesAsync();
+        var resources = new QueueResourceAuthorizationService(fixture.Db);
+        var service = new PrinterFileAccessService(fixture.Db, fixture.Users.Object, resources);
+        Guid[] printers = [.. await fixture.Db.Printers.Select(x => x.Id).ToListAsync(), Guid.NewGuid()];
+        Guid?[] destinations = [.. printers.Select(x => (Guid?)x), null];
+        Guid?[] files = [.. (await fixture.Db.GcodeFiles.Select(x => x.Id).ToListAsync()).Select(x => (Guid?)x), Guid.NewGuid(), null];
+        var readable = new HashSet<Guid>();
+        var queueable = new HashSet<(Guid Source, Guid? Destination)>();
+        foreach (Guid source in printers)
+        {
+            if (await service.CanReadAsync(fixture.Actor, source))
+            {
+                readable.Add(source);
+            }
+
+            foreach (Guid? destination in destinations)
+            {
+                if (await service.CanActAsync(fixture.Actor, source, PrinterFileAction.Queue, destination))
+                {
+                    queueable.Add((source, destination));
+                }
+            }
+        }
+
+        var viewable = new HashSet<Guid>();
+        var submittable = new HashSet<Guid>();
+        foreach (Guid file in files.OfType<Guid>())
+        {
+            if (await service.CanAccessLocalAsync(fixture.Actor, file, PrinterGroupAccessLevel.View))
+            {
+                viewable.Add(file);
+            }
+
+            if (await service.CanAccessLocalAsync(fixture.Actor, file, PrinterGroupAccessLevel.Submit))
+            {
+                submittable.Add(file);
+            }
+        }
+
+        PrinterFileHistoryCandidate[] candidates =
+        [
+            .. from source in printers
+               from destination in destinations
+               from file in files
+               from action in new[] { PrinterFileAction.Copy, PrinterFileAction.Queue }
+               select new PrinterFileHistoryCandidate(action, source, destination, file),
+        ];
+        PrinterFileHistoryAuthority authority = await service.GetHistoryAuthorityAsync(fixture.Actor, candidates);
+        int allowed = 0;
+        foreach (PrinterFileHistoryCandidate candidate in candidates)
+        {
+            bool expected = candidate.Action == PrinterFileAction.Copy
+                ? readable.Contains(candidate.SourcePrinterId) &&
+                    (candidate.GcodeFileId is not Guid copied || viewable.Contains(copied))
+                : queueable.Contains((candidate.SourcePrinterId, candidate.DestinationPrinterId)) &&
+                    (candidate.GcodeFileId is not Guid queued || submittable.Contains(queued));
+            Assert.True(expected == authority.Allows(candidate), $"{profile}: {candidate} expected {expected}");
+            allowed += expected ? 1 : 0;
+        }
+
+        // A degenerate matrix would make parity vacuous: the granting profiles must allow some rows of each kind.
+        if (profile is "full" or "admin")
+        {
+            Assert.Contains(candidates, x => x.Action == PrinterFileAction.Queue && x.GcodeFileId is not null && authority.Allows(x));
+            Assert.Contains(candidates, x => x.Action == PrinterFileAction.Copy && x.GcodeFileId is not null && authority.Allows(x));
+            Assert.Contains(candidates, x => x.GcodeFileId is not null && !authority.Allows(x) && readable.Contains(x.SourcePrinterId));
+        }
+
+        Assert.Equal(profile is "noRead" or "adminExpired" or "inactiveUser", allowed == 0);
+        Assert.False((await service.GetHistoryAuthorityAsync(Guid.Empty, candidates)).Allows(candidates[0]));
+        Assert.Same(PrinterFileHistoryAuthority.None, await service.GetHistoryAuthorityAsync(fixture.Actor, []));
+    }
+
     [Fact]
     public async Task CatalogAuthority_RoleRevokedBetweenRequests_RecomputesLiveAuthority()
     {

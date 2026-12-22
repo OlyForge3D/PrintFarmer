@@ -1153,6 +1153,7 @@ public partial class PrusaLinkClient : PrinterClientBase, IPrusaLinkClient,
                 Firmware = info?.FirmwareVersion ?? "Unknown",
                 BackendVersion = info?.PrusaLinkVersion,
                 ApiVersion = info?.ApiVersion,
+                Serial = string.IsNullOrWhiteSpace(info?.Serial) ? null : info.Serial,
                 Model = "Prusa MK" // PrusaLink doesn't expose model info directly
             };
         }

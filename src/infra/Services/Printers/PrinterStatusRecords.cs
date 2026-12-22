@@ -76,6 +76,13 @@ public record PrinterCompositeStatus(
     public double? ActiveJobElapsedSeconds { get; init; }
 
     /// <summary>
+    /// The active job's file name on printer storage, when the backend reports a display name
+    /// that differs from it. Queue reconciliation matches dispatch identity against this.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? JobFileName { get; init; }
+
+    /// <summary>
     /// Backend-reported sensor entries, or null when not reported. Adapters must merge
     /// partial reports before assigning a complete snapshot to cached status or hub updates.
     /// </summary>

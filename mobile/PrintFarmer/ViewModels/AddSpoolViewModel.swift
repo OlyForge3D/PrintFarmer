@@ -41,6 +41,16 @@ final class AddSpoolViewModel {
     private(set) var uncertainCreation: String?
     var isViewActive = true
 
+    /// Why the form's entries are locked: the spool exists (Retry Link reuses
+    /// it), or a filament or spool write may already have been applied.
+    var entryLockReason: String? {
+        if createdSpool != nil { return "Spool created. These entries are locked so Retry Link reuses it." }
+        if let uncertainCreation {
+            return "These entries are locked because the \(uncertainCreation) may already have been created."
+        }
+        return nil
+    }
+
     // Scan pre-fill
     var isPrefilledFromScan = false
     private var scannedFilamentId: Int?
@@ -94,20 +104,28 @@ final class AddSpoolViewModel {
         }
     }
 
+    /// Corrections shown on their fields (#4126, #4289); rules shared with Barcode Intake.
+    var totalWeightMessage: String? { FilamentEntryRules.totalWeightMessage(for: totalWeightG) }
+
+    var spoolWeightMessage: String? { FilamentEntryRules.spoolWeightMessage(for: spoolWeightG) }
+
+    var densityMessage: String? { FilamentEntryRules.densityMessage(for: densityGPerCm3) }
+
+    var diameterMessage: String? { FilamentEntryRules.diameterMessage(for: diameterMm) }
+
     var isFormValid: Bool {
         guard uncertainCreation == nil else { return false }
         if createdSpool != nil { return true }
         guard hasLoadedReferenceData, !isLoading,
-              totalWeightG.isFinite, totalWeightG > 0,
-              spoolWeightG.isFinite, spoolWeightG >= 0 else { return false }
+              totalWeightMessage == nil, spoolWeightMessage == nil else { return false }
         if isFilamentSelectionLocked { return true }
         if !isCreatingFilament {
             return filaments.contains { $0.id > 0 && $0.id == selectedFilamentId }
         }
         return !filamentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !selectedMaterial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && densityGPerCm3.isFinite && densityGPerCm3 > 0
-            && diameterMm.isFinite && diameterMm > 0
+            && densityMessage == nil
+            && diameterMessage == nil
             && colorHex.range(of: "^#?[0-9a-fA-F]{6}$", options: .regularExpression) != nil
             && (selectedVendor.isEmpty || selectedVendorId != nil)
     }
@@ -200,10 +218,15 @@ final class AddSpoolViewModel {
             return
         }
         guard isFormValid else {
-            errorMessage = "Choose an existing filament or complete the new filament details, "
-                + "and enter a positive total weight."
+            let newFilamentMessage = isCreatingFilament && !isFilamentSelectionLocked
+                ? densityMessage ?? diameterMessage : nil
+            errorMessage = totalWeightMessage ?? spoolWeightMessage ?? newFilamentMessage
+                ?? "Choose an existing filament or complete the new filament details."
             return
         }
+        // Use the validated weights for every request, even across the filament await.
+        let totalWeight = totalWeightG
+        let spoolWeight = spoolWeightG
 
         isSaving = true
         errorMessage = nil
@@ -221,8 +244,8 @@ final class AddSpoolViewModel {
                         colorHex: colorHex,
                         density: densityGPerCm3,
                         diameter: diameterMm,
-                        weight: totalWeightG,
-                        spoolWeight: spoolWeightG
+                        weight: totalWeight,
+                        spoolWeight: spoolWeight
                     )
                     pendingWrite = "filament"
                     let filament = try await spoolService.createFilament(request)
@@ -238,9 +261,9 @@ final class AddSpoolViewModel {
                 }
                 let request = SpoolmanSpoolRequest(
                     filamentId: filamentId,
-                    remainingWeight: totalWeightG,
-                    initialWeight: totalWeightG,
-                    spoolWeight: spoolWeightG > 0 ? spoolWeightG : nil
+                    remainingWeight: totalWeight,
+                    initialWeight: totalWeight,
+                    spoolWeight: spoolWeight > 0 ? spoolWeight : nil
                 )
                 pendingWrite = "spool"
                 let spool = try await spoolService.createSpool(request)

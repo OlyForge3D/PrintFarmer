@@ -169,6 +169,7 @@ public static class ServiceCollectionExtensions
         _ = services.AddSingleton<Farm.Infrastructure.Services.Queue.Dispatch.DispatchConcurrencyCoordinator>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IDispatchScorer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IJobCompatibilitySummarizer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IBedClearConfirmedDispatchScorer, Farm.Infrastructure.Services.Queue.Dispatch.DispatchScorer>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IJobDispatchService, Farm.Infrastructure.Services.Queue.Dispatch.JobDispatchService>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Queue.Dispatch.IBatchDispatchService, Farm.Infrastructure.Services.Queue.Dispatch.BatchDispatchService>();
 
@@ -758,6 +759,15 @@ public static class ServiceCollectionExtensions
         // Register PrintersService from Infrastructure layer - core business logic for any UI implementation
         _ = services.AddScoped<Farm.Infrastructure.Services.Printers.IPrintersService, Farm.Infrastructure.Services.Printers.PrintersService>();
 
+        // Prusa Connect Local server registry, enrolment ledger and sync (issue #4242). The device
+        // directory and periodic discovery are registered by the Prusa Connect Local plugin.
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerService>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalServerSyncService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalServerSyncService>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalSyncCoordinator, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalSyncCoordinator>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrinterSerialReader, Farm.Infrastructure.Services.PrusaConnectLocal.BackendPrinterSerialReader>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalPrinterEnroller, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalPrinterEnroller>();
+        _ = services.AddScoped<Farm.Infrastructure.Services.PrusaConnectLocal.IPrusaConnectLocalDeviceResolutionService, Farm.Infrastructure.Services.PrusaConnectLocal.PrusaConnectLocalDeviceResolutionService>();
+
         // Guided filament swap validation (per-tool material requirement check against a scanned spool).
         _ = services.AddScoped<
             Farm.Infrastructure.Services.Printers.IPrinterToolheadSwapValidator,
@@ -903,11 +913,13 @@ public static class ServiceCollectionExtensions
         // Vetted egress HTTP client: outbound calls to user-influenced destinations
         // (Obico connectivity probes, camera proxying, printer connection tests) must not
         // auto-follow redirects, since a redirect to an internal address would otherwise
-        // bypass egress vetting.
+        // bypass egress vetting. Cookies are disabled because this handler is shared across
+        // printers and users, and a shared jar could replay one host's cookies to another.
         _ = services.AddHttpClient("VettedEgress")
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseCookies = false
             });
         _ = services.AddSingleton<Farm.Infrastructure.Network.IEgressGuard, Farm.Infrastructure.Network.EgressGuard>();
 

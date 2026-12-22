@@ -14,7 +14,6 @@ import SwiftUI
 // every network effect goes through the coordinator's single owner.
 struct OfflineQueueStatusView: View {
     @Environment(ServiceContainer.self) private var services
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: OfflineQueueStatusViewModel?
 
     var body: some View {
@@ -27,7 +26,7 @@ struct OfflineQueueStatusView: View {
         }
         .navigationTitle("Offline Queue")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        .accessibilitySizedTitleDisplayMode()
         #endif
         .task {
             if viewModel == nil {
@@ -39,7 +38,7 @@ struct OfflineQueueStatusView: View {
         .refreshable {
             await viewModel?.retryReplay()
         }
-        .sheet(item: reviewBinding) { review in
+        .tabSheet(item: reviewBinding) { review in
             reviewSheet(review)
         }
     }
@@ -148,49 +147,21 @@ struct OfflineQueueStatusView: View {
         )
     }
 
-    @ViewBuilder
     private func reviewSheet(_ review: OfflineWriteReview) -> some View {
-        NavigationStack {
-            Form {
-                Section("Original Intent") {
-                    LabeledContent("Action", value: title(for: review.entry.item))
-                    LabeledContent("Route", value: review.entry.item.route.path)
-                }
-                Section("Current Server State") {
-                    if review.currentOnHandBySku.isEmpty {
-                        Text("No current stock information for the affected SKUs.")
-                            .foregroundStyle(Color.pfTextSecondary)
-                    } else {
-                        ForEach(review.currentOnHandBySku.sorted(by: { $0.key < $1.key }), id: \.key) { sku, onHand in
-                            LabeledContent(sku, value: "On hand: \(onHand)")
-                        }
-                    }
-                }
-                Section {
-                    Text("Retrying creates a NEW request with a fresh idempotency key — it is not a silent replay of the original.")
-                        .font(.caption)
-                        .foregroundStyle(Color.pfTextSecondary)
-                }
-            }
-            .navigationTitle("Review & Retry")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { viewModel?.cancelReview() }
-                        .accessibilityIdentifier("offlineQueue.review.cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Retry as New") {
-                        Task { await viewModel?.confirmRetryAsNew() }
-                    }
-                    .accessibilityIdentifier("offlineQueue.review.confirm")
-                }
-            }
-        }
+        OfflineWriteReviewSheet(
+            review: review,
+            onCancel: { viewModel?.cancelReview() },
+            onRetryAsNew: { Task { await viewModel?.confirmRetryAsNew() } }
+        )
     }
 
     // MARK: Presentation helpers
 
     private func title(for item: OfflineWriteItem) -> String {
+        Self.title(for: item)
+    }
+
+    static func title(for item: OfflineWriteItem) -> String {
         switch item.operation {
         case .partAdjustment(let sku, _): return "Adjust \(sku)"
         case .harvest: return "Harvest job"
@@ -225,6 +196,42 @@ struct OfflineQueueStatusView: View {
         case .conflict: return "conflict"
         case .expiredNeedsReview: return "expired"
         case .paused: return "paused"
+        }
+    }
+}
+
+/// The two-step review shown before a parked write is retried as a new intent.
+struct OfflineWriteReviewSheet: View {
+    let review: OfflineWriteReview
+    let onCancel: () -> Void
+    let onRetryAsNew: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Original Intent") {
+                    LabeledContent("Action", value: OfflineQueueStatusView.title(for: review.entry.item))
+                    LabeledContent("Route", value: review.entry.item.route.path)
+                }
+                Section("Current Server State") {
+                    if review.currentOnHandBySku.isEmpty {
+                        Text("No current stock information for the affected SKUs.")
+                            .foregroundStyle(Color.pfTextSecondary)
+                    } else {
+                        ForEach(review.currentOnHandBySku.sorted(by: { $0.key < $1.key }), id: \.key) { sku, onHand in
+                            LabeledContent(sku, value: "On hand: \(onHand)")
+                        }
+                    }
+                }
+                Section {
+                    Text("Retrying creates a NEW request with a fresh idempotency key — it is not a silent replay of the original.")
+                        .font(.caption)
+                        .foregroundStyle(Color.pfTextSecondary)
+                }
+            }
+            .navigationTitle("Review & Retry")
+            .opaqueDismissToolbarItem("Cancel", identifier: "offlineQueue.review.cancel", action: onCancel)
+            .opaqueConfirmToolbarItem("Retry as New", identifier: "offlineQueue.review.confirm", action: onRetryAsNew)
         }
     }
 }

@@ -118,6 +118,11 @@ vi.mock('@/features/admin/pages/TagAdminPage', () => ({
 vi.mock('@/features/quotas/pages/QuotaManagementPage', () => ({
   QuotaManagementPage: () => <div data-testid="quotas-editor">Quotas editor</div>,
 }));
+vi.mock('@/features/prusa-connect-local/pages/PrusaConnectLocalServersPage', () => ({
+  PrusaConnectLocalServersPage: ({ embedded }: { embedded?: boolean }) => (
+    <div data-testid="pcl-servers-page" data-embedded={String(embedded)}>PCL servers</div>
+  ),
+}));
 const authState: { roles: string[]; permissionOverride: ((resource: string, action: string) => boolean) | null } = {
   roles: ['farm_admin'],
   // #1457: lets a test simulate a custom (non-farm_admin) role granted one
@@ -801,6 +806,16 @@ describe('SettingsShell', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'External Services' })).toHaveFocus();
   });
 
+  it('opens Prusa Connect Local servers for a printers admin without other settings grants', () => {
+    setAuthRoles(['farm_user']);
+    authState.permissionOverride = (r, action) => r === 'printers' && action === 'admin';
+    renderSettings('/admin/settings?scope=system&tab=integrations&sub=prusa-connect-local');
+
+    expect(screen.queryByText(/don't have permission to view/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('pcl-servers-page')).toHaveAttribute('data-embedded', 'true');
+    expect(screen.getByRole('heading', { level: 2, name: 'Prusa Connect Local servers' })).toBeInTheDocument();
+  });
+
   it('lands cross-category recovery on the first permitted sub-page, not the first registered one', async () => {
     setAuthRoles(['farm_user']);
     authState.permissionOverride = (r, action) => r === 'webhooks' && action === 'admin';
@@ -819,7 +834,7 @@ describe('SettingsShell', () => {
     ['system', '', []],
     ['slicing', 'defaults', ['Defaults', 'Bed Types', 'Slicer Profiles']],
     ['hardware', 'nfc', ['NFC', 'Printer Groups']],
-    ['integrations', 'connections', ['External Services', 'Webhooks']],
+    ['integrations', 'connections', ['External Services', 'Webhooks', 'Prusa Connect Local servers']],
     ['users', 'accounts', ['User Accounts', 'Roles & Permissions']],
     ['quotas', '', []],
     ['data', 'tags', ['Tags', 'Auto-Tagging', 'Custom Fields']],

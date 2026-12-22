@@ -530,4 +530,24 @@ final class PrinterRunActionBarTests: XCTestCase {
             "Emergency Stop"
         )
     }
+
+    // MARK: - Emergency Stop feedback (#4162)
+
+    func test_outcomeFirstFeedbackLeadsWithAcceptanceAndKeepsOtherOutcomesInFull() {
+        let accepted = PrintControlFeedback(
+            PrinterRunActionKind.emergencyStop, printerName: "Workshop", result: .success(CommandResult(success: true, message: nil))
+        )
+        XCTAssertEqual(accepted.outcomeFirstMessage, "Accepted. Check the printer to confirm.")
+        XCTAssertEqual(accepted.message, "Emergency Stop request accepted for Workshop. Check the printer to confirm.")
+        let rejected = PrintControlFeedback(
+            PrinterRunActionKind.emergencyStop, printerName: "Workshop", result: .success(CommandResult(success: false, message: nil))
+        )
+        XCTAssertEqual(rejected.outcomeFirstMessage, rejected.message)
+        let warned = PrintControlFeedback(
+            PrinterRunActionKind.cancel, printerName: "Workshop",
+            result: .success(CommandResult(success: true, message: nil, warningCode: "start_in_progress"))
+        )
+        XCTAssertTrue(warned.hasStartWarning)
+        XCTAssertEqual(warned.outcomeFirstMessage, warned.message)
+    }
 }

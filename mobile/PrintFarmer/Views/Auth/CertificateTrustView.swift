@@ -7,15 +7,19 @@ import SwiftUI
 struct CertificateTrustView: View {
   let request: CertificateTrustRequest
   let onDecision: (Bool) -> Void
-  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     NavigationStack {
       Form {
         Section {
-          Label("Untrusted Certificate", systemImage: "exclamationmark.triangle.fill")
-            .font(.title2.bold())
-            .foregroundStyle(Color.pfWarning)
+          Label {
+            Text("Untrusted Certificate")
+              .foregroundStyle(warningTextColor)
+          } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(Color.pfWarning)
+          }
+          .font(.title2.bold())
 
           Text(
             "This certificate is not issued by a trusted authority. Only continue if this fingerprint matches the one shown by your PrintFarmer server. If you did not expect this, tap Cancel."
@@ -71,10 +75,11 @@ struct CertificateTrustView: View {
         if let warning = request.warning {
           Section {
             HStack(alignment: .top) {
+              // Now that the text is neutral, the icon names the warning for VoiceOver.
               Image(systemName: "exclamationmark.shield.fill")
                 .foregroundStyle(Color.pfWarning)
-                .accessibilityHidden(true)
-              DynamicTypeText(text: warning, textColor: UIColor(Color.pfWarning))
+                .accessibilityLabel("Warning")
+              DynamicTypeText(text: warning, textColor: UIColor(warningTextColor))
             }
             .accessibilityIdentifier("certificateTrustWarningText")
           }
@@ -87,7 +92,7 @@ struct CertificateTrustView: View {
       .scrollContentBackground(.hidden)
       .background(Color.pfBackground)
       .navigationTitle("Verify Server")
-      .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+      .accessibilitySizedTitleDisplayMode()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button { onDecision(false) } label: {
@@ -101,6 +106,15 @@ struct CertificateTrustView: View {
     .interactiveDismissDisabled(false)
     .accessibilityAddTraits(.isModal)
     .accessibilityIdentifier("certificateTrustSheet")
+  }
+
+  private var warningTextColor: Color {
+    // Use primary text starting with iOS 27, where the heading (#4249) and the
+    // optional warning row (#4251) measured below 4.5:1; the icons stay amber.
+    if #available(iOS 27.0, *) {
+      return .pfTextPrimary
+    }
+    return .pfWarning
   }
 
   private var trustActions: some View {

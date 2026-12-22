@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ServersView: View {
     @Environment(ServerRegistry.self) private var registry
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: ServerManagementViewModel?
     @State private var showingAddServer = false
     @State private var editingServer: RegisteredServer?
@@ -18,7 +17,7 @@ struct ServersView: View {
         }
         .navigationTitle("Servers")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+        .accessibilitySizedTitleDisplayMode()
         #endif
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -34,7 +33,7 @@ struct ServersView: View {
                 viewModel = ServerManagementViewModel(registry: registry)
             }
         }
-        .iPadFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
+        .tabFullScreenSheet(isPresented: $showingAddServer, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) {
             NavigationStack {
@@ -43,7 +42,7 @@ struct ServersView: View {
                 }
             }
         }
-        .iPadFullScreenSheet(item: $editingServer, onDismiss: {
+        .tabSheet(item: $editingServer, fullScreenOnPad: true, onDismiss: {
             viewModel?.resetTransientEditorState()
         }) { server in
             NavigationStack {
@@ -445,15 +444,8 @@ struct ServerEditorView: View {
         }
         .navigationTitle(showsNavigationTitle ? title : "")
         .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
-        .toolbar {
-            if showsCancel && !dynamicTypeSize.isAccessibilitySize {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Text("Cancel")
-                            .font(.body)
-                    }
-                }
-            }
+        .opaqueDismissToolbarItem("Cancel", isPresented: showsCancel && !dynamicTypeSize.isAccessibilitySize) {
+            dismiss()
         }
         .onAppear(perform: prepare)
         .onDisappear {

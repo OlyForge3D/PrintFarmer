@@ -851,11 +851,30 @@ public sealed class DispatchClaimService(
     }
 
     /// <inheritdoc />
-    public async Task<bool> ReleaseClaimOnKnownFailureAsync(
+    public Task<bool> ReleaseClaimOnKnownFailureAsync(
         Guid attemptId,
         string errorCode,
         string errorDetail,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ReleaseClaimOnKnownFailureWithRetryAsync(attemptId, errorCode, null, ct);
+
+    /// <inheritdoc />
+    public Task<bool> ReleaseClaimOnBackendRejectionAsync(
+        Guid attemptId,
+        UploadAndPrintStage failedStage,
+        UploadAndPrintFailureReason failureReason,
+        CancellationToken ct = default) =>
+        ReleaseClaimOnKnownFailureWithRetryAsync(
+            attemptId,
+            "backend_rejected",
+            new BackendRejection(failedStage, failureReason),
+            ct);
+
+    private async Task<bool> ReleaseClaimOnKnownFailureWithRetryAsync(
+        Guid attemptId,
+        string errorCode,
+        BackendRejection? rejection,
+        CancellationToken ct)
     {
         const int MaxConcurrencyAttempts = 3;
         for (int concurrencyAttempt = 1;
@@ -867,6 +886,7 @@ public sealed class DispatchClaimService(
                 return await ReleaseClaimOnKnownFailureOnceAsync(
                     attemptId,
                     errorCode,
+                    rejection,
                     ct);
             }
             catch (DbUpdateConcurrencyException ex)
@@ -903,6 +923,7 @@ public sealed class DispatchClaimService(
     private async Task<bool> ReleaseClaimOnKnownFailureOnceAsync(
         Guid attemptId,
         string errorCode,
+        BackendRejection? rejection,
         CancellationToken ct)
     {
         QueueDispatchAttempt? attempt = await _db.QueueDispatchAttempts
@@ -944,7 +965,15 @@ public sealed class DispatchClaimService(
         attempt.Outcome = DispatchAttemptOutcome.FailedBeforeStart;
         attempt.RequiresReconciliation = false;
         attempt.ErrorCode = errorCode;
-        attempt.ErrorDetail = RedactedFailureDetail(errorCode);
+        string? printerName = rejection is null
+            ? null
+            : await _db.Printers
+                .Where(printer => printer.Id == attempt.PrinterId)
+                .Select(printer => printer.Name)
+                .FirstOrDefaultAsync(ct);
+        attempt.ErrorDetail = rejection is { } rejected
+            ? BackendRejectionDetail(rejected, printerName)
+            : RedactedFailureDetail(errorCode);
         attempt.IsRetryable =
             pendingIntent is null ||
             string.Equals(pendingIntent.Operation, "abort", StringComparison.Ordinal);
@@ -1435,6 +1464,51 @@ public sealed class DispatchClaimService(
         attempt.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
         await _db.SaveChangesAsync(ct);
         return true;
+    }
+
+    private sealed record BackendRejection(
+        UploadAndPrintStage FailedStage,
+        UploadAndPrintFailureReason FailureReason);
+
+    /// <summary>
+    /// Fixed operator sentence for a backend refusal. Only the PrintFarmer printer name is
+    /// interpolated; backend-supplied text never reaches the persisted detail.
+    /// </summary>
+    public static string BackendRejectionDetail(
+        UploadAndPrintStage failedStage,
+        UploadAndPrintFailureReason failureReason,
+        string? printerName) =>
+        BackendRejectionDetail(new BackendRejection(failedStage, failureReason), printerName);
+
+    private static string BackendRejectionDetail(BackendRejection rejection, string? printerName)
+    {
+        string printer = string.IsNullOrWhiteSpace(printerName) ? "the printer" : printerName.Trim();
+        string detail = rejection.FailureReason switch
+        {
+            UploadAndPrintFailureReason.CredentialRejected =>
+                $"Upload to {printer} failed: its Prusa Connect Local server did not accept the API token. " +
+                "Update the token under Edit server, then start the job again.",
+            UploadAndPrintFailureReason.NotPermitted =>
+                $"Upload to {printer} failed: its Prusa Connect Local server refused the upload.",
+            UploadAndPrintFailureReason.PrinterStorageFull =>
+                $"Upload to {printer} failed: the printer's storage has no room for the file. " +
+                "Free space on the printer's storage, then start the job again.",
+            UploadAndPrintFailureReason.PrinterStorageUnavailable =>
+                $"Upload to {printer} failed: the printer reports no writable storage. " +
+                "Check that its USB drive is inserted and writable, then start the job again.",
+            UploadAndPrintFailureReason.NoStagingStorage =>
+                $"Upload to {printer} failed: its Prusa Connect Local server has no writable storage to stage the file in. " +
+                "Add a writable storage in Prusa Connect Local, then start the job again.",
+            UploadAndPrintFailureReason.PrinterCannotReceiveFile =>
+                $"Upload to {printer} failed: the printer cannot receive the file the way it was sent. " +
+                "Check that the printer's firmware and server are supported versions.",
+            _ when rejection.FailedStage == UploadAndPrintStage.StartingPrint =>
+                $"{printer} refused to start the print. Check the printer, then start the job again.",
+            _ =>
+                $"Upload to {printer} failed before the print started. " +
+                "Check the printer and its connection, then start the job again.",
+        };
+        return detail.Length <= 2048 ? detail : detail[..2048];
     }
 
     private static string RedactedFailureDetail(string errorCode) =>

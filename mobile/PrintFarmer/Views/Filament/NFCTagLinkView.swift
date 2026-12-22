@@ -10,6 +10,8 @@ struct NFCTagLinkView: View {
     /// Set when the tag points to a spool that no longer exists on this server.
     var staleSpoolID: Int?
     let onLinked: (SpoolmanSpool) -> Void
+    /// Called when the operator chooses or saves the spool, before any request.
+    var onLinkConfirmed: (() -> Void)?
 
     @State private var spools: [SpoolmanSpool] = []
     @State private var searchText = ""
@@ -68,7 +70,7 @@ struct NFCTagLinkView: View {
                     } else {
                         ForEach(visibleSpools) { spool in
                             Button {
-                                Task { await link(spool) }
+                                startLink(spool)
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(spool.filamentName ?? spool.name)
@@ -108,16 +110,12 @@ struct NFCTagLinkView: View {
             #endif
             .toolbarBackground(Color.pfBackground, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isLinking)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Create spool") { isCreating = true }
-                        .disabled(isLinking || isLoading || loadErrorMessage != nil)
-                }
-            }
+            .opaqueDismissToolbarItem("Cancel", isEnabled: !isLinking) { dismiss() }
+            .opaqueConfirmToolbarItem(
+                "Create spool",
+                placement: .primaryAction,
+                isEnabled: !(isLinking || isLoading || loadErrorMessage != nil)
+            ) { isCreating = true }
             .overlay {
                 if isLinking {
                     ProgressView("Linking tag…")
@@ -126,10 +124,10 @@ struct NFCTagLinkView: View {
                 }
             }
             .iPadFullScreenSheet(isPresented: $isCreating) {
-                AddSpoolView(scannedData: scannedData) { spool in
+                AddSpoolView(scannedData: scannedData, onSpoolCreated: { spool in
                     try await spoolService.linkTag(uid: uid, toSpoolID: spool.id)
                     onLinked(spool)
-                }
+                }, onSaveRequested: onLinkConfirmed)
             }
             .task { await loadSpools() }
         }
@@ -183,9 +181,17 @@ struct NFCTagLinkView: View {
         }
     }
 
-    private func link(_ spool: SpoolmanSpool) async {
+    private func startLink(_ spool: SpoolmanSpool) {
+        // A repeated tap before the request starts must not confirm or link twice.
+        guard !isLinking else { return }
         isLinking = true
         errorMessage = nil
+        // Confirm at the tap, so a link arriving before the request is newer.
+        onLinkConfirmed?()
+        Task { await link(spool) }
+    }
+
+    private func link(_ spool: SpoolmanSpool) async {
         defer { isLinking = false }
         do {
             try await spoolService.linkTag(uid: uid, toSpoolID: spool.id)

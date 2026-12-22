@@ -3,12 +3,17 @@ import SwiftUI
 
 struct JobDetailView: View {
     @Environment(ServiceContainer.self) private var services
+    @Environment(\.isShellTabSelected) private var isShellTabSelected
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var viewModel: JobDetailViewModel
     @State private var activeTasks: [Task<Void, Never>] = []
 
     init(jobId: UUID) {
-        _viewModel = State(initialValue: JobDetailViewModel(jobId: jobId))
+        self.init(viewModel: JobDetailViewModel(jobId: jobId))
+    }
+
+    init(viewModel: JobDetailViewModel) {
+        _viewModel = State(initialValue: viewModel)
     }
 
     var body: some View {
@@ -20,6 +25,7 @@ struct JobDetailView: View {
                     Label("Error", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(error)
+                    PrintControlFeedbackView(feedback: viewModel.printControls.feedback)
                 } actions: {
                     Button("Retry") {
                         let task = Task { await viewModel.loadJob() }
@@ -65,7 +71,9 @@ struct JobDetailView: View {
                 Text(notice)
             }
         }
-        .task {
+        .task(id: isShellTabSelected) {
+            viewModel.isTabSelected = isShellTabSelected
+            guard isShellTabSelected else { return }
             viewModel.isViewActive = true
             viewModel.configure(jobService: services.jobService)
             await viewModel.loadJob()
@@ -92,6 +100,12 @@ struct JobDetailView: View {
 
                 // Status + Progress
                 statusSection(job)
+                if viewModel.errorMessage != nil {
+                    Label("Couldn’t refresh this job. Status may be out of date.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Color.pfError)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("job.detail.refreshFailed")
+                }
 
                 // Info
                 infoSection(job)
@@ -321,7 +335,7 @@ struct JobDetailView: View {
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(viewModel.isPerformingAction)
+                .disabled(!viewModel.canSendQueueAction)
             }
 
             switch viewModel.printControlLayout {
@@ -353,7 +367,7 @@ struct JobDetailView: View {
                         .fullWidthActionButton()
                 }
                 .buttonStyle(.bordered)
-                .disabled(viewModel.isPerformingAction)
+                .disabled(!viewModel.canSendQueueAction)
             }
         }
     }
@@ -376,7 +390,7 @@ struct JobDetailView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(Color.pfWarningFill)
-        .disabled(viewModel.printControls.pendingKinds.contains(.pause))
+        .disabled(!viewModel.canSend(.pause))
     }
 
     @ViewBuilder
@@ -396,7 +410,7 @@ struct JobDetailView: View {
             }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(viewModel.printControls.pendingKinds.contains(.resume))
+        .disabled(!viewModel.canSend(.resume))
     }
 
     @ViewBuilder
@@ -415,7 +429,7 @@ struct JobDetailView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(Color.pfErrorFill)
-        .disabled(viewModel.printControls.pendingKinds.contains(.abort(job.id)))
+        .disabled(!viewModel.canSend(.abort(job.id)))
     }
 
     // MARK: - Helpers

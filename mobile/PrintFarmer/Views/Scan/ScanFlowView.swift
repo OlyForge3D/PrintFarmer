@@ -49,18 +49,9 @@ struct ScanFlowView: View {
             }
             .navigationTitle("Scan")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(dynamicTypeSize.isAccessibilitySize ? .large : .inline)
+            .accessibilitySizedTitleDisplayMode()
             #endif
-            .toolbar {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: {
-                            Text("Done")
-                                .font(.body)
-                        }
-                    }
-                }
-            }
+            .opaqueDismissToolbarItem("Done", isPresented: !dynamicTypeSize.isAccessibilitySize) { dismiss() }
             .overlay {
                 if viewModel.isScanning {
                     ProgressView("Scanning…")
@@ -104,11 +95,13 @@ struct ScanFlowView: View {
             })
             .onChange(of: viewModel.pendingDeepLinkDestination) { _, destination in
                 guard let destination else { return }
+                let readIntent = viewModel.pendingDeepLinkReadIntent
                 router.beginScanFlowDismissal(
                     queuedExternalRequestID: viewModel.finishNavigation()
                 )
-                router.navigate(
-                    to: destination,
+                router.routeScannerResult(
+                    destination,
+                    readIntent: readIntent,
                     capabilities: services.capabilitiesService.resolved
                 )
                 dismiss()
@@ -124,7 +117,8 @@ struct ScanFlowView: View {
                         #else
                         true
                         #endif
-                    }
+                    },
+                    navigationIntent: { [router] in router.navigationIntent }
                 )
                 #if canImport(UIKit)
                 if let nfc = services.nfcService {
@@ -180,19 +174,19 @@ struct ScanFlowView: View {
                 NFCTagLinkView(
                     uid: tag.uid,
                     scannedData: data,
-                    spoolService: services.spoolService
-                ) { spool in
-                    viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
-                }
+                    spoolService: services.spoolService,
+                    onLinked: { viewModel.completeNFCTagLink(uid: tag.uid, to: $0) },
+                    onLinkConfirmed: { viewModel.confirmNFCTagLink(uid: tag.uid) }
+                )
             case .staleNFCLink(let tag, let spoolID):
                 NFCTagLinkView(
                     uid: tag.uid,
                     scannedData: nil,
                     spoolService: services.spoolService,
-                    staleSpoolID: spoolID
-                ) { spool in
-                    viewModel.completeNFCTagLink(uid: tag.uid, to: spool)
-                }
+                    staleSpoolID: spoolID,
+                    onLinked: { viewModel.completeNFCTagLink(uid: tag.uid, to: $0) },
+                    onLinkConfirmed: { viewModel.confirmNFCTagLink(uid: tag.uid) }
+                )
             }
         }
         .onAppear { viewModel.resultPresentationDidAppear() }
@@ -349,11 +343,7 @@ private struct UnrecognizedScanView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .opaqueDismissToolbarItem("Done") { dismiss() }
         }
     }
 }

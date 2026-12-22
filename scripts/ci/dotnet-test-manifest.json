@@ -189,8 +189,8 @@
         },
         {
           "name": "admin",
-          "namespacePrefixes": ["Repositories", "DataManagement", "Domain", "Logging", "Migrations", "Network", "Dtos", "Settings", "Services/Idempotency", "Services/RateLimiting", "Services/Statistics", "Services/Projects", "Services/SystemLogs"],
-          "filter": "FullyQualifiedName~Farm.Infrastructure.Tests.Repositories.|FullyQualifiedName~Farm.Infrastructure.Tests.DataManagement.|FullyQualifiedName~Farm.Infrastructure.Tests.Domain.|FullyQualifiedName~Farm.Infrastructure.Tests.Logging.|FullyQualifiedName~Farm.Infrastructure.Tests.Migrations.|FullyQualifiedName~Farm.Infrastructure.Tests.Network.|FullyQualifiedName~Farm.Infrastructure.Tests.Dtos.|FullyQualifiedName~Farm.Infrastructure.Tests.Settings.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Idempotency.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.RateLimiting.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Statistics.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Projects.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.SystemLogs."
+          "namespacePrefixes": ["Repositories", "DataManagement", "Domain", "Logging", "Migrations", "Network", "Dtos", "Settings", "Services/Idempotency", "Services/RateLimiting", "Services/Statistics", "Services/Projects", "Services/SystemLogs", "Services/Security"],
+          "filter": "FullyQualifiedName~Farm.Infrastructure.Tests.Repositories.|FullyQualifiedName~Farm.Infrastructure.Tests.DataManagement.|FullyQualifiedName~Farm.Infrastructure.Tests.Domain.|FullyQualifiedName~Farm.Infrastructure.Tests.Logging.|FullyQualifiedName~Farm.Infrastructure.Tests.Migrations.|FullyQualifiedName~Farm.Infrastructure.Tests.Network.|FullyQualifiedName~Farm.Infrastructure.Tests.Dtos.|FullyQualifiedName~Farm.Infrastructure.Tests.Settings.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Idempotency.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.RateLimiting.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Statistics.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Projects.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.SystemLogs.|FullyQualifiedName~Farm.Infrastructure.Tests.Services.Security."
         }
       ],
       "requiresProviders": ["postgres", "sqlserver"],
@@ -210,6 +210,7 @@
         "src/backends/Farm.Backend.Plugin.PrusaLink/",
         "src/backends/Farm.Backend.Plugin.Sdcp/",
         "src/backends/Farm.Backend.Plugin.FlashForge/",
+        "src/backends/Farm.Backend.Plugin.PrusaConnectLocal/",
         "src/backends/Farm.Backend.Plugin.TestEmulator/"
       ],
       "defaultFilter": "Category!=DbHeavy&Category!=Docker",

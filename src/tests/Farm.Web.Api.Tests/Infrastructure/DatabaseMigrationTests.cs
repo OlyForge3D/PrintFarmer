@@ -7,6 +7,7 @@ using Farm.Infrastructure.Services.Startup;
 using Farm.Slicer.Module.Data;
 using Farm.Slicer.Module.Domain;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -93,7 +94,11 @@ public sealed class DatabaseMigrationTests
             "20261218003900_PreserveAbortedPrintIdentity",
             "20261218003930_RetainAppliedAbortForBedClearance",
             "20261218004000_ScopeAbortedHistoryToEndpoint",
-            "20261218185639_AddIdleAbsenceReconciliationWindow");
+            "20261218185639_AddIdleAbsenceReconciliationWindow",
+            "20261219201139_AddPrusaConnectLocalServers",
+            "20261220155507_AddPrusaConnectLocalSyncLease",
+            "20261220232255_AddPrusaConnectLocalDeviceResolution",
+            "20261221045656_WidenWebhookSecretForEncryption");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -1054,7 +1059,11 @@ public sealed class DatabaseMigrationTests
             "20261218003900_PreserveAbortedPrintIdentity",
             "20261218003930_RetainAppliedAbortForBedClearance",
             "20261218004000_ScopeAbortedHistoryToEndpoint",
-            "20261218185639_AddIdleAbsenceReconciliationWindow");
+            "20261218185639_AddIdleAbsenceReconciliationWindow",
+            "20261219201139_AddPrusaConnectLocalServers",
+            "20261220155507_AddPrusaConnectLocalSyncLease",
+            "20261220232255_AddPrusaConnectLocalDeviceResolution",
+            "20261221045656_WidenWebhookSecretForEncryption");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1082,11 +1091,20 @@ public sealed class DatabaseMigrationTests
         _ = builder.Services.AddScoped(_ => initializer.Object);
         var startupStatus = new StartupStatus();
         _ = builder.Services.AddSingleton<IStartupStatus>(startupStatus);
+        _ = builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        var backfillStatus = new Farm.Infrastructure.Services.Security.SensitiveDataBackfillStatus();
+        _ = builder.Services.AddSingleton(backfillStatus);
+        _ = builder.Services.AddScoped<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>();
         await using WebApplication app = builder.Build();
 
         Func<Task> initialize = async () => await ProgramHelpers.InitializeDatabaseAsync(app);
 
         _ = await initialize.Should().NotThrowAsync();
+        backfillStatus.Current.Should().NotBeNull(
+            "the backfill must run even when reference-data seeding fails");
+        backfillStatus.Current!.Result.Should().NotBeNull(
+            "legacy plaintext credentials must be protected even when reference-data seeding fails");
+
         initializer.Verify(
             service => service.InitializeAsync(
                 It.IsAny<string>(),
@@ -1104,6 +1122,41 @@ public sealed class DatabaseMigrationTests
             entry.Level == LogLevel.Warning
             && ReferenceEquals(entry.Exception, seedingException)
             && entry.Message == "[Startup] Database seeding failed (non-fatal)");
+
+        // The first run created the schema. Store a legacy plaintext secret and restart: the
+        // seeding-failure path must still protect it.
+        Guid webhookId = Guid.NewGuid();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using (SqliteCommand insert = connection.CreateCommand())
+        {
+            insert.CommandText =
+                "INSERT INTO \"WebhookSubscriptions\" (\"Id\", \"Name\", \"Url\", \"Secret\", \"EventTypes\", \"IsActive\", \"ConsecutiveFailures\", \"MaxConsecutiveFailures\", \"CreatedAt\") " +
+                "VALUES ($id, 'legacy', 'http://hook.local/', 'legacy-plaintext-secret', '*', 1, 0, 10, '2026-01-01 00:00:00')";
+            _ = insert.Parameters.AddWithValue("$id", webhookId.ToString().ToUpperInvariant());
+            _ = await insert.ExecuteNonQueryAsync();
+        }
+
+        _ = await initialize.Should().NotThrowAsync();
+        string? stored;
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using (SqliteCommand read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT \"Secret\" FROM \"WebhookSubscriptions\"";
+            stored = (string?)await read.ExecuteScalarAsync();
+        }
+
+        stored.Should().NotBe("legacy-plaintext-secret");
+        app.Services.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(Farm.Infrastructure.Services.Security.SensitiveDataProtector.Purpose)
+            .Unprotect(stored!).Should().Be("legacy-plaintext-secret");
     }
 
     [Fact]
@@ -1633,6 +1686,10 @@ public sealed class DatabaseMigrationTests
                 "20261218003940_RetainAppliedAbortForBedClearance",
                 "20261218004010_ScopeAbortedHistoryToEndpoint",
                 "20261218185507_AddIdleAbsenceReconciliationWindow",
+                "20261219201125_AddPrusaConnectLocalServers",
+                "20261220155452_AddPrusaConnectLocalSyncLease",
+                "20261220232238_AddPrusaConnectLocalDeviceResolution",
+                "20261221045600_WidenWebhookSecretForEncryption",
             ]
             :
             [
@@ -1694,6 +1751,10 @@ public sealed class DatabaseMigrationTests
                 "20261218003950_RetainAppliedAbortForBedClearance",
                 "20261218004020_ScopeAbortedHistoryToEndpoint",
                 "20261218185602_AddIdleAbsenceReconciliationWindow",
+                "20261219201132_AddPrusaConnectLocalServers",
+                "20261220155500_AddPrusaConnectLocalSyncLease",
+                "20261220232247_AddPrusaConnectLocalDeviceResolution",
+                "20261221045629_WidenWebhookSecretForEncryption",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");

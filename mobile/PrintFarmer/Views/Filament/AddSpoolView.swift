@@ -9,6 +9,8 @@ struct AddSpoolView: View {
 
     var scannedData: ScannedSpoolData?
     var onSpoolCreated: ((SpoolmanSpool) async throws -> Void)?
+    /// Called when the operator taps Save or Retry Link, before any request.
+    var onSaveRequested: (() -> Void)?
 
     var body: some View {
         NavigationStack {
@@ -61,6 +63,7 @@ struct AddSpoolView: View {
                         }
                     }
                 }
+                .revealsMeasurementCorrections()
             }
             .toolbar(.hidden, for: .navigationBar)
             .task {
@@ -126,6 +129,7 @@ struct AddSpoolView: View {
     private var saveButton: some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onSaveRequested?()
             saveTask = Task { await viewModel.saveSpool(afterCreate: onSpoolCreated) }
         } label: {
             Text(viewModel.createdSpool == nil ? "Save" : "Retry Link")
@@ -372,20 +376,24 @@ struct AddSpoolView: View {
 
     private var filamentPropertiesSection: some View {
         Section("New Filament Properties") {
-            HStack {
-                Text("Density (g/cm³)")
-                TextField("Density", value: $viewModel.densityGPerCm3, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament density in grams per cubic centimeter")
-            }
-            HStack {
-                Text("Diameter (mm)")
-                TextField("Diameter", value: $viewModel.diameterMm, format: .number)
-                    .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel("Filament diameter in millimeters")
-            }
+            MeasurementEntryRow(
+                title: "Density",
+                accessibilityLabel: "Filament density in grams per cubic centimeter",
+                value: $viewModel.densityGPerCm3,
+                unit: "g/cm³",
+                placeholder: "Required",
+                message: viewModel.densityMessage,
+                identifier: "addSpool.density"
+            )
+            MeasurementEntryRow(
+                title: "Diameter",
+                accessibilityLabel: "Filament diameter in millimeters",
+                value: $viewModel.diameterMm,
+                unit: "mm",
+                placeholder: "Required",
+                message: viewModel.diameterMessage,
+                identifier: "addSpool.diameter"
+            )
             Text("Confirm the name, material, color, density and diameter before saving. A new filament will be created first.")
                 .font(.caption)
                 .foregroundStyle(Color.pfTextSecondary)
@@ -447,43 +455,32 @@ struct AddSpoolView: View {
 
     // MARK: - Weight
 
-    private var weightSection: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout())
-        return Section("Weight") {
-            layout {
-                DynamicTypeText(text: "Total Weight")
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                HStack {
-                    TextField("grams", value: $viewModel.totalWeightG, format: .number)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
-                        .accessibilityLabel("Total weight in grams")
-                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityHidden(true)
-                }
-            }
+    private var isWeightLocked: Bool { viewModel.entryLockReason != nil }
 
-            layout {
-                DynamicTypeText(text: "Spool Weight")
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                HStack {
-                    TextField("grams", value: $viewModel.spoolWeightG, format: .number)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 100, minHeight: 44)
-                        .accessibilityLabel("Spool weight in grams")
-                    DynamicTypeText(text: "g", textColor: .secondaryLabel)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityHidden(true)
-                }
+    private var weightSection: some View {
+        Section {
+            MeasurementEntryRow(
+                title: "Total Weight",
+                accessibilityLabel: "Total weight in grams",
+                value: $viewModel.totalWeightG,
+                message: viewModel.totalWeightMessage,
+                identifier: "addSpool.totalWeight",
+                isLocked: isWeightLocked
+            )
+            MeasurementEntryRow(
+                title: "Spool Weight",
+                accessibilityLabel: "Spool weight in grams",
+                value: $viewModel.spoolWeightG,
+                message: viewModel.spoolWeightMessage,
+                identifier: "addSpool.spoolWeight",
+                isLocked: isWeightLocked
+            )
+        } header: {
+            Text("Weight")
+        } footer: {
+            if let reason = viewModel.entryLockReason {
+                Label(reason, systemImage: "lock.fill")
+                    .accessibilityIdentifier("addSpool.lockedNotice")
             }
         }
     }

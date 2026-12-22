@@ -22,7 +22,8 @@ public static class HealthCheckStartup
             .AddCheck<SpoolmanHealthCheck>("spoolman")
             .AddCheck<ObicoHealthCheck>(ObicoHealthCheck.Name)
             .AddCheck<PrintGuardHealthCheck>(PrintGuardHealthCheck.Name, failureStatus: HealthStatus.Degraded)
-            .AddCheck<QueueConsumersHealthCheck>(QueueConsumersHealthCheck.Name);
+            .AddCheck<QueueConsumersHealthCheck>(QueueConsumersHealthCheck.Name)
+            .AddCheck<CredentialEncryptionHealthCheck>(CredentialEncryptionHealthCheck.Name, failureStatus: HealthStatus.Degraded);
 
         return services;
     }

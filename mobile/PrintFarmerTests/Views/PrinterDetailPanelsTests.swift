@@ -17,6 +17,154 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
 
+    /// #4162: on a short phone at accessibility sizes, accepted Emergency Stop
+    /// feedback grows the bottom inset. Control must stay selected, and the
+    /// Emergency Stop control and its feedback must remain on screen.
+    func testEmergencyStopFeedbackKeepsControlSelectedOnShortAccessibilityPhones() async throws {
+        executionTimeAllowance = 120
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667)] {
+            for textSize in [DynamicTypeSize.accessibility3, .accessibility5] {
+                let context = "\(Int(size.width))x\(Int(size.height)) \(textSize)"
+                let fixture = try detailHostFixture()
+                let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
+                detail.configure(printerService: fixture.services.printerService)
+                await detail.loadPrinter()
+                let controller = DetailHostingController(rootView: try host(
+                    PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
+                ).environment(\.dynamicTypeSize, textSize))
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.isHidden = false
+                controller.view.frame = window.bounds
+                defer { window.isHidden = true; window.rootViewController = nil }
+
+                func selectorButton(_ panel: PrinterDetailPanel) -> UIControl? {
+                    views(UIControl.self, in: controller.view)
+                        .first { $0.accessibilityIdentifier == "printer.detail.panel.select.\(panel.rawValue)" }
+                }
+                func controlSelected() -> Bool {
+                    if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                        return segmented.selectedSegmentIndex == 1
+                    }
+                    return selectorButton(.control)?.isSelected == true
+                }
+                func showsEmergencyStop() -> Bool {
+                    VisibleText.collect(in: controller.view).contains(PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop))
+                }
+                try await waitForHost("Detail selector at \(context)", in: controller.view) {
+                    controller.hasAppeared && (selectorButton(.control) != nil
+                        || !self.views(UISegmentedControl.self, in: controller.view).isEmpty)
+                }
+                if let segmented = views(UISegmentedControl.self, in: controller.view).first {
+                    segmented.selectedSegmentIndex = 1
+                    segmented.sendActions(for: .valueChanged)
+                } else {
+                    try XCTUnwrap(selectorButton(.control), context).sendActions(for: .touchUpInside)
+                }
+                try await waitForHost("Control with Emergency Stop at \(context)", in: controller.view) {
+                    controlSelected() && showsEmergencyStop()
+                }
+
+                func emergencyStopFrame() -> CGRect? {
+                    VisibleText.elements(in: controller.view).first {
+                        $0.accessibilityLabel == PrinterRunActionLabels.accessibilityLabel(for: .emergencyStop)
+                    }?.accessibilityFrame
+                }
+                let stopFrameBeforeFeedback = try XCTUnwrap(emergencyStopFrame(), context)
+
+                detail.requestEmergencyStop()
+                await detail.confirmAction()
+                XCTAssertTrue(detail.printControls.feedback.contains { $0.kind == .emergencyStop && $0.accepted }, context)
+                try await waitForHost("Emergency Stop feedback at \(context)", in: controller.view) {
+                    VisibleText.collect(in: controller.view).contains { $0.contains("Emergency Stop request accepted") }
+                }
+                for _ in 0..<5 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    controller.view.setNeedsLayout()
+                    controller.view.layoutIfNeeded()
+                }
+                XCTAssertTrue(controlSelected(), "Emergency Stop feedback must not change the selected panel at \(context)")
+                XCTAssertTrue(showsEmergencyStop(), "Emergency Stop must stay available after feedback at \(context)")
+                let stopFrame = try XCTUnwrap(emergencyStopFrame(), context)
+                XCTAssertEqual(stopFrame.height, stopFrameBeforeFeedback.height, accuracy: 1e-6,
+                               "Feedback must not compress Emergency Stop at \(context)")
+                let screen = window.bounds.insetBy(dx: -1e-6, dy: -1e-6)
+                XCTAssertTrue(screen.contains(stopFrame), "Emergency Stop \(stopFrame) must stay on screen at \(context)")
+
+                // The outcome leads the bounded feedback, so its first line must
+                // be inside the feedback's visible viewport, not merely exposed.
+                func allViews(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(allViews) }
+                let feedbackView = try XCTUnwrap(
+                    allViews(controller.view).first {
+                        $0.accessibilityIdentifier == "printer.detail.emergencyStop.feedback"
+                    }, "Feedback viewport at \(context)"
+                )
+                let viewport = feedbackView.convert(feedbackView.bounds, to: window)
+                let outcome = VisibleText.elements(in: controller.view).first {
+                    $0.accessibilityLabel?.contains("Emergency Stop request accepted") == true
+                }
+                let outcomeFrame = try XCTUnwrap(outcome?.accessibilityFrame, "Feedback text at \(context)")
+                let lineHeight = UIFont.preferredFont(
+                    forTextStyle: .footnote,
+                    compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(textSize))
+                ).lineHeight
+                XCTAssertTrue(screen.contains(viewport), "Feedback \(viewport) must stay on screen at \(context)")
+                XCTAssertGreaterThanOrEqual(viewport.minY, stopFrame.maxY - 1e-6, "Feedback must sit below Emergency Stop at \(context)")
+                XCTAssertGreaterThanOrEqual(viewport.height, lineHeight, "Feedback must show its first line at \(context)")
+                XCTAssertEqual(outcomeFrame.minY, viewport.minY, accuracy: 1,
+                               "Feedback must start at the top of its viewport at \(context)")
+
+                // Identity and the selected panel stay on screen (#4162 D4162-05).
+                let selectedControl = try XCTUnwrap(selectorButton(.control) ?? views(UISegmentedControl.self, in: controller.view).first)
+                func selectorGeometry() -> (frame: CGRect, viewport: CGRect) {
+                    var viewport = window.bounds
+                    var ancestor = selectedControl.superview
+                    while let view = ancestor {
+                        if let scroll = view as? UIScrollView {
+                            viewport = viewport.intersection(scroll.convert(scroll.bounds, to: window))
+                        }
+                        ancestor = view.superview
+                    }
+                    return (selectedControl.convert(selectedControl.bounds, to: window), viewport)
+                }
+                // The header may still be animating to the selection; a steady clip times out.
+                let revealDeadline = ContinuousClock.now + .seconds(5)
+                while ContinuousClock.now < revealDeadline {
+                    let (frame, viewport) = selectorGeometry()
+                    if viewport.insetBy(dx: -1e-6, dy: -1e-6).contains(frame) { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                    controller.view.setNeedsLayout()
+                    controller.view.layoutIfNeeded()
+                }
+                let (selectedFrame, selectorViewport) = selectorGeometry()
+                XCTAssertTrue(selectorViewport.insetBy(dx: -1e-6, dy: -1e-6).contains(selectedFrame),
+                              "Selected Control \(selectedFrame) must be visible in \(selectorViewport) at \(context)")
+                XCTAssertLessThanOrEqual(selectedFrame.maxY, stopFrame.minY + 1e-6,
+                                         "Selected Control \(selectedFrame) must sit above Emergency Stop \(stopFrame) at \(context)")
+                XCTAssertNotNil(detail.nativeWebURL, "The fixture must show the web link at \(context)")
+                for label in ["‹ Farm", "Open in web"] {
+                    let frame = try XCTUnwrap(VisibleText.elements(in: controller.view)
+                        .first(where: { $0.accessibilityLabel == label })?.accessibilityFrame, "\(label) at \(context)")
+                    XCTAssertLessThanOrEqual(frame.maxY, selectedFrame.minY + 1e-6,
+                                             "\(label) \(frame) must sit above the selected Control \(selectedFrame) at \(context)")
+                }
+                // Short hosts scroll the identity with the selector (#4087).
+                let identityLabel = "\(fixture.printer.name), printer detail"
+                let identity = VisibleText.elements(in: controller.view).first { $0.accessibilityLabel == identityLabel }
+                let identityFrame = try XCTUnwrap(identity?.accessibilityFrame, "Printer identity at \(context)")
+                let headerScroll = sequence(first: selectedControl as UIView, next: \.superview)
+                    .compactMap { $0 as? UIScrollView }.first
+                let identityScrolls = headerScroll.map { scroll in
+                    views(UILabel.self, in: scroll).contains { $0.text == fixture.printer.name }
+                } ?? false
+                XCTAssertTrue(
+                    (screen.contains(identityFrame) && identityFrame.maxY <= selectedFrame.minY + 1e-6) || identityScrolls,
+                    "Printer identity \(identityFrame) must be visible or scroll with the selector at \(context)"
+                )
+            }
+        }
+    }
+
     func testMovePositionReadoutHidesOnlyWhenNoPositionIsReported() {
         let show = PrinterInstrumentPanelControls.showsPositionReadout
         XCTAssertTrue(show(0, 0, 5, "xyz"))
@@ -58,6 +206,26 @@ final class PrinterDetailPanelsTests: XCTestCase {
             XCTAssertTrue(router.jobsPath.isEmpty)
             XCTAssertNil(router.pendingFilamentSwap)
         }
+    }
+
+    func testExplicitFarmWaitsForHistoryAndAssignmentAndCanBeSuperseded() {
+        let router = AppRouter()
+        let history = UUID()
+        let assignment = UUID()
+        router.selectedTab = .queue
+        router.tabSheetPresented(history)
+        router.tabSheetPresented(assignment)
+        PrinterDetailView.returnToFarm(router: router)
+        XCTAssertEqual(router.selectedTab, .queue)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        router.tabSheetDismissed(assignment)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+        let printer = UUID()
+        router.navigate(to: .printerReady(id: printer), capabilities: .defaults)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        router.tabSheetDismissed(history)
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printer)
     }
 
     func testSafetyRefreshCadenceKeepsStatusFastAndDiscoveryBounded() {
@@ -372,6 +540,1004 @@ final class PrinterDetailPanelsTests: XCTestCase {
                        "R3528-H02/B07: the ready confirmation is prepared exactly once")
     }
 
+    func testDeferredReadyWaitsForActiveSpoolAcceptance() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true)
+    }
+
+    func testDeferredReadyWaitsForToolheadRejection() async throws {
+        try await exerciseDeferredAssignment(toolhead: 2, accepted: false)
+    }
+
+    func testHistoryPrinterStaysMountedThroughAssignmentAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true)
+    }
+
+    func testHistoryNFCAssignmentRejectionWaitsForAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: false, inHistory: true, nfc: true)
+    }
+
+    func testHistoryNFCAssignmentAcceptanceWaitsForAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: true, inHistory: true, nfc: true)
+    }
+
+    func testFarmWaitsForFailedTagLookupAcknowledgment() async throws {
+        try await exerciseDeferredAssignment(toolhead: nil, accepted: false, inHistory: true, nfc: true, lookupFails: true)
+    }
+
+    func testUnmatchedNFCTagDefersHistoryThroughLinkEditorAndAssignment() async {
+        let fixture = MockNFCService()
+        fixture.resultToReturn = .nfcTag(ScannedNFCTag(
+            uid: "01020304", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
+        ))
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        model.configure(printerService: MockPrinterService(), spoolService: MockSpoolService())
+        model.configureNFCScanner(fixture)
+        let router = AppRouter()
+        router.tabSheetPresented(UUID())
+        let assignment = PrinterSpoolAssignment()
+        let scan = assignment.submit(.scanNFC, model: model, router: router)
+        router.returnToFarmRoot()
+        await scan.value
+        XCTAssertEqual(model.pendingNFCTagLink?.uid, "01020304")
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        let editor = UUID()
+        router.tabSheetPresented(editor)
+        model.pendingNFCTagLink = nil
+        assignment.scanEditorDismissed(router)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        let write = assignment.submit(.nfc(2), model: model, router: router)
+        router.tabSheetDismissed(editor)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        await write.value
+        XCTAssertNotNil(model.actionError, "No reviewed row version")
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        model.actionError = nil
+        assignment.acknowledgeError(router)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+    }
+
+    func testCancelledNFCScanReleasesHistoryWithoutSubmitting() async {
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        let scanner = MockNFCService()
+        model.configureNFCScanner(scanner)
+        let router = AppRouter()
+        router.tabSheetPresented(UUID())
+        let assignment = PrinterSpoolAssignment()
+        let task = assignment.submit(.scanNFC, model: model, router: router)
+        router.navigate(to: .printerReady(id: UUID()), capabilities: .defaults)
+        XCTAssertFalse(router.canDismissHistoryForRoute)
+        await task.value
+        XCTAssertEqual(scanner.scanCallCount, 1)
+        XCTAssertTrue(router.canDismissHistoryForRoute)
+        XCTAssertNil(model.actionError)
+        XCTAssertNil(model.nfcScanError)
+    }
+
+    func testNFCSelectionCannotSubmitIntoReplacementPrinterSession() async {
+        let model = PrinterDetailViewModel(printerId: UUID())
+        model.isViewActive = true
+        let router = AppRouter()
+        let assignment = PrinterSpoolAssignment()
+        let task = assignment.submit(.nfc(2), model: model, router: router)
+        model.isViewActive = false
+        model.isViewActive = true
+        await task.value
+        XCTAssertNil(model.actionError)
+        XCTAssertFalse(assignment.showsAcceptance)
+        XCTAssertTrue(router.shouldUseSidebar(for: .regular))
+    }
+
+    private func exerciseDeferredAssignment(
+        toolhead: Int?, accepted: Bool, inHistory: Bool = false, nfc: Bool = false, lookupFails: Bool = false
+    ) async throws {
+        let fixture = try detailHostFixture(printerJSON: TestJSON.printerMinimal)
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let gate = AsyncBarrier()
+        let resolution = AsyncBarrier()
+        defer { gate.close(); resolution.close() }
+        let scanPath = "/api/spoolman/tags/scan"
+        let path = "/api/printers/\(printerID)/" + (toolhead.map { "toolheads/\($0)/spool" } ?? "active-spool")
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            if request.url?.path == scanPath {
+                await resolution.arriveAndWait()
+                if lookupFails { throw URLError(.notConnectedToInternet) }
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(#"{"matchedSpoolId":2}"#.utf8))
+            }
+            guard request.url?.path == path else { return try await existing(request) }
+            await gate.arriveAndWait()
+            let response = accepted ? #"{"success":true}"# : #"{"success":false,"message":"Spool is unavailable."}"#
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(response.utf8))
+        }
+        let router = AppRouter()
+        let history = UUID()
+        if inHistory {
+            router.selectedTab = .queue
+            router.tabSheetPresented(history)
+        }
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let assignment = PrinterSpoolAssignment()
+        let content = try host(
+            PrinterDetailView(viewModel: detail, spoolAssignment: assignment),
+            services: fixture.services, registry: fixture.registry, router: router
+        )
+        let controller = DetailHostingController(rootView: content
+            .environment(\.shellTab, inHistory ? .queue : .farm)
+            .environment(\.compactSheetRouter, router))
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
+        try await waitForHost("Loaded spool assignment target", in: controller.view) {
+            detail.printer != nil && detail.filamentCommandCapabilities != nil
+        }
+        let destination = UUID()
+        let task: Task<Void, Never>
+        if nfc && (accepted || lookupFails) {
+            let scanner = MockNFCService()
+            scanner.resultToReturn = .nfcTag(ScannedNFCTag(
+                uid: "01020304", technology: .iso14443, openPrintTagPayload: nil, legacyContent: nil
+            ))
+            detail.configureNFCScanner(scanner)
+            task = assignment.submit(.scanNFC, model: detail, router: router)
+            try await waitForHost("Resolving tag", in: controller.view) {
+                fixture.api.capturedRequests.contains { $0.url?.path == scanPath }
+            }
+            if lookupFails {
+                router.returnToFarmRoot()
+            } else {
+                router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            }
+            XCTAssertFalse(router.canDismissHistoryForRoute)
+            XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == path })
+            resolution.release()
+            if lookupFails {
+                await task.value
+                try await waitForHost("Lookup failure shown", in: controller.view) {
+                    controller.presentedViewController?.view.window != nil &&
+                        controller.presentedViewController?.isBeingPresented == false
+                }
+                let error = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+                guard error.view.window === window else { return XCTFail("Scan error is outside the capture window") }
+                XCTAssertEqual(error.title, "Scan Error")
+                XCTAssertNotNil(detail.nfcScanError)
+                XCTAssertEqual(error.message, detail.nfcScanError)
+                XCTAssertFalse(router.canDismissHistoryForRoute)
+                XCTAssertFalse(fixture.api.capturedRequests.contains { $0.url?.path == path })
+                attachRouteState(window, name: "NFC-lookup-error")
+                detail.nfcScanError = nil
+                try await waitForHost("Acknowledgement releases scan", in: controller.view) {
+                    router.canDismissHistoryForRoute
+                }
+                router.tabSheetDismissed(history)
+                XCTAssertEqual(router.selectedTab, .farm)
+                return
+            }
+        } else {
+            let picker = UUID()
+            router.tabSheetPresented(picker)
+            router.navigate(to: .printerReady(id: destination), capabilities: .defaults)
+            let spool = try TestData.decodeSpoolmanSpool()
+            task = assignment.submit(nfc ? .nfc(spool.id) : .picker(spool, toolhead: toolhead),
+                                     model: detail, router: router)
+            router.tabSheetDismissed(picker)
+        }
+        try await waitForHost("Selected spool submitted", in: controller.view) {
+            fixture.api.capturedRequests.contains { $0.url?.path == path }
+        }
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertFalse(router.shouldUseSidebar(for: .regular))
+        if inHistory { XCTAssertFalse(router.canDismissHistoryForRoute) }
+        XCTAssertFalse(assignment.showsAcceptance)
+        gate.release()
+        await task.value
+        try await waitForHost("Assignment feedback presented", in: controller.view) {
+            controller.presentedViewController?.view.window != nil
+                && controller.presentedViewController?.isBeingPresented == false
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        guard alert.view.window === window else { return XCTFail("Assignment alert is outside the capture window") }
+        XCTAssertEqual(alert.title, accepted ? "Spool Assignment" : "Action Failed")
+        XCTAssertEqual(alert.message, accepted ? "Spool assignment accepted." : "Spool is unavailable.")
+        XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertFalse(router.shouldUseSidebar(for: .regular))
+        if inHistory { XCTAssertFalse(router.canDismissHistoryForRoute) }
+        if nfc {
+            attachRouteState(window, name: accepted ? "NFC-assignment-accepted" : "NFC-assignment-rejected")
+        } else if !inHistory {
+            attachRouteState(window, name: accepted ? "Assignment-accepted" : "Assignment-rejected")
+        }
+        if accepted {
+            assignment.acknowledge(router)
+        } else {
+            detail.actionError = nil
+            assignment.acknowledgeError(router)
+        }
+        if inHistory {
+            XCTAssertNil(router.pendingNFCReadyPrinterId)
+            XCTAssertTrue(router.canDismissHistoryForRoute)
+            router.tabSheetDismissed(history)
+        }
+        XCTAssertTrue(router.shouldUseSidebar(for: .regular))
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, destination)
+        XCTAssertEqual(fixture.api.capturedRequests.filter { $0.url?.path == path }.map(\.httpMethod),
+                       [toolhead == nil ? "POST" : "PUT"])
+    }
+
+    private struct JobReadProbe: ViewModifier {
+        let model: JobDetailViewModel
+        let loading: OSAllocatedUnfairLock<Bool>
+
+        func body(content: Content) -> some View {
+            content.onChange(of: model.isLoading) { _, value in loading.withLock { $0 = value } }
+        }
+    }
+
+    func testReturningJobDisablesVisibleControlsUntilRefreshCompletes() async throws {
+        for status in ["Printing", "Paused", "Starting", "Queued", "Assigned"] {
+            let fixture = try detailHostFixture()
+            await fixture.services.awaitActiveServerSettled()
+            let json = TestJSON.printJob
+                .replacingOccurrences(of: "\"Printing\"", with: "\"\(status)\"")
+                .replacingOccurrences(of: "\"880e8400-e29b-41d4-a716-446655440003\"", with: "null")
+            let retained = try TestData.decodePrintJob(from: json)
+            let path = "/api/job-queue/\(retained.id)"
+            let read = AsyncBarrier()
+            defer { read.close() }
+            let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+            fixture.api.asyncRequestHandler = { request in
+                guard request.url?.path == path else { return try await existing(request) }
+                await read.arriveAndWait()
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(json.utf8))
+            }
+            let model = JobDetailViewModel(jobId: retained.id)
+            model.job = retained
+            let content = JobDetailView(viewModel: model).environment(fixture.services)
+            let disappeared = OSAllocatedUnfairLock(initialState: false)
+            let loading = OSAllocatedUnfairLock(initialState: false)
+            @MainActor func page(_ active: Bool) -> some View {
+                content.environment(\.isShellTabSelected, active)
+                    .modifier(JobReadProbe(model: model, loading: loading))
+                    .onDisappear { disappeared.withLock { $0 = true } }
+            }
+            let controller = DetailHostingController(rootView: page(false))
+            let (window, restore) = try showRouteState(controller)
+            defer { restore() }
+            try await waitForHost("Retained job mounted", in: controller.view) { controller.hasAppeared }
+            controller.rootView = page(true)
+            try await waitForHost("Return read started", in: controller.view) { loading.withLock { $0 } }
+            let expected: [String]
+            switch status {
+            case "Starting": expected = ["Abort"]
+            case "Queued": expected = ["Start Print", "Cancel"]
+            case "Assigned": expected = ["Cancel"]
+            default: expected = [status == "Paused" ? "Resume" : "Pause", "Abort"]
+            }
+            let jobActions = ["Start Print", "Cancel", "Pause", "Resume", "Abort"]
+            @MainActor func controls() -> [NSObject] {
+                VisibleText.elements(in: controller.view).filter {
+                    $0.accessibilityTraits.contains(.button)
+                        && jobActions.contains($0.accessibilityLabel ?? "")
+                }
+            }
+            @MainActor func capture(_ state: String) async throws {
+                let scroll = try XCTUnwrap(views(UIScrollView.self, in: controller.view).first)
+                try await waitForHost("Job actions visible", in: controller.view) {
+                    let bottom = max(-scroll.adjustedContentInset.top,
+                                     scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                    scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+                    let buttons = controls()
+                    return !buttons.isEmpty
+                        && buttons.allSatisfy { !$0.accessibilityFrame.isEmpty && window.frame.contains($0.accessibilityFrame) }
+                }
+                attachRouteState(window, name: "Job-return-\(status)-\(state)")
+                XCTAssertEqual(controls().compactMap { $0.accessibilityLabel }.sorted(),
+                               expected.sorted(), "\(status) \(state)")
+            }
+            try await capture("loading")
+            XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) }, status)
+            read.release()
+            try await waitForHost("Current job actions restored", in: controller.view) {
+                let buttons = controls()
+                return !loading.withLock { $0 } && model.errorMessage == nil
+                    && !buttons.isEmpty
+                    && buttons.allSatisfy { !$0.accessibilityTraits.contains(.notEnabled) }
+            }
+            try await capture("loaded")
+            let service = MockJobService()
+            model.configure(jobService: service)
+            model.job = retained
+            let cancelled = AsyncBarrier()
+            defer { cancelled.close() }
+            service.getHandler = { _ in
+                await cancelled.arriveAndWait()
+                return retained
+            }
+            let refreshing = Task { await model.loadJob() }
+            await cancelled.waitUntilArrived()
+            try await waitForHost("Refresh rendered", in: controller.view) { loading.withLock { $0 } }
+            refreshing.cancel()
+            cancelled.release()
+            await refreshing.value
+            XCTAssertFalse(model.isLoading)
+            try await waitForHost("Cancellation rendered", in: controller.view) { !loading.withLock { $0 } }
+            try await capture("cancelled")
+            XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) }, status)
+            if status == "Printing" || status == "Paused" {
+                try await exerciseAcceptedControlRefreshes(model, job: retained, in: controller.view) { state, allowAbort in
+                    if state == "pending" {
+                        try await waitForHost("Pending action disabled", in: controller.view) {
+                            controls().contains {
+                                $0.accessibilityLabel != "Abort" && $0.accessibilityTraits.contains(.notEnabled)
+                            }
+                        }
+                    }
+                    try await capture(state)
+                    for button in controls() {
+                        XCTAssertEqual(button.accessibilityTraits.contains(.notEnabled),
+                                       !state.hasSuffix("recovered") && !(allowAbort && button.accessibilityLabel == "Abort"),
+                                       "\(status) \(state)")
+                    }
+                }
+                // The accepted GET is still in flight when the real tab task
+                // starts a newer return read on this same service and model.
+                fixture.services.jobService = service
+                model.configure(jobService: service)
+                model.job = retained
+                service.jobToReturn = retained
+                service.getHandler = nil
+                await model.loadJob()
+                let followUp = AsyncBarrier()
+                let returning = AsyncBarrier()
+                defer { followUp.close(); returning.close() }
+                service.getHandler = { _ in
+                    await followUp.arriveAndWait()
+                    return retained
+                }
+                let pending = Task {
+                    if status == "Printing" { await model.pauseJob() } else { await model.resumeJob() }
+                }
+                await followUp.waitUntilArrived()
+                // Both versions clear this flag in the deselected tab task.
+                // Do not reselect until that task has run and no alert remains.
+                model.showCancelConfirmation = true
+                controller.rootView = page(false)
+                try await waitForHost("Retained tab deselected", in: controller.view) {
+                    !model.showCancelConfirmation && controller.presentedViewController == nil
+                }
+                XCTAssertTrue(model.isViewActive)
+                XCTAssertTrue(model.isLoading)
+                XCTAssertFalse(disappeared.withLock { $0 })
+                XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+                let started = OSAllocatedUnfairLock(initialState: false)
+                service.getHandler = { _ in
+                    started.withLock { $0 = true }
+                    await returning.arriveAndWait()
+                    return retained
+                }
+                controller.rootView = page(true)
+                try await waitForHost("Newer return GET started", in: controller.view) { started.withLock { $0 } }
+                XCTAssertFalse(disappeared.withLock { $0 })
+                XCTAssertNil(controller.presentedViewController)
+                followUp.release()
+                await pending.value
+                XCTAssertTrue(model.isLoading)
+                XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+                try await capture("return-supersedes")
+                XCTAssertTrue(controls().allSatisfy { $0.accessibilityTraits.contains(.notEnabled) })
+                service.actionErrorToThrow = NetworkError.notFound
+                await model.abortJob()
+                XCTAssertNil(service.abortCalledWith)
+                returning.release()
+                try await waitForHost("Return GET completed", in: controller.view) { !model.isLoading }
+                await model.abortJob()
+                XCTAssertEqual(service.abortCalledWith, retained.id)
+            }
+            XCTAssertTrue(fixture.api.capturedRequests.allSatisfy { $0.httpMethod == "GET" })
+            XCTAssertEqual(fixture.api.capturedRequests.filter { $0.url?.path == path }.count, 1)
+        }
+    }
+
+    private func exerciseAcceptedControlRefreshes(
+        _ model: JobDetailViewModel, job: PrintJob, in view: UIView,
+        capture: @MainActor (String, Bool) async throws -> Void
+    ) async throws {
+        let kind: JobPrintControlKind = job.status == .printing ? .pause : .resume
+        for overlap in [true, false] {
+            let service = MockJobService()
+            model.configure(jobService: service)
+            model.job = job
+            service.jobToReturn = job
+            await model.loadJob()
+            let command = AsyncBarrier()
+            let read = AsyncBarrier()
+            defer { command.close(); read.close() }
+            service.beforePause = { await command.arriveAndWait() }
+            service.beforeResume = { await command.arriveAndWait() }
+            let pending = Task {
+                if kind == .pause { await model.pauseJob() } else { await model.resumeJob() }
+            }
+            await command.waitUntilArrived()
+            XCTAssertTrue(model.canSend(.abort(job.id)), "Abort may overlap the in-flight \(kind)")
+            var returning: Task<Void, Never>?
+            if overlap {
+                service.getHandler = { _ in
+                    await read.arriveAndWait()
+                    return job
+                }
+                returning = Task { await model.loadJob() }
+                await read.waitUntilArrived()
+                try await capture("pending", true)
+            }
+            let followUp = AsyncBarrier()
+            defer { followUp.close() }
+            service.getHandler = { _ in
+                await followUp.arriveAndWait()
+                throw NetworkError.serverError(500)
+            }
+            command.release()
+            await followUp.waitUntilArrived()
+            XCTAssertFalse(model.canSend(.abort(job.id)), "Abort waits for the accepted \(kind) read")
+            followUp.release()
+            await pending.value
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            try await waitForHost("Accepted control and failed read visible", in: view) {
+                VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
+            }
+            try await capture(overlap ? "overlap-failed" : "control-failed", false)
+            service.pauseCalledWith = nil
+            service.resumeCalledWith = nil
+            service.actionErrorToThrow = NetworkError.notFound
+            await model.pauseJob()
+            await model.resumeJob()
+            await model.abortJob()
+            if overlap {
+                read.release()
+                await returning?.value
+                XCTAssertNotNil(model.errorMessage, "A superseded read cannot restore authority")
+                await model.pauseJob()
+                await model.resumeJob()
+                await model.abortJob()
+            }
+            XCTAssertNil(service.pauseCalledWith)
+            XCTAssertNil(service.resumeCalledWith)
+            XCTAssertNil(service.abortCalledWith, "A failed accepted-control read cannot confirm the Abort target")
+            XCTAssertEqual(model.printControls.feedback.map(\.kind), [kind])
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            service.getHandler = nil
+            await model.loadJob()
+            try await waitForHost("Fresh status removed the stale warning", in: view) {
+                model.errorMessage == nil && !VisibleText.collect(in: view).contains { $0.contains("Status may be out of date.") }
+            }
+            try await capture(overlap ? "recovered" : "control-recovered", true)
+            XCTAssertTrue(model.canSend(.abort(job.id)))
+            service.beforePause = nil
+            service.beforeResume = nil
+            service.actionErrorToThrow = nil
+            service.getJobCalledWith = nil
+            service.pauseCalledWith = nil
+            service.resumeCalledWith = nil
+            if kind == .pause {
+                await model.pauseJob()
+                XCTAssertEqual(service.pauseCalledWith, job.id)
+            } else {
+                await model.resumeJob()
+                XCTAssertEqual(service.resumeCalledWith, job.id)
+            }
+            XCTAssertEqual(model.printControls.feedback.map(\.kind), [kind])
+            XCTAssertEqual(model.printControls.feedback.map(\.accepted), [true])
+            XCTAssertEqual(service.getJobCalledWith, job.id)
+            XCTAssertNil(model.errorMessage)
+            XCTAssertFalse(model.isLoading)
+        }
+    }
+
+    func testAcceptedJobControlShowsFailedRefreshAlongsideRetainedJob() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let jobID = try TestData.decodePrintJob().id
+        let path = "/api/job-queue/\(jobID)"
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        let submitted = OSAllocatedUnfairLock(initialState: false)
+        fixture.api.asyncRequestHandler = { request in
+            switch request.url?.path {
+            case "\(path)/abort-print":
+                submitted.withLock { $0 = true }
+                let result = """
+                {"success":true,"status":"accepted","code":"accepted","jobId":"\(jobID)",
+                 "warningCode":"start_in_progress","printerName":"Workshop"}
+                """
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(result.utf8))
+            case path:
+                if submitted.withLock({ $0 }) {
+                    return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
+                }
+                return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.printJob.utf8))
+            default:
+                return try await existing(request)
+            }
+        }
+        let model = JobDetailViewModel(jobId: jobID)
+        let controller = DetailHostingController(rootView: JobDetailView(viewModel: model).environment(fixture.services))
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
+        try await waitForHost("Active job loaded", in: controller.view) { model.canAbort }
+        await model.abortJob()
+        try await waitForHost("Failed refresh is visible", in: controller.view) {
+            VisibleText.collect(in: controller.view).contains { $0.contains("Status may be out of date.") }
+        }
+        XCTAssertTrue(model.canAbort)
+        XCTAssertTrue(try XCTUnwrap(model.printControls.feedback.first).hasStartWarning)
+        XCTAssertFalse(model.canSend(.abort(jobID)), "A failed refresh cannot confirm the job Abort would target")
+        let abort = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+            $0.accessibilityLabel == "Abort" && $0.accessibilityTraits.contains(.button)
+        })
+        XCTAssertTrue(abort.accessibilityTraits.contains(.notEnabled))
+        attachRouteState(window, name: "Job-refresh-failed")
+
+        await model.loadJob()
+        XCTAssertNil(model.job)
+        XCTAssertFalse(model.hasAnyAction)
+        try await waitForHost("A later read error keeps the start warning without stale controls", in: controller.view) {
+            let labels = VisibleText.collect(in: controller.view)
+            return labels.contains { $0.contains("a print may still start") } && labels.contains("Retry")
+        }
+        attachRouteState(window, name: "Job-read-error-with-feedback")
+        submitted.withLock { $0 = false }
+        let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+            $0.accessibilityLabel == "Retry" && $0.accessibilityTraits.contains(.button)
+        })
+        XCTAssertTrue(retry.accessibilityActivate())
+        try await waitForHost("Retry restores the authoritative job", in: controller.view) {
+            model.canAbort && model.errorMessage == nil
+        }
+        XCTAssertEqual(fixture.api.capturedRequests.filter {
+            $0.url?.path.hasPrefix(path) == true
+        }.map(\.httpMethod), ["GET", "POST", "GET", "GET", "GET"])
+
+        let service = MockJobService()
+        service.jobToReturn = try TestData.decodePrintJob()
+        model.configure(jobService: service)
+        await model.loadJob()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        service.beforePause = { await barrier.arriveAndWait() }
+        let pause = Task { await model.pauseJob() }
+        await barrier.waitUntilArrived()
+        service.errorToThrow = NetworkError.serverError(500)
+        await model.loadJob()
+        XCTAssertTrue(model.canAbort)
+        service.actionErrorToThrow = NetworkError.serverError(502)
+        barrier.release()
+        await pause.value
+        XCTAssertNil(model.job)
+        XCTAssertFalse(model.hasAnyAction)
+        try await waitForHost("Failed read retains the late rejection", in: controller.view) {
+            VisibleText.collect(in: controller.view).contains { $0.contains("pause request was rejected") }
+        }
+        attachRouteState(window, name: "Job-read-error-late-rejection")
+    }
+
+    func testSpoolLinkWaitsForGlobalScanDismissalBeforeRevealingInventory() async throws {
+        executionTimeAllowance = 60
+        let host = try await mountScanHost()
+        defer { host.restore() }
+        let router = host.router
+        let scanner = try await presentScan(host)
+
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertEqual(router.selectedTab, .farm, "The link must not switch tabs behind the scanner")
+        XCTAssertTrue(router.hasDeferredRoute)
+        // Outlast the expiry a highlight revealed behind the scanner would use.
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the scanner")
+        XCTAssertEqual(host.spoolReads().lookups, 0, "No spool lookup may run behind the scanner")
+        XCTAssertTrue(host.controller.presentedViewController === scanner)
+        attachRouteState(host.window, name: "Scan-spool-link-waiting")
+
+        host.activate(try XCTUnwrap(host.button("Done", in: scanner.view)))
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: "Scan-spool-link-revealed")
+        try await assertSpoolHighlight(host, revealing: "spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        // Spool 2 is on the first inventory page, so revealing it needs no lookup.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 0", "The link is revealed once and nothing else is read")
+    }
+
+    func testQueuedScanRetryKeepsSpoolLinkCoveredUntilItsDismissal() async throws {
+        executionTimeAllowance = 60
+        let scanner = MockScannerService()
+        let host = try await mountScanHost(scanner: scanner)
+        defer { host.restore() }
+        let router = host.router
+        let first = try await presentScan(host)
+
+        // Done closes Scan without a scanner-owned result. A Scan request then
+        // queues a retry behind the closing sheet, and a newer link waits too.
+        host.activate(try XCTUnwrap(host.button("Done", in: first.view)))
+        router.navigate(to: .scan, capabilities: .defaults)
+        router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults)
+        XCTAssertTrue(router.isScanSheetCovering, "The first sheet is still closing")
+        XCTAssertNotNil(router.pendingExternalScanRequestID, "The retry waits for the first sheet")
+        XCTAssertTrue(router.hasDeferredRoute)
+        try await waitForHost("Queued Scan is presented again", in: host.controller.view) {
+            router.pendingExternalScanRequestID == nil && scanner.barcodeScanCallCount == 1
+                && host.controller.presentedViewController.map { $0 !== first && host.button("Done", in: $0.view) != nil } ?? false
+        }
+        let retry = try XCTUnwrap(host.controller.presentedViewController)
+        XCTAssertTrue(router.hasDeferredRoute, "The retry must keep the newer link waiting")
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the retried scanner")
+        XCTAssertEqual(host.spoolReads().lookups, 0, "No spool lookup may run behind the retried scanner")
+        XCTAssertNil(router.pendingSpoolHighlightId)
+        XCTAssertTrue(host.controller.presentedViewController === retry)
+        attachRouteState(host.window, name: "Scan-retry-link-waiting")
+
+        host.activate(try XCTUnwrap(host.button("Done", in: retry.view)))
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: "Scan-retry-link-revealed")
+        try await assertSpoolHighlight(host, revealing: "spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        // Spool 2 is on the first inventory page, so revealing it needs no lookup.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 0", "The link is revealed once and nothing else is read")
+    }
+
+    func testScannerLookupCannotReplaceNewerSpoolLink() async throws {
+        try await checkHeldScannerLookup(linkArrivesFirst: false)
+    }
+
+    func testNewerScanStillReplacesWaitingSpoolLink() async throws {
+        try await checkHeldScannerLookup(linkArrivesFirst: true)
+    }
+
+    /// Scans spool 1 and holds its existence lookup while spool 2 is linked
+    /// externally. Whichever the operator or link asked for last opens, once,
+    /// after the sheet closes.
+    private func checkHeldScannerLookup(linkArrivesFirst: Bool) async throws {
+        executionTimeAllowance = 60
+        let lookup = AsyncBarrier()
+        defer { lookup.close() }
+        let scanner = MockScannerService()
+        scanner.barcodeScanResultToReturn = .barcode("printfarmer://spool/1")
+        let host = try await mountScanHost(holdingLookups: lookup, scanner: scanner)
+        defer { host.restore() }
+        let router = host.router
+        let sheet = try await presentScan(host)
+        if linkArrivesFirst { router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults) }
+
+        try await waitForHost("Scanner is configured", in: sheet.view) {
+            host.button("Scan", in: sheet.view).map { !$0.accessibilityTraits.contains(.notEnabled) } ?? false
+        }
+        host.activate(try XCTUnwrap(host.button("Scan", in: sheet.view)))
+        try await waitForHost("Spool 1 lookup is in flight", in: host.controller.view) { host.spoolReads().lookups == 1 }
+        if !linkArrivesFirst { router.navigate(to: .spoolDetail(id: 2), capabilities: .defaults) }
+        XCTAssertTrue(router.hasDeferredRoute)
+        XCTAssertEqual(router.selectedTab, .farm, "Nothing opens behind the scanner")
+        XCTAssertEqual(host.spoolReads().inventory, 0, "No inventory read may run behind the scanner")
+        attachRouteState(host.window, name: linkArrivesFirst ? "Scan-newer-scan-waiting" : "Scan-lookup-link-waiting")
+
+        lookup.release()
+        try await waitForSpoolReveal(host)
+        attachRouteState(host.window, name: linkArrivesFirst ? "Scan-newer-scan-revealed" : "Scan-lookup-link-revealed")
+        if linkArrivesFirst {
+            try await assertSpoolHighlight(host, revealing: "scanned spool 1", target: "Prusament PLA", card: "eSUN PETG")
+        } else {
+            try await assertSpoolHighlight(host, revealing: "linked spool 2", target: "eSUN PETG", card: "Prusament PLA")
+        }
+        // Both spools are on the first inventory page; only the scanned code's existence is looked up.
+        XCTAssertEqual(host.readCounts(), "inventory 1, lookups 1", "One destination is revealed once and nothing else is read")
+    }
+
+    /// The farm shell with every spool request classified and spool rows sampled
+    /// from the rendered window.
+    @MainActor
+    private final class ScanHost {
+        static let spoolsPath = "/api/spoolman/spools"
+        let api: MockAPIClient
+        let router: AppRouter
+        let controller: UIViewController
+        let window: UIWindow
+        let restore: @MainActor () -> Void
+
+        init(api: MockAPIClient, router: AppRouter, controller: UIViewController, window: UIWindow,
+             restore: @escaping @MainActor () -> Void) {
+            self.api = api
+            self.router = router
+            self.controller = controller
+            self.window = window
+            self.restore = restore
+        }
+
+        func button(_ label: String, in view: UIView) -> NSObject? {
+            VisibleText.elements(in: view).first {
+                $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button)
+            }
+        }
+
+        func activate(_ element: NSObject) {
+            if let control = element as? UIControl {
+                control.sendActions(for: .touchUpInside)
+            } else {
+                XCTAssertTrue(element.accessibilityActivate())
+            }
+        }
+
+        // Inventory pages 200, ID lookups 500; the iPad badge and probe count 1. Others fail.
+        func spoolReads() -> (inventory: Int, lookups: Int) {
+            var reads = (inventory: 0, lookups: 0)
+            for request in api.capturedRequests where request.url?.path.hasPrefix(Self.spoolsPath) == true {
+                let query = request.url?.query ?? ""
+                switch (request.httpMethod ?? "", request.url?.path ?? "", query) {
+                case ("GET", Self.spoolsPath, "limit=200&offset=0"): reads.inventory += 1
+                case ("GET", Self.spoolsPath, "limit=1&offset=0"): break
+                case ("GET", Self.spoolsPath, _) where query.hasPrefix("limit=500&offset=") && Int(query.dropFirst(17)) != nil:
+                    reads.lookups += 1
+                default: XCTFail("Unclassified spool request \(request.httpMethod ?? "") \(request)")
+                }
+            }
+            return reads
+        }
+
+        // Both counts at once, so the final check names any extra read of either kind.
+        func readCounts() -> String {
+            let reads = spoolReads()
+            return "inventory \(reads.inventory), lookups \(reads.lookups)"
+        }
+
+        // `target` row minus `card` row, 8 pt inside each edge of the visible list.
+        func rowDeltas(target: String, card: String) -> [SIMD3<Int>]? {
+            let elements = VisibleText.elements(in: controller.view)
+            guard let screen = window.windowScene?.screen.coordinateSpace, let list = elements
+                .compactMap({ $0 as? UICollectionView }).first(where: { $0.accessibilityIdentifier == "inventory.spoolList" })
+                .map({ $0.convert($0.bounds, to: window) }) else { return nil }
+            func rowY(_ name: String) -> CGFloat? {
+                let row = elements.first { $0.accessibilityLabel?.hasPrefix(name + ",") == true }
+                let visible = row.map { window.convert($0.accessibilityFrame, from: screen).intersection(list) }
+                return visible.flatMap { $0.height >= 8 ? $0.midY : nil }
+            }
+            let format = UIGraphicsImageRendererFormat(for: UITraitCollection(displayScale: 1))
+            var drawn = false
+            let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                drawn = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }.cgImage
+            func rgb(_ x: CGFloat, _ y: CGFloat) -> SIMD3<Int>? {
+                guard drawn, window.bounds.contains(CGPoint(x: x, y: y)),
+                      let pixel = image?.cropping(to: CGRect(x: Int(x), y: Int(y), width: 1, height: 1)),
+                      let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                else { return nil }
+                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+                return SIMD3(Int(bytes[0]), Int(bytes[1]), Int(bytes[2]))
+            }
+            guard let highlighted = rowY(target), let plain = rowY(card) else { return nil }
+            var deltas: [SIMD3<Int>] = []
+            for x in [list.minX + 8, list.maxX - 8] {
+                guard let tint = rgb(x, highlighted), let base = rgb(x, plain) else { return nil }
+                deltas.append(tint &- base)
+            }
+            return deltas
+        }
+
+        // pfAccent at 15% over the card lowers red and lets green lead.
+        static func tinted(_ deltas: [SIMD3<Int>]?) -> Bool { deltas?.allSatisfy { $0.x <= -15 && $0.y - $0.x >= 12 } == true }
+        static func cleared(_ deltas: [SIMD3<Int>]?) -> Bool {
+            deltas?.allSatisfy { abs($0.x) <= 3 && abs($0.y) <= 3 && abs($0.z) <= 3 } == true
+        }
+    }
+
+    private func mountScanHost(holdingLookups lookup: AsyncBarrier? = nil, scanner: MockScannerService? = nil) async throws -> ScanHost {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let spoolsPath = ScanHost.spoolsPath
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            guard request.url?.path == spoolsPath else { return try await existing(request) }
+            if request.url?.query?.hasPrefix("limit=500&") == true { await lookup?.arriveAndWait() }
+            return (TestData.httpResponse(url: request.url, statusCode: 200), Data(TestJSON.spoolmanPagedResult.utf8))
+        }
+        if let scanner { fixture.services.barcodeScannerService = scanner }
+        let router = AppRouter()
+        let auth = AuthViewModel(services: fixture.services)
+        auth.isAuthenticated = true
+        auth.currentUser = try TestData.decodeUser(from: TestJSON.userDTO)
+        let controller = DetailHostingController(rootView: ContentView()
+            .environment(fixture.services)
+            .environment(fixture.registry)
+            .environment(auth)
+            .environment(router)
+            .transaction { $0.disablesAnimations = true })
+        let (window, restore) = try showRouteState(controller)
+        let host = ScanHost(api: fixture.api, router: router, controller: controller, window: window, restore: restore)
+        do {
+            try await waitForHost("Farm shell mounted", in: controller.view) {
+                controller.hasAppeared && host.button("Scan", in: controller.view) != nil
+            }
+        } catch {
+            restore()
+            throw error
+        }
+        return host
+    }
+
+    private func presentScan(_ host: ScanHost) async throws -> UIViewController {
+        host.activate(try XCTUnwrap(host.button("Scan", in: host.controller.view)))
+        try await waitForHost("Global Scan sheet presented", in: host.controller.view) {
+            host.controller.presentedViewController.map { host.button("Done", in: $0.view) != nil } ?? false
+        }
+        return try XCTUnwrap(host.controller.presentedViewController)
+    }
+
+    /// The acquisition point both legs reach: Scan is gone, no route waits and inventory loaded.
+    private func waitForSpoolReveal(_ host: ScanHost) async throws {
+        let router = host.router
+        try await waitForHost("Dismissal reveals the linked spool", in: host.controller.view) {
+            host.controller.presentedViewController == nil && router.selectedTab == .filament
+                && !router.hasDeferredRoute && router.pendingSpoolHighlightId == nil && host.spoolReads().inventory > 0
+        }
+    }
+
+    // The highlight is set as the pending link clears, so a tint seen now was captured.
+    private func assertSpoolHighlight(_ host: ScanHost, revealing name: String, target: String, card: String) async throws {
+        try await waitForHost("Revealed \(name) is highlighted", in: host.controller.view) {
+            ScanHost.tinted(host.rowDeltas(target: target, card: card))
+        }
+        try await waitForHost("The highlight expires", in: host.controller.view) {
+            ScanHost.cleared(host.rowDeltas(target: target, card: card))
+        }
+    }
+
+    private func showRouteState(_ controller: UIViewController) throws -> (UIWindow, @MainActor () -> Void) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKey = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        window.overrideUserInterfaceStyle = .light
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        return (window, {
+            controller.dismiss(animated: false)
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+            previousKey?.makeKey()
+        })
+    }
+
+    private func attachRouteState(_ window: UIWindow, name: String) {
+        guard window.isKeyWindow, window.windowScene?.activationState == .foregroundActive else {
+            return XCTFail("Missing foreground key window for \(name)")
+        }
+        window.layoutIfNeeded()
+        var rendered = false
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            rendered = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        XCTAssertTrue(rendered, "Incomplete window capture for \(name)")
+        guard rendered else { return }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testDelayedReadyLinkWhileStarting() async throws {
+        try await checkOccupiedReadyLink(.starting)
+    }
+
+    func testDelayedReadyLinkWhilePrinting() async throws {
+        try await checkOccupiedReadyLink(.printing)
+    }
+
+    func testDelayedReadyLinkWhilePaused() async throws {
+        try await checkOccupiedReadyLink(.paused)
+    }
+
+    private func checkOccupiedReadyLink(_ state: PrintJobStatus) async throws {
+        let fixture = try detailHostFixture(printerState: state.rawValue.lowercased())
+        await fixture.services.awaitActiveServerSettled()
+        let printerID = fixture.printer.id
+        let statusPath = "/api/auto-dispatch/\(printerID)/status"
+        let occupied = AutoDispatchStatus(
+            printerId: printerID, enabled: true, currentJobName: "Bracket", queueDepth: 0,
+            state: state.rawValue, dispatchStateETag: "occupied"
+        )
+        let response = try JSONEncoder().encode(occupied)
+        let existing = try XCTUnwrap(fixture.api.asyncRequestHandler)
+        fixture.api.asyncRequestHandler = { request in
+            if request.url?.path == statusPath, request.httpMethod == "GET" {
+                return (TestData.httpResponse(url: request.url, statusCode: 200), response)
+            }
+            return try await existing(request)
+        }
+        let router = AppRouter()
+        let url = try XCTUnwrap(URL(string: "printfarmer://printer/\(printerID)/ready"))
+        router.navigate(to: try XCTUnwrap(DeepLinkHandler.parse(url: url)), capabilities: .defaults)
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printerID)
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let controller = DetailHostingController(rootView: try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry, router: router
+        ))
+        let (window, restore) = try showRouteState(controller)
+        defer { restore() }
+        try await waitForHost("Ready response shown on printer detail", in: controller.view) {
+            !router.printersPath.isEmpty && controller.presentedViewController?.view.window === window
+                && controller.presentedViewController?.isBeingPresented == false
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        attachRouteState(window, name: "Ready-occupied-\(state.rawValue)")
+        XCTAssertEqual(alert.title, "Action Failed")
+        XCTAssertEqual(alert.message, "This printer has an active job. Wait until it ends before marking the printer ready.")
+        XCTAssertEqual(alert.actions.compactMap(\.title), ["OK"])
+        XCTAssertFalse(detail.showNFCReadyConfirmation)
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertNil(router.pendingNFCReadyPrinterId)
+        XCTAssertEqual(router.selectedTab, .farm)
+        XCTAssertEqual(detail.printer?.id, printerID)
+        XCTAssertEqual(detail.printer?.state?.lowercased(), state.rawValue.lowercased())
+        XCTAssertFalse(detail.readyBlocksStart)
+        XCTAssertTrue(detail.printControls.pendingKinds.isEmpty)
+        let requests = fixture.api.capturedRequests.filter { $0.url?.path.hasPrefix("/api/auto-dispatch/") == true }
+        XCTAssertEqual(requests.map(\.url?.path), [statusPath])
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET"])
+    }
+
+    func testUnconfirmedReadyIsParkedWhileItsRetainedTabIsHidden() async throws {
+        let fixture = try detailHostFixture()
+        await fixture.services.awaitActiveServerSettled()
+        let router = AppRouter()
+        let printerID = fixture.printer.id
+        router.pendingNFCReadyPrinterId = printerID
+        let detail = PrinterDetailViewModel(printerId: printerID)
+        let content = try host(
+            PrinterDetailView(viewModel: detail), services: fixture.services,
+            registry: fixture.registry, router: router
+        )
+        let controller = DetailHostingController(rootView: content.environment(\.isShellTabSelected, true))
+        let window = show(controller)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForHost("Ready confirmation staged", in: controller.view) {
+            detail.showNFCReadyConfirmation
+        }
+        router.selectedTab = .queue
+        controller.rootView = content.environment(\.isShellTabSelected, false)
+        try await waitForHost("Hidden tab parked the intent", in: controller.view) {
+            !detail.showNFCReadyConfirmation && router.pendingNFCReadyPrinterId == printerID
+        }
+        XCTAssertNil(detail.reviewedReadyStatus)
+        XCTAssertTrue(detail.isViewActive)
+
+        let queueDetail = PrinterDetailViewModel(printerId: printerID)
+        let queueContent = try host(
+            PrinterDetailView(viewModel: queueDetail), services: fixture.services,
+            registry: fixture.registry, router: router
+        )
+        let queueController = DetailHostingController(rootView: queueContent.environment(\.shellTab, .queue))
+        let queueWindow = show(queueController)
+        defer { queueWindow.isHidden = true; queueWindow.rootViewController = nil }
+        try await waitForHost("Queue opened the same printer", in: queueController.view) {
+            queueDetail.printer != nil && queueDetail.filamentCommandCapabilities != nil
+        }
+        XCTAssertFalse(queueDetail.showNFCReadyConfirmation)
+        queueWindow.isHidden = true
+        queueWindow.rootViewController = nil
+        try await waitForHost("Pop the Queue detail", in: queueController.view) { !queueDetail.isViewActive }
+        XCTAssertEqual(router.pendingNFCReadyPrinterId, printerID)
+
+        router.selectedTab = .farm
+        controller.rootView = content.environment(\.isShellTabSelected, true)
+        try await waitForHost("Visible printer rechecks the confirmation", in: controller.view) {
+            detail.showNFCReadyConfirmation && router.pendingNFCReadyPrinterId == nil
+        }
+        let requests = fixture.api.capturedRequests.filter { $0.url?.path.hasPrefix("/api/auto-dispatch/") == true }
+        XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET"])
+    }
+
     /// #4119: a delayed Ready link must not ask the operator to clear the bed
     /// when the fresh auto-dispatch status reports an occupying job.
     func testDelayedReadyLinkForOccupiedPrinterShowsNoticeInsteadOfBedClearPrompt() async throws {
@@ -565,13 +1731,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
         try await exerciseReadyFollowUp(.emptyQueueReadFailure)
     }
 
+    func testTabReturnRetriesFailedQueueWithoutClaimingEmptyOrStarting() async throws {
+        try await exerciseReadyFollowUp(.emptyTabReturn)
+        try await exerciseReadyFollowUp(.populatedTabReturn)
+    }
+
     private enum ReadyScenario {
         case uploadFailure, printerReadFailure, emptyQueueReadFailure
+        case emptyTabReturn, populatedTabReturn
     }
 
     private func exerciseReadyFollowUp(_ scenario: ReadyScenario) async throws {
         let completed = scenario != .uploadFailure
-        let emptyQueue = scenario == .emptyQueueReadFailure
+        let emptyQueue = scenario == .emptyQueueReadFailure || scenario == .emptyTabReturn
+        let tabReturn = scenario == .emptyTabReturn || scenario == .populatedTabReturn
         let queueFailure = OSAllocatedUnfairLock(initialState: false)
         let printerFailure = OSAllocatedUnfairLock(initialState: false)
         let fixture = try detailHostFixture(printerFailure: printerFailure)
@@ -601,6 +1774,9 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 await refresh.arriveAndWait()
                 return try await existing(request)
             case queuePath:
+                if tabReturn && queueFailure.withLock({ $0 }) {
+                    return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
+                }
                 if emptyQueue {
                     if overlappingFailure.withLock({ $0 }) {
                         return (TestData.httpResponse(url: request.url, statusCode: 500), Data())
@@ -661,9 +1837,10 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
 
         let detail = PrinterDetailViewModel(printerId: printerID)
-        let controller = DetailHostingController(rootView: try host(
+        let content = try host(
             PrinterDetailView(viewModel: detail), services: fixture.services, registry: fixture.registry
-        ))
+        )
+        let controller = DetailHostingController(rootView: content.environment(\.isShellTabSelected, true))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
@@ -752,6 +1929,34 @@ final class PrinterDetailPanelsTests: XCTestCase {
             controller.hasAppeared && detail.printer != nil && detail.filamentCommandCapabilities != nil
                 && (emptyQueue ? detail.nextQueuedJobs.isEmpty : detail.nextQueuedJobs.first?.job.jobUUID == queuedID)
         }
+        func retryQueueRead() async throws {
+            let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
+                $0.accessibilityLabel == "Retry printer and queue refresh" && $0.accessibilityTraits.contains(.button)
+            })
+            let beforeRetry = fixture.api.capturedRequests.count
+            printerFailure.withLock { $0 = false }
+            queueFailure.withLock { $0 = false }
+            XCTAssertTrue(retry.accessibilityActivate())
+            try await waitForHost("Retry must read the queue again", in: controller.view) {
+                fixture.api.capturedRequests.dropFirst(beforeRetry).contains {
+                    $0.httpMethod == "GET" && $0.url?.path == queuePath
+                }
+            }
+        }
+        if tabReturn {
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            await detail.waitForCanonicalLoadToBecomeIdle()
+            controller.rootView = content.environment(\.isShellTabSelected, false)
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            queueFailure.withLock { $0 = true }
+            controller.rootView = content.environment(\.isShellTabSelected, true)
+            try await showPanel(.queue, notice: retryMessage, startEnabled: false)
+            try await capture(emptyQueue ? "return-unavailable" : "return-stale")
+            try await retryQueueRead()
+            try await showPanel(.queue, notice: nil, startEnabled: true)
+            XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod == "POST" })
+            return
+        }
         if !completed || emptyQueue {
             if !completed { try await capture("before") }
             try await showPanel(.queue, notice: nil, startEnabled: true)
@@ -820,18 +2025,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
             if !emptyQueue { try await capture("retry") }
             try await showPanel(.queue, notice: retryMessage, startEnabled: false)
             try await capture(emptyQueue ? "queue-unavailable" : "queue-retry")
-            let retry = try XCTUnwrap(VisibleText.elements(in: controller.view).first {
-                $0.accessibilityLabel == "Retry printer and queue refresh" && $0.accessibilityTraits.contains(.button)
-            })
-            let beforeRetry = fixture.api.capturedRequests.count
-            printerFailure.withLock { $0 = false }
-            queueFailure.withLock { $0 = false }
-            XCTAssertTrue(retry.accessibilityActivate())
-            try await waitForHost("Retry must read the queue again", in: controller.view) {
-                fixture.api.capturedRequests.dropFirst(beforeRetry).contains {
-                    $0.httpMethod == "GET" && $0.url?.path == queuePath
-                }
-            }
+            try await retryQueueRead()
         }
         try await waitForHost("Finish post-Ready refresh", in: controller.view) { !detail.readyBlocksStart }
         XCTAssertNil(detail.readyFollowUp.pendingMessage)
@@ -1175,13 +2369,26 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let barrier = AsyncBarrier()
         defer { barrier.close() }
         let fixture = try detailHostFixture(verifiedMaterial: true, capabilityBarrier: barrier)
+        let detail = PrinterDetailViewModel(printerId: fixture.printer.id)
         let controller = DetailHostingController(rootView: try host(
-            PrinterDetailView(printerId: fixture.printer.id),
+            PrinterDetailView(viewModel: detail),
             services: fixture.services, registry: fixture.registry
         ))
         let window = show(controller)
         defer { window.isHidden = true; window.rootViewController = nil }
         try await selectControls(in: controller, timeout: .seconds(15))
+        // The pager appears when the canonical load publishes the printer, before
+        // that load necessarily sends its own printer status read. On a starved
+        // host that read can land after an early baseline, so wait for the
+        // canonical pass to finish first. `>= 1` rather than `== 1`: the barrier
+        // holds every capability request, so no safety read can be sent in this
+        // window and every printer status read here belongs to a canonical pass.
+        try await waitForHost(
+            "The canonical detail load must finish before the safety baseline", in: controller.view,
+            timeout: .seconds(15)
+        ) {
+            !detail.isLoading && self.safetyStatusReads(fixture.api) >= 1
+        }
         let statusReadsBeforeCapabilityLoad = safetyStatusReads(fixture.api)
         let selector = try XCTUnwrap(views(UISegmentedControl.self, in: controller.view).first)
         selector.selectedSegmentIndex = panel
@@ -1192,14 +2399,15 @@ final class PrinterDetailPanelsTests: XCTestCase {
         XCTAssertEqual(
             safetyStatusReads(fixture.api),
             statusReadsBeforeCapabilityLoad,
-            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open."
+            "Safety reads must wait for backend capabilities, regardless of whether the retry disclosure is open. "
+                + "Status requests: \(fixture.api.capturedRequests.compactMap(\.url?.path).filter { $0.hasSuffix("/status") })"
         )
         let initialStatusReads = safetyStatusReads(fixture.api)
         barrier.release()
         // One read comes from loadCapabilities, one from the observation task,
         // and a third proves its five-second loop continues without navigation.
         try await waitForHost("Capability completion alone must start and repeat safety refresh", in: controller.view, timeout: .seconds(9)) {
-            fixture.api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count >= initialStatusReads + 3
+            self.safetyStatusReads(fixture.api) >= initialStatusReads + 3
         }
         XCTAssertEqual(selector.selectedSegmentIndex, panel)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -1235,8 +2443,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
                 }
             }
         }
-        let readsBeforeForeground = safetyStatusReads(fixture.api)
-        let discoveryReadsBeforeForeground = capabilityRequests(fixture.api).count
+        let requestsBeforeForeground = fixture.api.capturedRequests.count
         controller.rootView = try host(
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .background
         )
@@ -1249,12 +2456,20 @@ final class PrinterDetailPanelsTests: XCTestCase {
             detail, services: fixture.services, registry: fixture.registry, scenePhase: .active
         )
         // A restarted observer reads discovery first; the 5s status cadence
-        // does not, so this cannot be satisfied by a cadence tick.
+        // does not, so this cannot be satisfied by a cadence tick. Canonical
+        // passes never read discovery but do read the same status endpoint,
+        // once per `GET /api/printers/{id}`, so the observer's read is proven
+        // only by a status read after discovery beyond those passes' reads.
+        let printerPath = "/api/printers/\(fixture.printer.id)"
         try await waitForHost(
             "Foreground Filament must restart safety observation", in: controller.view, timeout: .seconds(15)
         ) {
-            self.capabilityRequests(fixture.api).count > discoveryReadsBeforeForeground
-                && self.safetyStatusReads(fixture.api) > readsBeforeForeground
+            let requests = Array(fixture.api.capturedRequests.dropFirst(requestsBeforeForeground))
+            guard let discovery = requests.firstIndex(where: {
+                $0.url?.path.hasSuffix("/backend-capabilities") == true
+            }) else { return false }
+            let canonicalPasses = requests.filter { $0.httpMethod ?? "GET" == "GET" && $0.url?.path == printerPath }.count
+            return Self.printerStatusReadCount(Array(requests[(discovery + 1)...])) > canonicalPasses
         }
         XCTAssertGreaterThanOrEqual(safetyStatusReads(fixture.api), 2)
         XCTAssertFalse(fixture.api.capturedRequests.contains { $0.httpMethod != "GET" })
@@ -1304,6 +2519,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         }
     }
     private func detailHostFixture(
+        printerJSON: String = TestJSON.printer,
         verifiedMaterial: Bool = false,
         capabilityBarrier: AsyncBarrier? = nil,
         printerBarrier: AsyncBarrier? = nil,
@@ -1332,7 +2548,7 @@ final class PrinterDetailPanelsTests: XCTestCase {
         let registry = ServerRegistry(userDefaults: defaults, migrateLegacyServerURL: false)
         let first = try registry.add(displayName: "A", baseURL: URL(string: "https://detail-a.example.com")!)
         let second = try registry.add(displayName: "B", baseURL: URL(string: "https://detail-b.example.com")!)
-        var printer = try TestData.decodePrinter()
+        var printer = try TestData.decodePrinter(from: printerJSON)
         printer.state = printerState
         printer.isOnline = isOnline
         printer.fanSpeedPercent = 25
@@ -1512,7 +2728,38 @@ final class PrinterDetailPanelsTests: XCTestCase {
     }
 
     private func safetyStatusReads(_ api: MockAPIClient) -> Int {
-        api.capturedRequests.filter { $0.url?.path.hasSuffix("/status") == true }.count
+        Self.printerStatusReadCount(api.capturedRequests)
+    }
+
+    /// Counts `GET /api/printers/{id}/status`, the endpoint safety evidence is
+    /// read from. The canonical detail load reads it too, so this is a superset
+    /// of safety reads; other `/status` endpoints (auto-dispatch, failure
+    /// detection) are never counted.
+    static func printerStatusReadCount(_ requests: [URLRequest]) -> Int {
+        requests.filter { request in
+            guard request.httpMethod ?? "GET" == "GET",
+                  let parts = request.url?.path.split(separator: "/", omittingEmptySubsequences: false)
+            else { return false }
+            return parts.count == 5 && parts[0].isEmpty && parts[1] == "api" && parts[2] == "printers"
+                && !parts[3].isEmpty && parts[4] == "status"
+        }.count
+    }
+
+    func testSafetyStatusReadsCountOnlyPrinterStatus() throws {
+        let paths = [
+            "/api/printers/p1/status",
+            "/api/auto-dispatch/p1/status",
+            "/api/auto-dispatch/status",
+            "/api/failure-detection/status",
+            "/api/printers/p1/toolheads/0/status",
+            "/api/printers//status",
+            "/api/printers/p1/status/history",
+        ]
+        let requests = try paths.map { URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test" + $0))) }
+        XCTAssertEqual(Self.printerStatusReadCount(requests), 1)
+        var post = URLRequest(url: try XCTUnwrap(URL(string: "https://farm.test/api/printers/p1/status")))
+        post.httpMethod = "POST"
+        XCTAssertEqual(Self.printerStatusReadCount([post]), 0)
     }
 
     private func detailRequests(_ api: MockAPIClient) -> [URLRequest] {

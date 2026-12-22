@@ -282,6 +282,10 @@ remain available; calibration still requires fresh safety evidence.
 - Use **Check Connection** to verify reachability. The app checks `/health` and
   `/healthz`; network failures are shown in the editor and saved status appears
   in the server list.
+- On iOS 27.2 and later, the Servers title stays inline while the list rows
+  reflow for accessibility text sizes. This avoids the 35-point scroll shift
+  observed when the navigation title changed modes during a live Dynamic Type
+  round trip ([#4223](https://github.com/OlyForge3D/PrintFarmer/issues/4223)).
 
 ### Switching Servers
 
@@ -295,6 +299,30 @@ The phone is for the farm floor; the web is the full console. iPhone has
 exactly three tabs: **Farm · Queue · Filament**. Regular-width iPad presents
 those same items in a `NavigationSplitView` sidebar, without Floor/Oversight
 sections or a duplicate Fleet destination.
+
+Compact tabs retain searches, filters and open details. A link or notification
+closes Queue history, including a completed job's details, before presenting
+its destination. During editing, including on a printer opened from History,
+finish or dismiss the sheet first. Farm also closes History before returning
+to the printer list. If you tap Farm or open a link during a spool assignment
+(including NFC), navigation waits for the request to finish and for you to
+acknowledge the result. A swipe already in progress cannot displace the
+waiting link. Only the newest link is kept. A server change discards that
+pending destination. If you leave Filament during an inventory NFC lookup,
+the result waits for your return unless a newer scan or link replaces it.
+A new inventory scan also replaces a spool link still loading or awaiting retry.
+
+On iOS 27.2 and later, at accessibility text sizes in compact width, Farm search
+uses an app-owned field above the Scan dock instead of the system floating
+search bar. The system bar keeps intercepting taps at its keyboard-up position
+after Return ([#4240](https://github.com/OlyForge3D/PrintFarmer/issues/4240)).
+Return keeps the query, Clear empties it and keeps editing, and Cancel (or the
+VoiceOver escape gesture) clears it and closes search. Dismissing the keyboard
+with an empty query also closes search.
+The workaround is `FarmInlineSearchWorkaround` in `PrinterListView.swift`. The
+`FarmSearchTapUITests` canary turns it off with `--uitesting-native-farm-search`
+and fails once iOS stops reproducing the dead band. When it fails, remove the
+workaround ([#4255](https://github.com/OlyForge3D/PrintFarmer/issues/4255)).
 
 Queue groups the active print, queued jobs and recent failures. For an eligible
 failed job, **Retry** rechecks its current status and row version before
@@ -353,7 +381,10 @@ is follow-on work in #3235.
 
 Printer detail opens on **Status**. While printing or paused, it shows the
 current model thumbnail. If a camera is also available, use **Show camera**
-and **Show model** to switch. Status keeps the camera ready while it is in
+and **Show model** to switch. On compact screens with room at standard
+text sizes, **Show model** sits in the camera header so the print actions
+stay closer to the camera. At larger sizes it has its own row below the
+image. Status keeps the camera ready while it is in
 the foreground and remembers your selection when you visit another panel
 during the same job. Without a usable thumbnail, Status falls back to the
 camera; **Retry model preview** loads the thumbnail again without leaving
@@ -362,6 +393,12 @@ temperatures; missing, offline or unconfirmed readings are unavailable,
 not zero. A printer configured without a heated bed omits the bed reading.
 At accessibility text sizes the readings stack vertically.
 Navigation remains Farm grid → pushed printer detail.
+
+When you open a bed-clear notification or Ready link, PrintFarmer checks
+the printer's current dispatch status. If a job is starting, printing or
+paused, the app explains why you need to wait instead of asking you to
+clear the bed. It sends no Ready command and does not retry automatically.
+Open the link again after the job ends to review the latest status.
 
 After **Mark Ready** from a bed-clear notification or ready link, **Status**
 and **Queue** show when the printer has not yet confirmed the start. PrintFarmer
@@ -391,8 +428,14 @@ stays available during unrelated commands. It reports the backend response
 for the named printer. Even if accepted, check that the printer has stopped.
 On Status, **Pause**, **Resume** and confirmed **Cancel** control a running
 print even when the printer is Out of Service. Active job details offer
-**Pause**, **Resume** and **Abort**. Abort requeues the job rather than
-cancelling it. Each command waits only for its own
+**Pause**, **Resume** and **Abort**. When you return or pull to refresh,
+these controls wait for fresh job status. If the read fails or is interrupted,
+pull down to refresh again. Abort remains available during a pending Pause or
+Resume and requeues the job rather than cancelling it. If the status
+check fails after acceptance, refresh before repeating Pause or Resume.
+An interrupted refresh also keeps Start Print and Cancel disabled and
+clears any open cancellation prompt until you can review the refreshed job.
+Each command waits only for its own
 response, so another pending request does not block cancellation. The app
 sends these controls directly for signed-in users on visible printers,
 without checking queue permissions or replaying a request. Acceptance
@@ -453,6 +496,10 @@ Homing visibility and dispatch use independent All/XY/Z evidence, not jogging
 support. A failed capability read remains unknown and shows a read-only retry
 affordance; it is not cached as permanent unsupported state.
 Preheat stays hidden and refuses dispatch until hotend support is confirmed.
+In **Control → Heat**, XX Large and XXX Large put **More** and **Cool down**
+below the three materials. At accessibility sizes all five controls stack
+at full width so material names and temperature pairs stay intact. Scroll
+to reach the nozzle and bed editors above the pinned Emergency Stop.
 **Cool down** is always offered and is idle-only: it is disabled while a job is
 starting, printing or paused (Emergency stop covers stopping a print). Idle, it
 calls `POST /heaters/off` when the backend reports `supportsHeaterShutdown`,
@@ -727,7 +774,15 @@ the normal hittability check still fails if it cannot be reached.
 
 Native candidates run XCTest's `.all` accessibility audit against settled
 screens, collect **every** finding into the scenario receipt, then require the
-original PNG bytes to settle again before a confirming identical frame.
+original rendering to settle again before a confirming identical frame. The
+restored frame may differ from the audited one only by compositor noise: at
+most 3/255 per channel on at most 0.05% of pixels (`CatalogFrameComparison`).
+Hosted iOS 27 simulators can settle a few levels apart after the audit's
+Dynamic Type changes, for example in Liquid Glass chrome (#4166); any visible
+text, layout or color change exceeds that tolerance and still fails
+restoration. Only 8-bit sRGB frames are compared with tolerance; others must
+match exactly. Receipts record `restoration` (`exact` or `withinNoise`), the
+audited frame's `auditedSha256` and the measured difference.
 Initial settling and post-audit restoration each have a 20-second budget and
 require three consecutive identical comparisons; the audit runs once per
 candidate, not repeatedly during its temporary Dynamic Type changes.
@@ -759,12 +814,18 @@ system-dark variants, VoiceOver traversal or physical-keyboard behavior.
 
 The check retains screenshots, hashed JSON receipts, host/Xcode/runtime/device
 metadata, `.xcresult`, build/test logs and runner timing/events for three days.
-The operator capture invocation has a 2700-second ceiling inside a 46-minute
-step. Root capture retains the default 1440-second invocation ceiling and
-25-minute step. The 141-minute family job reserves at least 20 minutes
+The operator capture invocation has a 3300-second ceiling inside a 56-minute
+step. It needs about 2330 seconds on a fast hosted runner, and every test ran
+14-18% slower on slow runners, which overran the former 2700-second ceiling
+(#4227). Root capture retains the default 1440-second invocation ceiling and
+25-minute step. The 151-minute family job reserves at least 20 minutes
 beyond the explicit setup/build/capture step budgets for checkout, simulator
 startup, exports, reporting and artifact upload. Audit, settling and failure
-rules are unchanged.
+rules are unchanged. If the operator bundle is never finalized (no
+`Candidates.xcresult/Info.plist`), its blocked rows say so as an
+infrastructure failure rather than a generic missing receipt. The artifact's
+`diagnostics/` folder holds host load before and after capture and any
+`PrintFarmer*` crash reports written meanwhile.
 `report.json` separates blocked rows, partially exercised rows and native
 scenarios with passed or failed audits. Valid temporary image/receipt pairs
 with passing audits are `captured-audit-passed`, not visual-regression

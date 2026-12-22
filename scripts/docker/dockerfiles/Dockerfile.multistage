@@ -183,6 +183,7 @@ RUN export PF_RETRY_ATTEMPTS=3 && \
     pf-retry dotnet restore ./backends/Farm.Backend.Plugin.OctoPrint/Farm.Backend.Plugin.OctoPrint.csproj && \
     pf-retry dotnet restore ./backends/Farm.Backend.Plugin.Sdcp/Farm.Backend.Plugin.Sdcp.csproj && \
     pf-retry dotnet restore ./backends/Farm.Backend.Plugin.FlashForge/Farm.Backend.Plugin.FlashForge.csproj && \
+    pf-retry dotnet restore ./backends/Farm.Backend.Plugin.PrusaConnectLocal/Farm.Backend.Plugin.PrusaConnectLocal.csproj && \
     pf-retry dotnet restore ./backends/Farm.Backend.Plugin.TestEmulator/Farm.Backend.Plugin.TestEmulator.csproj
 
 # Now bring in the full source tree from the real build context. This layer's
@@ -212,6 +213,7 @@ RUN echo "Publishing API..." && \
     dotnet build ./backends/Farm.Backend.Plugin.OctoPrint/Farm.Backend.Plugin.OctoPrint.csproj -c Release -o /app/publish/api --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
     dotnet build ./backends/Farm.Backend.Plugin.Sdcp/Farm.Backend.Plugin.Sdcp.csproj -c Release -o /app/publish/api --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
     dotnet build ./backends/Farm.Backend.Plugin.FlashForge/Farm.Backend.Plugin.FlashForge.csproj -c Release -o /app/publish/api --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
+    dotnet build ./backends/Farm.Backend.Plugin.PrusaConnectLocal/Farm.Backend.Plugin.PrusaConnectLocal.csproj -c Release -o /app/publish/api --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
     dotnet build ./backends/Farm.Backend.Plugin.TestEmulator/Farm.Backend.Plugin.TestEmulator.csproj -c Release -o /app/publish/api --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
     echo "Building slicer plugins (issue #578 dual-engine)..." && \
     dotnet build ./slicer/Farm.Slicer.Module.Api/Farm.Slicer.Module.Api.csproj -c Release -o /app/publish/api/plugins/slicer --no-restore --verbosity ${BUILD_VERBOSITY:-quiet} && \
@@ -244,6 +246,7 @@ RUN echo "Checking published artifacts..." && \
     ([ -f /app/publish/api/Farm.Backend.Plugin.OctoPrint.dll ] || (echo "✗ MISSING: /app/publish/api/Farm.Backend.Plugin.OctoPrint.dll"; exit 1)) && \
     ([ -f /app/publish/api/Farm.Backend.Plugin.Sdcp.dll ] || (echo "✗ MISSING: /app/publish/api/Farm.Backend.Plugin.Sdcp.dll"; exit 1)) && \
     ([ -f /app/publish/api/Farm.Backend.Plugin.FlashForge.dll ] || (echo "✗ MISSING: /app/publish/api/Farm.Backend.Plugin.FlashForge.dll"; exit 1)) && \
+    ([ -f /app/publish/api/Farm.Backend.Plugin.PrusaConnectLocal.dll ] || (echo "✗ MISSING: /app/publish/api/Farm.Backend.Plugin.PrusaConnectLocal.dll"; exit 1)) && \
     ([ -f /app/publish/api/Farm.Backend.Plugin.TestEmulator.dll ] || (echo "✗ MISSING: /app/publish/api/Farm.Backend.Plugin.TestEmulator.dll"; exit 1)) && \
     echo "Checking for slicer plugin DLLs (issue #578 dual-engine):" && ls -lah /app/publish/api/plugins/slicer/ 2>&1 | head -30 && \
     ([ -f /app/publish/api/plugins/slicer/Farm.Slicer.Module.Api.dll ] || (echo "✗ MISSING: /app/publish/api/plugins/slicer/Farm.Slicer.Module.Api.dll"; exit 1)) && \
