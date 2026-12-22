@@ -153,6 +153,40 @@ public class PrintersServiceSnapmakerU1CameraTests
         }
     }
 
+    [Theory]
+    [InlineData("http://192.0.2.10", "http://octopi.local:80/webcam/?action=snapshot", true)]
+    [InlineData("http://192.0.2.10", "http://octopi.local/webcam/?action=snapshot", true)]
+    [InlineData("http://192.0.2.99", "http://octopi.local/webcam/?action=snapshot", false)]
+    [InlineData("http://192.0.2.10", "http://octopi.local:8080/webcam/?action=snapshot", false)]
+    [InlineData("http://192.0.2.10", "https://octopi.local/webcam/?action=snapshot", false)]
+    [InlineData("http://192.0.2.10", "http://other.local/webcam/?action=snapshot", false)]
+    public async Task GetCameraSnapshotAsync_OriginalHostname_SendsKeyOnlyWhenItResolvesToTheBackendAddress(
+        string serverUrl, string snapshotUrl, bool expectKey)
+    {
+        // Creation stores the resolved IP in ServerUrl and the entered hostname in OriginalServerUrl.
+        Printer printer = CreatePrinter("Voron", "V2.4");
+        printer.ServerUrl = serverUrl;
+        printer.OriginalServerUrl = "http://octopi.local";
+        printer.BackendPort = 80;
+        printer.ApiKey = "synthetic-backend-key";
+        using var handler = new SnapshotHandler(Image);
+        ConfiguredCameraFixture fixture = new(handler);
+        await using AppDbContext db = CreateDbContext();
+        PrintersService service = await fixture.CreateAsync(db, printer, snapshotUrl);
+
+        byte[]? result = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        result.Should().Equal(Image);
+        if (expectKey)
+        {
+            handler.ApiKey.Should().Be("synthetic-backend-key");
+        }
+        else
+        {
+            handler.ApiKey.Should().BeNull("the hostname must be the backend's and still resolve to the stored backend address");
+        }
+    }
+
     [Fact]
     public async Task GetCameraSnapshotAsync_ConfiguredCameraDeniedByEgressGuard_SendsNoRequest()
     {

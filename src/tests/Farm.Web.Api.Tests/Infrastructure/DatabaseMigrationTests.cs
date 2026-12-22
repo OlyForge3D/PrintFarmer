@@ -1104,6 +1104,7 @@ public sealed class DatabaseMigrationTests
             "the backfill must run even when reference-data seeding fails");
         backfillStatus.Current!.Result.Should().NotBeNull(
             "legacy plaintext credentials must be protected even when reference-data seeding fails");
+
         initializer.Verify(
             service => service.InitializeAsync(
                 It.IsAny<string>(),
@@ -1121,6 +1122,41 @@ public sealed class DatabaseMigrationTests
             entry.Level == LogLevel.Warning
             && ReferenceEquals(entry.Exception, seedingException)
             && entry.Message == "[Startup] Database seeding failed (non-fatal)");
+
+        // The first run created the schema. Store a legacy plaintext secret and restart: the
+        // seeding-failure path must still protect it.
+        Guid webhookId = Guid.NewGuid();
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using (SqliteCommand insert = connection.CreateCommand())
+        {
+            insert.CommandText =
+                "INSERT INTO \"WebhookSubscriptions\" (\"Id\", \"Name\", \"Url\", \"Secret\", \"EventTypes\", \"IsActive\", \"ConsecutiveFailures\", \"MaxConsecutiveFailures\", \"CreatedAt\") " +
+                "VALUES ($id, 'legacy', 'http://hook.local/', 'legacy-plaintext-secret', '*', 1, 0, 10, '2026-01-01 00:00:00')";
+            _ = insert.Parameters.AddWithValue("$id", webhookId.ToString().ToUpperInvariant());
+            _ = await insert.ExecuteNonQueryAsync();
+        }
+
+        _ = await initialize.Should().NotThrowAsync();
+        string? stored;
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.OpenAsync();
+        }
+
+        await using (SqliteCommand read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT \"Secret\" FROM \"WebhookSubscriptions\"";
+            stored = (string?)await read.ExecuteScalarAsync();
+        }
+
+        stored.Should().NotBe("legacy-plaintext-secret");
+        app.Services.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector(Farm.Infrastructure.Services.Security.SensitiveDataProtector.Purpose)
+            .Unprotect(stored!).Should().Be("legacy-plaintext-secret");
     }
 
     [Fact]

@@ -90,6 +90,20 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
         (await ReadRawAsync(printerId, webhookId)).ApiKey.Should().Be(corrupted);
     }
 
+    [Theory]
+    [InlineData("CfDJx-legacy-plaintext")]
+    [InlineData("  ")]
+    public async Task RunAsync_PlaintextResemblingCiphertextOrSpacesOnly_IsProtected(string legacy)
+    {
+        (Guid printerId, Guid webhookId) = await SeedAsync(null, legacy, null);
+
+        SensitiveDataBackfillResult result = await RunAsync(new SensitiveDataBackfillStatus());
+
+        result.Should().Be(new SensitiveDataBackfillResult(Protected: 1, AlreadyProtected: 0, Unreadable: 0, Changed: 0));
+        string? stored = (await ReadRawAsync(printerId, webhookId)).Password;
+        _provider.CreateProtector(SensitiveDataProtector.Purpose).Unprotect(stored!).Should().Be(legacy);
+    }
+
     [Fact]
     public async Task RunAsync_ProtectsWithTheSensitiveDataProtectorPurpose()
     {

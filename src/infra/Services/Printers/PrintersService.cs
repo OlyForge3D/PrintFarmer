@@ -3624,11 +3624,8 @@ public class PrintersService(
             {
                 // A Prusa Connect Local API key is a server bearer token; never send it to a configured camera.
                 // Other backend keys are only sent to the printer backend's own origin (scheme, host, port).
-                string? apiKey = (PrinterBackend)p.Backend != PrinterBackend.PrusaConnectLocal &&
-                    IsSameOrigin(snapshotUrl, p.BackendUrl)
-                    ? p.ApiKey
-                    : null;
-                return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, ct).ConfigureAwait(false);
+                string? apiKey = (PrinterBackend)p.Backend != PrinterBackend.PrusaConnectLocal ? p.ApiKey : null;
+                return await FetchBytesFromUrlAsync(snapshotUrl, apiKey, p, ct).ConfigureAwait(false);
             }
 
             return null;
@@ -3664,7 +3661,7 @@ public class PrintersService(
 
     private static readonly TimeSpan ConfiguredSnapshotTimeout = TimeSpan.FromSeconds(15);
 
-    private async Task<byte[]?> FetchBytesFromUrlAsync(string url, string? apiKey, CancellationToken ct)
+    private async Task<byte[]?> FetchBytesFromUrlAsync(string url, string? apiKey, Printer printer, CancellationToken ct)
     {
         if (egressGuard is null)
         {
@@ -3689,7 +3686,7 @@ public class PrintersService(
                 HttpMethod.Get,
                 Farm.Infrastructure.Network.EgressGuard.CreatePinnedUri(egress.Uri, egress.ResolvedAddress));
             req.Headers.Host = egress.Uri.Authority;
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            if (!string.IsNullOrWhiteSpace(apiKey) && IsBackendOrigin(url, egress.ResolvedAddress, printer))
             {
                 // Typical servers expect the API key in X-Api-Key header
                 _ = req.Headers.TryAddWithoutValidation("X-Api-Key", apiKey);
@@ -3713,6 +3710,31 @@ public class PrintersService(
             _logger.LogDebug("Failed to fetch configured camera snapshot: {ExceptionType}", ex.GetType().Name);
             return null;
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="url"/> targets the printer backend: the stored backend origin, or the
+    /// originally entered hostname at the backend port when it resolved to the stored backend address.
+    /// </summary>
+    internal static bool IsBackendOrigin(string url, IPAddress resolvedAddress, Printer printer)
+    {
+        if (IsSameOrigin(url, printer.BackendUrl))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(printer.OriginalServerUrl) ||
+            !Uri.TryCreate(printer.BackendUrl, UriKind.Absolute, out Uri? backend) ||
+            !IPAddress.TryParse(backend.Host.Trim('[', ']'), out IPAddress? backendAddress) ||
+            !Uri.TryCreate(printer.OriginalServerUrl, UriKind.Absolute, out Uri? original))
+        {
+            return false;
+        }
+
+        string originalBackendUrl = new UriBuilder(original) { Port = printer.BackendPort, UserName = string.Empty, Password = string.Empty }.Uri.ToString();
+        return IsSameOrigin(url, originalBackendUrl) && Normalize(resolvedAddress).Equals(Normalize(backendAddress));
+
+        static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
     }
 
     internal static bool IsSameOrigin(string url, string? backendUrl)

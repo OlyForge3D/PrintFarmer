@@ -54,8 +54,9 @@ public sealed class SensitiveDataBackfillService(
     SensitiveDataBackfillStatus status,
     ILogger<SensitiveDataBackfillService> logger)
 {
-    // Data Protection payloads start with the base64 of the magic header 0x09F0C9F0.
-    private const string ProtectedPrefix = "CfDJ";
+    // Data Protection payloads start with the base64 of the magic header 0x09F0C9F0, whose first
+    // 30 bits always encode as "CfDJ8".
+    private const string ProtectedPrefix = "CfDJ8";
 
     // SQL Server compares case-insensitively and ignores trailing spaces by default. A binary
     // collation plus a terminator makes the conditional update an exact, ordinal comparison.
@@ -91,19 +92,19 @@ public sealed class SensitiveDataBackfillService(
             Tally tally = new();
 
             List<Row> apiKeys = await db.Printers.IgnoreQueryFilters().AsNoTracking()
-                .Where(p => p.ApiKey != null && p.ApiKey != string.Empty)
+                .Where(p => p.ApiKey != null)
                 .Select(p => new Row(p.Id, p.ApiKey!))
                 .ToListAsync(deadline.Token).ConfigureAwait(false);
             await BackfillAsync(tally, apiKeys, new Column(MaxLength<Printer>(nameof(Printer.ApiKey)), ReadPrinterApiKeyAsync, UpdatePrinterApiKeyAsync), deadline.Token).ConfigureAwait(false);
 
             List<Row> passwords = await db.Printers.IgnoreQueryFilters().AsNoTracking()
-                .Where(p => p.Password != null && p.Password != string.Empty)
+                .Where(p => p.Password != null)
                 .Select(p => new Row(p.Id, p.Password!))
                 .ToListAsync(deadline.Token).ConfigureAwait(false);
             await BackfillAsync(tally, passwords, new Column(MaxLength<Printer>(nameof(Printer.Password)), ReadPrinterPasswordAsync, UpdatePrinterPasswordAsync), deadline.Token).ConfigureAwait(false);
 
             List<Row> secrets = await db.WebhookSubscriptions.IgnoreQueryFilters().AsNoTracking()
-                .Where(w => w.Secret != null && w.Secret != string.Empty)
+                .Where(w => w.Secret != null)
                 .Select(w => new Row(w.Id, w.Secret!))
                 .ToListAsync(deadline.Token).ConfigureAwait(false);
             await BackfillAsync(tally, secrets, new Column(MaxLength<WebhookSubscription>(nameof(WebhookSubscription.Secret)), ReadWebhookSecretAsync, UpdateWebhookSecretAsync), deadline.Token).ConfigureAwait(false);
@@ -210,7 +211,8 @@ public sealed class SensitiveDataBackfillService(
             {
                 if (string.IsNullOrEmpty(current))
                 {
-                    // Cleared or deleted concurrently: nothing remains to protect.
+                    // Empty (filtered here, not in SQL, because SQL Server treats spaces-only as empty),
+                    // or cleared/deleted concurrently: nothing remains to protect.
                     break;
                 }
 
