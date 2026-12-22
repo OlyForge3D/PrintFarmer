@@ -941,11 +941,13 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         let density = weightField("Filament density in grams per cubic centimeter")
         let diameterMessage = "Diameter must be greater than 0\u{00A0}mm."
         let densityMessage = "Density must be greater than 0\u{00A0}g/cm³."
+        try reveal(diameter)
         try reveal(density)
         let diameterGap = density.frame.minY - diameter.frame.minY
         try replaceWeight(diameter, with: "0")
         try assertWeightExplained(diameter, next: density, message: diameterMessage, validGap: diameterGap, gate: nil)
-        try replaceWeight(diameter, with: "1.75")
+        // Not the 1.75 mm default, so a reset to the default would be caught below.
+        try replaceWeight(diameter, with: "2.85")
         try assertWeightCleared(diameter, next: density, message: diameterMessage, validGap: diameterGap, gate: nil)
         try requireGate(create)
         try reveal(density)
@@ -956,7 +958,7 @@ final class BarcodeIntakeMeasurementUITests: ScanInteractionTestCase {
         try replaceWeight(density, with: "1.24")
         try assertWeightCleared(density, next: create, message: densityMessage, validGap: densityGap, gate: create)
         try reveal(diameter)
-        XCTAssertEqual(diameter.value as? String, "1.75", "Correcting one measurement must keep the other.")
+        XCTAssertEqual(diameter.value as? String, "2.85", "Correcting one measurement must keep the other.")
         try reveal(name)
         XCTAssertEqual(name.value as? String, "Invalid weight check", "Invalid entry must keep the form.")
     }
