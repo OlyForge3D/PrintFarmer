@@ -356,12 +356,17 @@ there is no atomic two-factor update or claim that both succeeded.
 | `400` | Missing, malformed, non-finite, out-of-range or over-precision percent; no command |
 | `401` / `403` | Not signed in / missing Desktop `QueueStart` scope; no command |
 | `404` | Missing printer or insufficient resource access; no command |
-| `409` | Ownership/fence conflict; no command |
+| `409` | Ownership/fence conflict (no command), or a proven backend refusal with `errorCode: "backend_control_rejected"` (nothing applied) |
 | `501` | Unsupported operation; no command |
 | `503` | Offline/unavailable, or an unconfirmed/failed/timed-out backend command |
 
 Validation/unsupported failures use ProblemDetails; command/state outcomes use
-the existing `CommandResult` envelope. A `503` after dispatch can mean an unknown
+the existing `CommandResult` envelope. A `409` carrying
+`errorCode: "backend_control_rejected"` means the printer proved it refused the
+command, or it could not be expressed and was never sent; it is final, not
+uncertain. Compare `errorCode` for equality: other values (for example
+`backend_control_partially_applied` on multi-step controls) mean part of the
+request was applied. A `503` after dispatch can mean an unknown
 physical outcome; inspect status and the printer before retrying. Automatic
 retries can overwrite another operator's update.
 Backend-owned timeouts return the same `503` unknown-outcome envelope without
