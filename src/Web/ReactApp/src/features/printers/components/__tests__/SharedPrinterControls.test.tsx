@@ -480,6 +480,21 @@ describe('shared command handlers', () => {
     expect(commands.setTemperatures).toHaveBeenCalledExactlyOnceWith(printer.id, { bed: 60 });
   });
 
+  it.each(['Printing', 'Paused'])('disables cooldown and presets while %s without a heater shutdown, keeping manual targets', async state => {
+    const caps = { ...capabilities, supportsHotendTemperature: true, supportsBedTemperature: true, supportsTemperatureControlDuringPrint: true };
+    const { result } = renderHook(() => usePrinterControls({ ...printer, state }, caps), { wrapper: Wrapper });
+    expect(result.current.temperatureProps.canCooldown).toBe(false);
+    expect(result.current.temperatureProps.presetsDisabled).toBe(true);
+    expect(result.current.temperatureProps.canSetTemperatures).toBe(true);
+    await act(async () => {
+      await result.current.temperatureProps.onApplyPreset('cooldown');
+      await result.current.temperatureProps.onApplyPreset('PLA');
+      await result.current.temperatureProps.onApplySingleHeaterPreset('bed', 'PLA');
+    });
+    expect(commands.setTemperatures).not.toHaveBeenCalled();
+    expect(commands.turnOffHeaters).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['omitted', { supportsRelativeMovement: undefined, supportedAxes: undefined }, ['X', 'Y', 'Z']],
     ['partial', { supportedAxes: ['y'] }, ['Y']],

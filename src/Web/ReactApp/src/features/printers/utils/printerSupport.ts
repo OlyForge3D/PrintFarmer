@@ -103,9 +103,12 @@ export function canSetTemperatures(args: { isOnline: boolean; isEnabled?: boolea
   return isEnabled && args.isOnline && args.support.supportsTemperatureControl;
 }
 
-export function canCooldown(args: { isOnline: boolean; isEnabled?: boolean; isPrinting: boolean; supportsHeaterShutdown?: boolean; support: PrinterSupport }): boolean {
+// Cooldown sends 0 targets, a preset-like change, so it is idle-only while printing or paused; an explicit
+// heater shutdown endpoint stays available as a safety action.
+export function canCooldown(args: { isOnline: boolean; isEnabled?: boolean; isPrinting: boolean; isPaused?: boolean; supportsHeaterShutdown?: boolean; support: PrinterSupport }): boolean {
   const isEnabled = args.isEnabled ?? true;
-  return isEnabled && args.isOnline && args.support.supportsTemperatureControl && (!args.isPrinting || args.supportsHeaterShutdown === true);
+  const activeJob = args.isPrinting || args.isPaused === true;
+  return isEnabled && args.isOnline && args.support.supportsTemperatureControl && (!activeJob || args.supportsHeaterShutdown === true);
 }
 
 export function canOpenFiles(args: { isOnline: boolean; isEnabled?: boolean; support: PrinterSupport }): boolean {
