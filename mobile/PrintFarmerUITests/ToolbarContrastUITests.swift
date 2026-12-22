@@ -73,6 +73,45 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         }
     }
 
+    /// Remember Code's section headers must pass the native contrast audit in
+    /// light appearance at the default size, where the system list-header grey
+    /// did not.
+    func testRememberCodeHeadersMeetContrastInLightAppearance() throws {
+        // Remember Code needs the demo intake service, which the App Store
+        // screenshot fixture replaces.
+        relaunchAppForTest(additionalArguments: [
+            "-pf_theme_mode", "light",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "--uitesting-scan-code", "X0022Z40I1",
+        ])
+        XCUIDevice.shared.orientation = .portrait
+        try spoolTap(app.buttons["navigation.scan"])
+        try spoolTap(app.buttons["scan.primary"])
+        try spoolRequire(app.navigationBars["Remember Code"])
+        try assertHeaderPassesContrastAudit("Choose Existing Filament")
+        let showCreate = app.buttons["mapBarcode.showCreate"]
+        for _ in 0..<4 where !(showCreate.exists && showCreate.isHittable) {
+            app.swipeUp()
+        }
+        try spoolTap(showCreate)
+        try assertHeaderPassesContrastAudit("New Filament")
+    }
+
+    private func assertHeaderPassesContrastAudit(
+        _ title: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let header = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", title)).firstMatch
+        try spoolRequire(header)
+        var issues: [String] = []
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            if issue.element?.label.caseInsensitiveCompare(title) == .orderedSame {
+                issues.append(issue.compactDescription)
+            }
+            return true
+        }
+        XCTAssertEqual(issues, [], "\(title) header contrast", file: file, line: line)
+    }
+
     /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must
     /// clear 4.5:1 against their rendered background, with no native finding.
     func testScanResultAndIntakeDismissLabelsMeetContrastFloor() throws {

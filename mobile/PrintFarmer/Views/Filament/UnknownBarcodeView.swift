@@ -400,7 +400,9 @@ struct UnknownBarcodeView: View {
     }
 
     /// At accessibility sizes a List header's Text misses live Dynamic Type
-    /// changes, so headers use DynamicTypeText there.
+    /// changes, so headers use DynamicTypeText there. Both sizes use the app's
+    /// secondary text colour: the system list-header grey fails contrast in
+    /// light appearance.
     @ViewBuilder
     private func sectionHeader(_ title: String) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
@@ -412,6 +414,7 @@ struct UnknownBarcodeView: View {
             )
         } else {
             Text(title)
+                .foregroundStyle(Color.pfTextSecondary)
         }
     }
 
