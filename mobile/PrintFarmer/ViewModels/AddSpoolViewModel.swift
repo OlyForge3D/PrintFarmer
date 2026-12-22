@@ -94,18 +94,14 @@ final class AddSpoolViewModel {
         }
     }
 
-    static let totalWeightCorrection = "Total weight must be greater than 0\u{00A0}g."
-    static let spoolWeightCorrection = "Spool weight must be 0\u{00A0}g or more."
+    /// Corrections shown on their fields (#4126, #4289); rules shared with Barcode Intake.
+    var totalWeightMessage: String? { FilamentEntryRules.totalWeightMessage(for: totalWeightG) }
 
-    /// Correction for an invalid total weight, shown on its field (#4126).
-    var totalWeightMessage: String? {
-        totalWeightG.isFinite && totalWeightG > 0 ? nil : Self.totalWeightCorrection
-    }
+    var spoolWeightMessage: String? { FilamentEntryRules.spoolWeightMessage(for: spoolWeightG) }
 
-    /// Correction for an invalid spool weight; zero is valid (#4126).
-    var spoolWeightMessage: String? {
-        spoolWeightG.isFinite && spoolWeightG >= 0 ? nil : Self.spoolWeightCorrection
-    }
+    var densityMessage: String? { FilamentEntryRules.densityMessage(for: densityGPerCm3) }
+
+    var diameterMessage: String? { FilamentEntryRules.diameterMessage(for: diameterMm) }
 
     var isFormValid: Bool {
         guard uncertainCreation == nil else { return false }
@@ -118,8 +114,8 @@ final class AddSpoolViewModel {
         }
         return !filamentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !selectedMaterial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && densityGPerCm3.isFinite && densityGPerCm3 > 0
-            && diameterMm.isFinite && diameterMm > 0
+            && densityMessage == nil
+            && diameterMessage == nil
             && colorHex.range(of: "^#?[0-9a-fA-F]{6}$", options: .regularExpression) != nil
             && (selectedVendor.isEmpty || selectedVendorId != nil)
     }
@@ -212,7 +208,9 @@ final class AddSpoolViewModel {
             return
         }
         guard isFormValid else {
-            errorMessage = totalWeightMessage ?? spoolWeightMessage
+            let newFilamentMessage = isCreatingFilament && !isFilamentSelectionLocked
+                ? densityMessage ?? diameterMessage : nil
+            errorMessage = totalWeightMessage ?? spoolWeightMessage ?? newFilamentMessage
                 ?? "Choose an existing filament or complete the new filament details."
             return
         }
