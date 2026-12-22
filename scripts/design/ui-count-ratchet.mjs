@@ -131,7 +131,8 @@ function parseText(bytes, label) {
   }
 }
 
-// Same delimiters as the vendor parseFrontmatter and validateDesignFrontmatter that the scanner uses.
+// Same delimiters as vendor parseFrontmatter (vendor/impeccable/scripts/detector/design-system.mjs) and
+// validateDesignFrontmatter (baseline-ui-design.mjs), which the scanner uses; keep them in step.
 function designFrontmatter(bytes, label) {
   const lines = parseText(bytes, label).split(/(?<=\n)/);
   if (lines[0]?.trim() !== '---') return undefined;
@@ -144,6 +145,10 @@ function designFrontmatter(bytes, label) {
 // input (frontmatter, sidecar, shared config) still requires a deliberate refresh.
 function proseOnlyInputDrift(approved, current, readBlob) {
   if (!readBlob) return [];
+  for (const report of [approved, current]) {
+    const files = report.provenance.config.inputs.map(input => input.file);
+    if (new Set(files).size !== files.length) throw new Error('Duplicate configuration input provenance.');
+  }
   const markdown = new Set(approved.provenance.designContexts.map(context => context?.markdown).filter(Boolean));
   const approvedInputs = new Map(approved.provenance.config.inputs.map(input => [input.file, input]));
   const drift = [];

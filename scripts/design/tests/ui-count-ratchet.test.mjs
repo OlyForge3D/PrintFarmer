@@ -213,8 +213,41 @@ test('prose-only design markdown drift is reported and tolerated; frontmatter or
   assert.notEqual(prose.toleratedInputDrift[0].currentGitBlob, prose.toleratedInputDrift[0].approvedGitBlob);
   for (const edits of [
     { 'DESIGN.md': `${design.replace('#ffffff', '#000000')}\nProse.\n` },
+    { 'DESIGN.md': `${design.replace('colors:', '# Token values.\ncolors:')}\nProse.\n` },
+    { 'DESIGN.md': `${design.replaceAll('\n', '\r\n')}\nProse.\n` },
     { '.impeccable/config.json': '{ }' },
   ]) assert.throws(() => run(edits), /Incompatible baseline scope/);
+});
+
+test('prose tolerance re-verifies blob hashes, rejects duplicate inputs and never masks sidecar drift', t => {
+  const f = fixture(t);
+  const bytes = Buffer.from(serializeBaseline(f.report));
+  const blobs = new Map();
+  const input = (file, source) => {
+    const data = Buffer.from(source);
+    const gitBlob = hash(Buffer.from(`${file}\0${source}`)).slice(0, 40);
+    blobs.set(gitBlob, data);
+    return { file, sha256: hash(data), gitBlob };
+  };
+  const report = inputs => {
+    const copy = structuredClone(f.report);
+    copy.provenance.config.inputs = inputs;
+    copy.provenance.designContexts = copy.provenance.designContexts.map(context =>
+      context.markdown === 'DESIGN.md' ? { ...context, sidecar: 'DESIGN.json' } : context);
+    return copy;
+  };
+  const design = '---\nname: Fixture\n---\n';
+  const approved = report([input('DESIGN.json', '{}'), input('DESIGN.md', design)]);
+  const evaluate = (inputs, readBlob = oid => blobs.get(oid)) =>
+    evaluateCountCeiling(f.policy, bytes, approved, report(inputs), { readBlob });
+  const prose = [input('DESIGN.json', '{}'), input('DESIGN.md', `${design}\nProse.\n`)];
+  assert.deepEqual(evaluate(prose).toleratedInputDrift.map(entry => entry.file), ['DESIGN.md']);
+  assert.throws(() => evaluate(prose, () => Buffer.from('tampered')),
+    /Configuration input provenance mismatch: DESIGN\.md/);
+  assert.throws(() => evaluate([input('DESIGN.json', '{"extensions":{}}'), input('DESIGN.md', design)]),
+    /Incompatible baseline scope/);
+  assert.throws(() => evaluate([...prose, input('DESIGN.md', `${design}\nOther.\n`)]),
+    /Duplicate configuration input provenance/);
 });
 
 test('PR-added shared and inline waivers cannot buy a lower total or hide new debt', t => {
