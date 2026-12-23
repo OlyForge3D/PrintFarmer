@@ -381,11 +381,11 @@ test_orcaslicer_worker_config() {
     # Validate worker environment configuration
     assert_contains "$compose_content" "Worker__OrcaSlicerPath=/opt/orcaslicer/bin/orca-slicer" "Should launch the real OrcaSlicer binary"
     assert_contains "$compose_content" "Worker__InstanceId" "Should set worker instance ID"
-    # Queue name may be present as Worker__QueueName or the worker may use API-based orchestration
-    if echo "$compose_content" | grep -q "Worker__QueueName" || echo "$compose_content" | grep -q "Worker__ApiBaseUrl" || echo "$compose_content" | grep -q "SlicerOrchestrator__Workers__OrcaSlicer" || echo "$compose_content" | grep -q "ORCA_WORKER_ENDPOINT"; then
-        test_info "✓ Queue configuration or API orchestration setting present"
+    # Workers claim jobs from the API, so require an API orchestration setting
+    if echo "$compose_content" | grep -q "Worker__ApiBaseUrl" || echo "$compose_content" | grep -q "SlicerOrchestrator__Workers__OrcaSlicer" || echo "$compose_content" | grep -q "ORCA_WORKER_ENDPOINT"; then
+        test_info "✓ API orchestration setting present"
     else
-        test_info "✗ Queue name or orchestration setting missing"
+        test_info "✗ API orchestration setting missing"
         return 1
     fi
     assert_contains "$compose_content" "Worker__StorageEndpoint" "Should set storage endpoint"

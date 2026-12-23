@@ -42,7 +42,7 @@ While many components are implemented, the OrcaSlicer integration is **NOT produ
 | Expression Parser | 🔨 Built | 98.2% condition coverage |
 | Slicing Pipeline | 🔨 Built | `OrcaSlicingPipelineService.cs` |
 | Worker Registration | 🔨 Built | SignalR heartbeat to main API |
-| Redis Queue Consumer | 🔨 Built | `QueueConsumerService.cs` polls Redis |
+| HTTP Job Claim Consumer | 🔨 Built | `QueueConsumerService.cs` claims jobs via `POST /api/slice/claim` (`HttpJobPollerService`) |
 | Binary Docker Optimization | 🔨 Built | Layer caching for faster rebuilds |
 | Profile Preview Endpoint | 🔨 Built | `POST /api/slicer/profiles/import/orca/preview` |
 | **Profile Import Endpoint** | ❌ Missing | `POST /api/slicer/profiles/import/orca` NOT implemented |
@@ -400,7 +400,7 @@ Wait for `GET /api/slicers/engines` to report `2.3.1` as
 │  │   (port 3000)   │     │  (port 5245)    │                     │
 │  └────────┬────────┘     └────────┬────────┘                     │
 │           │                       │                              │
-│           │ SignalR               │ HTTP + Redis Queue           │
+│           │ SignalR               │ HTTP job claim               │
 │           ▼                       ▼                              │
 │  ┌─────────────────────────────────────────────────────┐         │
 │  │              OrcaSlicer Worker (Docker)              │         │
@@ -942,7 +942,7 @@ builder.Services.AddSingleton<ISlicerProfilesService>(sp => sp.GetRequiredServic
 
 // Background services
 builder.Services.AddHostedService<GracefulShutdownService>();
-builder.Services.AddHostedService<QueueConsumerService>();      // Polls Redis
+builder.Services.AddHostedService<QueueConsumerService>();      // Claims jobs from the API
 builder.Services.AddHostedService<RegistrationBackgroundService>(); // Heartbeat to API
 
 // Health checks
@@ -1187,7 +1187,7 @@ To load bed STL models:
 
 **Tasks**:
 1. Deploy OrcaSlicer worker with valid binary (not stub)
-2. Configure Redis for job queue
+2. Confirm the worker can claim jobs from the API (`POST /api/slice/claim`)
 3. Submit test job from UI
 4. Debug any pipeline failures
 5. Verify G-code output and upload
@@ -1241,7 +1241,7 @@ To load bed STL models:
 | `src/orcaslicer-worker/Services/OrcaProfilesService.cs` | Profile loading from JSON |
 | `src/orcaslicer-worker/Services/CachedOrcaProfilesService.cs` | SQLite profile cache |
 | `src/orcaslicer-worker/Services/PrinterExpressionParser.cs` | Condition evaluation |
-| `src/orcaslicer-worker/Services/QueueConsumerService.cs` | Redis queue polling |
+| `src/orcaslicer-worker/Services/QueueConsumerService.cs` | HTTP job claim polling |
 | `src/orcaslicer-worker/Services/RegistrationBackgroundService.cs` | API heartbeat |
 | `src/api/Controllers/Slicing/ProfilesController.cs` | Profile API endpoints |
 | `src/api/Services/Slicing/OrcaBundleParsingService.cs` | Bundle parsing |
