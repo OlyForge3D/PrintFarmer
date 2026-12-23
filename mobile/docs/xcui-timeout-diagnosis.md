@@ -846,7 +846,8 @@ changes or loosened assertions.
   relaunch and both `LoginFlowUITests` preserve-state relaunches use it.
 - `activateForPrintFarmerUITest()` is the only activation entry point, because
   `activate()` launches an app that is not running. It applies the same
-  check. The `ContentUnavailableDynamicTypeUITests` background-and-return
+  check, and fails rather than relaunching a terminated app outside the
+  launch path. The `ContentUnavailableDynamicTypeUITests` background-and-return
   refresh uses it (#4331).
 - `UIWaitBudgetTests` asserts the factory's environment and the guard's
   mismatch detection. It also scans every Swift source under
