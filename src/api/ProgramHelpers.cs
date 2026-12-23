@@ -364,6 +364,26 @@ internal static class ProgramHelpers
         await context.Response.WriteAsync(result);
     }
 
+    internal static async Task RunSensitiveDataBackfillAsync(IServiceProvider services, ILogger logger, CancellationToken ct)
+    {
+        // The backfill records failures and timeouts for the credential-encryption health check
+        // instead of throwing, so it never blocks startup.
+        if (services.GetService<Farm.Infrastructure.Services.Security.SensitiveDataBackfillService>() is not { } backfill)
+        {
+            logger.LogWarning("[Startup] Sensitive data backfill is not registered; skipping");
+            return;
+        }
+
+        try
+        {
+            _ = await backfill.RunAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            logger.LogInformation("[Startup] Sensitive data backfill cancelled by shutdown");
+        }
+    }
+
     internal static async Task InitializeDatabaseAsync(WebApplication app)
     {
         // Initialize settings and ensure DB schema exists. This runs post-build using app.Services to avoid building a separate provider.
@@ -378,6 +398,11 @@ internal static class ProgramHelpers
 
         DatabaseInitializationOutcome initializationOutcome =
             await app.InitializeDatabaseAsync(logger, db, dbInitializer, startupStatusResolved);
+
+        // The schema exists even when reference-data seeding failed, so legacy plaintext credentials
+        // are protected before requests are served regardless of the seeding outcome.
+        await RunSensitiveDataBackfillAsync(sp, app.Logger, app.Lifetime.ApplicationStopping);
+
         if (initializationOutcome == DatabaseInitializationOutcome.ReferenceDataSeedingFailed)
         {
             return;

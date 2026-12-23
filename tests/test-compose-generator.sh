@@ -352,6 +352,8 @@ test_slicer_promotion_wiring() {
     assert_contains "$compose_content" '${EXTERNAL_SLICER_DATA_PATH:-.volumes/printfarmer-slicer-data}:/data' "Slicer-host data should use persistent storage"
     assert_contains "$monolith_content" "ArtifactStorage__RootPath=/app/data/artifacts" "Monolith should stage artifacts under persistent application data"
     assert_contains "$monolith_content" "printfarmer-data:/app/data" "Monolith application data should use a persistent volume"
+    assert_contains "$monolith_content" "DATAPROTECTION_KEYS_PATH=/app/data-protection-keys" "Monolith Data Protection keys should use the persistent key volume"
+    assert_contains "$monolith_content" "printfarmer-keys:/app/data-protection-keys" "Monolith Data Protection key path should be a persistent volume"
     assert_contains "$env_template_content" "PROMOTION_SHARED_API_KEY=" "Environment template should declare the promotion key"
     assert_not_contains "$split_nginx_content" "/api/internal/slicer-promotion" "Internal promotion content must not have a public nginx route"
 

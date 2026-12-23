@@ -562,7 +562,7 @@ enum PrinterDetailRunActionMapping {
 ///
 /// Only genuinely supported native flows are ever produced: `set`/`change`
 /// (both route to the existing spool-picker sheet), `clearAssignment`
-/// (routes to the existing eject flow) and `scanNFC`. `guidedSwap` is
+/// (routes to the assignment-only clear) and `scanNFC`. `guidedSwap` is
 /// intentionally never offered here — today it is reachable only via the
 /// existing NFC deep-link (`AppRouter.pendingFilamentSwap`), not from an
 /// in-page button, and inventing a button for it here would be exactly the

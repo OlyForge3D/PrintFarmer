@@ -164,7 +164,8 @@ To diagnose environmental drift, compare identical tests/reference blobs under
 identical pinned Xcode/runtime/build, family, scale and locale; do not assume
 every failure is environmental or conflate XCUI failures with image drift.
 The [snapshot policy and complete inventory](PrintFarmerTests/Views/__Snapshots__/README.md)
-retains one stable dark destructive-button golden (two host-family PNGs).
+retains no strict pixel goldens; the last one was removed with the unreachable
+eject control (#4318).
 Backend/loading/job-state and Tune sensor coverage uses focused assertions;
 volatile component screenshots are labeled review-only attachments, not pixel
 gates. Prefer state, command, accessibility and bounded-layout contracts over new
@@ -447,7 +448,7 @@ revision in `If-Match` and `X-Queue-Only: true` so it cannot stop a print
 that started after review.
 
 Camera/live view, queue, history, maintenance, Mainsail, auto-dispatch,
-failure detection, NFC and spool assignment/Eject utilities remain available
+failure detection, NFC and spool assignment utilities remain available
 under their existing gates.
 
 ### Native control transport contract
@@ -569,7 +570,7 @@ methods do not invent support or silently issue substitute commands.
 
 Controls now shows separate **Extrude / Retract** and **Load / Unload / Change
 filament** actions. These are physical printer requests, not Assign/Change
-spool or Clear assignment. Existing NFC and combined Eject remain unchanged.
+spool or Clear assignment. Existing NFC assignment remains unchanged.
 Physical requests are printer-level: no MMU lane or tool is selected. A
 successful response means the request was accepted; follow printer prompts
 and verify completion yourself.
@@ -730,7 +731,10 @@ state-inventory blockers remain explicit. New adapters are candidates,
 not native execution evidence. A captured image and passing audit
 do not promote an entire broad row to covered. See each row's `reason`.
 
-The separate `ios-ui-coverage.yml` check runs on `xcode-27` with Xcode 27.2
+The separate `ios-ui-coverage.yml` workflow runs only by
+[manual dispatch](../docs/CI.md#ios-toolchain), not on PRs. Native visual evidence
+for rendered PR changes still comes from local simulator captures when available.
+The catalog runs on `xcode-27` with Xcode 27.2
 (27B52), the iOS 27.2 (24B8117) render profile, the shared `--udid` resolver
 policy, and the existing isolated UI-test bootstrap. It selects only
 `PrintFarmerUITests/CatalogVisualAccessibilityUITests` and
@@ -774,7 +778,15 @@ the normal hittability check still fails if it cannot be reached.
 
 Native candidates run XCTest's `.all` accessibility audit against settled
 screens, collect **every** finding into the scenario receipt, then require the
-original PNG bytes to settle again before a confirming identical frame.
+original rendering to settle again before a confirming identical frame. The
+restored frame may differ from the audited one only by compositor noise: at
+most 3/255 per channel on at most 0.05% of pixels (`CatalogFrameComparison`).
+Hosted iOS 27 simulators can settle a few levels apart after the audit's
+Dynamic Type changes, for example in Liquid Glass chrome (#4166); any visible
+text, layout or color change exceeds that tolerance and still fails
+restoration. Only 8-bit sRGB frames are compared with tolerance; others must
+match exactly. Receipts record `restoration` (`exact` or `withinNoise`), the
+audited frame's `auditedSha256` and the measured difference.
 Initial settling and post-audit restoration each have a 20-second budget and
 require three consecutive identical comparisons; the audit runs once per
 candidate, not repeatedly during its temporary Dynamic Type changes.

@@ -25,6 +25,8 @@ REPORT_SUFFIXES = (".ips", ".crash", ".hang")
 MAX_REPORTS = 40
 MAX_REPORT_BYTES = 25 * 1024 * 1024
 COMMAND_TIMEOUT_SECONDS = 20
+# All host commands together; a starved runner must not stall the job (#4308).
+HOST_COMMAND_BUDGET_SECONDS = 45
 HOST_COMMANDS = (
     ("uptime", ["uptime"]),
     ("sysctl", ["sysctl", "hw.ncpu", "hw.memsize", "vm.loadavg", "kern.boottime"]),
@@ -37,6 +39,7 @@ HOST_COMMANDS = (
 
 def snapshot_host(output, label, commands=None):
     commands = HOST_COMMANDS if commands is None else commands
+    deadline = time.monotonic() + HOST_COMMAND_BUDGET_SECONDS
     lines = [f"# host snapshot: {label} at {time.strftime('%Y-%m-%dT%H:%M:%S%z')}"]
     try:
         lines.append(f"loadavg: {' '.join(f'{value:.2f}' for value in os.getloadavg())}")
@@ -45,9 +48,13 @@ def snapshot_host(output, label, commands=None):
     lines.append(f"cpu_count: {os.cpu_count()}")
     for name, command in commands:
         lines.append(f"\n## {name}: {' '.join(command)}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            lines.append("skipped: host command budget exhausted")
+            continue
         try:
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    errors="replace", timeout=COMMAND_TIMEOUT_SECONDS)
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                    timeout=min(COMMAND_TIMEOUT_SECONDS, remaining))
             lines.append(result.stdout.rstrip())
             if result.returncode:
                 lines.append(f"(exit {result.returncode}) {result.stderr.strip()}")

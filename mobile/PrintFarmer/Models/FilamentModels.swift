@@ -220,6 +220,33 @@ extension SpoolmanFilamentRequest {
     }
 }
 
+/// Field-specific corrections for new filament and spool entry, shared by Add Spool and
+/// Barcode Intake so both explain the same rule on the invalid field (#4126, #4289).
+/// Each returns nil for a valid value; NaN (an empty or unparseable entry) is invalid.
+enum FilamentEntryRules {
+    static let totalWeightCorrection = "Total weight must be greater than 0\u{00A0}g."
+    static let spoolWeightCorrection = "Spool weight must be 0\u{00A0}g or more."
+    static let densityCorrection = "Density must be greater than 0\u{00A0}g/cm³."
+    static let diameterCorrection = "Diameter must be greater than 0\u{00A0}mm."
+
+    static func totalWeightMessage(for grams: Double) -> String? {
+        grams.isFinite && grams > 0 ? nil : totalWeightCorrection
+    }
+
+    /// Zero is a valid spool weight.
+    static func spoolWeightMessage(for grams: Double) -> String? {
+        grams.isFinite && grams >= 0 ? nil : spoolWeightCorrection
+    }
+
+    static func densityMessage(for gramsPerCubicCentimeter: Double) -> String? {
+        gramsPerCubicCentimeter.isFinite && gramsPerCubicCentimeter > 0 ? nil : densityCorrection
+    }
+
+    static func diameterMessage(for millimeters: Double) -> String? {
+        millimeters.isFinite && millimeters > 0 ? nil : diameterCorrection
+    }
+}
+
 // MARK: - Spoolman Vendor (matches SpoolmanVendorDto)
 
 struct SpoolmanVendor: Codable, Identifiable, Sendable {

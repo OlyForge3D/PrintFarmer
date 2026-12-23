@@ -217,7 +217,8 @@ class CoverageReportTests(unittest.TestCase):
         source = (MOBILE / "PrintFarmerUITests/AppStoreScreenshotUITests.swift").read_text(encoding="utf-8")
         capture = source.split("    func capture(_ name: String) throws {")[1].split("\n@MainActor")[0]
         self.assertIn("if capturesCatalog && auditedFrame == nil", capture)
-        self.assertIn("if let auditedFrame, data != auditedFrame { continue }", capture)
+        self.assertIn("if let auditedReference, !CatalogFrameComparison.matches(data, auditedReference) { continue }", capture)
+        self.assertIn('"restoration": data == auditedFrame ? "exact" : "withinNoise"', capture)
         self.assertIn("guard identicalFrames >= 3 else { continue }", capture)
         self.assertIn("guard confirmed.pngRepresentation == data else", capture)
         restoration = capture.split("auditedFrame = data\n")[1].split("\n            }")[0]

@@ -611,12 +611,15 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
 
     /// Waits for a settled frame, asserts on that rendering, then attaches it only if
     /// a confirming frame is byte-identical, so the assertions cover the exact image.
+    /// After the catalog audit, the restored frame must match the audited one within
+    /// `CatalogFrameComparison`'s compositor-noise tolerance.
     func capture(_ name: String) throws {
         var deadline = ProcessInfo.processInfo.systemUptime + 20
         var previous: Data?
         var penultimate: Data?
         var identicalFrames = 0
         var auditedFrame: Data?
+        var auditedReference: CatalogFrameComparison.Frame?
         var auditIssues: [String] = []
         while ProcessInfo.processInfo.systemUptime < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
@@ -625,7 +628,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             penultimate = previous
             previous = data
             guard identicalFrames >= 3 else { continue }
-            if let auditedFrame, data != auditedFrame { continue }
+            if let auditedReference, !CatalogFrameComparison.matches(data, auditedReference) { continue }
             // Store images must never show an unresolved status (whole word, any case).
             if !capturesCatalog {
                 let unknown = app.descendants(matching: .any)
@@ -654,8 +657,10 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 }
                 try restoreAfterAccessibilityAudit(for: name)
                 // The audit changes Dynamic Type temporarily. Require the original
-                // bytes to settle again, without re-running the audit during restoration.
+                // rendering to settle again, without re-running the audit during
+                // restoration; only sub-perceptual compositor noise may differ (#4166).
                 auditedFrame = data
+                auditedReference = CatalogFrameComparison.Frame(data)
                 deadline = ProcessInfo.processInfo.systemUptime + 20
                 identicalFrames = 0
                 previous = nil
@@ -671,7 +676,17 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                 catalogImage.name = "catalog-image-\(name)"
                 catalogImage.lifetime = .keepAlways
                 add(catalogImage)
-                let receipt: [String: String] = [
+                var restoration = ["restoration": "none"]
+                if let auditedFrame, let auditedReference {
+                    let comparison = CatalogFrameComparison.compare(CatalogFrameComparison.Frame(data), auditedReference)
+                    restoration = [
+                        "restoration": data == auditedFrame ? "exact" : "withinNoise",
+                        "auditedSha256": SHA256.hash(data: auditedFrame).map { String(format: "%02x", $0) }.joined(),
+                        "restorationChangedPixels": comparison.map { String($0.changedPixels) } ?? "0",
+                        "restorationMaximumDelta": comparison.map { String($0.maximumDelta) } ?? "0",
+                    ]
+                }
+                let receipt: [String: String] = restoration.merging([
                     "scenarioId": name,
                     "audit": auditIssues.isEmpty ? "passed" : "failed",
                     "auditIssues": auditIssues.joined(separator: "\n"),
@@ -687,7 +702,7 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
                             || XCUIDevice.shared.orientation == .landscapeRight ? "landscape" : "other"),
                     "device": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "unknown",
                     "runtime": UIDevice.current.systemVersion,
-                ]
+                ], uniquingKeysWith: { current, _ in current })
                 let receiptAttachment = XCTAttachment(
                     data: try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]),
                     uniformTypeIdentifier: "public.json"
@@ -717,7 +732,19 @@ class ScreenshotCaptureUITestCase: QueueUITestBase {
             tree.lifetime = .keepAlways
             add(tree)
             let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
-            catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).")
+            var difference = ""
+            if let auditedReference, let previous {
+                switch CatalogFrameComparison.compare(CatalogFrameComparison.Frame(previous), auditedReference) {
+                case let comparison? where comparison.matches:
+                    difference = " Last frame matches the audited frame but did not settle."
+                case let comparison?:
+                    difference = " Last frame differs from the audited frame by at least "
+                        + "\(comparison.maximumDelta)/255 on at least \(comparison.changedPixels) pixels."
+                case nil:
+                    difference = " Last frame cannot be compared with the audited frame."
+                }
+            }
+            catalogAuditFailures.append("\(name) did not settle within 20 seconds for \(stage).\(difference)")
             return
         }
         let stage = auditedFrame == nil ? "initial rendering" : "restoration of the audited rendering"
@@ -1895,6 +1922,104 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         try require(accessibilityDone)
         XCTAssertTrue(accessibilityDone.isHittable)
         XCTAssertGreaterThan(accessibilityDone.frame.height, normalDoneHeight + 10)
+    }
+
+    /// #4166: at default and accessibility sizes History exposes one Done with
+    /// its stable ID and a 44 × 44 pt frame, and a tap at its centre and near
+    /// each corner dismisses History back to Queue. After every tap, including
+    /// the last at each size, Queue reopens History at its list in the same
+    /// process. Each activation records the settled frame, its normalized
+    /// point and the screen point it resolved to. That proves activation at
+    /// those points only, not the full hit extent or which handler ran.
+    func testJobHistoryDoneFrameDismissesFromEachCorner() throws {
+        let points: [(name: String, offset: CGVector)] = [
+            ("centre", CGVector(dx: 0.5, dy: 0.5)),
+            ("top-leading", CGVector(dx: 0.1, dy: 0.1)), ("top-trailing", CGVector(dx: 0.9, dy: 0.1)),
+            ("bottom-leading", CGVector(dx: 0.1, dy: 0.9)), ("bottom-trailing", CGVector(dx: 0.9, dy: 0.9)),
+        ]
+        for size in [
+            "UICTContentSizeCategoryL", "UICTContentSizeCategoryXXXL", "UICTContentSizeCategoryAccessibilityXXXL",
+        ] {
+            captureContentSize = size
+            app.launchArguments = ["--uitesting"] + additionalLaunchArguments
+            relaunchAppForTest(additionalArguments: ["--uitesting-catalog-read-only", "--uitesting-catalog-history"])
+            XCUIDevice.shared.orientation = .portrait
+            let history = app.descendants(matching: .any)["jobList.history"]
+            let job = app.buttons["job.row.30000000-0003-0000-0000-000000000007"]
+            let queue = app.descendants(matching: .any)["jobList.root"]
+            let reopen = app.buttons["jobList.history.open"]
+            var activations = ["size\tpoint\tnormalized\tframe\tscreenPoint"]
+            defer {
+                let record = XCTAttachment(string: activations.joined(separator: "\n"))
+                record.name = "4166-history-done-activations-\(size)"
+                record.lifetime = .keepAlways
+                add(record)
+            }
+            let select = app.buttons["jobList.history.select"]
+            openJobHistoryMenuAndSelect()
+            for point in points {
+                try require(history)
+                let matches = app.buttons.matching(identifier: "jobList.history.done")
+                XCTAssertEqual(matches.count, 1, "History must expose one Done at \(size)")
+                let done = matches.element
+                try require(done)
+                let jobFrame = try settledFrame(of: job, "\(size) \(point.name): the History job")
+                let frame = try settledFrame(of: done, "\(size) \(point.name): Done")
+                XCTAssertEqual(job.frame, jobFrame, "\(size) \(point.name): the History job must stay put")
+                XCTAssertEqual(done.label, "Done")
+                XCTAssertGreaterThanOrEqual(frame.width, 44, "Done width at \(size): \(frame)")
+                XCTAssertGreaterThanOrEqual(frame.height, 44, "Done height at \(size): \(frame)")
+                if point.name == "centre" {
+                    let screenshot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+                    screenshot.name = "4166-history-done-\(size)"
+                    screenshot.lifetime = .keepAlways
+                    add(screenshot)
+                }
+                let target = done.coordinate(withNormalizedOffset: point.offset)
+                let screenPoint = target.screenPoint
+                activations.append("\(size)\t\(point.name)\t\(point.offset.dx),\(point.offset.dy)\t\(frame)\t\(screenPoint)")
+                target.tap()
+                XCTAssertTrue(
+                    history.waitForNonExistence(timeout: 10),
+                    "A tap at \(point.name) \(screenPoint) inside Done \(frame) must dismiss History at \(size)"
+                )
+                try require(queue)
+                XCTAssertFalse(history.exists, "History must stay dismissed at \(size) after \(point.name)")
+                // Queue must be interactive again: reopen History at its list from Queue, in this process,
+                // after every activation including the last.
+                let ready = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "isEnabled == true AND isHittable == true"), object: reopen
+                )
+                XCTAssertEqual(
+                    XCTWaiter().wait(for: [ready], timeout: 5), .completed,
+                    "Queue's History control must be enabled and hittable after \(point.name) at \(size)"
+                )
+                reopen.tap()
+                XCTAssertTrue(
+                    select.waitForExistence(timeout: 5),
+                    "Queue's History menu must open after \(point.name) at \(size)"
+                )
+                select.tap()
+                XCTAssertTrue(
+                    history.waitForExistence(timeout: 8), "History must reopen after \(point.name) at \(size)"
+                )
+                try require(job)
+            }
+        }
+    }
+
+    /// Waits for two equal, non-empty frames 0.25 s apart.
+    private func settledFrame(of element: XCUIElement, _ context: String) throws -> CGRect {
+        try require(element)
+        var previous = element.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let current = element.frame
+            if current == previous, !current.isEmpty { return current }
+            previous = current
+        }
+        XCTFail("\(context) never settled; last frame \(previous)")
+        throw CatalogNavigationError.missingElement
     }
 
     func testJobDetailsAtLargestText() throws {

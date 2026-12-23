@@ -6,13 +6,22 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     private let allSpools: [SpoolmanSpool]
     private let failFirstFilamentLoad: Bool
     private let failFirstVendorLoad: Bool
+    /// UI tests only: lets Barcode Intake reach its created-filament retry state.
+    private let createsFilaments: Bool
     private let lock = NSLock()
     private var filamentLoadFailed = false
     private var vendorLoadFailed = false
+    private var createdFilamentCount = 0
 
-    init(spoolOverrides: [SpoolmanSpool] = [], failFirstFilamentLoad: Bool = false, failFirstVendorLoad: Bool = false) {
+    init(
+        spoolOverrides: [SpoolmanSpool] = [],
+        failFirstFilamentLoad: Bool = false,
+        failFirstVendorLoad: Bool = false,
+        createsFilaments: Bool = false
+    ) {
         self.failFirstFilamentLoad = failFirstFilamentLoad
         self.failFirstVendorLoad = failFirstVendorLoad
+        self.createsFilaments = createsFilaments
         let overrides = Dictionary(uniqueKeysWithValues: spoolOverrides.map { ($0.id, $0) })
         allSpools = DemoData.spools.map { overrides[$0.id] ?? $0 }
     }
@@ -80,8 +89,27 @@ final class DemoSpoolService: SpoolServiceProtocol, @unchecked Sendable {
     }
 
     func createFilament(_ request: SpoolmanFilamentRequest) async throws -> SpoolmanFilament {
-        throw ServiceError.notImplemented("createFilament — read-only in demo mode")
+        guard createsFilaments else {
+            throw ServiceError.notImplemented("createFilament — read-only in demo mode")
+        }
+        // A retry must reuse the created filament, so a second creation fails visibly.
+        let isFirst = lock.withLock {
+            createdFilamentCount += 1
+            return createdFilamentCount == 1
+        }
+        guard isFirst else {
+            throw ServiceError.notImplemented("createFilament — duplicate filament in UI-test fixture")
+        }
+        return SpoolmanFilament(id: Self.createdFilamentId, name: request.name ?? request.material, material: request.material,
+                                colorHex: request.colorHex, vendor: nil, density: request.density,
+                                diameter: request.diameter, weight: request.weight,
+                                spoolWeight: request.spoolWeight, price: nil, settingsExtruderTemp: nil,
+                                settingsBedTemp: nil, articleNumber: nil, gtin: request.gtin, comment: nil,
+                                multiColorHexes: nil, externalId: nil)
     }
+
+    /// The id of the one filament `createsFilaments` allows.
+    static let createdFilamentId = 100
 
     func listVendors() async throws -> [SpoolmanVendor] {
         let failNow = lock.withLock {

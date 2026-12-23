@@ -712,6 +712,11 @@ public sealed class BackendControlCommandConsumerService(
     private static readonly TimeSpan ManualReviewAge = TimeSpan.FromHours(24);
     private static readonly TimeSpan FenceConflictRetryDelay = TimeSpan.FromSeconds(5);
     private const int MaxFenceConflictAttempts = 120;
+    private static readonly TimeSpan ReconcileFailureLogInterval = TimeSpan.FromMinutes(5);
+
+    // Touched only by the single consumer loop. Repeated failures for one stale command log at
+    // Error once per interval so a permanently failing row cannot flood the error log.
+    private readonly Dictionary<Guid, DateTime> _reconcileFailureLoggedAt = [];
     private static readonly JsonSerializerOptions PayloadOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -723,8 +728,7 @@ public sealed class BackendControlCommandConsumerService(
         {
             try
             {
-                await RecoverStaleLeasesAsync(stoppingToken);
-                await ProcessPendingAsync(stoppingToken);
+                await RunCycleAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -736,6 +740,37 @@ public sealed class BackendControlCommandConsumerService(
             }
 
             await Task.Delay(PollInterval, _timeProvider, stoppingToken);
+        }
+    }
+
+    // Each stage is isolated so a failed stale-command scan never skips pending work
+    // for other printers. Only shutdown cancellation propagates.
+    internal async Task RunCycleAsync(CancellationToken ct)
+    {
+        try
+        {
+            await RecoverStaleLeasesAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Backend control stale-command recovery scan failed; continuing with pending commands.");
+        }
+
+        try
+        {
+            await ProcessPendingAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "Backend control pending-command scan failed.");
         }
     }
 
@@ -754,9 +789,40 @@ public sealed class BackendControlCommandConsumerService(
             .Select(command => command.Id)
             .ToListAsync(ct);
 
+        foreach (Guid failedId in _reconcileFailureLoggedAt.Keys.Except(stale).ToList())
+        {
+            _reconcileFailureLoggedAt.Remove(failedId);
+        }
+
         foreach (Guid commandId in stale)
         {
-            await ReconcileProcessingCommandAsync(commandId, ct);
+            try
+            {
+                await ReconcileProcessingCommandAsync(commandId, ct);
+                _reconcileFailureLoggedAt.Remove(commandId);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // Reconciliation only probes and settles; it never resends. A failed settlement
+                // rolls back, leaving the receipt and barrier for the next scan to retry.
+                DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
+                bool repeat = _reconcileFailureLoggedAt.TryGetValue(commandId, out DateTime loggedAt) &&
+                    now - loggedAt < ReconcileFailureLogInterval;
+                if (!repeat)
+                {
+                    _reconcileFailureLoggedAt[commandId] = now;
+                }
+
+                logger.Log(
+                    repeat ? LogLevel.Debug : LogLevel.Error,
+                    exception,
+                    "Stale backend control command {CommandId} could not be reconciled; continuing the recovery scan.",
+                    commandId);
+            }
         }
     }
 

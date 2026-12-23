@@ -1,5 +1,6 @@
 ﻿using Farm.Infrastructure.Contracts.Printers;
 using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Data.Interceptors;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Security;
 using Farm.Infrastructure.Services.AutoDispatch;
@@ -11,6 +12,7 @@ using Farm.Infrastructure.Services.Interfaces;
 using Farm.Infrastructure.Services.Notifications;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
+using Farm.Infrastructure.Services.Security;
 using Farm.Infrastructure.Services.SignalR;
 using Farm.Infrastructure.Services.Spoolman;
 using Microsoft.AspNetCore.SignalR;
@@ -43,6 +45,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
     private readonly Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? _coverageBroadcaster;
     private readonly IDbOutboxSequenceAllocator? _sequenceAllocator;
     private readonly IPrinterStatusCacheReader? _statusCache;
+    private readonly ISensitiveDataProtector? _sensitiveDataProtector;
 
     /// <summary>
     /// Printer states that indicate a print has completed successfully.
@@ -109,7 +112,8 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         IServiceScopeFactory? serviceScopeFactory = null,
         Farm.Infrastructure.Services.Spoolman.IFilamentCoverageBroadcaster? coverageBroadcaster = null,
         IDbOutboxSequenceAllocator? sequenceAllocator = null,
-        IPrinterStatusCacheReader? statusCache = null)
+        IPrinterStatusCacheReader? statusCache = null,
+        ISensitiveDataProtector? sensitiveDataProtector = null)
     {
         _db = db ?? throw new ArgumentNullException(nameof(db));
         _hub = hub ?? throw new ArgumentNullException(nameof(hub));
@@ -128,6 +132,7 @@ public class PrintJobCompletionService : IPrintJobCompletionService
         _coverageBroadcaster = coverageBroadcaster;
         _sequenceAllocator = sequenceAllocator;
         _statusCache = statusCache;
+        _sensitiveDataProtector = sensitiveDataProtector;
     }
 
     /// <summary>
@@ -553,8 +558,17 @@ public class PrintJobCompletionService : IPrintJobCompletionService
 
             // Try to get actual filament usage from the backend
             IBackendClient? client = _backendFactory.GetClient(printer.Backend);
-            PrinterCredential? credential = !string.IsNullOrEmpty(printer.ApiKey)
-                ? new PrinterCredential { ApiKey = printer.ApiKey }
+
+            // AssignedPrinter/FindAsync bypass the repository's decryption, so the stored key may be ciphertext.
+            string? apiKey = printer.ApiKey;
+            if (!string.IsNullOrEmpty(apiKey) && SensitiveDataEncryptionInterceptor.IsAlreadyEncrypted(apiKey))
+            {
+                apiKey = _sensitiveDataProtector?.Unprotect(apiKey);
+            }
+
+            PrinterCredential? credential = !string.IsNullOrEmpty(apiKey)
+                && !SensitiveDataEncryptionInterceptor.IsAlreadyEncrypted(apiKey)
+                ? new PrinterCredential { ApiKey = apiKey }
                 : null;
 
             // Try per-extruder usage first (for multi-toolhead printers)

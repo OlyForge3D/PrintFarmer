@@ -78,8 +78,8 @@ UI work gets complementary checks rather than a user-prompted cleanup:
   current-head `design-reviewer` verdict after Impeccable critique and audit.
   Design approval supplements, never replaces, the risk-routed code reviewers.
 - Before opening a rendered-UI PR, including a draft, the author starts the app
-  locally and attaches desktop/mobile browser screenshots and available native
-  simulator captures under the canonical
+  locally and attaches desktop/mobile browser screenshots and available local
+  native simulator captures under the canonical
   [UI visual evidence](../.github/copilot-instructions.md#ui-visual-evidence)
   requirement. Record source SHA and capture context, disclose unavailable native
   tooling, and refresh captures when their UI changes. Policy/tooling-only work
@@ -380,6 +380,17 @@ discarding history. A failed paired refresh leaves incompatible files that
 fail verification, not a success-shaped allowance. The command is a deliberate
 local policy edit, not evidence of human approval or permission to merge.
 
+A prose-only edit to a design-context markdown file (`DESIGN.md`) is not a
+scanner-input change and needs no baseline refresh. It still needs the normal
+design review for UI-classified paths. The scanner reads only that file's
+frontmatter. When the frontmatter bytes are identical and both blobs match
+their recorded hashes, the ratchet accepts the drifted input and lists it in
+the result's `toleratedInputDrift`. A change to the frontmatter (including
+line endings, comments or a byte-order mark), a sidecar,
+`.impeccable/config.json` or any other compared provenance still fails as
+incompatible. The requirement that a `development` baseline pin is already
+on `development` is unchanged.
+
 Approval writers use an exclusive sibling `.lock` file and replace the
 allowance atomically, so concurrent refreshes cannot race the no-increase
 check. A competing writer fails explicitly. After an interrupted process,
@@ -432,8 +443,8 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-The iOS PR unit and XCUI jobs, both live-sensor proofs and the visual
-accessibility catalog use GitHub's
+The iOS PR unit and XCUI jobs, both live-sensor proofs and the manually
+dispatched visual and accessibility catalog use GitHub's
 [`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
 They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
 resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
@@ -445,6 +456,16 @@ confirmed image `20261123.0387.2`, macOS 27.0.1 and that exact Xcode. Retained
 `runtimes.json` evidence from live-sensor run
 [49532300322](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49532300322)
 records the preinstalled iOS 27.2 runtimes described below.
+
+The catalog reporting contract and iPhone/iPad capture jobs run outside PR CI.
+Dispatch them only when needed:
+
+```bash
+gh workflow run ios-ui-coverage.yml -R OlyForge3D/PrintFarmer --ref development
+```
+
+The catalog run does not replace local simulator screenshots for rendered iOS
+changes. Required iOS PR checks are unchanged.
 
 Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
 Passing a UDID directly to `run-tests.py` bypasses that preflight.
@@ -530,8 +551,8 @@ It uses no signing secrets, creates no release tags, exports no IPA and never
 uploads to Apple. Signed packaging and App Store acceptance remain separate
 release evidence; distribution triggers, signing and versioning are unchanged.
 
-Keep [strict snapshot comparisons](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
-on both host families. A toolchain change alone does not authorize new PNGs.
+Any future [strict snapshot comparison](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
+must cover both host families; none exists today. A toolchain change alone does not authorize new PNGs.
 
 ## Jobs
 

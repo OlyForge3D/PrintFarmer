@@ -163,7 +163,6 @@ struct PrinterDetailView: View {
     @State private var guidedSwapTarget: AppRouter.FilamentSwapDeepLink?
     @State private var pickedSpool: (selection: PrinterSpoolAssignment.Selection, generation: Int)?
     @State private var spoolAssignment: PrinterSpoolAssignment
-    @State private var showsEjectConfirmation = false
     @State private var showsFilamentLoadConfirmation = false
     @State private var showsFilamentUnloadConfirmation = false
     @State private var printPreviewImage: UIImage?
@@ -633,7 +632,6 @@ struct PrinterDetailView: View {
         }
         showsFilamentLoadConfirmation = false
         showsFilamentUnloadConfirmation = false
-        showsEjectConfirmation = false
         viewModel.showConfirmation = false
         // Only park a prompt that has not been confirmed. A submitted Ready
         // and its observation remain owned by this same detail.
@@ -843,9 +841,7 @@ struct PrinterDetailView: View {
             viewModel.loadFilament()
         case .clearAssignment:
             // Assignment-only (issue #2522 / #2519 integration contract):
-            // NEVER alias to `ejectFilament()`, which also dispatches a
-            // physical `unloadFilament()` POST. That combined operation
-            // remains a distinct view-model operation.
+            // never dispatches a physical `unloadFilament()` POST.
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
             let task = Task { await viewModel.clearActiveSpoolAssignment() }
             activeTasks.append(task)
@@ -1230,31 +1226,6 @@ struct PrinterDetailView: View {
         PrinterDetailSafetyRefresh(owner: owner) {
             let task = Task { await owner.refreshSafetyEvidence() }
             activeTasks.append(task)
-        }
-    }
-
-    /// Eject clears assignment and requests physical unload; Unassign only
-    /// clears inventory assignment.
-    @ViewBuilder
-    private func ejectFilamentUtility(_ printer: Printer) -> some View {
-        if viewModel.effectiveSpoolInfo?.hasActiveSpool ?? false {
-            PrinterDetailBorderedDestructiveButton(kind: .eject) {
-                showsEjectConfirmation = true
-            }
-            .disabled(!viewModel.canEjectFilament)
-            .accessibilityLabel("Eject filament: clears the spool assignment and physically unloads")
-            .accessibilityHint(viewModel.canEjectFilament ? "" : "Available when the printer is online and idle.")
-            .accessibilityIdentifier("printer.detail.filament.ejectFilament")
-            .confirmationDialog("Eject filament?", isPresented: $showsEjectConfirmation, titleVisibility: .visible) {
-                Button("Eject", role: .destructive) {
-                    guard let task = viewModel.confirmEjectFilament() else { return }
-                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                    activeTasks.append(task)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Clears the spool assignment and requests physical unload. Check the printer before confirming.")
-            }
         }
     }
 
@@ -2041,46 +2012,6 @@ struct PrinterDetailView: View {
         }
         .frame(height: 200)
         .frame(maxWidth: .infinity)
-    }
-}
-
-struct PrinterDetailBorderedDestructiveButton: View {
-    enum Kind {
-        case eject
-        case cancel
-
-        var title: String {
-            switch self {
-            case .eject: "Eject"
-            case .cancel: "Cancel"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .eject: "eject.fill"
-            case .cancel: "xmark.circle.fill"
-            }
-        }
-
-        var minimumHeight: CGFloat? {
-            switch self {
-            case .eject: nil
-            case .cancel: 44
-            }
-        }
-    }
-
-    let kind: Kind
-    let action: () -> Void
-
-    var body: some View {
-        Button(role: .destructive, action: action) {
-            Label(kind.title, systemImage: kind.systemImage)
-                .frame(maxWidth: .infinity, minHeight: kind.minimumHeight)
-        }
-        .buttonStyle(.bordered)
-        .tint(Color.pfError)
     }
 }
 

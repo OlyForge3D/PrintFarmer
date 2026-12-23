@@ -28,6 +28,8 @@ services:
       - PRINTER_FILE_THUMBNAIL_PATH=/app/data/printer-file-thumbnails
       - SLICER_PROFILES_PATH=/app/profiles
       - ArtifactStorage__RootPath=/app/data/artifacts
+      # Must match the printfarmer-keys mount so encrypted credentials survive container recreation
+      - DATAPROTECTION_KEYS_PATH=/app/data-protection-keys
     volumes:
       # Persistent SQLite database and application data
       - printfarmer-data:/app/data

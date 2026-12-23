@@ -1,19 +1,13 @@
 name: iOS visual and accessibility candidates
 
 on:
-  pull_request:
-    paths:
-      - 'mobile/**'
-      - '.github/workflows/ios-ui-coverage.yml'
-      - 'scripts/ci/resolve-ios-simulator.sh'
-      - 'scripts/ci/boot-ios-simulator.sh'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-ui-coverage-${{ github.event.pull_request.number || github.ref }}
+  group: ios-ui-coverage-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Validate honest coverage reporting
         working-directory: mobile
@@ -54,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Initialize all-row blocked report
         run: |
@@ -137,9 +131,14 @@ jobs:
             -derivedDataPath build -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO \
             build-for-testing 2>&1 | tee build/ui-coverage/build.log
+      # Diagnostics never fail the job: a starved host may outlast the step (#4308).
       - name: Snapshot host load before capture
         timeout-minutes: 3
-        run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
+        continue-on-error: true
+        # The shell records the crash-report window even if Python never starts.
+        run: |
+          mkdir -p "build/ui-coverage/diagnostics" && date +%s > "build/ui-coverage/diagnostics/started-epoch"
+          python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label before
 
       # XCTest launch handshakes and AX queries starve at host load in the
       # hundreds right after boot; start capture once the host settles (#4248, #4268).
@@ -239,6 +238,7 @@ jobs:
       - name: Retain simulator crash reports and host load
         if: always()
         timeout-minutes: 3
+        continue-on-error: true
         run: python3 scripts/collect-ios-diagnostics.py --output build/ui-coverage/diagnostics --label after --collect-reports
       - name: Retain evidence and blockers
         if: always()

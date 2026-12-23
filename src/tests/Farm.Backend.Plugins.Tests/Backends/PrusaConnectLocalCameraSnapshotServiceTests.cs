@@ -107,9 +107,42 @@ public sealed class PrusaConnectLocalCameraSnapshotServiceTests
         image.Should().Equal(Jpeg);
         pcl.Requests.Should().BeEmpty();
         RecordedRequest request = direct.Requests.Should().ContainSingle().Subject;
-        request.Uri.AbsoluteUri.Should().Be("http://camera.local/snapshot.jpg");
+        request.Host.Should().Be("camera.local");
+        request.Uri.PathAndQuery.Should().Be("/snapshot.jpg");
         request.Bearer.Should().BeNull();
         request.ApiKey.Should().BeNull("a Prusa Connect Local token must never reach a configured camera");
+    }
+
+    [Fact]
+    public async Task GetCameraSnapshotAsync_ConfiguredCameraOnServerOrigin_StillWithholdsServerToken()
+    {
+        Printer printer = CreatePrinter(DeviceA, "token-a");
+        List<Camera> cameras =
+        [
+            new Camera
+            {
+                Id = Guid.NewGuid(),
+                PrinterLinks = { new CameraPrinter { PrinterId = printer.Id, IsPrimary = true } },
+                Name = "same-origin",
+                IsEnabled = true,
+                Source = CameraSource.Standalone,
+                SnapshotUrl = Origin + "snapshot.jpg",
+            },
+        ];
+        using var pcl = new PclHandler(SharedServerCameras);
+        using PrusaConnectLocalClient client = CreateClient(pcl);
+        using var direct = new PclHandler(SharedServerCameras);
+        using var directHttp = new HttpClient(direct);
+        var httpClients = new Mock<IHttpClientFactory>();
+        httpClients.Setup(factory => factory.CreateClient("VettedEgress")).Returns(directHttp);
+        PrintersService service = CreateService(printer, cameras, client, httpClients.Object);
+
+        byte[]? image = await service.GetCameraSnapshotAsync(printer.Id, CancellationToken.None);
+
+        image.Should().Equal(Jpeg);
+        RecordedRequest request = direct.Requests.Should().ContainSingle().Subject;
+        request.ApiKey.Should().BeNull("a Prusa Connect Local token must never reach a configured camera, even on the server origin");
+        request.Bearer.Should().BeNull();
     }
 
     [Fact]
@@ -215,10 +248,17 @@ public sealed class PrusaConnectLocalCameraSnapshotServiceTests
             Mock.Of<Farm.Infrastructure.Services.Interfaces.ISpoolmanService>(),
             Mock.Of<Farm.Infrastructure.Services.Cameras.IGo2RtcService>(),
             Mock.Of<Farm.Infrastructure.Services.StorageManagement.IStoragePathService>(),
-            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>());
+            Mock.Of<Farm.Infrastructure.Services.Spoolman.IFilamentCoverageSpoolResolver>(),
+            egressGuard: new AllowingEgressGuard());
     }
 
-    private sealed record RecordedRequest(HttpMethod Method, Uri Uri, string? Bearer, string? ApiKey);
+    private sealed class AllowingEgressGuard : Farm.Infrastructure.Network.IEgressGuard
+    {
+        public Task<Farm.Infrastructure.Network.EgressCheckResult> CheckAsync(string url, CancellationToken ct = default) =>
+            Task.FromResult(Farm.Infrastructure.Network.EgressCheckResult.Allow(new Uri(url), IPAddress.Parse("192.0.2.20")));
+    }
+
+    private sealed record RecordedRequest(HttpMethod Method, Uri Uri, string? Bearer, string? ApiKey, string? Host);
 
     private sealed class FailingHandler : HttpMessageHandler
     {
@@ -247,7 +287,7 @@ public sealed class PrusaConnectLocalCameraSnapshotServiceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string? apiKey = request.Headers.TryGetValues("X-Api-Key", out IEnumerable<string>? values) ? string.Join(",", values) : null;
-            Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, request.Headers.Authorization?.Parameter, apiKey));
+            Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, request.Headers.Authorization?.Parameter, apiKey, request.Headers.Host));
             if (request.RequestUri!.AbsolutePath.EndsWith("snapshot.jpg", StringComparison.Ordinal) ||
                 request.RequestUri.AbsolutePath.EndsWith("/snapshot", StringComparison.Ordinal))
             {

@@ -28,7 +28,7 @@ final class PrinterDetailViewModel {
     var showLivestream = false
     var isLoading = false
     var errorMessage: String?
-    /// Whether any sibling action (bind/set/clear/eject spool,
+    /// Whether any sibling action (bind/set/clear spool,
     /// pause/resume/cancel/stop/emergencyStop, mark-ready, maintenance log)
     /// currently has an in-flight, uncancellable network request. Derived
     /// from `activeActionTokens` (issue #2522, Hicks review finding — same-
@@ -57,7 +57,7 @@ final class PrinterDetailViewModel {
     /// Combined, user-facing error text (issue #2522, Hicks review finding:
     /// a single shared `actionError` string let two concurrent sibling
     /// actions — e.g. a failing Emergency Stop and a concurrently in-flight
-    /// eject — silently clobber each other's message depending on
+    /// assignment clear — silently clobber each other's message depending on
     /// completion order, discarding whichever one finished FIRST regardless
     /// of which mattered more). Backed by `operationErrorMessages`/
     /// `operationErrorOrder`, keyed by a STABLE per-method
@@ -95,7 +95,6 @@ final class PrinterDetailViewModel {
         case loadSpoolById
         case loadPhysicalFilament
         case unloadPhysicalFilament
-        case ejectFilament
         case clearActiveSpoolAssignment
         case setActiveSpool
         case logMaintenanceCompletion
@@ -1003,138 +1002,13 @@ final class PrinterDetailViewModel {
         }
     }
 
-    /// Physical eject: clears the active-spool assignment, then physically
-    /// unloads the filament — two SEPARATE network legs against
-    /// `printerService`.
-    ///
-    /// Safety (Bishop review finding): once the FIRST leg
-    /// (`setActiveSpool(spoolId: nil, ...)`) succeeds, the assignment is
-    /// ALREADY cleared server-side. Gating the SECOND leg
-    /// (`unloadFilament`) behind this call's RESULT/REFRESH authority — as
-    /// an earlier revision did — could silently skip the physical unload
-    /// if that authority was lost between the two legs (a deactivate/
-    /// reactivate ABA cycle, or a service reconfigure, mid-flight),
-    /// leaving a printer that is STILL PHYSICALLY LOADED with no assignment
-    /// recorded for it — a materially worse, silent state than either leg
-    /// failing outright. The physical unload therefore always dispatches
-    /// against the CAPTURED `printerService` local (stable regardless of
-    /// any later `configure(printerService:)` reassigning `self
-    /// .printerService`), never gated by `hasActionAuthority`, and any
-    /// failure of that leg is surfaced explicitly rather than swallowed —
-    /// this call must never silently return once the assignment has
-    /// already been cleared.
-    func ejectFilament() async {
-        guard !isShowingCachedPrinter else { return }
-        guard isViewActive else { return }
-        guard let printerService else { return }
-        let authority = beginActionAuthority(for: printerService)
-        let capturedEmergencyStopEpoch = emergencyStopEngagedEpoch
-        clearOperationError(source: .ejectFilament)
-        defer { endBusyToken(authority.busyToken) }
-        do {
-            _ = try await printerService.setActiveSpool(
-                printerId: printerId,
-                spoolId: nil,
-                reviewedRowVersion: try reviewedPrinterRowVersion()
-            )
-            // Confirmed-cleared local override (issue #2522, Bishop review
-            // finding — parity with `clearActiveSpoolAssignment()`'s own
-            // Hicks review finding 14 fix). The assignment is ALREADY
-            // cleared server-side the moment the call above succeeds, so
-            // the local snapshot must be reconciled RIGHT HERE — before any
-            // of the early returns below (Emergency Stop preemption, an
-            // unload failure) and before `loadPrinter()`, which can itself
-            // fail without touching `printer` at all. Without this, any of
-            // those paths left the UI showing an assigned spool the server
-            // no longer has recorded, exactly the same stale-resurrection
-            // hazard finding 14 already fixed for the assignment-only
-            // clear path.
-            //
-            // `lastSetSpoolInfo = nil` is UNCONDITIONAL — a later Bishop
-            // review finding. It is this view model's own internal
-            // optimistic-state cache, never written by a replacement
-            // service and never reset by a refresh; a retired eject
-            // clearing ONLY its own prior optimistic guess can never harm a
-            // replacement session, because `effectiveSpoolInfo` always
-            // prefers `printer?.spoolInfo` whenever THAT reports an active
-            // spool. But leaving a STALE `lastSetSpoolInfo` behind is
-            // actively harmful: if the replacement session's own refresh
-            // later reports `hasActiveSpool: false`, `effectiveSpoolInfo`
-            // falls through to `lastSetSpoolInfo ?? printer?.spoolInfo` and
-            // would resurrect this retired eject's now-cleared spool.
-            //
-            // `printer.spoolInfo`'s mutation below stays GATED on
-            // `hasActionAuthority` (a separate, earlier Hicks review
-            // finding): if `configure(printerService:)` hot-swapped
-            // mid-flight, a NEWER session may already have established its
-            // OWN `printer.spoolInfo` truth (e.g. via its own
-            // `loadPrinter()` or a live SignalR update) between this leg's
-            // success and this point, and a retired eject targeting the OLD
-            // service must not overwrite that — unlike `lastSetSpoolInfo`,
-            // `printer` IS written by a replacement session, so clearing it
-            // unconditionally here could genuinely clobber that session's
-            // legitimate state. This is deliberately separate from the
-            // physical unload leg below, which still dispatches
-            // UNCONDITIONALLY regardless of authority (Bishop review
-            // finding, separately): the physical operation must always
-            // reach the printer once the assignment is already cleared, but
-            // only the operation that still owns the current session may
-            // touch the replacement-session-writable `printer` model.
-            lastSetSpoolInfo = nil
-            if hasActionAuthority(authority) {
-                if var updatedPrinter = printer, updatedPrinter.spoolInfo?.hasActiveSpool == true {
-                    updatedPrinter.spoolInfo = PrinterSpoolInfo(hasActiveSpool: false)
-                    printer = updatedPrinter
-                }
-            }
-            // Safety precedence (issue #2522, Vasquez review finding —
-            // CRITICAL): Emergency Stop is an intentional safety override
-            // and must be able to preempt this already-in-flight eject
-            // BEFORE it sends the physical unload command — continuing to
-            // command motor movement after an Emergency Stop has been
-            // engaged is exactly the hazard that override exists to
-            // prevent. This is deliberately a SEPARATE check from
-            // `hasActionAuthority` below: ordinary lifecycle noise (view
-            // deactivate/reactivate, a service reconfigure) must NOT skip
-            // the physical unload (Bishop review finding — a real, distinct
-            // hazard of its own), but Emergency Stop specifically must.
-            guard !hasEmergencyStopEngagedSince(capturedEmergencyStopEpoch) else {
-                setOperationError(
-                    "Spool assignment cleared, but the physical unload was not sent because Emergency Stop was engaged.",
-                    source: .ejectFilament
-                )
-                return
-            }
-            do {
-                _ = try await printerService.unloadFilament(printerId: printerId)
-            } catch {
-                // The assignment clear above already succeeded. The
-                // operator must know the printer may still be physically
-                // loaded despite that, regardless of whether this call's
-                // own result/refresh authority has since been lost.
-                setOperationError(
-                    "Spool assignment cleared, but the physical unload failed: \(error.localizedDescription)",
-                    source: .ejectFilament
-                )
-                return
-            }
-            guard hasActionAuthority(authority) else { return }
-            await loadPrinter()
-        } catch {
-            guard hasActionAuthority(authority) else { return }
-            setOperationError(error.localizedDescription, source: .ejectFilament)
-        }
-    }
-
     /// Assignment-only clear (issue #2522 / #2519 integration contract).
     ///
-    /// Unlike `ejectFilament()`, this clears ONLY the active-spool
-    /// assignment via `setActiveSpool(spoolId: nil, ...)` and deliberately
-    /// never dispatches the physical `unloadFilament()` POST. #2519's
+    /// Clears ONLY the active-spool assignment via
+    /// `setActiveSpool(spoolId: nil, ...)` and deliberately never
+    /// dispatches the physical `unloadFilament()` POST. #2519's
     /// `PrinterFilamentAction.Kind.clearAssignment` — visible copy "Clear
-    /// spool assignment" — is assignment-only by contract; it must never
-    /// alias the combined eject flow, which stays reachable separately
-    /// (accurately labeled "Eject Filament") for the physical operation.
+    /// spool assignment" — is assignment-only by contract.
     func clearActiveSpoolAssignment() async {
         guard !isShowingCachedPrinter else { return }
         guard isViewActive else { return }
@@ -1809,50 +1683,7 @@ final class PrinterDetailViewModel {
         activeActionTokens.remove(token)
     }
 
-    // MARK: - Emergency Stop safety precedence (issue #2522, Vasquez review
-    // finding — CRITICAL)
-    //
-    // Distinct from `actionLifecycleEpoch`: that one is about SESSION
-    // identity (view lifecycle transitions / service reconfiguration) and
-    // gates RESULT/REFRESH authority for a retired session, but must NOT by
-    // itself prevent an already-in-flight multi-step physical mutation
-    // (`ejectFilament`'s second, physical-unload leg) from completing —
-    // Bishop's review separately established that silently skipping a
-    // physical unload after its assignment-clear leg already succeeded is
-    // its own real safety hazard. Emergency Stop is different: it is an
-    // INTENTIONAL safety override that MUST be able to preempt any other
-    // in-flight action's continuation to its next physical step, so it
-    // gets its own, dedicated, monotonic signal rather than overloading
-    // the general lifecycle epoch (which would conflate "ordinary
-    // lifecycle noise" with "Emergency Stop was just engaged" and make the
-    // two findings impossible to satisfy simultaneously with one epoch).
-    @ObservationIgnored private var emergencyStopEngagedEpoch: UInt64 = 0
-
-    /// Bumped the moment Emergency Stop is confirmed — synchronously,
-    /// before its own network dispatch even starts — so any OTHER
-    /// concurrently in-flight multi-step action can observe it as early as
-    /// possible.
-    private func engageEmergencyStopSafetyOverride() {
-        emergencyStopEngagedEpoch &+= 1
-    }
-
-    /// Whether Emergency Stop has been engaged since a multi-step action
-    /// captured `emergencyStopEngagedEpoch` at its own start. A multi-step
-    /// action must check this before dispatching its NEXT physical step.
-    private func hasEmergencyStopEngagedSince(_ capturedEpoch: UInt64) -> Bool {
-        emergencyStopEngagedEpoch != capturedEpoch
-    }
-
 #if DEBUG
-    /// Issue #2522, Vasquez review finding: exposes
-    /// `engageEmergencyStopSafetyOverride()` for tests that need to
-    /// simulate Emergency Stop firing at an EXACT point mid-flight (e.g.
-    /// between `ejectFilament`'s two legs) without driving the full
-    /// `requestEmergencyStop()`/`confirmAction()` round trip.
-    func engageEmergencyStopSafetyOverrideForTesting() {
-        engageEmergencyStopSafetyOverride()
-    }
-
     func beginCanonicalLoadForTesting() -> CanonicalLoadWaiter? {
         guard canLoadPrinter else { return nil }
         return beginCanonicalLoad()
@@ -2591,12 +2422,6 @@ final class PrinterDetailViewModel {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             #endif
         case .emergencyStop:
-            // Safety precedence (issue #2522, Vasquez review finding —
-            // CRITICAL): engage the safety override BEFORE dispatching, so
-            // any OTHER already-in-flight multi-step action (e.g.
-            // `ejectFilament`) observes it as early as possible and does
-            // not proceed to its next physical step.
-            engageEmergencyStopSafetyOverride()
             await performAction(.emergencyStop) { try await $0.emergencyStop(id: self.printerId) }
             guard isViewActive else { return }
             #if os(iOS)
@@ -2893,19 +2718,6 @@ final class PrinterDetailViewModel {
     var isActivelyPrinting: Bool {
         guard let state = printer?.state?.lowercased() else { return false }
         return ["printing", "starting", "paused"].contains(state)
-    }
-
-    /// Eject is gated silently: disabled unless online, idle and canonical (#3548).
-    var canEjectFilament: Bool {
-        printer?.isOnline == true && !isActivelyPrinting && !isPerformingAction && !isShowingCachedPrinter
-    }
-
-    /// Confirms Eject from the dialog. A state change while the dialog was
-    /// open refuses silently, with no dispatch and no alert (#3548).
-    @discardableResult
-    func confirmEjectFilament() -> Task<Void, Never>? {
-        guard canEjectFilament else { return nil }
-        return Task { await ejectFilament() }
     }
 
     /// Moonraker keeps reporting the last file after a print ends, so a stale
