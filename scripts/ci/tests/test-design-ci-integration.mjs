@@ -119,6 +119,11 @@ test('native design authority exists and documents incumbent iOS semantics', () 
   assert.match(design, /does not\s+certify every printer-card state/);
 });
 
+test('the iOS visual and accessibility catalog runs only on manual dispatch', () => {
+  const catalog = yaml.load(read('.github/workflows/ios-ui-coverage.yml'));
+  assert.deepEqual(Object.keys(catalog.on), ['workflow_dispatch']);
+});
+
 test('rendered UI evidence is required before draft creation and reviewed without running apps', () => {
   const policy = read('.github/copilot-instructions.md');
   const section = policy.split('### UI visual evidence')[1]?.split('\n### ')[0];

@@ -19,7 +19,8 @@ Closes #351
 ## UI visual evidence
 
 <!-- For rendered UI changes, capture locally before opening even a draft PR:
-desktop + mobile browser widths, and native simulator screenshots when available.
+desktop + mobile browser widths, and local native simulator screenshots when available.
+The manually dispatched iOS catalog does not replace local captures.
 Attach images with source SHA, screen/route, viewport/device, appearance, state and limitations.
 If native tooling is unavailable, name the host/toolchain limitation and unverified surfaces.
 For policy/tooling-only changes, explain why rendered evidence is not applicable.
@@ -40,4 +41,5 @@ Follow .github/copilot-instructions.md#ui-visual-evidence; screenshots are not a
 - [ ] New warnings were not introduced (or are acceptable for this scope)
 - [ ] Relevant documentation updated
 - [ ] Required UI visual evidence attached and reviewed, or explicit policy/tooling-only
-      not-applicable reason recorded; native simulator limitations disclosed
+      not-applicable reason recorded; local native simulator captures included when
+      available, otherwise limitations disclosed

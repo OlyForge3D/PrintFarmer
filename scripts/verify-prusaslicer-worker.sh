@@ -116,7 +116,6 @@ test_container_startup() {
         --name "${CONTAINER_NAME}" \
         -p 8083:8080 \
         -e ASPNETCORE_ENVIRONMENT=Development \
-        -e ConnectionStrings__Redis=redis://localhost:6379 \
         "${IMAGE_NAME}"; then
         
         log_info "Container started successfully"
@@ -232,7 +231,7 @@ test_health_endpoints() {
         log_info "Readiness endpoint response: ${ready_response}"
         log_success "Readiness endpoint accessible"
     else
-        log_warning "Readiness endpoint not accessible (may be expected without Redis)"
+        log_warning "Readiness endpoint not accessible (may be expected with a stub binary or missing profiles)"
     fi
     
     return 0

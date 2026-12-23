@@ -131,6 +131,37 @@ appropriate. Preserve the system back gesture, safe-area behavior and
 VoiceOver labels. Product navigation and scope are specified in
 [`PRODUCT.md`](PRODUCT.md); do not add a competing analytical shell.
 
+### Sheet dismissal at accessibility sizes
+
+New and updated sheets use one of two patterns at accessibility text sizes:
+
+- **Inline dismiss.** When the bar holds only the sheet's dismiss action,
+  `opaqueDismissToolbarItem(_:isPresented:)` removes it at accessibility
+  sizes when given `isPresented: !dynamicTypeSize.isAccessibilitySize`,
+  and the same action appears in the content as a bordered button
+  that grows with the text and keeps the bar action's enabled state. Place
+  it by role: a Skip or Cancel is a full-width row at the top of the sheet,
+  and a Done is pinned full-width in an opaque footer when the actions
+  would otherwise fall below the fold, so it is on the first screen while
+  the content scrolls. Remember Code's
+  Skip and the server editor's Cancel sit at the top; Unrecognized Code's
+  Done is pinned below its explanation, with Add Spool right after the
+  title.
+- **Capped bar action.** Actions that stay in the bar stop growing at XXXL
+  and show the Large Content Viewer on long press, like system bar buttons
+  (`opaqueDismissToolbarItem` and `opaqueConfirmToolbarItem` in
+  [`ActionButtonStyle.swift`](PrintFarmer/Views/Components/ActionButtonStyle.swift)).
+  Link NFC Tag's Cancel and Create spool, and Offline Queue review's Cancel
+  and Retry as New, use this pattern.
+
+For a new sheet, move a lone dismiss inline and keep a Cancel and confirm
+pair together in the capped bar. Older sheets that differ are existing
+exceptions, not models: Barcode Intake's Done and Certificate Trust's close
+button stay in the bar as system bar buttons, Scan's Done is the last row
+of its list, Job History puts its Done
+above the content at the trailing edge, and Add Spool and Spool Picker draw
+their own header with Cancel at every size.
+
 ## Cross-surface conventions
 
 Follow the shared [cross-surface contract](../src/Web/ReactApp/src/design-system/DESIGN-LANGUAGE.md#cross-surface-conventions):

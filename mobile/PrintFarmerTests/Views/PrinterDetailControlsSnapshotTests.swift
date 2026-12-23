@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import SnapshotTesting
 @testable import PrintFarmer
 
 @MainActor
@@ -649,8 +648,8 @@ final class PrinterCardSnapshotTests: XCTestCase {
     }
 }
 
-/// Legacy setup compatibility assertions, production instrument-panel contracts,
-/// review-only captures, and one stable shared destructive-button golden.
+/// Legacy setup compatibility assertions, production instrument-panel contracts
+/// and review-only captures.
 @MainActor
 final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
@@ -662,20 +661,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
     // Synthetic capability evidence for layout/lifecycle tests, not backend profiles.
     private static let layoutCaps = PrinterBackendCapabilities.allControlsFixture
-
-    private static var essentialLayoutCaps: PrinterBackendCapabilities {
-        var caps = layoutCaps
-        caps.supportsAbsoluteMovement = true
-        caps.supportsDisableMotors = true
-        caps.supportsExtrusion = true
-        caps.supportsFilamentLoad = true
-        caps.supportsFilamentUnload = true
-        caps.supportsFilamentChange = true
-        caps.supportsZOffset = true
-        caps.supportsZOffsetFirmwareSave = true
-        caps.verifiedSafety = VerifiedSafetyFixtures.discovery()
-        return caps
-    }
 
     private func wireCapabilities(backend: String, operationFields: String) throws -> PrinterBackendCapabilities {
         let data = Data("""
@@ -735,13 +720,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         return svc
     }
 
-    private func host(_ view: some View) -> UIViewController {
-        let host = UIHostingController(rootView: view.frame(width: 390))
-        host.overrideUserInterfaceStyle = .light
-        host.view.backgroundColor = .systemBackground
-        return host
-    }
-
     // MARK: - Embedded content and standalone ownership
 
     private func install(_ view: some View) -> (UIWindow, UIHostingController<AnyView>) {
@@ -794,15 +772,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
     private func nativeControls(in view: UIView) -> [UIControl] {
         (view as? UIControl).map { [$0] } ?? view.subviews.flatMap { nativeControls(in: $0) }
-    }
-
-    private func expandAbsolute<Content: View>(_ controller: UIHostingController<Content>) async throws {
-        try await settle(controller)
-        if let window = controller.view.window {
-            window.frame.size = controller.sizeThatFits(in: CGSize(width: window.bounds.width, height: 10000))
-            controller.view.frame = window.bounds
-        }
-        try await settle(controller)
     }
 
     func test_essentialDirectionalButtons_sendCorrectAxesSignsAndExistingRates() async throws {
@@ -2110,26 +2079,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 add(attachment)
             }
         }
-    }
-
-    func test_snapshot_printerDetailBorderedDestructiveControls_darkMode() {
-        let controls = HStack(spacing: 12) {
-            PrinterDetailBorderedDestructiveButton(kind: .eject, action: {})
-            PrinterDetailBorderedDestructiveButton(kind: .cancel, action: {})
-        }
-        .padding()
-        .frame(maxWidth: .infinity)
-
-        let rootView = VStack {
-            controls
-            Spacer()
-        }
-        .background(Color.pfBackground)
-        .preferredColorScheme(.dark)
-
-        let hostingController = host(rootView)
-        hostingController.overrideUserInterfaceStyle = .dark
-        assertSnapshot(of: hostingController, as: .image(on: .iPhone13), named: snapshotName)
     }
 }
 

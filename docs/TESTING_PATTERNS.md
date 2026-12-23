@@ -70,8 +70,9 @@ auto-tagging; NFC devices and bindings share the hardware NFC leaf. These are
 sampled candidates, not every route
 alias or state/theme/viewport combination; unrepresented web states and overlays
 remain explicitly unverified. Native entries remain unverified until the
-approved Xcode 27.2 / iOS 27.2 (24B8117) catalog run produces receipts. Tests use no production
-accounts, secrets, printer commands, profile mutations, or real hardware. This
+approved Xcode 27.2 / iOS 27.2 (24B8117) manual catalog run produces receipts.
+Tests use no production accounts, secrets, printer commands, profile mutations,
+or real hardware. This
 is a first executable slice, not a completed full-coverage gate.
 
 ## TestEmulator sensor fixtures

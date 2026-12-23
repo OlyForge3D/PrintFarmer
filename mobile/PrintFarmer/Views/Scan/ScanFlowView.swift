@@ -316,6 +316,7 @@ private struct UnrecognizedScanView: View {
     let onAddSpool: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var description: String {
         message ?? "\"\(code)\" isn't a spool label, a filament barcode, or a code PrintFarmer can remember. "
@@ -324,26 +325,72 @@ private struct UnrecognizedScanView: View {
 
     var body: some View {
         NavigationStack {
-            ContentUnavailableView {
-                Label(title, systemImage: "questionmark.circle")
-            } description: {
-                Text(description)
-            } actions: {
-                Button {
-                    onAddSpool()
-                } label: {
-                    Label("Add Spool", systemImage: "plus.circle")
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    accessibilitySizeContent
+                } else {
+                    ContentUnavailableView {
+                        Label(title, systemImage: "questionmark.circle")
+                    } description: {
+                        Text(description)
+                    } actions: {
+                        addSpoolButton {
+                            Label("Add Spool", systemImage: "plus.circle")
+                        }
+                    }
+                    .unavailableContentScrollHost()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.pfButtonPrimary)
-                .foregroundStyle(Color.pfButtonPrimaryText)
-                .accessibilityIdentifier("scan.unrecognized.addSpool")
             }
             .navigationTitle(message == nil ? "Unrecognized" : "Not Found")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .opaqueDismissToolbarItem("Done") { dismiss() }
+            .opaqueDismissToolbarItem("Done", isPresented: !dynamicTypeSize.isAccessibilitySize) { dismiss() }
         }
+    }
+
+    /// At accessibility sizes the explanation can run past the screen, so the
+    /// actions can't follow it: Add Spool comes right after the title, and
+    /// Done stays pinned in an opaque footer while the explanation scrolls.
+    /// The decorative icon is dropped to keep both on the first screen.
+    private var accessibilitySizeContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(title)
+                    .font(.title2.bold())
+                    .foregroundStyle(Color.pfTextPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                addSpoolButton {
+                    Label("Add Spool", systemImage: "plus.circle")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                Text(description)
+                    .foregroundStyle(Color.pfTextSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button { dismiss() } label: {
+                Text("Done")
+                    .font(.body)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .tint(Color.pfTextPrimary)
+            .accessibilityIdentifier("scan.unrecognized.done")
+            .padding()
+            .background(.background)
+            .overlay(alignment: .top) { Divider() }
+        }
+    }
+
+    private func addSpoolButton<Content: View>(@ViewBuilder label: () -> Content) -> some View {
+        Button(action: onAddSpool, label: label)
+            .buttonStyle(.borderedProminent)
+            .tint(Color.pfButtonPrimary)
+            .foregroundStyle(Color.pfButtonPrimaryText)
+            .accessibilityIdentifier("scan.unrecognized.addSpool")
     }
 }

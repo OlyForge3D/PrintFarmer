@@ -92,7 +92,7 @@
     "@fontsource/inter": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
     "@fontsource/merriweather-sans": "5.3.0",
-    "@fontsource/nunito-sans": "5.3.0",
+    "@fontsource/nunito-sans": "5.3.1",
     "@fontsource/rajdhani": "5.3.0",
     "@fontsource/space-grotesk": "5.3.0",
     "@playwright/test": "^1.65.2",

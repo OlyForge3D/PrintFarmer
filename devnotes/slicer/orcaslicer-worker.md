@@ -28,9 +28,9 @@ Shared variables are defined centrally in `docs/slicer/worker-environment.md` (a
 | (Host port mapping)        | External host port via compose           | 8081 -> 8080 (example)           |
 | `Worker__OrcaSlicerPath`   | Orca binary path override                | `/usr/local/bin/orcaslicer`      |
 | `Worker__WorkingDirectory` | Temp working dir for jobs                | `/app/temp`                      |
-| `Worker__StorageEndpoint`  | API endpoint for artifact uploads        | `http://api:5245` (compose net)  |
+| `SlicerApi__BaseUrl`       | API base URL for registration, job claims, progress, model downloads and artifact uploads | `http://api:5245` (image default) |
+| `Worker__StorageEndpoint`  | Legacy registration-only fallback (after `SlicerApi__BaseUrl` and `SlicerRegistry__ApiBaseUrl`); not used for uploads | `http://api:5245` (image default; shadowed) |
 | `Worker__MaxConcurrentJobs`| Maximum concurrent slicing jobs          | `1`                              |
-| `ConnectionStrings__Redis` | Redis connection (job queue, pub/sub)    | `redis:6379` in compose / local  |
 
 ### Worker Registration Variables (New - Phase 3)
 
@@ -51,7 +51,7 @@ The worker now registers itself with the central slicer registry API on startup:
 | Path       | Purpose                    |
 | ---------- | -------------------------- |
 | `/healthz` | Liveness (fast)            |
-| `/ready`   | Readiness (includes Redis) |
+| `/ready`   | Readiness (binary, profiles) |
 
 ## Build & Run (Standalone)
 
@@ -62,9 +62,8 @@ docker build -f Dockerfile.orcaslicer -t printfarmer/orcaslicer-worker .
 
 # Run (example)
 docker run --rm -p 8081:8080 \
-  -e ConnectionStrings__Redis=host.docker.internal:6379 \
   -e WorkerAuth__SharedKey='<bootstrap-secret>' \
-  -e Worker__StorageEndpoint=http://host.docker.internal:5245 \
+  -e SlicerApi__BaseUrl=http://host.docker.internal:5245 \
   printfarmer/orcaslicer-worker
 ```
 

@@ -58,6 +58,7 @@ struct NotificationsView: View {
                     }
                     .accessibilityIdentifier("notifications.retry")
                 }
+                .unavailableContentScrollHost()
             } else if viewModel.notifications.isEmpty {
                 EmptyStateView(
                     icon: "bell.slash",

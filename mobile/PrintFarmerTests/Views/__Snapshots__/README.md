@@ -8,10 +8,9 @@ detects, stability rationale, and why existing focused assertions are not enough
 Test fixture reachability is not production reachability.
 
 The complete strict-image inventory at the start of #3526 was **8 cases /
-16 PNGs** (each case had one iPhone and one iPad reference). It is now **1 case /
-2 PNGs**, an **87.5% reduction** in both mandatory comparisons and stored images.
-Across both host-family runs that is 16 -> 2 comparison executions. No reference
-was re-recorded and no precision was changed.
+16 PNGs** (each case had one iPhone and one iPad reference). #3526 reduced it
+to **1 case / 2 PNGs**; #4318 removed that last case, so no strict pixel golden
+remains. No reference was re-recorded and no precision was changed.
 
 | Previous case | Reachability / stability | Unique regression value and decision |
 | --- | --- | --- |
@@ -22,7 +21,7 @@ was re-recorded and no precision was changed.
 | `test_snapshot_disabledState_printerStarting` | Unreachable setup banner, not current Control/Tune; volatile copy. | **Replace** with `test_instrumentPanel_activeJobsGateTuneAndOmitHeatersRegardlessOfCapability`: starting disables Tune; printing/paused select Tune with only Speed, Flow and babystep. Heater actions never render during a job, even with active-print heat support. |
 | `test_snapshot_lockoutBanner_printingState` | Same unreachable banner; redundant disabled-state pixels. | **Replace** with the active-job matrix plus production native Move/Heat/Tune selection and enablement assertions. No compatibility requirement justifies keeping either legacy banner golden. |
 | `test_controlSensorRows` | `PrinterSensorControlRows` is mounted by production Tune; actively evolving composition. | **Replace** pixels with named 44pt targets, bounds, accessible names, fan/read-only exclusion, exact chamber target dispatch, and absent actions for unsupported/offline/missing readings. |
-| `test_snapshot_printerDetailBorderedDestructiveControls_darkMode` | Stable shared chrome; production `PrinterDetailView` filament action mounts `.eject`. | **Retain** unchanged: dark contrast, destructive tint, icon/title/border and sibling spacing are visual properties. `.cancel` is a synthetic style variant, not the current Cancel UI. Action tests cover state/dispatch. |
+| `test_snapshot_printerDetailBorderedDestructiveControls_darkMode` | Retained by #3526 on the mistaken belief that production `PrinterDetailView` mounted `.eject`; it never did, and `.cancel` was a synthetic style variant. | **Removed** in #4318 together with `PrinterDetailBorderedDestructiveButton` and the unreachable eject API. No production caller, so no golden. |
 
 `PrinterDetailView` mounts `PrinterInstrumentPanelControls`. The legacy
 `PrinterControlsSection` and `PrinterSetupControlsContent` views were deleted in
@@ -65,34 +64,35 @@ Control screen. For full-screen provenance use the existing
 `PrintFarmerUITests/PrinterDetailPanelsUITests.swift`; they navigate the real
 detail host with demo/mock data and do not use PNG comparisons.
 
-SnapshotTesting derives the retained reference path from its source file:
+SnapshotTesting derives a reference path from its source file; a future golden
+for this suite, if justified under the policy above, would live in:
 
 ```text
 mobile/PrintFarmerTests/Views/__Snapshots__/PrinterDetailControlsSnapshotTests/
 ```
 
-The component fixtures use the same iPhone 13 layout on both test hosts.
-iPhone references use the default `.1.png` suffix (1170×2532 pixels at 3×);
-iPad references use `.iPad.png` (780×1688 pixels at 2×). UIKit/SwiftUI
-rasterization and safe-area behavior differ by host family even when the
-snapshot layout and display-scale traits are overridden, so each family needs
-its own strict pixel reference. These are component tests, not iPad full-screen
-layout or UI tests.
+Such a golden would render its component fixture at the same iPhone 13 layout on
+both test hosts: the iPhone reference with the default `.1.png` suffix (1170×2532
+pixels at 3×) and the iPad reference with `.iPad.png` (780×1688 pixels at 2×).
+UIKit/SwiftUI rasterization and safe-area behavior differ by host family even when
+the snapshot layout and display-scale traits are overridden, so each family would
+need its own strict pixel reference. Component goldens are not iPad full-screen
+layout or UI tests. The SnapshotTesting package stays linked to the test target
+for that purpose, although no test imports it today.
 
 `PrinterSensorsSnapshotTests` is a historical class name, now containing focused
 sensor contracts only. It has no reference directory.
 
 ## Regenerating
 
+No golden currently exists; these steps apply to any future golden.
 Baselines are SDK-sensitive. Generate them with Xcode 27.2 build 27B52 and the approved
 standard iOS 27.2 (24B8117) simulator runtime. PR CI uses the `xcode-27` arm64 runner
 image, where that runtime is preinstalled. Select the simulator with the
 same workflow steps and preference variables used by
 `.github/workflows/ios-pr-ci.yml`, then run only the affected snapshot test
-class (`PrinterDetailControlsSnapshotTests`).
-The shared host helper forces `.light`; the dedicated destructive-button
-snapshot selects `.dark` explicitly, so host appearance cannot change the
-Controls references.
+class (`PrinterDetailControlsSnapshotTests`). Pin the appearance explicitly in
+the test so host appearance cannot change the reference.
 
 1. Run the full affected snapshot class and inspect reference/actual/difference
    attachments. Identify which baselines reflect an intentional approved change,
@@ -102,9 +102,9 @@ Controls references.
 3. Inspect the regenerated PNGs for that device family in the directory above.
    Recording deliberately fails with a reminder to turn recording off.
 4. Remove `record: true`.
-5. Run the affected golden and contract selectors again; the single golden and
-   relevant layout/lifecycle assertions must pass with zero skips before
-   committing the PNGs.
+5. Run the affected golden and contract selectors again; the golden and relevant
+   layout/lifecycle assertions must pass with zero skips before committing the
+   PNGs.
 
 Do not accept baselines generated with a different Xcode, runtime, device
 resolver preference, display scale, or locale.

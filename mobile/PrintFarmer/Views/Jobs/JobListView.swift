@@ -125,6 +125,7 @@ struct JobListView: View {
                         retryTask = Task { await viewModel.loadJobs() }
                     }
                 }
+                .unavailableContentScrollHost()
             } else if !viewModel.hasAnyJobs && !hasFeedback {
                 EmptyStateView(
                     icon: "tray",
@@ -148,32 +149,23 @@ struct JobListView: View {
         }
         .tabFullScreenSheet(isPresented: $showsJobHistory) {
             NavigationStack(path: $historyNavigationPath) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(spacing: 0) {
-                            HStack {
-                                Spacer()
-                                jobHistoryDoneButton
-                            }
-                            .padding(.horizontal)
-                            jobHistoryContent
-                        }
-                    } else {
-                        jobHistoryContent
+                // Done stays in the content at every size (#4166). As a toolbar
+                // item on iOS 27.2 it either reports only its title's bounds or,
+                // when the whole 44 pt button is hosted, its frame takes in the
+                // glass bar-item background and the contrast audit reports Done.
+                VStack(spacing: 0) {
+                    HStack {
+                        Spacer()
+                        jobHistoryDoneButton
                     }
+                    .padding(.horizontal)
+                    jobHistoryContent
                 }
                 .navigationTitle("Job History")
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: AppDestination.self) { destination in
                     destinationView(for: destination)
                         .environment(\.compactSheetRouter, compactSheetRouter)
-                }
-                .toolbar {
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        ToolbarItem(placement: .confirmationAction) {
-                            jobHistoryDoneButton
-                        }
-                    }
                 }
             }
             .accessibilityIdentifier("jobList.history")
@@ -211,6 +203,7 @@ struct JobListView: View {
                 .font(.body)
                 .foregroundStyle(Color.pfTextPrimary)
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(ActionButtonStyle())
         .accessibilityIdentifier("jobList.history.done")
@@ -696,7 +689,13 @@ struct JobListView: View {
 
     private func recentFailureRow(_ item: QueueHistoryEntry) -> some View {
         let jobID = UUID(uuidString: item.id)
-        return HStack(alignment: .top, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 12) {
+        // At accessibility sizes a trailing Retry cannot shrink, so it ran off
+        // screen and squeezed the row taller than the space below the pinned
+        // header. Stack it under the row like the active and queued rows.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        return layout {
             recentFailureNavigationLink(item, id: jobID)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)

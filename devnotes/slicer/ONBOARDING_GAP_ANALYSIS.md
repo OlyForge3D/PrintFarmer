@@ -1,5 +1,7 @@
 # OrcaSlicer Onboarding Implementation Gap Analysis
 
+> **Historical snapshot (October 2025) — obsolete.** Workers no longer use Redis. They claim jobs from the SQL-backed API queue via `POST /api/slice/claim` (`HttpJobPollerService`). Do not use the Redis descriptions below as current guidance.
+
 **Generated**: October 19, 2025  
 **Branch**: feature/orcaslicer-reimplementation  
 **Analysis Scope**: Complete codebase evaluation against orcaslicer-onboarding-plan.md

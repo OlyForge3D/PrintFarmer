@@ -85,7 +85,8 @@ Visual tree showing the inheritance chain.
 ## Integration Example
 
 ```tsx
-import { ProfileDetailView, ProfileInheritanceTree } from '@/features/slicer/components/detail';
+import { ProfileDetailView } from '@/features/slicer/components/detail/ProfileDetailView';
+import { ProfileInheritanceTree } from '@/features/slicer/components/detail/ProfileInheritanceTree';
 
 function ProfileDetailsPage({ profileId }: { profileId: string }) {
   const { data: profile } = useProcessProfile(profileId);

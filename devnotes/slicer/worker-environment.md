@@ -10,14 +10,13 @@ This reference lists environment variables common to all per-engine slicing work
 ## Connectivity
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `ConnectionStrings__Redis` | Yes (for distributed slicing) | (none) | Redis endpoint used for job queue operations and status pub/sub. |
-| `Worker__StorageEndpoint` | Yes | `http://api:5245` (compose) | Base URL of API / storage service for artifact upload callbacks (e.g. G-code). |
+| `SlicerApi__BaseUrl` | Yes | None in code; the OrcaSlicer image ships `http://api:5245` | API base URL for registration, job claims (`POST /api/slice/claim`), progress, model downloads and artifact uploads. If unset, each reader falls back differently: claims use `Worker__ApiBaseUrl`, then `WORKER_API_BASE_URL`, then `http://localhost:5245`; progress uses `Worker__ApiBaseUrl` then `http://api:5245`; registration uses `SlicerRegistry__ApiBaseUrl`, then `Worker__StorageEndpoint`, then `http://api:5245`; the slicing pipeline uses `Worker__ApiBaseUrl`, then `WORKER_API_BASE_URL`, and otherwise fails. |
+| `Worker__StorageEndpoint` | No | OrcaSlicer image ships `http://api:5245` (shadowed) | Legacy registration-only fallback. Not used for artifact uploads; prefer `SlicerApi__BaseUrl`. |
 
-## Worker Identity & Queueing
+## Worker Identity & Workspace
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `Worker__InstanceId` | No | Auto-generated GUID (random per process) | Stable identity used to upsert the worker/service record on redeploy instead of creating a duplicate (issue #1528); always issued a fresh API key regardless of match. Must be distinct per worker — `deploy-docker.sh` sets it automatically (single deployments via `ORCA_WORKER_INSTANCE_ID`; scaled deployments get a literal value per generated service block, issue #1847). See "Redeploy identity" below for how the registry keeps this usable across a graceful shutdown. |
-| `Worker__QueueName` | Yes | (engine-specific initializer) | Redis list / stream / queue name from which jobs are consumed. Distinct per engine. |
 | `Worker__WorkingDirectory` | No | `/app/temp` | Scratch space for slicing operations; periodically cleaned. |
 
 ### Redeploy identity
@@ -82,11 +81,9 @@ All workers listen *internally* on port 8080. External port exposure is controll
 Change the host port by updating compose or deployment manifests—do not change the internal port unless you also update health check paths and service definitions.
 
 ## Minimal Required Set (Typical Deployment)
-At minimum set:
+At minimum set `SlicerApi__BaseUrl`; every worker-to-API call (registration, claims, progress, downloads, uploads) uses it:
 ```
-ConnectionStrings__Redis=redis:6379
-Worker__StorageEndpoint=http://api:5245
-Worker__QueueName=<engine-queue-name>
+SlicerApi__BaseUrl=http://api:5245
 ```
 Optional but recommended:
 ```
@@ -95,7 +92,6 @@ Logging__LogLevel__Default=Information
 ```
 
 ## Validation Checklist
-- Redis reachable
 - API storage endpoint resolves & returns 200 on health
 - Working directory writable
 - Engine binary executable (or auto-detect succeeds)
