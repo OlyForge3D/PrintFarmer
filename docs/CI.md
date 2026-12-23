@@ -78,8 +78,8 @@ UI work gets complementary checks rather than a user-prompted cleanup:
   current-head `design-reviewer` verdict after Impeccable critique and audit.
   Design approval supplements, never replaces, the risk-routed code reviewers.
 - Before opening a rendered-UI PR, including a draft, the author starts the app
-  locally and attaches desktop/mobile browser screenshots and available native
-  simulator captures under the canonical
+  locally and attaches desktop/mobile browser screenshots and available local
+  native simulator captures under the canonical
   [UI visual evidence](../.github/copilot-instructions.md#ui-visual-evidence)
   requirement. Record source SHA and capture context, disclose unavailable native
   tooling, and refresh captures when their UI changes. Policy/tooling-only work
@@ -443,8 +443,8 @@ may not be. These checks reduce omissions, not guarantee good design.
 
 ## iOS toolchain
 
-The iOS PR unit and XCUI jobs, both live-sensor proofs and the visual
-accessibility catalog use GitHub's
+The iOS PR unit and XCUI jobs, both live-sensor proofs and the manually
+dispatched visual and accessibility catalog use GitHub's
 [`xcode-27` arm64 image](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md).
 They select `/Applications/Xcode_27.2.app` explicitly, then run the shared
 resolver with `--verify-toolchain` to require macOS 27.x and Xcode 27.2
@@ -456,6 +456,16 @@ confirmed image `20261123.0387.2`, macOS 27.0.1 and that exact Xcode. Retained
 `runtimes.json` evidence from live-sensor run
 [49532300322](https://github.com/OlyForge3D/PrintFarmer/actions/runs/49532300322)
 records the preinstalled iOS 27.2 runtimes described below.
+
+The catalog reporting contract and iPhone/iPad capture jobs run outside PR CI.
+Dispatch them only when needed:
+
+```bash
+gh workflow run ios-ui-coverage.yml -R OlyForge3D/PrintFarmer --ref development
+```
+
+The catalog run does not replace local simulator screenshots for rendered iOS
+changes. Required iOS PR checks are unchanged.
 
 Use `resolve-ios-simulator.sh --udid` locally for the same test policy.
 Passing a UDID directly to `run-tests.py` bypasses that preflight.

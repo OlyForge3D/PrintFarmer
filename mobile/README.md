@@ -730,7 +730,10 @@ state-inventory blockers remain explicit. New adapters are candidates,
 not native execution evidence. A captured image and passing audit
 do not promote an entire broad row to covered. See each row's `reason`.
 
-The separate `ios-ui-coverage.yml` check runs on `xcode-27` with Xcode 27.2
+The separate `ios-ui-coverage.yml` workflow runs only by
+[manual dispatch](../docs/CI.md#ios-toolchain), not on PRs. Native visual evidence
+for rendered PR changes still comes from local simulator captures when available.
+The catalog runs on `xcode-27` with Xcode 27.2
 (27B52), the iOS 27.2 (24B8117) render profile, the shared `--udid` resolver
 policy, and the existing isolated UI-test bootstrap. It selects only
 `PrintFarmerUITests/CatalogVisualAccessibilityUITests` and

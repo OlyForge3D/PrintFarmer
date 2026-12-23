@@ -608,9 +608,10 @@ normal UI-only scope resumes without a separate permissive status.
 Before opening a PR (including a draft) that changes rendered UI, the author
 must start the affected app locally and capture the changed surfaces. Web
 evidence requires browser screenshots at desktop and mobile widths. Native
-iOS evidence requires simulator screenshots when a simulator is available;
+iOS evidence requires local simulator screenshots when a simulator is available;
 otherwise record the unavailable host/toolchain and the unverified surfaces,
-not a substitute web screenshot. A missing required web capture blocks opening
+not a substitute web screenshot. The manual iOS visual and accessibility catalog
+is separate from PR evidence. A missing required web capture blocks opening
 the UI PR. Attach the screenshots to the PR and identify the full source SHA,
 route or screen, viewport or device, appearance, relevant state and observed
 limitations. Use safe local test data; omit credentials and identifying farm
