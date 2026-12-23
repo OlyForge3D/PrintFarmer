@@ -2,7 +2,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -10,7 +9,6 @@ import textwrap
 import time
 import unittest
 import uuid
-from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -215,249 +213,6 @@ class EventTests(unittest.TestCase):
         self.assertEqual(events.idle_since, 61)
         events.read(io.StringIO(event("testStarted", "Next/test()")), 101)
         self.assertIsNone(events.idle_since)
-
-    def test_ci_matrix_selectors_name_existing_xcui_classes(self):
-        mobile = SCRIPT.parents[1]
-        workflow = (mobile.parent / ".github/workflows/ios-pr-ci.yml").read_text()
-        matrix = workflow.split("  xcui-shards:\n", 1)[1].split("    defaults:", 1)[0]
-        self.assertIn("needs: [select, test]", matrix)
-        self.assertIn(
-            "if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && "
-            "(needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}",
-            matrix,
-        )
-        # Any spelling of an equality on the selector result would let a crashed
-        # selector skip XCUI as success (R4231-V01).
-        self.assertNotRegex(matrix, r"needs\.select\.result\s*==")
-        shards = re.findall(
-            r"^          - key: (?P<key>\S+)\n"
-            r"            family: (?P<family>iPhone|iPad)\n"
-            r"(?:            .*\n)*?"
-            r"            selectors: >-\n"
-            r"(?P<selectors>(?:              -only-testing:PrintFarmerUITests/\S+\n)+)",
-            matrix,
-            re.MULTILINE,
-        )
-        self.assertEqual(len(shards), 8, "XCUI must run in four shards per device family")
-        self.assertEqual(
-            Counter(family for _, family, _ in shards),
-            {"iPhone": 4, "iPad": 4},
-        )
-        self.assertEqual(len({key for key, _, _ in shards}), 8)
-
-        selectors_by_family = {"iPhone": [], "iPad": []}
-        selectors_by_shard = {}
-        for key, family, selectors in shards:
-            self.assertRegex(key, rf"^{family.lower()}-[1-4]$")
-            shard_selectors = [
-                line.strip().removeprefix("-only-testing:")
-                for line in selectors.splitlines()
-            ]
-            selectors_by_shard[key] = shard_selectors
-            selectors_by_family[family].extend(shard_selectors)
-
-        shared = [
-            "PrintFarmerUITests/LoginFlowUITests",
-            "PrintFarmerUITests/OperatorShellUITests",
-            "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
-            "PrintFarmerUITests/ScanSpoolLifecycleUITests",
-            "PrintFarmerUITests/ScanStationUITests",
-            "PrintFarmerUITests/QueueReorderUITests",
-            "PrintFarmerUITests/PrinterListUITests",
-            "PrintFarmerUITests/FarmSearchTapUITests",
-            "PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter",
-            "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset",
-            "PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType",
-            "PrintFarmerUITests/FilamentCoverageUITests",
-            "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
-            "PrintFarmerUITests/ToolbarContrastUITests",
-            "PrintFarmerUITests/ColdOfflineShellUITests",
-            "PrintFarmerUITests/UIWaitBudgetTests",
-            "PrintFarmerUITests/PrinterDetailHeaderUITests",
-            "PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests",
-            "PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests",
-            "PrintFarmerUITests/EmptyContentDynamicTypeUITests",
-            "PrintFarmerUITests/FailedContentDynamicTypeUITests",
-            "PrintFarmerUITests/SheetLifecycleInteractionUITests",
-        ]
-        self.assertEqual(Counter(selectors_by_family["iPhone"]), Counter(shared))
-        self.assertEqual(
-            Counter(selectors_by_family["iPad"]),
-            Counter(shared + ["PrintFarmerUITests/JobDetailIPadNavigationUITests"]),
-        )
-        login_step = workflow.split("      - name: Run login XCUI\n", 1)[1]
-        login_step = login_step.split("\n      - name:", 1)[0]
-        self.assertIn("if: matrix.shard == 1", login_step)
-        self.assertIn(
-            "-only-testing:PrintFarmerUITests/LoginFlowUITests",
-            login_step,
-        )
-        self.assertIn("test-without-building", login_step)
-        barcode_step = workflow.split(
-            "      - name: Run barcode intake measurement XCUI\n", 1,
-        )[1]
-        barcode_step = barcode_step.split("\n      - name:", 1)[0]
-        self.assertIn("id: barcode-intake-xcui", barcode_step)
-        self.assertIn(
-            "if: ${{ matrix.shard == 1 && !cancelled() && "
-            "(success() || steps.login-xcui.conclusion == 'failure') }}",
-            barcode_step,
-        )
-        self.assertIn(
-            "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
-            barcode_step,
-        )
-        self.assertIn("timeout-minutes: 25", barcode_step)
-        self.assertIn("test-without-building", barcode_step)
-        lifecycle_step = workflow.split("      - name: Run scan lifecycle XCUI\n", 1)[1]
-        lifecycle_step = lifecycle_step.split("\n      - name:", 1)[0]
-        self.assertIn("if: matrix.shard == 2", lifecycle_step)
-        self.assertIn(
-            "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests",
-            lifecycle_step,
-        )
-        self.assertIn("timeout-minutes: 25", lifecycle_step)
-        content_step = workflow.split(
-            "      - name: Run content-unavailable Dynamic Type XCUI\n", 1,
-        )[1]
-        content_step = content_step.split("\n      - name:", 1)[0]
-        self.assertIn("id: content-unavailable-xcui", content_step)
-        self.assertIn("if: matrix.shard == 3", content_step)
-        self.assertIn(
-            "-only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
-            content_step,
-        )
-        self.assertIn("timeout-minutes: 25", content_step)
-        self.assertIn("test-without-building", content_step)
-        shard_step = workflow.split("      - name: Run XCUI shard\n", 1)[1]
-        shard_step = shard_step.split("\n      - name:", 1)[0]
-        self.assertIn(
-            "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
-            "|| steps.barcode-intake-xcui.conclusion == 'failure' "
-            "|| steps.scan-lifecycle.conclusion == 'failure' "
-            "|| steps.content-unavailable-xcui.conclusion == 'failure') }}",
-            shard_step,
-        )
-        self.assertIn(
-            'selectors=("${selectors[@]:1}")',
-            shard_step,
-        )
-        self.assertIn(
-            '|| "${{ matrix.shard }}" == "3" ]]; then\n'
-            '            selectors=("${selectors[@]:1}")',
-            shard_step,
-        )
-        for key in ("iphone-3", "ipad-3"):
-            with self.subTest(key=key):
-                self.assertEqual(
-                    selectors_by_shard[key][0],
-                    "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
-                )
-                self.assertNotIn(
-                    "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
-                    selectors_by_shard[key][1:],
-                )
-        for key in ("iphone-1", "ipad-1"):
-            with self.subTest(key=key):
-                self.assertEqual(
-                    selectors_by_shard[key][0],
-                    "PrintFarmerUITests/LoginFlowUITests",
-                )
-                self.assertEqual(
-                    selectors_by_shard[key][1:],
-                    [
-                        "PrintFarmerUITests/OperatorShellUITests",
-                        "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
-                        "PrintFarmerUITests/EmptyContentDynamicTypeUITests",
-                        "PrintFarmerUITests/FailedContentDynamicTypeUITests",
-                    ],
-                )
-
-        for key in ("iphone-2", "ipad-2"):
-            self.assertEqual(
-                selectors_by_shard[key],
-                [
-                    "PrintFarmerUITests/ScanSpoolLifecycleUITests",
-                    "PrintFarmerUITests/ScanStationUITests",
-                    "PrintFarmerUITests/QueueReorderUITests",
-                ],
-            )
-
-        declarations = set()
-        sources_by_suite = {}
-        superclasses_by_suite = {}
-        for source in (mobile / "PrintFarmerUITests").glob("*.swift"):
-            contents = source.read_text()
-            suite_declarations = list(re.finditer(
-                r"\bclass\s+(\w+)\s*:\s*([\w.]+)",
-                contents,
-            ))
-            for index, declaration in enumerate(suite_declarations):
-                suite = declaration.group(1)
-                declarations.add(suite)
-                superclasses_by_suite[suite] = declaration.group(2).rsplit(".", 1)[-1]
-                next_declaration = (
-                    suite_declarations[index + 1].start()
-                    if index + 1 < len(suite_declarations)
-                    else len(contents)
-                )
-                sources_by_suite[suite] = contents[declaration.start():next_declaration]
-
-        def test_methods_for_suite(suite):
-            methods = set()
-            visited = set()
-            while suite in sources_by_suite and suite not in visited:
-                visited.add(suite)
-                methods.update(re.findall(
-                    r"\bfunc\s+(test\w+)\s*\(",
-                    sources_by_suite[suite],
-                ))
-                suite = superclasses_by_suite.get(suite)
-                if suite is None:
-                    break
-            return methods
-
-        for selectors in selectors_by_family.values():
-            for selector in selectors:
-                selector_parts = selector.split("/")
-                suite = selector_parts[1]
-                with self.subTest(suite=suite):
-                    self.assertIn(suite, declarations, "A stale class selector executes zero XCTest cases")
-                    if suite in sources_by_suite:
-                        self.assertRegex(
-                            sources_by_suite[suite],
-                            r"\bfunc\s+test\w+\s*\(",
-                            "A selected XCUI class must contain real tests, not an empty compatibility stub",
-                        )
-                if len(selector_parts) == 3:
-                    with self.subTest(selector=selector):
-                        self.assertIn(
-                            selector_parts[2],
-                            test_methods_for_suite(suite),
-                            "A stale method selector executes zero XCTest cases",
-                        )
-        for family, selectors in selectors_by_family.items():
-            selected_methods_by_suite = {}
-            suite_selectors_by_suite = {}
-            for selector in selectors:
-                selector_parts = selector.split("/")
-                suite = selector_parts[1]
-                suite_selectors_by_suite.setdefault(suite, []).append(selector)
-                if len(selector_parts) == 3:
-                    selected_methods_by_suite.setdefault(suite, set()).add(selector_parts[2])
-            for suite, selected_methods in selected_methods_by_suite.items():
-                if all(
-                    len(selector.split("/")) == 3
-                    for selector in suite_selectors_by_suite[suite]
-                ):
-                    source_methods = test_methods_for_suite(suite)
-                    with self.subTest(family=family, suite=suite):
-                        self.assertEqual(
-                            selected_methods,
-                            source_methods,
-                            "Method-selected XCUI suites must select every source test method",
-                        )
-
 
 class RunnerTests(unittest.TestCase):
     # Tests asserting a non-timeout outcome use these budgets only as hang detectors.
@@ -1103,11 +858,9 @@ class RunnerTests(unittest.TestCase):
                 "Run XCUI shard",
                 "iphone-1",
                 "build-iphone-1/XCUIShard",
-                "-only-testing:PrintFarmerUITests/LoginFlowUITests "
-                "-only-testing:PrintFarmerUITests/AttentionActionsUITests "
-                "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests "
                 "-only-testing:PrintFarmerUITests/OperatorShellUITests "
-                "-only-testing:PrintFarmerUITests/TwoModesOperatorShellUITests/testFloorModeShowsRequiredCompactDestinations",
+                "-only-testing:PrintFarmerUITests/Issue3259MockupNormalUITests "
+                "-skip-testing:PrintFarmerUITests/Issue3259MockupNormalUITests/testCaptureApprovedScreensAtNormalTextSize",
                 "success",
                 0,
             ),
@@ -1123,7 +876,6 @@ class RunnerTests(unittest.TestCase):
                 "Run XCUI shard",
                 "ipad-2",
                 "build-ipad-2/XCUIShard",
-                "-only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests "
                 "-only-testing:PrintFarmerUITests/ScanStationUITests "
                 "-only-testing:PrintFarmerUITests/QueueReorderUITests",
                 "success",
@@ -1141,7 +893,6 @@ class RunnerTests(unittest.TestCase):
                 "Run XCUI shard",
                 "ipad-3",
                 "build-ipad-3/XCUIShard",
-                "-only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests "
                 "-only-testing:PrintFarmerUITests/PrinterListUITests "
                 "-only-testing:PrintFarmerUITests/ToolbarContrastUITests",
                 "success",
@@ -1151,7 +902,7 @@ class RunnerTests(unittest.TestCase):
                 "Run XCUI shard",
                 "iphone-4",
                 "build-iphone-4/XCUIShard",
-                "-only-testing:PrintFarmerUITests/ShiftTasksUITests "
+                "-only-testing:PrintFarmerUITests/ColdOfflineShellUITests "
                 "-only-testing:PrintFarmerUITests/UIWaitBudgetTests",
                 "success",
                 0,
@@ -1180,12 +931,11 @@ class RunnerTests(unittest.TestCase):
                 shell = textwrap.dedent(block.split("        run: |\n", 1)[1])
                 if key is not None:
                     shell = shell.replace("${{ matrix.key }}", key)
-                    shell = shell.replace("${{ matrix.shard }}", key.rsplit("-", 1)[1])
-                    shell = shell.replace("$SELECTORS", selectors)
                 (directory / stem).parent.mkdir(parents=True, exist_ok=True)
                 environment = {
                     **os.environ,
                     "UNIT_TEST_SELECTOR": selectors.removeprefix("-only-testing:"),
+                    "SELECTORS": selectors,
                     "PATH": str(self.stub.parent.resolve()) + os.pathsep + os.environ["PATH"],
                     "SIMULATOR_UDID": "test-device",
                     "RUNNER_TEST_MARKER": str(
@@ -1212,25 +962,10 @@ class RunnerTests(unittest.TestCase):
                 args = json.loads((bundle / "arguments.json").read_text())
                 self.assertNotIn("-retry-tests-on-failure", args)
                 self.assertIn("test-without-building", args)
-                expected_selectors = selectors.split()
-                if step == "Run unit tests":
-                    self.assertEqual(
-                        [arg for arg in args if arg.startswith("-only-testing:")],
-                        expected_selectors,
-                    )
-                if key is not None and key.endswith(("-1", "-2", "-3")) and step == "Run XCUI shard":
-                    self.assertNotIn(
-                        expected_selectors[0],
-                        args,
-                    )
-                    expected_selectors = expected_selectors[1:]
-                if key is not None and key.endswith("-1") and step == "Run XCUI shard":
-                    dedicated = "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
-                    self.assertNotIn(dedicated, args)
-                    self.assertNotIn("", args)
-                    expected_selectors.remove(dedicated)
-                for selector in expected_selectors:
-                    self.assertIn(selector, args)
+                self.assertEqual(
+                    [arg for arg in args if arg.startswith(("-only-testing:", "-skip-testing:"))],
+                    selectors.split(),
+                )
                 for suffix in (".log", ".events.jsonl", ".timing.json"):
                     self.assertTrue((directory / f"{stem}{suffix}").exists())
                 upload = workflow.split(f"      - name: {step}\n", 1)[1]

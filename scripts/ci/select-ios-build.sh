@@ -52,7 +52,7 @@ set -uo pipefail
 # scripts/ci/select-dotnet-tests.sh `is_api_wire_contract_input` forces
 # Farm.Web.Api.Tests for the same paths. test-select-ios-build.sh checks that
 # coupling with representative paths; keep both path lists in step by hand.
-IOS_RELEVANT_PATHS_RE='^(fixtures/wire-contracts/(manifest\.json|api/.*\.json)$|\.github/workflows/(ios-pr-ci|ci|testflight-beta)\.yml$|scripts/ci/resolve-ios-simulator\.sh$|scripts/ci/boot-ios-simulator\.sh$|scripts/ci/test-resolve-ios-simulator\.sh$|scripts/ci/select-ios-build\.sh$|scripts/ci/tests/test-select-ios-build\.sh$|scripts/ci/tests/test-ios-distribution-workflows\.mjs$|scripts/ci/tests/test-ios-pr-ci-routing\.mjs$|\.nvmrc$|package\.json$|package-lock\.json$)'
+inputs_file="$(dirname "${BASH_SOURCE[0]}")/ios-build-inputs.regex"
 
 should_run=true
 reason="non-pull_request event — running full iOS build"
@@ -121,6 +121,22 @@ if [[ "${EVENT_NAME:-}" == "pull_request" ]]; then
         failure="diff failed — running full iOS build to be safe"
       fi
       [[ -n "$diff_out" ]] && rm -f "$diff_out"
+    fi
+
+    # Share the non-mobile iOS build inputs with the XCUI selector. An
+    # unreadable or invalid pattern must not green-light an unbuilt PR.
+    if [[ -z "$failure" ]]; then
+      if ! IFS= read -r IOS_RELEVANT_PATHS_RE < "$inputs_file" || [[ -z "$IOS_RELEVANT_PATHS_RE" ]]; then
+        failure="could not read iOS build input policy — running full iOS build to be safe"
+      else
+        regex_status=0
+        # Capture [[ =~ ]]'s distinct invalid-regex status, not just its truth value.
+        # shellcheck disable=SC2319
+        [[ '' =~ $IOS_RELEVANT_PATHS_RE ]] || regex_status=$?
+        if [[ "$regex_status" != 1 ]]; then
+          failure="invalid iOS build input policy — running full iOS build to be safe"
+        fi
+      fi
     fi
 
     if [[ -n "$failure" ]]; then
