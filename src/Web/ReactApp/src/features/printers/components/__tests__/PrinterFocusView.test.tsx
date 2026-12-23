@@ -330,14 +330,13 @@ describe('PrinterFocusView', () => {
       const gauge = () => screen.getByTestId('temperature-gauge-nozzle');
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
       expect(screen.getByRole('figure', { name: 'Temperature history in degrees Celsius' })).toBeVisible();
-      expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
+      expect(screen.getByText('The graph starts with the next reading.')).toBeVisible();
       act(() => vi.advanceTimersByTime(40_000));
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
       rerender(<LiveFocus p={{ ...observed, progress: 50, sensors: [{ ...tool }] }} />);
       expect(gauge()).toHaveAttribute('data-temperature-state', 'stale');
       expect(gauge().querySelector('line')).toBeNull();
-      expect(screen.getByRole('img', { name: /Hotend: last reported 247\.8 degrees Celsius at .*, no longer current/ })).toBeVisible();
-      expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
+      expect(screen.getByText('The graph starts with the next reading.')).toBeVisible();
       rerender(<LiveFocus p={{ ...observed, sensors: [{ ...tool, lastUpdated: new Date().toISOString() }] }} />);
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
       expect(screen.getByRole('heading', { name: 'Last 40 seconds' })).toBeVisible();

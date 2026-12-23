@@ -159,14 +159,14 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
           </div>
           <div className="flex min-w-0 flex-col justify-center border-t border-pf-border">
             <div className="grid auto-cols-fr grid-flow-col items-center">
-              {gauges.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />)}
+              {gauges.flatMap((g, i) => [
+                <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />,
+                // Additional nozzles sit beside the active one and look exactly like it.
+                ...(i === gauges.findIndex(n => n.kind === 'Nozzle') ? otherNozzles.map(o =>
+                  <TemperatureArcGauge key={o.id} telemetry={o} now={now} size="dense" testId="temperature-gauge-other-nozzle" />) : []),
+              ])}
               {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
             </div>
-            {otherNozzles.length > 0 && (
-              <ul aria-label="Additional nozzle readings" className="mt-0.5 flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:thin]">
-                {otherNozzles.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size="chip" />)}
-              </ul>
-            )}
           </div>
         </div>
       )}
