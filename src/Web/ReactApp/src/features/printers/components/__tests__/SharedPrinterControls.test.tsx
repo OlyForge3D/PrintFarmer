@@ -532,6 +532,26 @@ describe('shared command handlers', () => {
     expect(commands.turnOffHeaters).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['PCL while capabilities load or fail', 'PrusaConnectLocal', undefined, false],
+    ['PCL without discovered heater verbs', 'PrusaConnectLocal', {}, false],
+    ['PCL with discovered heater verbs', 'PrusaConnectLocal', { supportsHotendTemperature: true, supportsBedTemperature: true }, true],
+    ['PrusaLink while capabilities load', PrinterBackend.PrusaLink, undefined, true],
+  ] satisfies [string, string, Partial<PrinterBackendCapabilitiesDto> | undefined, boolean][])('gates heater edits and presets for %s', async (_label, backend, flags, allowed) => {
+    const pcl = { ...printer, state: 'Idle', backend: backend as PrinterBackend };
+    const caps = flags && { ...capabilities, backend: pcl.backend, ...flags };
+    const { result } = renderHook(() => usePrinterControls(pcl, caps), { wrapper: Wrapper });
+    const { temperatureProps } = result.current;
+    expect([temperatureProps.canSetTemperatures, temperatureProps.canCooldown,
+      temperatureProps.supportsHotendTemperature, temperatureProps.supportsBedTemperature]).toEqual(Array(4).fill(allowed));
+    await act(async () => {
+      await temperatureProps.onApplyPreset('PLA');
+      await temperatureProps.onApplySingleHeaterPreset('bed', 'PLA');
+      await temperatureProps.onApplyPreset('cooldown');
+    });
+    expect(commands.setTemperatures).toHaveBeenCalledTimes(allowed ? 3 : 0);
+  });
+
   it('retains filament load/unload, extrusion direction and speed conversion', async () => {
     const { result, rerender } = renderHook(({ value }) => usePrinterControls(value, capabilities),
       { initialProps: { value: { ...printer, state: 'Idle' } }, wrapper: Wrapper });

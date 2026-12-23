@@ -8,7 +8,7 @@ import {
   UNKNOWN_CAPABILITIES_RETRY_MS,
   usePrinterBackendCapabilities,
 } from '@/common/hooks/useApi';
-import { useRefreshUnknownCapabilitiesOnReconnect } from '@/features/printers/hooks/useRefreshUnknownCapabilitiesOnReconnect';
+import { RECONNECT_CAPABILITIES_FOLLOW_UP_MS, useRefreshCapabilitiesOnReconnect } from '@/features/printers/hooks/useRefreshCapabilitiesOnReconnect';
 import { apiClient } from '@/services/api';
 import type { PrinterBackendCapabilitiesDto, PrinterMovementSupportStatus } from '@/types/api';
 
@@ -75,23 +75,37 @@ describe('usePrinterBackendCapabilities Unknown discovery retry', () => {
   });
 });
 
-describe('useRefreshUnknownCapabilitiesOnReconnect', () => {
-  it.each([
-    ['Unknown', 1],
-    ['Supported', 0],
-  ] as const)('invalidates capabilities when a printer with %s discovery returns online', (status, expected) => {
+describe('useRefreshCapabilitiesOnReconnect', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('re-reads on any return online and again after the server discovery cache expires', async () => {
     const client = new QueryClient();
-    const invalidate = vi.spyOn(client, 'invalidateQueries');
-    const byId = { p1: capabilities(status) };
-    const { rerender } = renderHook(
-      ({ isOnline }) => useRefreshUnknownCapabilitiesOnReconnect([{ id: 'p1', isOnline }], byId),
+    const invalidate = vi.spyOn(client, 'invalidateQueries').mockResolvedValue();
+    const { rerender, unmount } = renderHook(
+      ({ isOnline }) => useRefreshCapabilitiesOnReconnect([{ id: 'p1', isOnline }]),
       { wrapper: wrapperFor(client), initialProps: { isOnline: false } },
     );
     rerender({ isOnline: false });
     expect(invalidate).not.toHaveBeenCalled();
 
     rerender({ isOnline: true });
-    expect(invalidate).toHaveBeenCalledTimes(expected);
-    if (expected) expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.printerBackendCapabilities });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.printerBackendCapabilities });
+    rerender({ isOnline: true });
+    await advance(RECONNECT_CAPABILITIES_FOLLOW_UP_MS - 1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+
+    rerender({ isOnline: false });
+    rerender({ isOnline: true });
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    unmount();
+    await advance(RECONNECT_CAPABILITIES_FOLLOW_UP_MS);
+    expect(invalidate).toHaveBeenCalledTimes(3);
   });
 });

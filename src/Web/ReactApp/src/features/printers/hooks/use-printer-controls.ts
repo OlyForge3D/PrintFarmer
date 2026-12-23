@@ -18,6 +18,9 @@ import {
   getPresetTargets, temperatureTargetLimitError,
 } from '@/features/printers/constants/temperaturePresets';
 
+// Wire name of the Prusa Connect Local backend, which the shared PrinterBackend enum does not list.
+const PRUSA_CONNECT_LOCAL_BACKEND = 'PrusaConnectLocal';
+
 type ControlAction = 'pause' | 'resume' | 'cancel' | 'stop' | 'firmware-restart' | 'disable-motors';
 
 interface CancelTarget {
@@ -91,8 +94,11 @@ export function usePrinterControls(
   const canDisableMotorsNow = !motion.blocked && backendCapabilities?.supportsDisableMotors !== false && canDisableMotors(eligibility);
   const canExtrudeNow = isOnline && isEnabled && !isPrinting && !isShutdown && backendCapabilities?.supportsExtrusion === true;
 
-  const supportsHotendTemperature = backendCapabilities?.supportsHotendTemperature !== false;
-  const supportsBedTemperature = backendCapabilities?.supportsBedTemperature !== false;
+  // PCL heater verbs are discovered per device, so they stay disabled while capabilities load or fail.
+  const heatersRequireDiscovery = (printer?.backend as string | undefined) === PRUSA_CONNECT_LOCAL_BACKEND;
+  const heaterSupported = (flag?: boolean) => heatersRequireDiscovery ? flag === true : flag !== false;
+  const supportsHotendTemperature = heaterSupported(backendCapabilities?.supportsHotendTemperature);
+  const supportsBedTemperature = heaterSupported(backendCapabilities?.supportsBedTemperature);
   const hasWritableHeater = supportsHotendTemperature || supportsBedTemperature;
   const canSetTemperaturesNow = hasWritableHeater && canSetTemperatures(eligibility);
   // The dedicated shutdown command addresses all heaters; use targeted zeros for partial support.
