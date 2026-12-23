@@ -239,6 +239,18 @@ test('only the nightly development schedule and opt-in dispatch run full XCUI wi
   }
 });
 
+test('manual XCUI deduplicates separately from archive qualification and preserves PR concurrency', () => {
+  const group = context => pr.concurrency.group.replace(/\$\{\{[^}]+\}\}/g,
+    expression => evaluate(expression, context));
+  const ref = 'refs/heads/development';
+  const manual = full_xcui => group({ github: { event_name: 'workflow_dispatch', ref }, inputs: { full_xcui } });
+  assert.equal(pr.concurrency['cancel-in-progress'], true);
+  assert.equal(manual(false), `ios-pr-workflow_dispatch-${ref}`);
+  assert.equal(manual(true), `ios-pr-workflow_dispatch-xcui-${ref}`);
+  assert.equal(group({ github: { event_name: 'pull_request', head_ref: 'feature', ref: 'refs/pull/42/merge' } }),
+    'ios-pr-pull_request-feature');
+});
+
 test('an XCUI-specific full trigger still runs when unchanged build routing skips unit tests', () => {
   const result = simulate({
     selectResult: 'success', shouldRun: 'false', paths: ['scripts/ci/select-ios-xcui.mjs'],

@@ -19,7 +19,7 @@ on:
     # "Build (iOS)" turn green quickly instead of never posting.
 
 concurrency:
-  group: ios-pr-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: ios-pr-${{ github.event_name == 'workflow_dispatch' && inputs.full_xcui && 'workflow_dispatch-xcui' || github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
