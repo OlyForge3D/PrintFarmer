@@ -80,11 +80,32 @@ struct QRScannerView: View {
         }
     }
 
+    /// App-owned rather than `ContentUnavailableView`, whose text only partially
+    /// follows Dynamic Type and fails the accessibility audit (#3729, scenario 39).
+    /// Scrolls at large text sizes instead of truncating.
     private var scannerUnavailableView: some View {
-        ContentUnavailableView {
-            Label("Scanner Unavailable", systemImage: "camera.fill")
-        } description: {
-            Text("This device does not support barcode scanning.")
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 8) {
+                    Image(systemName: "camera.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(Color.pfTextSecondary)
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
+                    Text("Scanner Unavailable")
+                        .font(.title2.bold())
+                        .foregroundStyle(Color.pfTextPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("This device does not support barcode scanning.")
+                        .font(.callout)
+                        .foregroundStyle(Color.pfTextSecondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 }

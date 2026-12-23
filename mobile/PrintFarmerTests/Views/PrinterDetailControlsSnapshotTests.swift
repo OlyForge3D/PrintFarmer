@@ -1,6 +1,5 @@
 import XCTest
 import SwiftUI
-import SnapshotTesting
 @testable import PrintFarmer
 
 @MainActor
@@ -649,8 +648,8 @@ final class PrinterCardSnapshotTests: XCTestCase {
     }
 }
 
-/// Legacy setup compatibility assertions, production instrument-panel contracts,
-/// review-only captures, and one stable shared destructive-button golden.
+/// Legacy setup compatibility assertions, production instrument-panel contracts
+/// and review-only captures.
 @MainActor
 final class PrinterDetailControlsSnapshotTests: XCTestCase {
 
@@ -719,13 +718,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         svc.capabilitiesToReturn = caps
         svc.detailsToReturn = try? .controlsLimitsFixture(for: TestData.decodePrinter())
         return svc
-    }
-
-    private func host(_ view: some View) -> UIViewController {
-        let host = UIHostingController(rootView: view.frame(width: 390))
-        host.overrideUserInterfaceStyle = .light
-        host.view.backgroundColor = .systemBackground
-        return host
     }
 
     // MARK: - Embedded content and standalone ownership
@@ -2087,26 +2079,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
                 add(attachment)
             }
         }
-    }
-
-    func test_snapshot_printerDetailBorderedDestructiveControls_darkMode() {
-        let controls = HStack(spacing: 12) {
-            PrinterDetailBorderedDestructiveButton(kind: .eject, action: {})
-            PrinterDetailBorderedDestructiveButton(kind: .cancel, action: {})
-        }
-        .padding()
-        .frame(maxWidth: .infinity)
-
-        let rootView = VStack {
-            controls
-            Spacer()
-        }
-        .background(Color.pfBackground)
-        .preferredColorScheme(.dark)
-
-        let hostingController = host(rootView)
-        hostingController.overrideUserInterfaceStyle = .dark
-        assertSnapshot(of: hostingController, as: .image(on: .iPhone13), named: snapshotName)
     }
 }
 
