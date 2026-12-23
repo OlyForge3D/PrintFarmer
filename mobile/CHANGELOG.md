@@ -14,6 +14,13 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   filament. Remembered codes are stored in PrintFarmer, separately from the
   Spoolman GTIN mapping, and digit-only codes are never remembered.
 
+### Removed
+
+- **Unreachable Eject code (#4318)** — Removed the combined assignment-clear
+  and physical-unload Eject operation and its button style. No screen ever
+  showed them; Clear assignment and the physical Unload filament control are
+  unchanged.
+
 ### Fixed
 
 - **Job History Done (#4166)** — Done now stays in one place at the top of
@@ -311,7 +318,7 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   compact assignment retains Clear/NFC and truthful inventory information.
 
 - **Guarded native material controls** — Separate physical filament requests
-  from spool assignment and preserve NFC/Eject. Add signed extrusion choices,
+  from spool assignment and preserve NFC. Add signed extrusion choices,
   explicit unavailable reasons and an interruptible inline calibration review.
   Integrate shared verified-safety v1 discovery and timestamped telemetry for
   conditional extrusion, physical filament operations and the full calibration

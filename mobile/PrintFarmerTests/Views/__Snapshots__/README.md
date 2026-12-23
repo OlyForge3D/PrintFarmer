@@ -71,28 +71,28 @@ for this suite, if justified under the policy above, would live in:
 mobile/PrintFarmerTests/Views/__Snapshots__/PrinterDetailControlsSnapshotTests/
 ```
 
-The component fixtures use the same iPhone 13 layout on both test hosts.
-iPhone references use the default `.1.png` suffix (1170×2532 pixels at 3×);
-iPad references use `.iPad.png` (780×1688 pixels at 2×). UIKit/SwiftUI
-rasterization and safe-area behavior differ by host family even when the
-snapshot layout and display-scale traits are overridden, so each family needs
-its own strict pixel reference. These are component tests, not iPad full-screen
-layout or UI tests.
+Such a golden would render its component fixture at the same iPhone 13 layout on
+both test hosts: the iPhone reference with the default `.1.png` suffix (1170×2532
+pixels at 3×) and the iPad reference with `.iPad.png` (780×1688 pixels at 2×).
+UIKit/SwiftUI rasterization and safe-area behavior differ by host family even when
+the snapshot layout and display-scale traits are overridden, so each family would
+need its own strict pixel reference. Component goldens are not iPad full-screen
+layout or UI tests. The SnapshotTesting package stays linked to the test target
+for that purpose, although no test imports it today.
 
 `PrinterSensorsSnapshotTests` is a historical class name, now containing focused
 sensor contracts only. It has no reference directory.
 
 ## Regenerating
 
+No golden currently exists; these steps apply to any future golden.
 Baselines are SDK-sensitive. Generate them with Xcode 27.2 build 27B52 and the approved
 standard iOS 27.2 (24B8117) simulator runtime. PR CI uses the `xcode-27` arm64 runner
 image, where that runtime is preinstalled. Select the simulator with the
 same workflow steps and preference variables used by
 `.github/workflows/ios-pr-ci.yml`, then run only the affected snapshot test
-class (`PrinterDetailControlsSnapshotTests`).
-The shared host helper forces `.light`; the dedicated destructive-button
-snapshot selects `.dark` explicitly, so host appearance cannot change the
-Controls references.
+class (`PrinterDetailControlsSnapshotTests`). Pin the appearance explicitly in
+the test so host appearance cannot change the reference.
 
 1. Run the full affected snapshot class and inspect reference/actual/difference
    attachments. Identify which baselines reflect an intentional approved change,
@@ -102,9 +102,9 @@ Controls references.
 3. Inspect the regenerated PNGs for that device family in the directory above.
    Recording deliberately fails with a reminder to turn recording off.
 4. Remove `record: true`.
-5. Run the affected golden and contract selectors again; the single golden and
-   relevant layout/lifecycle assertions must pass with zero skips before
-   committing the PNGs.
+5. Run the affected golden and contract selectors again; the golden and relevant
+   layout/lifecycle assertions must pass with zero skips before committing the
+   PNGs.
 
 Do not accept baselines generated with a different Xcode, runtime, device
 resolver preference, display scale, or locale.

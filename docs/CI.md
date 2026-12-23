@@ -541,8 +541,8 @@ It uses no signing secrets, creates no release tags, exports no IPA and never
 uploads to Apple. Signed packaging and App Store acceptance remain separate
 release evidence; distribution triggers, signing and versioning are unchanged.
 
-Keep [strict snapshot comparisons](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
-on both host families. A toolchain change alone does not authorize new PNGs.
+Any future [strict snapshot comparison](../mobile/PrintFarmerTests/Views/__Snapshots__/README.md)
+must cover both host families; none exists today. A toolchain change alone does not authorize new PNGs.
 
 ## Jobs
 

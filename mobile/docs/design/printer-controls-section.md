@@ -145,7 +145,8 @@ Necessary runtime differences from the illustrative prototype:
   have a 45-point minimum to avoid fractional layout rounding below 44 points.
 - The compact Controls assignment shortcut delegates to the existing detail
   host's picker, not a second inventory owner. Clear/NFC and richer inventory
-  information remain under Details & safety. Assigned material is labeled as assigned, never physically loaded.
+  information remain under Details & safety. Assigned material is labeled as
+  assigned, never physically loaded.
   The extra native details disclosure preserves these non-illustrative actions.
   Missing support/read errors remain actionable, not hidden behind fake readiness.
 
@@ -224,7 +225,7 @@ suites continue to exercise native dispatch through mock services.
 `PrinterZOffsetCalibrationControls` occupies the motion column. Both observe
 the existing owner. The detail host passes its existing
 `PrinterFilamentPresentation` to the thermal/material column, which reuses
-`PrinterFilamentSection` passively, without assignment callbacks. Assign/Clear,
+`PrinterFilamentSection` passively, without assignment callbacks. Assign/Clear
 and NFC remain on Overview. Calibration is inline, not a second modal control owner,
 so the detail host's independently confirmed Emergency Stop remains reachable.
 Narrow and accessibility-text layouts stack. Buttons remain at least 44 points.

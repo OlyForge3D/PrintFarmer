@@ -720,13 +720,6 @@ final class PrinterDetailControlsSnapshotTests: XCTestCase {
         return svc
     }
 
-    private func host(_ view: some View) -> UIViewController {
-        let host = UIHostingController(rootView: view.frame(width: 390))
-        host.overrideUserInterfaceStyle = .light
-        host.view.backgroundColor = .systemBackground
-        return host
-    }
-
     // MARK: - Embedded content and standalone ownership
 
     private func install(_ view: some View) -> (UIWindow, UIHostingController<AnyView>) {
