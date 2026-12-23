@@ -475,6 +475,25 @@ class EventTests(unittest.TestCase):
                             "Method-selected XCUI suites must select every source test method",
                         )
 
+    def test_xcui_job_freezes_the_status_bar_clock_after_its_only_boot(self):
+        # Contrast checks settle on identical full-screen frames; a live minute
+        # tick reset one on a loaded iPad runner (#4319, run 51375629874).
+        mobile = SCRIPT.parents[1]
+        workflow = (mobile.parent / ".github/workflows/ios-pr-ci.yml").read_text()
+        job = workflow.split("  xcui-shards:\n", 1)[1]
+        boot_command = '../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"'
+        self.assertEqual(job.count(boot_command), 1, "a later reboot would drop the override")
+        self.assertNotRegex(job, r"simctl\s+(?:shutdown|erase|boot)\b|status_bar\s+\S+\s+clear\b")
+        step = job.split("      - name: Boot ${{ matrix.family }} simulator\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        booted = step.index(boot_command)
+        override = 'xcrun simctl status_bar "$SIMULATOR_UDID" override'
+        self.assertIn(override, step, "the XCUI boot step must freeze the status-bar clock")
+        frozen = step.index(override)
+        self.assertLess(booted, frozen, "the override needs a booted simulator")
+        self.assertIn('--time "9:41"', step[frozen:])
+        self.assertLess(job.index(step), job.index("      - name: Run login XCUI"))
+
 
 class RunnerTests(unittest.TestCase):
     # Tests asserting a non-timeout outcome use these budgets only as hang detectors.

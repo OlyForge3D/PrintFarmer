@@ -93,6 +93,13 @@ Each step keeps its own budget, 25-minute limit and retry, result, log, events
 and timing artifacts. On iPad this projects about 700 seconds for each of the
 shard step and the contrast step.
 
+Rendered-contrast checks settle on four consecutive identical full-screen
+frames within 20 seconds. In run `51375629874` each iPad poll took about
+4 seconds, and the status-bar minute tick reset the count at the poll that
+would have settled, so the Remember Code case passed only on retry. The XCUI
+boot step therefore freezes the status bar at 9:41, as catalog and App Store
+captures already do.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app
