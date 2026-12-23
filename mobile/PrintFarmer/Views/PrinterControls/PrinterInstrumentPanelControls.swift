@@ -294,6 +294,17 @@ struct PrinterInstrumentPanelControls: View {
 
     static let moveEmptyStateSymbol = "arrow.up.and.down.and.arrow.left.and.right"
 
+    /// The Move pad is removed only when neither jog nor any Home action is
+    /// supported. A home-only printer keeps its Home actions; its jog arrows
+    /// and jog distance stay hidden.
+    static func isMotionPadHidden(for capabilities: PrinterBackendCapabilities?) -> Bool {
+        JogSubgroup.isHidden(for: capabilities) && HomeSubgroup.shouldHide(capabilities: capabilities)
+    }
+
+    private var isJogHidden: Bool {
+        JogSubgroup.isHidden(for: viewModel.capabilities)
+    }
+
     private var movePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             if Self.showsPositionReadout(
@@ -303,7 +314,7 @@ struct PrinterInstrumentPanelControls: View {
                 positionReadout
             }
             PrinterControlCommandFeedback(viewModel: viewModel, section: .motion)
-            if JogSubgroup.isHidden(for: viewModel.capabilities) {
+            if Self.isMotionPadHidden(for: viewModel.capabilities) {
                 if viewModel.printer.isOnline {
                     HStack(spacing: 8) {
                         Image(systemName: Self.moveEmptyStateSymbol)
@@ -338,16 +349,18 @@ struct PrinterInstrumentPanelControls: View {
                     .frame(maxWidth: Self.maximumJogPadWidth)
                     .frame(maxWidth: .infinity)
                 }
-                stepSelector(
-                    title: "Jog distance (mm)",
-                    options: Self.jogSteps,
-                    selection: $jogStep,
-                    identifier: { "printer.controls.jog.step.\($0.formatted())" },
-                    label: { $0.formatted() },
-                    accessibilityLabel: { "Jog distance \($0.formatted()) millimeters" },
-                    textSize: Self.jogStepTextSize
-                )
-                .disabled(!viewModel.canControl || viewModel.isExecuting)
+                if !isJogHidden {
+                    stepSelector(
+                        title: "Jog distance (mm)",
+                        options: Self.jogSteps,
+                        selection: $jogStep,
+                        identifier: { "printer.controls.jog.step.\($0.formatted())" },
+                        label: { $0.formatted() },
+                        accessibilityLabel: { "Jog distance \($0.formatted()) millimeters" },
+                        textSize: Self.jogStepTextSize
+                    )
+                    .disabled(!viewModel.canControl || viewModel.isExecuting)
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -398,7 +411,20 @@ struct PrinterInstrumentPanelControls: View {
         }
     }
 
+    /// Home-only printers keep the pad geometry but render no jog arrows.
+    @ViewBuilder
     private func jog(_ axis: String, sign: Double, symbol: String, title: String = "") -> some View {
+        if isJogHidden {
+            Color.clear
+                .frame(height: 44)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+        } else {
+            jogButton(axis, sign: sign, symbol: symbol, title: title)
+        }
+    }
+
+    private func jogButton(_ axis: String, sign: Double, symbol: String, title: String) -> some View {
         let available = viewModel.capabilities?.supportsMovement == true
             && JogSubgroup.visibleAxes(for: viewModel.capabilities).contains(axis)
         let direction = sign > 0 ? "positive" : "negative"

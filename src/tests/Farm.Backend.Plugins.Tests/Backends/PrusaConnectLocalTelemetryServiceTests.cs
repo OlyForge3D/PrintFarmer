@@ -289,6 +289,39 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ChamberTemperatureDelta_AdvancesOnlyTheChamberObservationTime()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        string[] chamberCapabilities = ["core.command.set_chamber_target_temp", "core.command.set_chamber_target_temp#chamber.target_temp"];
+        _handler.Device = (id, _) => Json(ChamberDeviceJson(id, chamberCapabilities, callerVerbs: null));
+        _handler.Capabilities = id => Json(PrusaConnectLocalControlFixtures.CapabilityDescriptor(55, id: id));
+        string sample = $$$"""{"type":"{{{PrusaConnectLocalApi.TelemetryEventType}}}","subject":"device:{{{DeviceA}}}","data":{"path":"/temperature/chamber","value":33.0}}""";
+        _handler.Events = _ =>
+        {
+            // Deltas only apply to a seeded snapshot, so connect after the first device read.
+            Thread.Sleep(500);
+            byte[] events = Encoding.UTF8.GetBytes(
+                $"id: 1\nevent: {PrusaConnectLocalApi.TelemetryEventType}\ndata: {sample}\n\n");
+            HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(new StallingEventStream(events)) };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return response;
+        };
+
+        await StartAsync(FastTimings with { DeviceRefreshInterval = TimeSpan.FromHours(1), ActiveJobRefreshInterval = TimeSpan.FromHours(1) });
+
+        static bool IsDelta(PrinterStatusDto s) =>
+            s.Sensors.Count == 1 &&
+            s.Sensors[0].Readings.Any(r => r.Quantity == PrinterSensorQuantity.Temperature && r.Value == PrinterSensorValue.FromNumber(33.0));
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && IsDelta(s)));
+        PrinterStatusDto seeded = _published.First(s => s.Id == printer.Id && s.IsOnline && s.SensorsReported);
+        PrinterStatusDto delta = _published.First(s => s.Id == printer.Id && s.IsOnline && IsDelta(s));
+        delta.ObservationStartedAtUtc.Should().Be(seeded.ObservationStartedAtUtc, "a chamber delta does not make other cached state look newer");
+        delta.Sensors[0].LastUpdated.Should().BeAfter(
+            seeded.Sensors[0].LastUpdated!.Value, "the chamber reading itself is a new observation");
+    }
+
+    [Fact]
     public async Task ChamberState_IsPublishedAsSensor_WritableOnlyWhenTheDeviceAndCallerAcceptTheTarget()
     {
         Printer printer = CreatePrinter(1, DeviceA);

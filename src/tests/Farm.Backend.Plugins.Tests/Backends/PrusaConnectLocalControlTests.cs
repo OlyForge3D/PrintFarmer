@@ -925,6 +925,90 @@ public sealed class PrusaConnectLocalControlTests
         evidence.GetHomedAxes(origin, device).Should().Be("xyz", "only the old entry was evaluated as unexplained motion");
     }
 
+    [Fact]
+    public async Task HomeAsync_BusyTelemetryBeforeTheResponse_KeepsTheGenerationTheHomeRecordsInto()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new GatedResponseHandler(entered, response);
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+
+        Task<bool> home = client.HomeAsync(DeviceUrl);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        evidence.ObserveState(origin, device, "busy");
+        response.SetResult("""{"ok":true}""");
+
+        (await home).Should().BeTrue();
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz", "the busy state was the home PrintFarmer had in flight");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MoveAsync_BusyTelemetryBeforeTheResponse_IsAttributedOnlyWhileTheJogIsInFlight(bool accepted)
+    {
+        var clock = new ManualTimeProvider();
+        var evidence = new PrusaConnectLocalHomingEvidence(clock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new GatedResponseHandler(entered, response);
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        SeedHomed(evidence, origin, device);
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
+
+        Task<bool> jog = client.MoveAsync(DeviceUrl, x: 1);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz", "the jog in flight explains the busy state");
+        response.SetResult(accepted ? """{"ok":true}""" : """{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED"}""");
+
+        bool rejected = false;
+        try
+        {
+            await jog;
+        }
+        catch (PrinterBackendRejectedException)
+        {
+            rejected = true;
+        }
+
+        rejected.Should().Be(!accepted);
+
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().Be(
+            accepted ? "xyz" : null,
+            "only an accepted jog starts a grace; a refused one stops explaining motion");
+    }
+
+    [Fact]
+    public async Task HomeAsync_PendingAcceptance_IsAcceptedButClearsHomingEvidence()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        using var handler = new RecordingHandler(_ => Json("""{"ok":true,"pending":true}"""));
+        using var client = new PrusaConnectLocalClient(new HttpClient(handler), NullLogger<PrusaConnectLocalClient>.Instance, ownsHttpClient: true)
+        {
+            HomingEvidence = evidence,
+        };
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        SeedHomed(evidence, origin, device);
+
+        (await client.HomeAsync(DeviceUrl)).Should().BeTrue();
+
+        evidence.GetHomedAxes(origin, device).Should().BeNull("a pending home is still moving the axes");
+    }
+
     private static void SeedHomed(PrusaConnectLocalHomingEvidence evidence, Uri origin, Guid device, string axes = "xyz") =>
         evidence.RecordHomed(origin, device, axes, evidence.CaptureGeneration(origin, device));
 
@@ -1181,6 +1265,15 @@ public sealed class PrusaConnectLocalControlTests
             entered.SetResult();
             await released.Task.WaitAsync(cancellationToken);
             return Json("""{"ok":true}""");
+        }
+    }
+
+    private sealed class GatedResponseHandler(TaskCompletionSource entered, TaskCompletionSource<string> response) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            entered.TrySetResult();
+            return Json(await response.Task.WaitAsync(cancellationToken));
         }
     }
 }

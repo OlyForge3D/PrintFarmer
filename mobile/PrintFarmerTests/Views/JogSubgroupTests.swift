@@ -374,6 +374,82 @@ final class JogSubgroupTests: XCTestCase {
         XCTAssertFalse(JogSubgroup.isHidden(for: Self.xyOnlyCaps))
     }
 
+    // MARK: - Home-only instrument panel
+
+    /// Prusa Connect Local style wire: Home is supported but relative jog and
+    /// jog axes are not.
+    private static func homeOnlyWireCaps() throws -> PrinterBackendCapabilities {
+        let wire = try JSONDecoder().decode(PrinterBackendCapabilitiesWireDto.self, from: Data("""
+        {"printerId":"\(TestData.testUUID)","backend":"PrusaLink",
+         "supportsMovement":true,"movementSupportStatus":"Supported",
+         "supportsRelativeMovement":false,"supportsAbsoluteMovement":false,
+         "supportsHoming":true,"supportsHomingXY":false,"supportsHomingZ":false,
+         "supportedAxes":[]}
+        """.utf8))
+        return PrinterBackendCapabilities(wire: wire)
+    }
+
+    func test_motionPad_homeOnlyDevice_keepsHomeWhileJogStaysHidden() throws {
+        let caps = try Self.homeOnlyWireCaps()
+        XCTAssertFalse(caps.supportsMovement)
+        XCTAssertTrue(JogSubgroup.isHidden(for: caps), "No jog axes means no jog controls")
+        XCTAssertFalse(PrinterInstrumentPanelControls.isMotionPadHidden(for: caps),
+                       "Supported Home must not be hidden with the jog controls")
+        XCTAssertTrue(PrinterInstrumentPanelControls.isMotionPadHidden(for: Self.noMovementCaps))
+        XCTAssertTrue(PrinterInstrumentPanelControls.isMotionPadHidden(for: nil))
+        XCTAssertFalse(PrinterInstrumentPanelControls.isMotionPadHidden(for: Self.fullCaps))
+    }
+
+    func test_instrumentPanel_homeOnlyDevice_rendersHomeWithoutJogControls() async throws {
+        var printer = try Self.idlePrinter()
+        printer.homedAxes = ""
+        let service = MockPrinterService()
+        service.capabilitiesToReturn = try Self.homeOnlyWireCaps()
+        let model = PrinterControlsViewModel.configuredForTests(printerService: service, printer: printer)
+        await model.loadCapabilities()
+        defer { model.deactivate() }
+
+        let controller = UIHostingController(rootView: InstrumentPanelHost(model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 900, height: 2000))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func buttons(in view: UIView) -> [UIButton] {
+            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+        }
+        func button(_ identifier: String) -> UIButton? {
+            buttons(in: controller.view).first { $0.accessibilityIdentifier == identifier }
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        var homeAll: UIButton?
+        repeat {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            homeAll = button("printer.controls.home.all")
+            if homeAll?.isEnabled == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+
+        let homeAllButton = try XCTUnwrap(homeAll, "A home-only printer must render Home All")
+        XCTAssertTrue(homeAllButton.isEnabled)
+        XCTAssertFalse(try XCTUnwrap(button("printer.controls.home.xy")).isEnabled)
+        XCTAssertFalse(try XCTUnwrap(button("printer.controls.home.z")).isEnabled)
+        for axis in ["x", "y", "z"] {
+            for direction in ["negative", "positive"] {
+                XCTAssertNil(button("printer.controls.jog.\(axis).\(direction)"),
+                             "Jog \(axis) \(direction) must stay hidden without relative movement")
+            }
+        }
+        for step in PrinterInstrumentPanelControls.jogSteps {
+            XCTAssertNil(button("printer.controls.jog.step.\(step.formatted())"))
+        }
+        XCTAssertFalse(model.canJog(axis: "X"))
+        XCTAssertEqual(service.motionCallCount, 0)
+        XCTAssertNil(service.homeCalledWith, "Rendering must not dispatch a command")
+    }
+
     // MARK: - step options
 
     func test_stepOptions_areLockedToV1Values() {

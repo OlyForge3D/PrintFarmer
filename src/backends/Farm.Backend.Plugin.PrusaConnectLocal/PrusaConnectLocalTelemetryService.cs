@@ -293,12 +293,11 @@ public sealed class PrusaConnectLocalTelemetryService(
         await _publishLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (Guid printerId in forceOffline)
+            foreach (Assignment previous in forceOffline
+                .Where(_assignments.ContainsKey)
+                .Select(printerId => _assignments[printerId]))
             {
-                if (_assignments.TryGetValue(printerId, out Assignment previous))
-                {
-                    HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
-                }
+                HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
             }
 
             foreach (Guid printerId in _assignments.Keys.Where(id => !desiredAssignments.ContainsKey(id)).ToList())
@@ -597,7 +596,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             }
 
             IReadOnlyList<PrinterSensorDto>? sensors = status.IsOnline
-                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange, state.StateObservedStartedUtc)
+                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange, state.ChamberObservedUtc)
                 : null;
             Func<string?>? readHomedAxes = status.IsOnline && state.HomingGeneration is { } generation
                 ? () => HomingEvidence.GetHomedAxes(key.Origin, deviceId, generation)
@@ -674,6 +673,12 @@ public sealed class PrusaConnectLocalTelemetryService(
         /// advance it: the server can drop telemetry patches while still reporting connected.
         /// </summary>
         public DateTime? StateObservedStartedUtc { get; set; }
+
+        /// <summary>
+        /// When the chamber reading in <see cref="State"/> was last observed: the device GET behind it,
+        /// or a later chamber-temperature delta. Only the chamber sensor uses it.
+        /// </summary>
+        public DateTime? ChamberObservedUtc { get; set; }
 
         /// <summary>The capability epoch last read; a change means the printer reconnected.</summary>
         public ulong? CapabilityEpoch { get; set; }
@@ -990,6 +995,12 @@ public sealed class PrusaConnectLocalTelemetryService(
                 PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath));
             state.State[delta.Path] = delta.Value;
             state.Dirty = true;
+            if (delta.Path == PrusaConnectLocalSensors.ChamberPath)
+            {
+                // A chamber reading is a fresh observation of that sensor only; other cached state keeps its read time.
+                DateTime observed = DateTime.UtcNow;
+                state.ChamberObservedUtc = state.ChamberObservedUtc is { } previous && previous > observed ? previous : observed;
+            }
 
             if (delta.Path == PrusaConnectLocalStateMapper.StatePath)
             {
@@ -1071,6 +1082,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         PclDevice device = await _pollingApi.GetJsonAsync<PclDevice>(
                             PrusaConnectLocalApi.DeviceUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
                         state.StateObservedStartedUtc = fetchStartedUtc;
+                        state.ChamberObservedUtc = fetchStartedUtc;
                         state.Connected = device.Connected == true;
                         if (!state.Connected ||
                             device.CapabilityEpoch is null ||

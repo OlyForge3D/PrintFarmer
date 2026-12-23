@@ -427,6 +427,38 @@ describe('compact fleet telemetry and layout', () => {
     }
   });
 
+  it('keeps many extra nozzles at gauge width in a row that scrolls, and is reachable by keyboard only when it overflows', () => {
+    const GAUGE_COLUMN_PX = 64;
+    const NARROW_ROW_PX = 240;
+    const scrollWidth = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('aria-label') === 'Additional nozzle readings' ? this.children.length * GAUGE_COLUMN_PX : 0;
+    });
+    const clientWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('aria-label') === 'Additional nozzle readings' ? NARROW_ROW_PX : 0;
+    });
+    const nozzles = (count: number) => printer({ state: 'Printing', activeExtruderId: null, hotendTemp: 111,
+      sensors: Array.from({ length: count }, (_, i) => ({
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, lastUpdated: new Date().toISOString(),
+        readings: [{ quantity: 'Temperature', value: 200 + i, unit: 'Celsius' }],
+      })) });
+    try {
+      const { rerender } = rendering(nozzles(8));
+      const extras = screen.getByRole('group', { name: 'Additional nozzle readings' });
+      expect(within(extras).getAllByTestId('temperature-gauge-other-nozzle')).toHaveLength(8);
+      // A gauge-sized minimum column keeps the 48px arcs from overlapping; the row scrolls instead of growing the card.
+      expect(extras).toHaveClass('auto-cols-[minmax(4rem,1fr)]', 'overflow-x-auto');
+      expect(extras).not.toHaveClass('auto-cols-fr');
+      expect(screen.getByRole('article')).toHaveClass('h-[364px]');
+      expect(extras).toHaveAttribute('tabindex', '0');
+
+      rerender(<CompactPrinterCard printer={nozzles(2)} />);
+      expect(screen.getByRole('group', { name: 'Additional nozzle readings' })).not.toHaveAttribute('tabindex');
+    } finally {
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+    }
+  });
+
   it('ages scalar readings out of the camera chip without a new render and restores only a newly observed heater', () => {
     vi.useFakeTimers();
     try {

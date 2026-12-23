@@ -159,13 +159,30 @@ for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844
     const cards = page.locator('article[data-card-state]');
     await expect(cards).toHaveCount(compactFleet.length);
     await expect(cards.filter({ hasText: 'Rack A-03' })).toHaveAttribute('data-card-state', 'pending-ready');
-    expect(await cards.evaluateAll(elements => [...new Set(elements.map(el => el.getBoundingClientRect().height))])).toEqual([292]);
+    const heights = new Map(await cards.evaluateAll(elements => elements.map(el => [
+      el.querySelector('[data-focus-link-for]')!.getAttribute('data-focus-link-for')!, el.getBoundingClientRect().height,
+    ] as const)));
+    // Only the multi-tool fixture grows for its row of extra nozzle gauges; every single-tool card stays compact.
+    expect(heights.get(compactFleet[0].id)).toBe(364);
+    heights.delete(compactFleet[0].id);
+    expect([...new Set(heights.values())]).toEqual([292]);
     const card = cards.filter({ hasText: compactFleet[0].name });
     await expect(card.getByRole('img', { name: /Model preview for/ })).toBeVisible();
     await expect(card).toContainText('Layer 118/281 · 42%');
     const name = card.getByTitle(compactFleet[0].name, { exact: true });
     expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await expect(card.getByRole('list', { name: 'Additional nozzle readings' })).toContainText('Tool 1');
+    const extraNozzles = card.getByRole('group', { name: 'Additional nozzle readings' });
+    const extraGauge = extraNozzles.getByTestId('temperature-gauge-other-nozzle');
+    await expect(extraGauge).toHaveCount(1);
+    await expect(extraGauge).toBeVisible();
+    await expect(extraGauge).toContainText('Tool 1');
+    // The extra row stays inside the card and does not need to scroll for a single additional tool.
+    expect(await extraNozzles.evaluate(row => {
+      const article = row.closest('article')!.getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      return row.scrollWidth <= row.clientWidth + 1 && box.left >= article.left && box.right <= article.right && box.bottom <= article.bottom;
+    })).toBe(true);
+    await expect(extraNozzles).not.toHaveAttribute('tabindex');
     await expect(card.getByText('Nozzle · active', { exact: true })).toBeVisible();
     const updateIcon = card.getByRole('button', { name: `Review catalog update for ${compactFleet[0].name}` });
     await expect(updateIcon).toBeVisible();
@@ -180,7 +197,9 @@ for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844
     await catalogDialog.getByRole('button', { name: 'Cancel' }).click();
     await card.getByRole('button', { name: 'Show camera preview' }).click();
     await expect(card).toContainText('Layer 118/281 · 42%');
-    await expect(card.getByRole('list', { name: 'Additional nozzle readings' })).toHaveCount(0);
+    // The camera replaces the gauges, extra nozzles included, so the multi-tool card returns to the compact height.
+    await expect(card.getByRole('group', { name: 'Additional nozzle readings' })).toHaveCount(0);
+    await expect(card.getByTestId('temperature-gauge-other-nozzle')).toHaveCount(0);
     await expect(card.getByRole('button', { name: 'Maximize camera' })).toBeVisible();
     expect((await card.boundingBox())!.height).toBe(292);
     await card.screenshot({ path: info.outputPath(`camera-${viewport.width}.png`), style: hideDevelopmentChrome });

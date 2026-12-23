@@ -43,7 +43,8 @@ public sealed partial class PrusaConnectLocalClient
         try
         {
             device = await _api.GetJsonAsync<PclDevice>(
-                PrusaConnectLocalApi.DeviceUri(origin, deviceId), Bearer(credential), ct).ConfigureAwait(false);
+                PrusaConnectLocalApi.DeviceUri(origin, deviceId), Bearer(credential), _timeouts.StatusPollTimeout, ct)
+                .ConfigureAwait(false);
         }
         catch (PrusaConnectLocalApiException ex)
         {
@@ -192,7 +193,8 @@ public sealed partial class PrusaConnectLocalClient
         try
         {
             PclDeviceCapabilities descriptor = await _api.GetJsonAsync<PclDeviceCapabilities>(
-                PrusaConnectLocalApi.CapabilitiesUri(origin, deviceId), bearer, ct).ConfigureAwait(false);
+                PrusaConnectLocalApi.CapabilitiesUri(origin, deviceId), bearer, _timeouts.StatusPollTimeout, ct)
+                .ConfigureAwait(false);
             return string.Equals(descriptor.DeviceId, deviceId.ToString("D"), StringComparison.OrdinalIgnoreCase)
                 ? PrusaConnectLocalSensors.ReadChamberTargetRange(descriptor, expectedEpoch)
                 : null;
@@ -221,9 +223,38 @@ public sealed partial class PrusaConnectLocalClient
         }
 
         ct.ThrowIfCancellationRequested();
-        object? homeGeneration = verb == PrusaConnectLocalControlVerb.Home
-            ? HomingEvidence.CaptureGeneration(origin, deviceId)
-            : null;
+
+        // Attribute a busy state to this command from before it is sent, so telemetry that
+        // arrives ahead of the response does not drop the evidence the command relies on.
+        object? motionGeneration = IsMotionVerb(verb) ? HomingEvidence.BeginMotion(origin, deviceId) : null;
+        try
+        {
+            return await SubmitControlCommandAsync(origin, deviceId, verb, args, credential, motionGeneration, ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (motionGeneration is not null)
+            {
+                HomingEvidence.EndMotion(origin, deviceId, motionGeneration);
+            }
+        }
+    }
+
+    private static bool IsMotionVerb(PrusaConnectLocalControlVerb verb) =>
+        verb is PrusaConnectLocalControlVerb.Home or PrusaConnectLocalControlVerb.Move
+            or PrusaConnectLocalControlVerb.MoveZ or PrusaConnectLocalControlVerb.MoveE;
+
+    private async Task<PrusaConnectLocalCommandSubmission> SubmitControlCommandAsync(
+        Uri origin,
+        Guid deviceId,
+        PrusaConnectLocalControlVerb verb,
+        IReadOnlyDictionary<string, string>? args,
+        PrinterCredential? credential,
+        object? motionGeneration,
+        CancellationToken ct)
+    {
+        object? homeGeneration = verb == PrusaConnectLocalControlVerb.Home ? motionGeneration : null;
         PclCommandResponse response;
         try
         {
@@ -249,14 +280,15 @@ public sealed partial class PrusaConnectLocalClient
         catch (Exception ex) when (ex is PrusaConnectLocalApiException or HttpRequestException or IOException or OperationCanceledException)
         {
             _logger.LogWarning("Prusa Connect Local {Verb} delivery is unknown ({Failure})", verb, ex.GetType().Name);
-            RecordHomingEvidence(origin, deviceId, verb, args, BackendControlStatus.Unknown, homeGeneration);
+            RecordHomingEvidence(origin, deviceId, verb, args, BackendControlStatus.Unknown, pending: false, homeGeneration);
             BackendControlOutcome lost = BackendControlOutcome.Unknown(
                 "Prusa Connect Local did not answer; check the printer before retrying.");
             return new(lost, null, false);
         }
 
         PrusaConnectLocalCommandSubmission submission = MapCommandResponse(response);
-        RecordHomingEvidence(origin, deviceId, verb, args, submission.Outcome.Status, homeGeneration);
+        RecordHomingEvidence(
+            origin, deviceId, verb, args, submission.Outcome.Status, submission.Pending, homeGeneration);
         if (submission.Outcome.Status != BackendControlStatus.Accepted)
         {
             _logger.LogInformation(
@@ -278,12 +310,13 @@ public sealed partial class PrusaConnectLocalClient
         PrusaConnectLocalControlVerb verb,
         IReadOnlyDictionary<string, string>? args,
         BackendControlStatus status,
+        bool pending,
         object? homeGeneration)
     {
         bool accepted = status == BackendControlStatus.Accepted;
         switch (verb)
         {
-            case PrusaConnectLocalControlVerb.Home when accepted && homeGeneration is not null:
+            case PrusaConnectLocalControlVerb.Home when accepted && !pending && homeGeneration is not null:
                 HomingEvidence.RecordHomed(
                     origin,
                     deviceId,
@@ -291,7 +324,8 @@ public sealed partial class PrusaConnectLocalClient
                     homeGeneration);
                 break;
             case PrusaConnectLocalControlVerb.Home:
-                // A refused or lost home may have left the axes in any state.
+                // A refused or lost home may have left the axes in any state, and a pending one
+                // is still moving them, so neither is homing evidence.
                 HomingEvidence.Invalidate(origin, deviceId);
                 break;
             case PrusaConnectLocalControlVerb.Move or PrusaConnectLocalControlVerb.MoveZ or PrusaConnectLocalControlVerb.MoveE when accepted:

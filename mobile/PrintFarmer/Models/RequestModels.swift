@@ -103,6 +103,15 @@ struct APIError: Codable, Sendable {
     /// intentionally disabled feature and switch to the appropriate
     /// fallback UI.
     let code: String?
+    /// Machine-readable outcome code on a backend `CommandResult` body, e.g.
+    /// `backend_control_rejected` when the printer refused a control and nothing was applied.
+    var errorCode: String? = nil
+
+    static let backendControlRejectedCode = "backend_control_rejected"
+
+    /// The backend refused the control before applying anything; distinct from
+    /// ownership conflicts and from `backend_control_partially_applied`.
+    var isBackendControlRejection: Bool { errorCode == Self.backendControlRejectedCode }
 
     var displayMessage: String? {
         [detail, message, title]

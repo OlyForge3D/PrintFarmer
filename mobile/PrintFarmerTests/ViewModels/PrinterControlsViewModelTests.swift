@@ -3553,6 +3553,38 @@ final class PrinterControlsViewModelTests: XCTestCase {
         }
     }
 
+    func test_runtimeFactorBackendRefusalAddsNothingAppliedGuidanceOnlyForRejectedCode() async throws {
+        func conflict(_ errorCode: String?) -> NetworkError {
+            .conflict(APIError(
+                title: nil, status: 409, detail: nil, errors: nil,
+                message: "Speed change refused by the printer.", code: nil, errorCode: errorCode
+            ))
+        }
+        let cases: [(NetworkError, String)] = [
+            (conflict("backend_control_rejected"),
+             "Speed change refused by the printer. Nothing was applied; adjust and try again."),
+            (conflict("backend_control_partially_applied"), "Speed change refused by the printer."),
+            (conflict(nil), "Speed change refused by the printer."),
+        ]
+        for (error, expected) in cases {
+            mockService.reset()
+            let model = try makeViewModel(printer: try factorPrinter(), capabilities: Self.factorCaps())
+            await model.loadCapabilities()
+            mockService.errorToThrow = error
+
+            await model.stepRuntimeFactor(.speed, by: 5)
+            XCTAssertEqual(mockService.setRuntimeFactorCalls.count, 1)
+            XCTAssertEqual(model.lastError?.message, expected)
+            XCTAssertEqual(model.lastError?.isRetryable, false)
+            XCTAssertTrue(model.supportsRuntimeFactor(.speed), "A refusal never hides the control")
+            XCTAssertEqual(model.runtimeFactorPercent(.speed), 100, "A refused edit never overwrites the confirmed value")
+        }
+        XCTAssertEqual(
+            PrinterControlsViewModel.backendControlRejectedMessage(nil),
+            "The printer refused the change. Nothing was applied; adjust and try again."
+        )
+    }
+
     func test_runtimeFactorGuardsPermissionsConnectivityAndPrinterState() async throws {
         for state in ["printing", "paused"] {
             mockService.reset()

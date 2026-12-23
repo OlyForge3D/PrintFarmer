@@ -13,6 +13,7 @@ import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 import { useClock } from '../hooks/useClock';
 import { useFailureDetectionAlert } from '../hooks/useFailureDetectionAlert';
 import { useFailureDetectionPollingEnabled } from '../hooks/useFailureDetectionPolling';
+import { useHorizontalOverflow } from '../hooks/useHorizontalOverflow';
 import { usePrinterFailureDetectionStatus } from '../hooks/usePrinterFailureDetectionStatus';
 import { usePrinterMenuActions } from '../hooks/usePrinterMenuActions';
 import { useQueueSummaryFromFleet } from '../hooks/useQueueSummariesFleet';
@@ -60,6 +61,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const now = useClock(live);
   const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
   const otherNozzles = live && !camera ? getOtherNozzleTemperatures(printer, now) : [];
+  const otherNozzleRow = useRef<HTMLDivElement>(null);
+  const otherNozzlesOverflow = useHorizontalOverflow(otherNozzleRow, otherNozzles.length);
   const progress = complete ? getBedClearJobProgress(printer.state, printer.progress) : printing ? getProgressPercent(printer.progress) : null;
   const layers = printing ? getReportedLayers(printer.currentLayer, printer.totalLayers) : null;
   const position = [layers && `Layer ${layers.current}/${layers.total}`, progress !== null && `${Math.round(progress)}%`].filter(Boolean).join(' · ');
@@ -165,8 +168,10 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
               {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
             </div>
             {otherNozzles.length > 0 && (
-              // Additional nozzles get their own row of gauges that look exactly like the active one.
-              <div className="mt-1 grid auto-cols-fr grid-flow-col items-center">
+              // Additional nozzles get their own row of gauges that look exactly like the active one. Columns never
+              // shrink below a gauge's width, so a narrow card scrolls the row instead of overlapping gauges.
+              <div ref={otherNozzleRow} role="group" aria-label="Additional nozzle readings" tabIndex={otherNozzlesOverflow ? 0 : undefined}
+                className="mt-1 grid auto-cols-[minmax(4rem,1fr)] grid-flow-col items-center overflow-x-auto [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-pf-accent">
                 {otherNozzles.map(o => <TemperatureArcGauge key={o.id} telemetry={o} now={now} size="dense" testId="temperature-gauge-other-nozzle" />)}
               </div>
             )}

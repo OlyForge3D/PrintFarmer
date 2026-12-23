@@ -185,14 +185,11 @@ public class PrinterHub(
         // Replay every authorized printer's cached status in a single message instead of
         // one "printerupdated" frame per printer, so the client doesn't trade N subscribe
         // invokes for N status frames (issue #1764).
-        var cachedStatuses = new List<PrinterStatusDto>(authorizedIds.Count);
-        foreach (Guid id in candidateIds.Where(authorizedIds.Contains))
-        {
-            if (statusCache.GetStatus(id) is { } status)
-            {
-                cachedStatuses.Add(status.ForClientReplay());
-            }
-        }
+        List<PrinterStatusDto> cachedStatuses = [.. candidateIds
+            .Where(authorizedIds.Contains)
+            .Select(statusCache.GetStatus)
+            .OfType<PrinterStatusDto>()
+            .Select(status => status.ForClientReplay())];
 
         if (cachedStatuses.Count > 0)
         {

@@ -721,9 +721,9 @@ struct PreheatSubgroup: View {
     /// Cool down is always offered: heater shutdown when supported, else 0/0 targets while idle.
     private var visiblePresets: [PreheatPreset] { Self.presets }
 
-    /// Presets require explicit hotend-control evidence, including Cool Down.
+    /// Presets, including Cool Down, require explicit hotend or bed control evidence.
     static func isVisible(capabilities: PrinterBackendCapabilities?) -> Bool {
-        capabilities?.supportsTemperatureControl == true
+        capabilities?.supportsTemperatureControl == true || capabilities?.supportsBedTemperature == true
     }
 
     var body: some View {
@@ -832,8 +832,9 @@ struct PreheatSubgroup: View {
         "\(material)  \(temperatures)"
     }
 
-    static func menuItemTemperatureText(_ preset: PreheatPreset, hasBed: Bool) -> String {
-        hasBed ? "\(Int(preset.hotend))° · \(Int(preset.bed))°" : "\(Int(preset.hotend))°"
+    static func menuItemTemperatureText(_ preset: PreheatPreset, hasBed: Bool, hasHotend: Bool = true) -> String {
+        if !hasHotend && hasBed { return "\(Int(preset.bed))°" }
+        return hasBed ? "\(Int(preset.hotend))° · \(Int(preset.bed))°" : "\(Int(preset.hotend))°"
     }
 
     /// Native menu of extra materials, then "Custom…" which focuses the
@@ -864,7 +865,9 @@ struct PreheatSubgroup: View {
                     Button {
                         handleTap(preset: preset, canControl: canControl)
                     } label: {
-                        let temperatures = Self.menuItemTemperatureText(preset, hasBed: viewModel.supports(.bed))
+                        let temperatures = Self.menuItemTemperatureText(
+                            preset, hasBed: viewModel.supports(.bed), hasHotend: viewModel.supports(.hotend)
+                        )
                         // One line per item keeps more of the menu on screen.
                         if dynamicTypeSize.isAccessibilitySize {
                             Text(Self.menuItemSingleLineText(preset.displayLabel, temperatures: temperatures))
@@ -1079,7 +1082,7 @@ struct PreheatSubgroup: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.8)
                     .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-                Text(Self.compactTargetsText(preset, hasBed: viewModel.supports(.bed)))
+                Text(Self.compactTargetsText(preset, hasBed: viewModel.supports(.bed), hasHotend: viewModel.supports(.hotend)))
                     .font(.system(dynamicTypeSize.isAccessibilitySize ? .body : .caption2, design: .monospaced))
                     .foregroundStyle(Color.pfTextPrimary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -1106,8 +1109,9 @@ struct PreheatSubgroup: View {
         }
     }
 
-    /// Preset caption, e.g. "200/60" (nozzle only without a heated bed).
-    static func compactTargetsText(_ preset: PreheatPreset, hasBed: Bool) -> String {
+    /// Preset caption, e.g. "200/60" (nozzle only without a heated bed, bed only without a hotend).
+    static func compactTargetsText(_ preset: PreheatPreset, hasBed: Bool, hasHotend: Bool = true) -> String {
+        if !hasHotend && hasBed { return "\(Int(preset.bed))" }
         return hasBed ? "\(Int(preset.hotend))/\(Int(preset.bed))" : "\(Int(preset.hotend))"
     }
 
@@ -1141,7 +1145,10 @@ struct PreheatSubgroup: View {
         if !canControl {
             return String(localized: "Disabled while printing.", comment: "VoiceOver disabled hint per spec §4.1")
         }
-        return preset.a11yHint(hasBed: viewModel.supports(.bed), turnsOffHeaters: viewModel.supportsHeaterShutdown)
+        return preset.a11yHint(
+            hasBed: viewModel.supports(.bed), turnsOffHeaters: viewModel.supportsHeaterShutdown,
+            hasHotend: viewModel.supports(.hotend)
+        )
     }
 
     func accessibilityValue(isPending: Bool, hasError: Bool) -> String {
@@ -1166,19 +1173,25 @@ private extension PreheatPreset {
 }
 
 extension PreheatPreset {
-    /// VoiceOver idle hint per spec §4.1. Omits bed segment when printer has no heated bed.
+    /// VoiceOver idle hint per spec §4.1. Omits bed segment when printer has no heated bed,
+    /// and the hotend segment when the backend controls only the bed.
     /// Cool down describes the path it takes: heater shutdown, or the 0° target fallback.
-    func a11yHint(hasBed: Bool, turnsOffHeaters: Bool) -> String {
+    func a11yHint(hasBed: Bool, turnsOffHeaters: Bool, hasHotend: Bool = true) -> String {
         switch self {
         case .coolDown:
             if turnsOffHeaters {
                 return String(localized: "Turns off all heaters.", comment: "VoiceOver: Cool Down hint when the backend supports heater shutdown")
             }
+            if !hasHotend && hasBed {
+                return String(localized: "Sets bed to 0 degrees.", comment: "VoiceOver: Cool Down bed-only hint")
+            }
             return hasBed
                 ? String(localized: "Sets hotend and bed to 0 degrees.", comment: "VoiceOver: Cool Down idle hint")
                 : String(localized: "Sets hotend to 0 degrees.", comment: "VoiceOver: Cool Down hotend-only hint")
         case .pla, .petg, .abs, .asa, .tpu, .pc, .nylon:
-            if hasBed {
+            if !hasHotend && hasBed {
+                return String(localized: "Sets bed to \(Int(bed)) degrees.", comment: "VoiceOver: preheat idle hint, bed-only")
+            } else if hasBed {
                 return String(localized: "Sets hotend to \(Int(hotend)) degrees, bed to \(Int(bed)) degrees.", comment: "VoiceOver: preheat idle hint with bed")
             } else {
                 return String(localized: "Sets hotend to \(Int(hotend)) degrees.", comment: "VoiceOver: preheat idle hint, hotend-only")

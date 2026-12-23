@@ -743,12 +743,17 @@ App
      only, and published as `homedAxes` on live SignalR updates and replay so the jog controls
      enable. Replay checks the evidence generation and expiry at read time, without adding axes to
      cached safety telemetry. Empty `homedAxes` explicitly clears the controls, including when
-     offline. A delayed Home response cannot restore invalidated evidence. The evidence is dropped
-     after 10 minutes, on a refused, cancelled or
+     offline. A delayed Home response cannot restore invalidated evidence, and a Home the server
+     reports as still pending (`pending: true`) is Accepted but clears the evidence instead of
+     recording it. The evidence is dropped
+     after 10 minutes, on a refused, cancelled, pending or
      lost home, on disconnect, reconnect (any capability-epoch change; a device without an epoch
      never keeps evidence) or unreachability, when the device enters any state other than idle,
-     ready, finished or stopped (busy is tolerated within two minutes of a home or jog PrintFarmer
-     sent), and on API restart. Known residuals: PCL reports no motors-off or manual-move signal,
+     ready, finished or stopped (busy is tolerated while a home or jog PrintFarmer sent is in
+     flight, so telemetry arriving before its response does not drop the evidence, and within two
+     minutes of an accepted one), and on API restart. The evidence is per API process: with several
+     API replicas, only the replica that sent the Home enables jogging from it, and the others keep
+     the jog controls disabled; both outcomes fail closed. Known residuals: PCL reports no motors-off or manual-move signal,
      so a stepper disable or move made at the printer is bounded only by the 10-minute lifetime; a
      busy state the printer starts itself within that grace is attributed to the jog; and while the
      event stream is live, a fast power cycle is only seen at the next device read (30 seconds).

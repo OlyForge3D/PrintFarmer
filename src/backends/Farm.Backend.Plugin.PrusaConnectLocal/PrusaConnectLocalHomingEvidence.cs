@@ -9,9 +9,12 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// An Accepted <c>core.command.home</c> sent by PrintFarmer is the only evidence: it records the
 /// axes it homed, for that device only, for at most <see cref="Lifetime"/>. Evidence is dropped
 /// when the device disconnects or reconnects (any capability-epoch change, or no epoch at all), enters
-/// any state other than idle, ready, finished or stopped (a busy state is tolerated only within
-/// <see cref="CommandGrace"/> of a motion command PrintFarmer sent), when a home is refused, cancelled
-/// or its delivery is unknown, and on process restart.
+/// any state other than idle, ready, finished or stopped (a busy state is tolerated only while a motion
+/// command PrintFarmer sent is in flight or within <see cref="CommandGrace"/> of one), when a home is
+/// refused, cancelled, still pending or its delivery is unknown, and on process restart.
+/// The store is per API process. With several API replicas, only the replica that sent the Home
+/// holds its evidence; the others keep the jog controls disabled, and a busy state caused by another
+/// replica's command drops what they hold unless it falls within their own attribution. Both fail closed.
 /// Known residuals: PCL reports no motors-off or manual-move signal, so a stepper disable or a move
 /// made at the printer is bounded only by the lifetime; a busy state the printer starts itself within
 /// the grace of an own jog is attributed to that jog; and while streaming, a fast power cycle is only
@@ -65,12 +68,40 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
             (_, existing) => existing with { LastMotionUtc = now });
     }
 
+    /// <summary>
+    /// Starts attributing a busy state to a motion command about to be sent, keeping the current
+    /// generation, and returns that generation. Pair with <see cref="EndMotion"/>.
+    /// </summary>
+    public object BeginMotion(Uri origin, Guid deviceId) =>
+        _entries.AddOrUpdate(
+            new DeviceKey(origin, deviceId),
+            static _ => Entry.Create() with { InFlightMotions = 1 },
+            static (_, existing) => existing with { InFlightMotions = existing.InFlightMotions + 1 }).Generation;
+
+    /// <summary>
+    /// Ends the attribution started by <see cref="BeginMotion"/>; a no-op when the evidence was
+    /// invalidated meanwhile, since the replacement generation never counted this command.
+    /// </summary>
+    public void EndMotion(Uri origin, Guid deviceId, object generation)
+    {
+        var key = new DeviceKey(origin, deviceId);
+        while (_entries.TryGetValue(key, out Entry? entry) &&
+            ReferenceEquals(entry.Generation, generation) &&
+            entry.InFlightMotions > 0)
+        {
+            if (_entries.TryUpdate(key, entry with { InFlightMotions = entry.InFlightMotions - 1 }, entry))
+            {
+                return;
+            }
+        }
+    }
+
     /// <summary>Drops all evidence for the device.</summary>
     public void Invalidate(Uri origin, Guid deviceId) => _entries.TryRemove(new DeviceKey(origin, deviceId), out _);
 
     /// <summary>
     /// Drops the evidence unless <paramref name="mappedState"/> is idle, ready, finished or stopped,
-    /// or busy within <see cref="CommandGrace"/> of an own motion command.
+    /// or busy while an own motion command is in flight or within <see cref="CommandGrace"/> of one.
     /// </summary>
     /// <param name="origin">The server origin.</param>
     /// <param name="deviceId">The device.</param>
@@ -86,7 +117,8 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
         bool keep = mappedState switch
         {
             "idle" or "ready" or "finished" or "stopped" => true,
-            "busy" => entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace,
+            "busy" => entry.InFlightMotions > 0 ||
+                (entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace),
             _ => false,
         };
         if (!keep)
@@ -112,7 +144,11 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
 
     private readonly record struct DeviceKey(Uri Origin, Guid DeviceId);
 
-    private sealed record Entry(object Generation, IReadOnlyDictionary<char, DateTimeOffset> HomedUtc, DateTimeOffset? LastMotionUtc)
+    private sealed record Entry(
+        object Generation,
+        IReadOnlyDictionary<char, DateTimeOffset> HomedUtc,
+        DateTimeOffset? LastMotionUtc,
+        int InFlightMotions = 0)
     {
         public static Entry Create() => new(new object(), new Dictionary<char, DateTimeOffset>(), null);
 
@@ -125,7 +161,7 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
             }
 
             // Homing moves the toolhead, so the busy state it causes is attributed to it.
-            return new Entry(Generation, homed, now);
+            return new Entry(Generation, homed, now, InFlightMotions);
         }
     }
 }

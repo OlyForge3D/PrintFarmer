@@ -417,13 +417,48 @@ final class PreheatSubgroupTests: XCTestCase {
         model.cancelPendingCommand()
     }
 
-    func test_unsupportedHotendDisablesEveryPresetIncludingCoolDown() async throws {
+    func test_bedOnlyDeviceAppliesPresetsAndCoolDownToBedAlone() async throws {
+        var printer = try TestData.decodePrinter()
+        printer.state = "ready"
+        let service = MockPrinterService()
+        var caps = PrinterBackendCapabilities(
+            supportsMovement: false, supportsTemperatureControl: false,
+            supportsBedTemperature: true, supportsFanControl: false,
+            supportsHoming: false, supportedAxes: []
+        )
+        // Shutdown addresses every heater, so a bed-only device sends a targeted bed zero (web parity).
+        caps.supportsHeaterShutdown = true
+        service.capabilitiesToReturn = caps
+        service.detailsToReturn = .controlsLimitsFixture(for: printer)
+        let model = PrinterControlsViewModel.configuredForTests(printerService: service, printer: printer)
+        await model.loadCapabilities()
+        XCTAssertTrue(PreheatSubgroup.isVisible(capabilities: model.capabilities))
+        XCTAssertFalse(model.supportsHeaterShutdown)
+        for preset in PreheatSubgroup.presets {
+            XCTAssertNil(model.preheatBlockedReason(preset), "\(preset)")
+            await model.preheat(preset)
+            XCTAssertNil(model.lastError, "\(preset)")
+            XCTAssertEqual(service.setTemperaturesCalledWith?.printerId, printer.id, "\(preset)")
+            XCTAssertNil(service.setTemperaturesCalledWith?.hotend, "\(preset) must not send a nozzle target")
+            XCTAssertEqual(service.setTemperaturesCalledWith?.bed, preset.bed, "\(preset)")
+            model.cancelPendingCommand()
+        }
+        XCTAssertEqual(service.setTemperaturesCalledWith?.bed, 0, "Cool down is last and zeroes only the bed")
+        XCTAssertEqual(service.turnOffHeatersCallCount, 0)
+        XCTAssertEqual(PreheatSubgroup.compactTargetsText(.pla, hasBed: true, hasHotend: false), "\(Int(PreheatPreset.pla.bed))")
+        XCTAssertEqual(
+            PreheatPreset.coolDown.a11yHint(hasBed: true, turnsOffHeaters: false, hasHotend: false),
+            "Sets bed to 0 degrees."
+        )
+    }
+
+    func test_noWritableHeaterDisablesEveryPresetIncludingCoolDown() async throws {
         var printer = try TestData.decodePrinter()
         printer.state = "ready"
         let service = MockPrinterService()
         service.capabilitiesToReturn = PrinterBackendCapabilities(
             supportsMovement: false, supportsTemperatureControl: false,
-            supportsBedTemperature: true, supportsFanControl: false,
+            supportsBedTemperature: false, supportsFanControl: false,
             supportsHoming: false, supportedAxes: []
         )
         service.detailsToReturn = .controlsLimitsFixture(for: printer)
@@ -433,6 +468,7 @@ final class PreheatSubgroupTests: XCTestCase {
             XCTAssertNotNil(model.preheatBlockedReason(preset))
             await model.preheat(preset)
             XCTAssertNil(service.setTemperaturesCalledWith)
+            XCTAssertEqual(service.turnOffHeatersCallCount, 0)
         }
     }
 
