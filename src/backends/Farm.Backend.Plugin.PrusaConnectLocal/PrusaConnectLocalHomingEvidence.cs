@@ -109,21 +109,22 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
     public void ObserveState(Uri origin, Guid deviceId, string? mappedState)
     {
         var key = new DeviceKey(origin, deviceId);
-        if (!_entries.TryGetValue(key, out Entry? entry))
-        {
-            return;
-        }
 
-        bool keep = mappedState switch
+        // A concurrent motion update can replace the entry between the read and the conditional
+        // removal, so re-decide against the current entry until it is kept or removed.
+        while (_entries.TryGetValue(key, out Entry? entry))
         {
-            "idle" or "ready" or "finished" or "stopped" => true,
-            "busy" => entry.InFlightMotions > 0 ||
-                (entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace),
-            _ => false,
-        };
-        if (!keep)
-        {
-            _entries.TryRemove(new KeyValuePair<DeviceKey, Entry>(key, entry));
+            bool keep = mappedState switch
+            {
+                "idle" or "ready" or "finished" or "stopped" => true,
+                "busy" => entry.InFlightMotions > 0 ||
+                    (entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace),
+                _ => false,
+            };
+            if (keep || _entries.TryRemove(new KeyValuePair<DeviceKey, Entry>(key, entry)))
+            {
+                return;
+            }
         }
     }
 

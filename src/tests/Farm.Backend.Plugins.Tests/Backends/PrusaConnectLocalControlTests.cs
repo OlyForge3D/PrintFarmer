@@ -926,6 +926,27 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
+    public void ObserveState_WhenMotionUpdateReplacesInspectedEntry_ReevaluatesTheReplacement()
+    {
+        var clock = new ManualTimeProvider();
+        var evidence = new PrusaConnectLocalHomingEvidence(clock);
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        SeedHomed(evidence, origin, device);
+        clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
+        clock.OnNextRead = () =>
+        {
+            evidence.RecordMotion(origin, device);
+            clock.Advance(PrusaConnectLocalHomingEvidence.CommandGrace + TimeSpan.FromSeconds(1));
+        };
+
+        evidence.ObserveState(origin, device, "busy");
+
+        evidence.GetHomedAxes(origin, device).Should().BeNull(
+            "a failed conditional removal must retry against the replacement, which is also unexplained motion");
+    }
+
+    [Fact]
     public async Task HomeAsync_BusyTelemetryBeforeTheResponse_KeepsTheGenerationTheHomeRecordsInto()
     {
         var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
