@@ -62,6 +62,7 @@ docker build -f Dockerfile.orcaslicer -t printfarmer/orcaslicer-worker .
 # Run (example)
 docker run --rm -p 8081:8080 \
   -e WorkerAuth__SharedKey='<bootstrap-secret>' \
+  -e SlicerApi__BaseUrl=http://host.docker.internal:5245 \
   -e Worker__StorageEndpoint=http://host.docker.internal:5245 \
   printfarmer/orcaslicer-worker
 ```

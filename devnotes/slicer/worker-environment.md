@@ -10,6 +10,7 @@ This reference lists environment variables common to all per-engine slicing work
 ## Connectivity
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
+| `SlicerApi__BaseUrl` | Yes | `http://localhost:5245` (code fallback) | API base URL for registration, job claims (`POST /api/slice/claim`) and progress. `Worker__ApiBaseUrl` is accepted as a legacy alias. |
 | `Worker__StorageEndpoint` | Yes | `http://api:5245` (compose) | Base URL of API / storage service for artifact upload callbacks (e.g. G-code). |
 
 ## Worker Identity & Workspace
@@ -80,8 +81,9 @@ All workers listen *internally* on port 8080. External port exposure is controll
 Change the host port by updating compose or deployment manifests—do not change the internal port unless you also update health check paths and service definitions.
 
 ## Minimal Required Set (Typical Deployment)
-At minimum set:
+At minimum set (`SlicerApi__BaseUrl` is used for registration and job claims; without it the worker falls back to `http://localhost:5245`):
 ```
+SlicerApi__BaseUrl=http://api:5245
 Worker__StorageEndpoint=http://api:5245
 ```
 Optional but recommended:
