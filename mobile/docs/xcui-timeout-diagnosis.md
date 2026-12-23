@@ -81,8 +81,8 @@ shard 4 already reported 860-1006 seconds. Shard 4 keeps the single
 
 PR #4330 (#4319) extends the Remember Code contrast case in
 `ToolbarContrastUITests`. In run `51255365556` (#4277's head) that case took
-44 seconds on iPhone and 53 on iPad; the extended case takes about 124 and
-116 seconds locally. The same run's shard-3 shard-step invocation already used
+44 seconds on iPhone and 53 on iPad; the extended case takes about 115-125
+seconds locally on both. The same run's shard-3 shard-step invocation already used
 1315 seconds on iPad (1283 of tests, 616 of them `ToolbarContrastUITests`) and
 1147 on iPhone (1114 of tests, 482 of them `ToolbarContrastUITests`). The
 longer case would leave the iPad invocation no room for a retry of its
