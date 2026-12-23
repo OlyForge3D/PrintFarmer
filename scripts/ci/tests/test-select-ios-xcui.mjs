@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import yaml from 'js-yaml';
-import { coverageProblems, inventory, prPaths, selectXCUI, swiftTestInventory, verifyHandoff } from '../select-ios-xcui.mjs';
+import { coverageProblems, dedicatedSteps, inventory, prPaths, selectXCUI, swiftTestInventory, verifyHandoff } from '../select-ios-xcui.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const workflow = yaml.load(readFileSync(new URL('.github/workflows/ios-pr-ci.yml', root), 'utf8'));
@@ -14,7 +14,7 @@ const tests = inventory();
 const select = (...paths) => selectXCUI({ event: 'pull_request', paths, tests });
 const suiteNames = job => [
   ...job.selectors.split(' ').filter(arg => arg.startsWith('-only-testing:')).map(arg => arg.split('/')[1]),
-  ...Object.entries(manifest.separateSteps).filter(([, flag]) => job[flag]).map(([name]) => name),
+  ...Object.entries(dedicatedSteps).filter(([, flag]) => job[flag]).map(([name]) => name),
 ].sort();
 
 test('the checked-in manifest accounts for all view areas and direct or indirect XCTest classes', () => {
@@ -23,17 +23,22 @@ test('the checked-in manifest accounts for all view areas and direct or indirect
   assert.ok(coverageProblems(tests, [...Object.keys(areas), 'NewArea']).includes('view area unmapped: NewArea'));
 });
 
-test('multiline and aliased subclasses beside a mapped class enter the fallback and fail the drift check', () => {
+test('multiline, comment-separated and aliased subclasses beside a mapped class fail the drift check and run on both families', () => {
   const file = 'PrinterListUITests.swift';
-  const additional = swiftTestInventory([
+  const parsed = swiftTestInventory([
     [file, `final class PrinterListUITests: XCTestCase {}
 @MainActor final class NewMultilineSuite:
     PrintFarmerUITestCase {}
+final class NewCommentedSuite: /* comment /* nested */ */ XCTest.XCTestCase {}
+/* class NotACommentSuite: XCTestCase {} */
+let example = #"class NotAStringSuite: XCTestCase {}"#
 final class NewAliasedSuite: AliasBase {}`],
     ['Base.swift', 'typealias AliasBase = SecondaryAlias\ntypealias SecondaryAlias = PrintFarmerUITestCase\nclass PrintFarmerUITestCase: XCTestCase {}'],
-  ]).filter(({ name }) => name.startsWith('New'));
+  ]);
+  assert.ok(!parsed.some(({ name }) => name.startsWith('NotA')));
+  const additional = parsed.filter(({ name }) => name.startsWith('New'));
   const updated = [...tests, ...additional];
-  for (const name of ['NewMultilineSuite', 'NewAliasedSuite']) {
+  for (const name of ['NewMultilineSuite', 'NewAliasedSuite', 'NewCommentedSuite']) {
     assert.ok(coverageProblems(updated).includes(`XCTest class unmapped: ${name}`));
     for (const event of ['pull_request', 'push']) {
       const selected = selectXCUI({ event, paths: [`mobile/PrintFarmerUITests/${file}`], tests: updated });
@@ -41,6 +46,21 @@ final class NewAliasedSuite: AliasBase {}`],
       assert.deepEqual(selected.include.filter(row => suiteNames(row).includes(name)).map(row => row.family), ['iPhone', 'iPad']);
     }
   }
+});
+
+test('capture method drift catches both stale exclusions and new hosted capture methods', () => {
+  const name = 'Issue3259MockupNormalUITests';
+  const [changed] = swiftTestInventory([
+    ['PrinterDetailPanelsUITests.swift', `final class ${name}: XCTestCase {}`],
+    ['Capture.swift', `extension ${name} { func testCaptureNewScreen() {} }`],
+  ]);
+  const updated = tests.map(suite => suite.name === name ? changed : suite);
+  assert.ok(coverageProblems(updated).includes(`Capture exclusion not found: ${name}/testCaptureApprovedScreensAtNormalTextSize`));
+  assert.ok(coverageProblems(updated).includes(`Hosted capture method not excluded: ${name}/testCaptureNewScreen`));
+  assert.throws(() => selectXCUI({ event: 'push', tests: updated }), /Hosted capture method not excluded/);
+  assert.throws(() => selectXCUI({
+    event: 'pull_request', paths: ['mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift'], tests: updated,
+  }), /Hosted capture method not excluded/);
 });
 
 test('a Scan view change packs affected suites into one job per family and leaves unrelated suites out', () => {
@@ -60,6 +80,33 @@ test('Unknown Barcode changes select the toolbar contrast regression for both fa
   assert.equal(mode, 'affected');
   assert.deepEqual(include.filter(row => suiteNames(row).includes('ToolbarContrastUITests')).map(row => row.family),
     ['iPhone', 'iPad']);
+});
+
+test('feature-owned models and edited tests accumulate coverage without making unit fixtures run XCUI', () => {
+  const servers = select('mobile/PrintFarmer/Views/Settings/ServerManagementViews.swift',
+    'mobile/PrintFarmerUITests/OperatorShellUITests.swift');
+  assert.deepEqual(servers.include.map(row => [row.family, suiteNames(row)]), [
+    ['iPhone', ['OperatorShellUITests']], ['iPad', ['OperatorShellUITests']],
+  ]);
+  const detail = select('mobile/PrintFarmer/Models/PrinterFilamentPresentation.swift',
+    'mobile/PrintFarmer/ViewModels/PrinterDetailViewModel.swift',
+    'mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift',
+    'mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift');
+  assert.equal(detail.mode, 'affected');
+  assert.equal(detail.include.length, 4);
+  for (const family of ['iPhone', 'iPad']) {
+    const suites = detail.include.filter(row => row.family === family).flatMap(suiteNames);
+    assert.ok(suites.includes('PrinterDetailPanelsUITests'));
+    assert.ok(!suites.includes('ScanStationUITests'));
+  }
+});
+
+test('diagnostic collector changes exercise the real XCUI setup and cleanup with smoke suites', () => {
+  const plan = select('mobile/scripts/collect-ios-diagnostics.py');
+  assert.deepEqual(plan.include.map(row => [row.family, suiteNames(row)]), [
+    ['iPhone', ['OperatorShellUITests', 'UIWaitBudgetTests']],
+    ['iPad', ['OperatorShellUITests', 'UIWaitBudgetTests']],
+  ]);
 });
 
 test('every class in a changed UI test file runs on its supported families, including secondary classes', () => {
@@ -110,6 +157,9 @@ test('non-iOS changes and manual archive qualification allocate no XCUI runners'
     'deploy/kubernetes/api.yaml', 'scripts/ci/dotnet-test-manifest.json',
     'scripts/docker/compose-templates/x.yml', 'global.json', '.github/dependabot.yml',
     '.github/workflows/consolidated-release.yml', 'compliance/licensing-policy.json', '.squad/config.json',
+    'mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift',
+    'mobile/scripts/tests/test_run_tests.py', 'scripts/ci/test-resolve-ios-simulator.sh',
+    '.github/workflows/ci.yml', '.github/workflows/testflight-beta.yml',
   ]) {
     assert.deepEqual(select(path).include, [], path);
   }
@@ -120,9 +170,22 @@ test('no-impact is explicit; missing, malformed, or unrunnable planner outputs f
   verifyHandoff('false', '{"include":[]}');
   const { include } = select('mobile/PrintFarmer/Views/Scan/ScanFlowView.swift');
   verifyHandoff('true', JSON.stringify({ include }));
+  const [dedicated] = select('mobile/PrintFarmerUITests/BarcodeIntakeMeasurementUITests.swift').include;
+  assert.equal(dedicated.selectors, '');
+  assert.equal(dedicated.barcode, true);
+  const single = row => JSON.stringify({ include: [row] });
+  verifyHandoff('true', single(dedicated));
   for (const [run, matrix] of [
     ['', ''], ['true', 'bad JSON'], ['true', '{"include":[]}'], ['false', JSON.stringify({ include })],
     ['true', JSON.stringify({ include: [{ key: 'iphone-1', family: 'iPhone', shard: 1 }] })],
+    ['true', single({ ...dedicated, barcode: false, barocde: true })],
+    ...[
+      '   ', '-skip-testing:PrintFarmerUITests/ScanStationUITests',
+      '-only-testing:OtherTarget/ScanStationUITests', '-only-testing:PrintFarmerUITests/ScanStationUITests\n',
+      '-only-testing:PrintFarmerUITests/ScanStationUITests/',
+      '-only-testing:PrintFarmerUITests/Issue3259MockupNormalUITests',
+      '-only-testing:PrintFarmerUITests/AppStoreScreenshotUITests',
+    ].map(selectors => ['true', single({ ...dedicated, selectors })]),
   ]) {
     assert.throws(() => verifyHandoff(run, matrix));
   }
@@ -163,7 +226,7 @@ test('Actions expands only the emitted jobs and consumes dedicated and regular s
   const job = workflow.jobs['xcui-shards'];
   assert.deepEqual(job.strategy.matrix, '${{ fromJSON(needs.select-xcui.outputs.matrix) }}');
   assert.match(job.if, /needs\.select-xcui\.outputs\.run == 'true'/);
-  for (const [suite, flag] of Object.entries(manifest.separateSteps)) {
+  for (const [suite, flag] of Object.entries(dedicatedSteps)) {
     const step = job.steps.find(step => step.run?.includes(`-only-testing:PrintFarmerUITests/${suite}`));
     assert.match(step?.if ?? '', new RegExp(`matrix\\.${flag}\\b`));
   }
@@ -175,17 +238,17 @@ test('Actions expands only the emitted jobs and consumes dedicated and regular s
 
 test('emitted shards fit the job timeout and the wrapper can use the regular step budget', () => {
   const job = workflow.jobs['xcui-shards'];
-  const dedicatedSteps = Object.entries(manifest.separateSteps).map(([suite, flag]) =>
+  const specialSteps = Object.entries(dedicatedSteps).map(([suite, flag]) =>
     [job.steps.find(step => step.run?.includes(`-only-testing:PrintFarmerUITests/${suite}`)), flag]);
   const regular = job.steps.find(step => step.name === 'Run XCUI shard');
-  const fixed = job.steps.filter(step => step !== regular && !dedicatedSteps.some(([special]) => special === step));
+  const fixed = job.steps.filter(step => step !== regular && !specialSteps.some(([special]) => special === step));
   const sum = steps => steps.reduce((total, step) => total + (step['timeout-minutes'] ?? 0), 0);
   const invocationSeconds = Number(regular.run.match(/--invocation-timeout (\d+)/)?.[1]);
   assert.ok(invocationSeconds >= 24 * 60 && invocationSeconds < 60 * regular['timeout-minutes']);
 
   const plans = [selectXCUI({ event: 'push' }), select('mobile/PrintFarmer/Views/Scan/ScanFlowView.swift')];
   for (const row of plans.flatMap(plan => plan.include)) {
-    const active = [...fixed, ...dedicatedSteps.filter(([, flag]) => row[flag]).map(([step]) => step)];
+    const active = [...fixed, ...specialSteps.filter(([, flag]) => row[flag]).map(([step]) => step)];
     if (row.selectors) active.push(regular);
     assert.ok(job['timeout-minutes'] >= sum(active) + 20, `${row.key} leaves insufficient setup and cleanup headroom`);
   }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,37 +16,109 @@ const viewRoot = 'mobile/PrintFarmer/Views/';
 const testRoot = 'mobile/PrintFarmerUITests/';
 const target = 'PrintFarmerUITests';
 const testCase = 'XCTestCase';
+export const dedicatedSteps = {
+  LoginFlowUITests: 'login',
+  BarcodeIntakeMeasurementUITests: 'barcode',
+  ScanSpoolLifecycleUITests: 'scanLifecycle',
+  ContentUnavailableDynamicTypeUITests: 'contentUnavailable',
+};
+const dedicatedFlags = Object.values(dedicatedSteps);
 const families = {
   iPhone: 'iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e',
   iPad: 'iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)',
 };
 const qualifiedName = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+const filter = /^-(only|skip)-testing:PrintFarmerUITests\/([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\/([A-Za-z_]\w*))?$/;
 const hosted = new Set(coverage.shards.flat());
+
+function withoutSwiftTrivia(source) {
+  const trivia = /\/\/[^\n]*|\/\*|(#*)("""|")/g;
+  const block = /\/\*|\*\//g;
+  let result = '';
+  let end = 0;
+  for (let match; (match = trivia.exec(source));) {
+    result += source.slice(end, match.index);
+    if (match[0] === '/*') {
+      block.lastIndex = trivia.lastIndex;
+      let depth = 1;
+      while (depth) {
+        const delimiter = block.exec(source);
+        if (!delimiter) throw new Error('Unclosed Swift block comment in XCUI sources');
+        depth += delimiter[0] === '/*' ? 1 : -1;
+      }
+      trivia.lastIndex = block.lastIndex;
+    } else if (match[2]) {
+      const closing = match[2] + match[1];
+      const escape = '\\' + match[1];
+      let index = trivia.lastIndex;
+      while (index < source.length && !source.startsWith(closing, index)) {
+        index += source.startsWith(escape, index) ? escape.length + 1 : 1;
+      }
+      trivia.lastIndex = Math.min(index + closing.length, source.length);
+    }
+    end = trivia.lastIndex;
+    result += source.slice(match.index, end).replace(/[^\n]/g, ' ');
+  }
+  return result + source.slice(end);
+}
 
 export function swiftTestInventory(sources) {
   const declarations = [];
-  const aliases = [];
+  const aliases = new Map();
+  const extensions = new Map();
   const typeName = /[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/.source;
   const types = new RegExp(
-    String.raw`^[ \t]*(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:(?:final|private|fileprivate|internal|open|public|nonisolated)\s+)*(class|typealias)\s+(\w+)\s*([:=])\s*(${typeName})`, 'gm');
+    String.raw`\b(class|typealias)\s+(\w+)(?:\s*<[^>{}]*>)?\s*([:=])\s*(${typeName})`, 'g');
+  const extension = new RegExp(String.raw`\bextension\s+(${typeName})\s*(?=[:{]|where\b)`, 'g');
+  const unqualify = name => name.split('.').at(-1).trim();
   for (const [file, source] of sources) {
-    // Drop line comments before matching so a comment between the colon and
-    // superclass does not hide a declaration.
-    for (const [, kind, name, delimiter, qualifiedBase] of source.replace(/\/\/[^\n]*/g, '').matchAll(types)) {
-      const base = qualifiedBase.split('.').at(-1).trim();
-      if (kind === 'class' && delimiter === ':') declarations.push({ name, base, file });
-      if (kind === 'typealias' && delimiter === '=') aliases.push({ name, base });
+    const code = withoutSwiftTrivia(source);
+    for (const match of code.matchAll(types)) {
+      const [, kind, name, delimiter, qualifiedBase] = match;
+      const base = unqualify(qualifiedBase);
+      if (kind === 'class' && delimiter === ':') {
+        declarations.push({ name, base, file, methods: testMethods(code, match) });
+      }
+      if (kind === 'typealias' && delimiter === '=') aliases.set(name, base);
     }
+    for (const match of code.matchAll(extension)) {
+      const name = unqualify(match[1]);
+      extensions.set(name, [...(extensions.get(name) ?? []), ...testMethods(code, match)]);
+    }
+  }
+  for (const type of declarations) {
+    const visited = new Set();
+    while (aliases.has(type.base) && !visited.has(type.base)) {
+      visited.add(type.base);
+      type.base = aliases.get(type.base);
+    }
+    type.methods.push(...(extensions.get(type.name) ?? []));
   }
   const testNames = new Set([testCase]);
   // Resolve indirect XCTest inheritance across source files as well as nested bases.
   for (let size = 0; size !== testNames.size;) {
     size = testNames.size;
-    for (const { name, base } of [...declarations, ...aliases]) {
+    for (const { name, base } of declarations) {
       if (testNames.has(base)) testNames.add(name);
     }
   }
   return declarations.filter(({ name }) => testNames.has(name));
+}
+
+function testMethods(code, declaration) {
+  const start = code.indexOf('{', declaration.index + declaration[0].length);
+  if (start < 0) return [];
+  const token = /[{}]|\bfunc\s+(test\w+)\s*\(/g;
+  token.lastIndex = start;
+  const methods = [];
+  let depth = 0;
+  for (let match; (match = token.exec(code));) {
+    if (match[0] === '{') depth++;
+    else if (match[0] === '}') {
+      if (--depth === 0) break;
+    } else if (depth === 1) methods.push(match[1]);
+  }
+  return methods;
 }
 
 export function inventory() {
@@ -70,13 +142,47 @@ export function coverageProblems(tests = inventory(), areas = readdirSync(join(r
     [...coverage.shards.flat(), ...Object.keys(coverage.notHosted), ...coverage.testBases]);
 
   problems.push(...planProblems());
-  for (const [area, classes] of Object.entries(coverage.areas)) {
+  for (const [area, classes] of Object.entries({ ...coverage.areas, ...coverage.features })) {
     if (classes !== 'full' && (!classes.length || classes.some(name => !hosted.has(name)))) {
       problems.push(`Invalid hosted coverage for ${area}`);
     }
   }
-  for (const name of [...coverage.iPadOnly, ...Object.keys(coverage.separateSteps), ...Object.keys(coverage.notHostedMethods)]) {
+  for (const [path, owner] of Object.entries(coverage.paths)) {
+    const classes = ownedSuites(owner);
+    if (!existsSync(join(root, path)) || !Array.isArray(classes) || classes.some(name => !hosted.has(name))) {
+      problems.push(`Invalid path ownership: ${path}`);
+    }
+  }
+  for (const name of [...coverage.iPadOnly, ...Object.keys(dedicatedSteps), ...Object.keys(coverage.notHostedMethods)]) {
     if (!hosted.has(name)) problems.push(`Invalid hosted class: ${name}`);
+  }
+  problems.push(...captureProblems(tests));
+  return problems;
+}
+
+function captureProblems(tests) {
+  const problems = [];
+  const byName = new Map(tests.map(test => [test.name, test]));
+  for (const { name } of tests) {
+    if (Object.hasOwn(coverage.notHosted, name) || coverage.testBases.includes(name)) continue;
+    const methods = new Set();
+    const visited = new Set();
+    for (let type = byName.get(name); type && !visited.has(type.name); type = byName.get(type.base)) {
+      visited.add(type.name);
+      for (const method of type.methods ?? []) methods.add(method);
+    }
+    const excluded = coverage.notHostedMethods[name] ?? [];
+    if (excluded.length && Object.hasOwn(dedicatedSteps, name)) {
+      problems.push(`Capture exclusions cannot be applied to a dedicated step: ${name}`);
+    }
+    for (const method of excluded) {
+      if (!methods.has(method)) problems.push(`Capture exclusion not found: ${name}/${method}`);
+    }
+    for (const method of methods) {
+      if (/^testCapture[A-Z]/.test(method) && !excluded.includes(method)) {
+        problems.push(`Hosted capture method not excluded: ${name}/${method}`);
+      }
+    }
   }
   return problems;
 }
@@ -89,6 +195,8 @@ function planProblems() {
 
 function isIOSInput(path) {
   if (path.startsWith('mobile/docs/') || /\.(?:md|markdown|rst|adoc)$/i.test(path)) return false;
+  // These targets and tooling tests never run in the hosted XCUI plan.
+  if (/^mobile\/(?:PrintFarmerTests|scripts\/tests|ui-coverage)\//.test(path)) return false;
   return path.startsWith('mobile/') || buildInputs.test(path) || xcuiInputs.has(path);
 }
 
@@ -96,13 +204,33 @@ export function verifyHandoff(run, matrix) {
   const include = JSON.parse(matrix).include;
   if (!Array.isArray(include) || run !== String(include.length > 0) ||
       new Set(include.map(row => row.key)).size !== include.length ||
-      include.some(row => !Object.hasOwn(families, row.family) ||
-        row.key !== `${row.family.toLowerCase()}-${row.shard}` ||
-        typeof row.selectors !== 'string' ||
-        Object.values(coverage.separateSteps).some(flag => typeof row[flag] !== 'boolean') ||
-        (!row.selectors && !Object.values(coverage.separateSteps).some(flag => row[flag])))) {
+      include.some(row => !hasRunnableFilters(row))) {
     throw new Error('XCUI planner did not publish a consistent runnable matrix');
   }
+}
+
+function hasRunnableFilters(row) {
+  if (!Object.hasOwn(families, row.family) || !Number.isInteger(row.shard) || row.shard < 1 ||
+      row.key !== `${row.family.toLowerCase()}-${row.shard}` || row.device_preference !== families[row.family] ||
+      typeof row.selectors !== 'string' || dedicatedFlags.some(flag => typeof row[flag] !== 'boolean')) return false;
+  if (!row.selectors) return dedicatedFlags.some(flag => row[flag]);
+  const parsed = row.selectors.split(' ').map(arg => {
+    const match = filter.exec(arg);
+    return match?.[0] === arg ? match : null;
+  });
+  if (parsed.some(arg => !arg)) return false;
+  const included = new Set(parsed.filter(arg => arg[1] === 'only' && !arg[3] && !dedicatedSteps[arg[2]]).map(arg => arg[2]));
+  return included.size > 0 && parsed.every(([, operation, name, method]) =>
+    included.has(name) && !Object.hasOwn(coverage.notHosted, name) &&
+    (row.family === 'iPad' || !coverage.iPadOnly.includes(name)) &&
+    (operation === 'only' ? !method : coverage.notHostedMethods[name]?.includes(method))) &&
+    [...included].every(name => (coverage.notHostedMethods[name] ?? []).every(method =>
+      parsed.some(([, operation, suite, excluded]) => operation === 'skip' && suite === name && excluded === method)));
+}
+
+function ownedSuites(owner) {
+  if (Array.isArray(owner)) return owner;
+  return Object.hasOwn(coverage.features, owner) ? coverage.features[owner] : coverage.areas[owner];
 }
 
 function classify(paths, tests) {
@@ -110,7 +238,11 @@ function classify(paths, tests) {
   const selected = new Set();
   for (const path of paths) {
     if (!isIOSInput(path)) continue;
-    if (path.startsWith(viewRoot)) {
+    if (Object.hasOwn(coverage.paths, path)) {
+      const classes = ownedSuites(coverage.paths[path]);
+      if (!Array.isArray(classes)) return { mode: 'full', reason: 'Unresolved path ownership' };
+      for (const name of classes) selected.add(name);
+    } else if (path.startsWith(viewRoot)) {
       const area = path.slice(viewRoot.length).split('/')[0];
       const classes = coverage.areas[area];
       if (!Array.isArray(classes)) return { mode: 'full', reason: 'Shared or unmapped view' };
@@ -131,7 +263,7 @@ function classify(paths, tests) {
     }
   }
   if (!selected.size) return { mode: 'none', reason: 'No hosted XCUI impact' };
-  return { mode: 'affected', reason: 'Mapped view or changed XCUI test source', selected };
+  return { mode: 'affected', reason: 'Mapped iOS input or changed XCUI test source', selected };
 }
 
 function job(family, shard, classes) {
@@ -139,7 +271,7 @@ function job(family, shard, classes) {
   const args = [];
   for (const name of classes) {
     if (!qualifiedName.test(name)) throw new Error(`Invalid XCUI identifier: ${name}`);
-    const step = coverage.separateSteps[name];
+    const step = dedicatedSteps[name];
     if (step) {
       flags[step] = true;
     } else {
@@ -162,7 +294,7 @@ export function selectXCUI({ event, paths, tests = inventory() }) {
   if (event === 'workflow_dispatch') return { mode: 'none', reason: 'Manual archive qualification', include: [] };
   const selection = event === 'push' ? { mode: 'full', reason: 'Development push' } : classify(paths, tests);
   if (selection.mode === 'none') return { ...selection, include: [] };
-  const problems = planProblems();
+  const problems = [...planProblems(), ...captureProblems(tests)];
   if (problems.length) throw new Error(problems.join('\n'));
 
   const existing = new Set(tests.map(({ name }) => name));
@@ -180,8 +312,8 @@ export function selectXCUI({ event, paths, tests = inventory() }) {
       });
     } else {
       const selected = [...hosted].filter(name => selection.selected.has(name) && supported(name));
-      const dedicated = selected.filter(name => coverage.separateSteps[name]);
-      const standard = selected.filter(name => !coverage.separateSteps[name]);
+      const dedicated = selected.filter(name => dedicatedSteps[name]);
+      const standard = selected.filter(name => !dedicatedSteps[name]);
       // One runner can handle up to six short suites plus two separately
       // budgeted slow suites. Reuse it instead of tying PRs to legacy shards.
       const jobCount = Math.max(Math.ceil(standard.length / 6), Math.ceil(dedicated.length / 2));
@@ -227,7 +359,7 @@ function main() {
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
     const rows = include.map(({ key, selectors, ...flags }) => {
-      const dedicated = Object.entries(coverage.separateSteps).filter(([, step]) => flags[step]).map(([name]) => name);
+      const dedicated = Object.entries(dedicatedSteps).filter(([, step]) => flags[step]).map(([name]) => name);
       const standard = selectors.split(' ').filter(arg => arg.startsWith('-only-testing:')).map(arg => arg.split('/')[1]);
       return `- ${key}: ${[...dedicated, ...standard].map(name => `\`${name}\``).join(', ')}`;
     });
