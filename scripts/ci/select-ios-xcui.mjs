@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const readJson = path => JSON.parse(readFileSync(join(root, path), 'utf8'));
 const coverage = readJson('scripts/ci/ios-xcui-coverage.json');
+const buildInputs = new RegExp(readFileSync(join(root, 'scripts/ci/ios-build-inputs.regex'), 'utf8').trim());
+const xcuiInputs = new Set([
+  'scripts/ci/select-ios-xcui.mjs',
+  'scripts/ci/ios-xcui-coverage.json',
+  'scripts/ci/tests/test-select-ios-xcui.mjs',
+]);
 const viewRoot = 'mobile/PrintFarmer/Views/';
 const testRoot = 'mobile/PrintFarmerUITests/';
 const target = 'PrintFarmerUITests';
@@ -18,14 +24,25 @@ const qualifiedName = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 const hosted = new Set(coverage.shards.flat());
 
 export function swiftTestInventory(sources) {
-  const declarations = sources.flatMap(([file, source]) =>
-    [...source.matchAll(/^[ \t]*(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:(?:final|private|fileprivate|internal|open|public|nonisolated)\s+)*class\s+(\w+)\s*:\s*([\w.]+)/gm)]
-      .map(([, name, base]) => ({ name, base: base.split('.').at(-1), file })));
+  const declarations = [];
+  const aliases = [];
+  const typeName = /[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/.source;
+  const types = new RegExp(
+    String.raw`^[ \t]*(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:(?:final|private|fileprivate|internal|open|public|nonisolated)\s+)*(class|typealias)\s+(\w+)\s*([:=])\s*(${typeName})`, 'gm');
+  for (const [file, source] of sources) {
+    // Drop line comments before matching so a comment between the colon and
+    // superclass does not hide a declaration.
+    for (const [, kind, name, delimiter, qualifiedBase] of source.replace(/\/\/[^\n]*/g, '').matchAll(types)) {
+      const base = qualifiedBase.split('.').at(-1).trim();
+      if (kind === 'class' && delimiter === ':') declarations.push({ name, base, file });
+      if (kind === 'typealias' && delimiter === '=') aliases.push({ name, base });
+    }
+  }
   const testNames = new Set([testCase]);
   // Resolve indirect XCTest inheritance across source files as well as nested bases.
   for (let size = 0; size !== testNames.size;) {
     size = testNames.size;
-    for (const { name, base } of declarations) {
+    for (const { name, base } of [...declarations, ...aliases]) {
       if (testNames.has(base)) testNames.add(name);
     }
   }
@@ -70,17 +87,29 @@ function planProblems() {
     ? ['Default XCTest plan must not silently filter hosted XCUI suites'] : [];
 }
 
-function isNonIOS(path) {
-  return /^(src|site|tests|docs|devnotes|archived)\//.test(path) ||
-    /^(mobile\/docs\/|\.github\/(?:ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)\/)/.test(path) ||
-    /\.(?:md|markdown|rst|adoc)$/i.test(path);
+function isIOSInput(path) {
+  if (path.startsWith('mobile/docs/') || /\.(?:md|markdown|rst|adoc)$/i.test(path)) return false;
+  return path.startsWith('mobile/') || buildInputs.test(path) || xcuiInputs.has(path);
+}
+
+export function verifyHandoff(run, matrix) {
+  const include = JSON.parse(matrix).include;
+  if (!Array.isArray(include) || run !== String(include.length > 0) ||
+      new Set(include.map(row => row.key)).size !== include.length ||
+      include.some(row => !Object.hasOwn(families, row.family) ||
+        row.key !== `${row.family.toLowerCase()}-${row.shard}` ||
+        typeof row.selectors !== 'string' ||
+        Object.values(coverage.separateSteps).some(flag => typeof row[flag] !== 'boolean') ||
+        (!row.selectors && !Object.values(coverage.separateSteps).some(flag => row[flag])))) {
+    throw new Error('XCUI planner did not publish a consistent runnable matrix');
+  }
 }
 
 function classify(paths, tests) {
   if (paths === null) return { mode: 'full', reason: 'Change set unavailable' };
   const selected = new Set();
   for (const path of paths) {
-    if (isNonIOS(path)) continue;
+    if (!isIOSInput(path)) continue;
     if (path.startsWith(viewRoot)) {
       const area = path.slice(viewRoot.length).split('/')[0];
       const classes = coverage.areas[area];
@@ -185,6 +214,10 @@ export function prPaths(base, head, cwd = root) {
 }
 
 function main() {
+  if (process.argv[2] === '--verify-handoff') {
+    verifyHandoff(process.env.PLAN_RUN, process.env.PLAN_MATRIX);
+    return;
+  }
   const event = process.env.EVENT_NAME ?? 'pull_request';
   const paths = process.argv[2] === '--paths' ? process.argv.slice(3) :
     event === 'pull_request' ? prPaths(process.env.PR_BASE_SHA, process.env.PR_HEAD_SHA) : null;

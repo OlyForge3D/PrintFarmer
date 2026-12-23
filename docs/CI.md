@@ -731,10 +731,12 @@ selected classes and runner count in the job summary. Unused matrix jobs are
 never created. Focused changes pack the selected classes separately for iPhone
 and iPad, retaining dedicated invocations for known slow suites. New or edited
 test files select their classes; files with shared harness code run the full
-matrix. Shared app code, tooling, test plans, unknown inputs, and unavailable
-diffs also run the full matrix. Docs-only, web-only, and backend-only changes
-allocate no XCUI runners. Unit Tests (iOS), Filament accessibility (iPad), and
-the required Build (iOS) check keep their existing PR routing.
+matrix. Shared app code, iOS tooling, test plans, unmapped mobile paths, and
+unavailable diffs also run the full matrix. Non-mobile paths only trigger XCUI
+if they are shared iOS build inputs or part of the XCUI planner itself. Docs-only,
+web-only, and backend-only changes allocate no XCUI runners. Unit Tests (iOS),
+Filament accessibility (iPad), and the required Build (iOS) check keep their
+existing PR routing.
 
 Pushes to `development` run all four XCUI shards per device family without
 repeating the PR archive or unit jobs. Manual dispatch still qualifies only the

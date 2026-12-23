@@ -3,7 +3,7 @@
     "Auth": ["LoginFlowUITests", "OnboardingAdvancesToLoginUITests", "ColdOfflineShellUITests", "OperatorShellUITests"],
     "Components": "full",
     "Dashboard": ["OperatorShellUITests", "ColdOfflineShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests"],
-    "Filament": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "PrinterListUITests", "FilamentCoverageUITests", "RootTitleAlignmentLargeTypeUITests", "SheetLifecycleInteractionUITests", "Issue3259ControlIdleAccessibilityUITests", "OperatorShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests"],
+    "Filament": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "PrinterListUITests", "FilamentCoverageUITests", "RootTitleAlignmentLargeTypeUITests", "SheetLifecycleInteractionUITests", "Issue3259ControlIdleAccessibilityUITests", "OperatorShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "ToolbarContrastUITests"],
     "Jobs": ["QueueReorderUITests", "QueueRecentFailuresAccessibilityUITests", "JobDetailIPadNavigationUITests", "OperatorShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "Issue3259MockupNormalUITests"],
     "Maintenance": "full",
     "Notifications": "full",
@@ -17,6 +17,7 @@
     "EdgeAwareAccessibilityAudit.swift",
     "PrinterDetailPanelsUITests.swift",
     "PrintFarmerUITests.swift",
+    "QueueRecentFailuresAccessibilityUITests.swift",
     "RootTitleAlignmentUITests.swift",
     "ScanStationUITests.swift",
     "ShiftTasksUITests.swift"
