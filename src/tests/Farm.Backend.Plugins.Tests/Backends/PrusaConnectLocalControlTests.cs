@@ -1,4 +1,4 @@
-// <copyright file="PrusaConnectLocalControlTests.cs" company="OlyForge3D">
+﻿// <copyright file="PrusaConnectLocalControlTests.cs" company="OlyForge3D">
 // Copyright (c) OlyForge3D. All rights reserved.
 // </copyright>
 
