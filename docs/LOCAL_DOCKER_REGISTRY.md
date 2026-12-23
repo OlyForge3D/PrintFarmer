@@ -131,7 +131,6 @@ services:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8081
       - SlicerApi__BaseUrl=${MONO_API_ENDPOINT:-http://api:5001}
-      - Worker__StorageEndpoint=${MONO_API_ENDPOINT:-http://api:5001}
       - Worker__WorkingDirectory=/app/temp
       - Worker__OrcaSlicerPath=/opt/orcaslicer/bin/orca-slicer
       - Worker__InstanceId=orcaslicer-worker-1

@@ -28,7 +28,8 @@ Shared variables are defined centrally in `docs/slicer/worker-environment.md` (a
 | (Host port mapping)        | External host port via compose           | 8081 -> 8080 (example)           |
 | `Worker__OrcaSlicerPath`   | Orca binary path override                | `/usr/local/bin/orcaslicer`      |
 | `Worker__WorkingDirectory` | Temp working dir for jobs                | `/app/temp`                      |
-| `Worker__StorageEndpoint`  | API endpoint for artifact uploads        | `http://api:5245` (compose net)  |
+| `SlicerApi__BaseUrl`       | API base URL for registration, job claims, progress, model downloads and artifact uploads | `http://api:5245` (image default) |
+| `Worker__StorageEndpoint`  | Legacy registration-only fallback (after `SlicerApi__BaseUrl` and `SlicerRegistry__ApiBaseUrl`); not used for uploads | `http://api:5245` (image default; shadowed) |
 | `Worker__MaxConcurrentJobs`| Maximum concurrent slicing jobs          | `1`                              |
 
 ### Worker Registration Variables (New - Phase 3)
@@ -63,7 +64,6 @@ docker build -f Dockerfile.orcaslicer -t printfarmer/orcaslicer-worker .
 docker run --rm -p 8081:8080 \
   -e WorkerAuth__SharedKey='<bootstrap-secret>' \
   -e SlicerApi__BaseUrl=http://host.docker.internal:5245 \
-  -e Worker__StorageEndpoint=http://host.docker.internal:5245 \
   printfarmer/orcaslicer-worker
 ```
 

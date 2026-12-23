@@ -10,8 +10,8 @@ This reference lists environment variables common to all per-engine slicing work
 ## Connectivity
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `SlicerApi__BaseUrl` | Yes | `http://localhost:5245` (code fallback) | API base URL for registration, job claims (`POST /api/slice/claim`) and progress. `Worker__ApiBaseUrl` is accepted as a legacy alias. |
-| `Worker__StorageEndpoint` | Yes | `http://api:5245` (compose) | Base URL of API / storage service for artifact upload callbacks (e.g. G-code). |
+| `SlicerApi__BaseUrl` | Yes | None in code; the OrcaSlicer image ships `http://api:5245` | API base URL for registration, job claims (`POST /api/slice/claim`), progress, model downloads and artifact uploads. If unset, each reader falls back differently: claims use `Worker__ApiBaseUrl`, then `WORKER_API_BASE_URL`, then `http://localhost:5245`; progress uses `Worker__ApiBaseUrl` then `http://api:5245`; registration uses `SlicerRegistry__ApiBaseUrl`, then `Worker__StorageEndpoint`, then `http://api:5245`; the slicing pipeline uses `Worker__ApiBaseUrl`, then `WORKER_API_BASE_URL`, and otherwise fails. |
+| `Worker__StorageEndpoint` | No | OrcaSlicer image ships `http://api:5245` (shadowed) | Legacy registration-only fallback. Not used for artifact uploads; prefer `SlicerApi__BaseUrl`. |
 
 ## Worker Identity & Workspace
 | Variable | Required | Default | Purpose |
@@ -81,10 +81,9 @@ All workers listen *internally* on port 8080. External port exposure is controll
 Change the host port by updating compose or deployment manifests—do not change the internal port unless you also update health check paths and service definitions.
 
 ## Minimal Required Set (Typical Deployment)
-At minimum set (`SlicerApi__BaseUrl` is used for registration and job claims; without it the worker falls back to `http://localhost:5245`):
+At minimum set `SlicerApi__BaseUrl`; every worker-to-API call (registration, claims, progress, downloads, uploads) uses it:
 ```
 SlicerApi__BaseUrl=http://api:5245
-Worker__StorageEndpoint=http://api:5245
 ```
 Optional but recommended:
 ```

@@ -33,8 +33,7 @@ This guide walks through creating a new dedicated engine worker (e.g., Cura, Sup
 | Variable | Purpose | Example |
 |----------|---------|---------|
 | `ASPNETCORE_URLS` | Kestrel binding | `http://+:8080` |
-| `SlicerApi__BaseUrl` | API base URL for registration, job claims (`POST /api/slice/claim`) and progress | `http://api:5245` |
-| `Worker__StorageEndpoint` | Artifact storage base URL | `http://api:5245` |
+| `SlicerApi__BaseUrl` | API base URL for registration, job claims (`POST /api/slice/claim`), progress, model downloads and artifact uploads | `http://api:5245` |
 | `Worker__<Engine>BinaryPath` | Explicit path override | `/opt/engine/bin/app` |
 | `Worker__WorkingDirectory` | Temp workspace | `/app/temp` |
 | `Worker__MaxConcurrentJobs` | Concurrency cap | `1` |
@@ -111,7 +110,7 @@ ENTRYPOINT ["dotnet", "Farm.Worker.Engine.dll"]
       dockerfile: Dockerfile.cura
     environment:
       ASPNETCORE_URLS: http://+:8080
-      Worker__StorageEndpoint: http://api:5245
+      SlicerApi__BaseUrl: http://api:5245
     depends_on:
       - api
     restart: unless-stopped
