@@ -8,10 +8,9 @@ detects, stability rationale, and why existing focused assertions are not enough
 Test fixture reachability is not production reachability.
 
 The complete strict-image inventory at the start of #3526 was **8 cases /
-16 PNGs** (each case had one iPhone and one iPad reference). It is now **1 case /
-2 PNGs**, an **87.5% reduction** in both mandatory comparisons and stored images.
-Across both host-family runs that is 16 -> 2 comparison executions. No reference
-was re-recorded and no precision was changed.
+16 PNGs** (each case had one iPhone and one iPad reference). #3526 reduced it
+to **1 case / 2 PNGs**; #4318 removed that last case, so no strict pixel golden
+remains. No reference was re-recorded and no precision was changed.
 
 | Previous case | Reachability / stability | Unique regression value and decision |
 | --- | --- | --- |
@@ -22,7 +21,7 @@ was re-recorded and no precision was changed.
 | `test_snapshot_disabledState_printerStarting` | Unreachable setup banner, not current Control/Tune; volatile copy. | **Replace** with `test_instrumentPanel_activeJobsGateTuneAndOmitHeatersRegardlessOfCapability`: starting disables Tune; printing/paused select Tune with only Speed, Flow and babystep. Heater actions never render during a job, even with active-print heat support. |
 | `test_snapshot_lockoutBanner_printingState` | Same unreachable banner; redundant disabled-state pixels. | **Replace** with the active-job matrix plus production native Move/Heat/Tune selection and enablement assertions. No compatibility requirement justifies keeping either legacy banner golden. |
 | `test_controlSensorRows` | `PrinterSensorControlRows` is mounted by production Tune; actively evolving composition. | **Replace** pixels with named 44pt targets, bounds, accessible names, fan/read-only exclusion, exact chamber target dispatch, and absent actions for unsupported/offline/missing readings. |
-| `test_snapshot_printerDetailBorderedDestructiveControls_darkMode` | Stable shared chrome; production `PrinterDetailView` filament action mounts `.eject`. | **Retain** unchanged: dark contrast, destructive tint, icon/title/border and sibling spacing are visual properties. `.cancel` is a synthetic style variant, not the current Cancel UI. Action tests cover state/dispatch. |
+| `test_snapshot_printerDetailBorderedDestructiveControls_darkMode` | Retained by #3526 on the mistaken belief that production `PrinterDetailView` mounted `.eject`; it never did, and `.cancel` was a synthetic style variant. | **Removed** in #4318 together with `PrinterDetailBorderedDestructiveButton` and the unreachable eject API. No production caller, so no golden. |
 
 `PrinterDetailView` mounts `PrinterInstrumentPanelControls`. The legacy
 `PrinterControlsSection` and `PrinterSetupControlsContent` views were deleted in
@@ -65,7 +64,8 @@ Control screen. For full-screen provenance use the existing
 `PrintFarmerUITests/PrinterDetailPanelsUITests.swift`; they navigate the real
 detail host with demo/mock data and do not use PNG comparisons.
 
-SnapshotTesting derives the retained reference path from its source file:
+SnapshotTesting derives a reference path from its source file; a future golden
+for this suite, if justified under the policy above, would live in:
 
 ```text
 mobile/PrintFarmerTests/Views/__Snapshots__/PrinterDetailControlsSnapshotTests/

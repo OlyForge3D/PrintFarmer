@@ -1564,9 +1564,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
 
     /// `clearActiveSpoolAssignment()` must be assignment-only: it dispatches
     /// `setActiveSpool(spoolId: nil, ...)` and must NEVER also dispatch the
-    /// physical `unloadFilament()` POST — that combined behavior belongs
-    /// exclusively to `ejectFilament()`, reachable separately with distinct,
-    /// truthful wording ("Eject Filament").
+    /// physical `unloadFilament()` POST.
     func testClearActiveSpoolAssignmentClearsAssignmentWithoutPhysicalUnload() async throws {
         // Uses `printerMinimal`, not the default fixture: it carries a
         // non-empty `rowVersion`, required by `reviewedPrinterRowVersion()`
@@ -1589,29 +1587,6 @@ final class PrinterDetailViewModelTests: XCTestCase {
         )
         XCTAssertNil(viewModel.actionError)
         XCTAssertFalse(viewModel.isPerformingAction)
-    }
-
-    /// `ejectFilament()` itself is unchanged and still performs the combined
-    /// operation — this pins that its behavior did NOT silently change while
-    /// `clearActiveSpoolAssignment()` was split out.
-    func testEjectFilamentStillClearsAssignmentAndPhysicallyUnloads() async throws {
-        let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-
-        await viewModel.ejectFilament()
-
-        guard let called = mockService.setActiveSpoolCalledWith else {
-            XCTFail("setActiveSpool must be called")
-            return
-        }
-        XCTAssertEqual(called.printerId, TestData.testUUID)
-        XCTAssertNil(called.spoolId)
-        XCTAssertEqual(
-            mockService.unloadFilamentCalledWith,
-            TestData.testUUID,
-            "Eject must still dispatch the physical unload"
-        )
     }
 
     func testPhysicalFilamentCommandsRequireReportedSupportAndDoNotChangeAssignment() async throws {
@@ -1707,8 +1682,8 @@ final class PrinterDetailViewModelTests: XCTestCase {
     }
 
     /// Shared fixture for tests that need a printer starting WITH an active
-    /// spool assignment (used by both `clearActiveSpoolAssignment` and
-    /// `ejectFilament`'s stale-snapshot-override regression tests).
+    /// spool assignment (used by `clearActiveSpoolAssignment`'s
+    /// stale-snapshot-override regression tests).
     private static let assignedPrinterJSON = """
     {
         "id": "660e8400-e29b-41d4-a716-446655440001",
@@ -1888,7 +1863,7 @@ final class PrinterDetailViewModelTests: XCTestCase {
     // `bindToolheadSpool`'s `ActionAuthority` (epoch + service identity,
     // `defer`-based busy cleanup) is now the SHARED implementation every
     // `printerService`-dispatching, `isPerformingAction`-tracking sibling
-    // action uses: `ejectFilament`, `clearActiveSpoolAssignment`,
+    // action uses: `clearActiveSpoolAssignment`,
     // `setActiveSpool`, `loadSpoolById` (private, exercised via NFC scan),
     // and `performAction` (pause/resume/cancel/stop/emergencyStop). The two
     // tests below prove the generalization on a DIFFERENT sibling action
@@ -2222,275 +2197,6 @@ final class PrinterDetailViewModelTests: XCTestCase {
         )
     }
 
-    // MARK: - Eject silent gate (#3548)
-
-    /// Eject is disabled while offline or printing; it never explains why
-    /// through `actionError`.
-    func testCanEjectFilamentOnlyWhenOnlineIdleWithoutAlert() async throws {
-        var printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        for (isOnline, state, expected) in [
-            (false, "idle", false), (true, "printing", false), (true, "paused", false), (true, "idle", true)
-        ] {
-            printer.isOnline = isOnline
-            printer.state = state
-            mockService.printerToReturn = printer
-            await viewModel.loadPrinter()
-            XCTAssertEqual(viewModel.canEjectFilament, expected, "online=\(isOnline) state=\(state)")
-            XCTAssertNil(viewModel.actionError, "online=\(isOnline) state=\(state): no blocked-reason alert")
-        }
-    }
-
-    /// Eject was available when the dialog opened, then the printer changed
-    /// state: confirming must neither dispatch nor raise an alert (#3548).
-    func testRacedEjectConfirmationRefusesSilently() async throws {
-        var printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        for (isOnline, state) in [(false, "idle"), (true, "printing"), (true, "paused")] {
-            printer.isOnline = true
-            printer.state = "idle"
-            mockService.printerToReturn = printer
-            await viewModel.loadPrinter()
-            XCTAssertTrue(viewModel.canEjectFilament, "Eject must be available when the dialog opens")
-
-            printer.isOnline = isOnline
-            printer.state = state
-            mockService.printerToReturn = printer
-            await viewModel.loadPrinter()
-
-            XCTAssertNil(viewModel.confirmEjectFilament(), "online=\(isOnline) state=\(state): must refuse")
-            XCTAssertNil(mockService.setActiveSpoolCalledWith, "online=\(isOnline) state=\(state): no dispatch")
-            XCTAssertNil(mockService.unloadFilamentCalledWith, "online=\(isOnline) state=\(state): no dispatch")
-            XCTAssertNil(viewModel.actionError, "online=\(isOnline) state=\(state): no blocked-reason alert")
-        }
-
-        printer.isOnline = true
-        printer.state = "idle"
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        await viewModel.confirmEjectFilament()?.value
-        XCTAssertEqual(mockService.unloadFilamentCalledWith, TestData.testUUID, "Idle confirmation still ejects")
-    }
-
-    // MARK: - Eject physical-unload safety (Bishop review finding)
-
-    /// The physical unload leg of `ejectFilament()` must ALWAYS complete
-    /// once the assignment-clear leg has already succeeded, even if this
-    /// call's result/refresh authority is lost BETWEEN the two legs (a
-    /// deactivate/reactivate ABA cycle here) — never silently skipped.
-    func testEjectFilamentCompletesPhysicalUnloadEvenAfterAuthorityLostBetweenLegs() async throws {
-        let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        mockService.printerToReturn = printer
-        // `ejectFilament`'s first leg requires `viewModel.printer` to
-        // already carry a non-empty `rowVersion` before it can dispatch at
-        // all — without this it throws before the mock hook below ever
-        // fires.
-        await viewModel.loadPrinter()
-        mockService.beforeUnloadFilament = { [weak viewModel] in
-            await MainActor.run {
-                viewModel?.isViewActive = false
-                viewModel?.isViewActive = true
-            }
-        }
-
-        await viewModel.ejectFilament()
-
-        XCTAssertNotNil(mockService.setActiveSpoolCalledWith, "The assignment-clear leg must have fired")
-        XCTAssertEqual(
-            mockService.unloadFilamentCalledWith, TestData.testUUID,
-            "The physical unload leg must still complete despite authority loss between the two legs"
-        )
-    }
-
-    /// If the physical unload leg itself fails AFTER the assignment was
-    /// already cleared, that must be surfaced as an explicit error — never
-    /// silently swallowed — regardless of this call's own result/refresh
-    /// authority.
-    func testEjectFilamentSurfacesExplicitErrorWhenPhysicalUnloadFailsAfterAssignmentCleared() async throws {
-        let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        mockService.unloadFilamentErrorToThrow = NetworkError.invalidResponse
-
-        await viewModel.ejectFilament()
-
-        XCTAssertNotNil(mockService.setActiveSpoolCalledWith, "The assignment-clear leg must have fired and succeeded")
-        XCTAssertEqual(mockService.unloadFilamentCalledWith, TestData.testUUID, "The physical unload leg must still have been attempted")
-        let error = try XCTUnwrap(viewModel.actionError)
-        XCTAssertTrue(
-            error.contains("assignment cleared"),
-            "The error must explicitly say the assignment was already cleared, not just that the unload failed: \(error)"
-        )
-    }
-
-    /// Safety precedence (issue #2522, Vasquez review finding — CRITICAL):
-    /// Emergency Stop, engaged BETWEEN eject's two legs (right as the
-    /// assignment-clear leg resolves, simulated via the mock hook below,
-    /// before the physical-unload leg would otherwise dispatch), must
-    /// preempt the physical unload rather than letting it proceed — never
-    /// silently: the operator must still see an explicit message.
-    func testEjectFilamentSkipsPhysicalUnloadWhenEmergencyStopEngagedBetweenLegs() async throws {
-        let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        mockService.beforeSetActiveSpool = { [weak viewModel] in
-            await MainActor.run { viewModel?.engageEmergencyStopSafetyOverrideForTesting() }
-        }
-
-        await viewModel.ejectFilament()
-
-        XCTAssertNotNil(mockService.setActiveSpoolCalledWith, "The assignment-clear leg must still have fired and succeeded")
-        XCTAssertNil(
-            mockService.unloadFilamentCalledWith,
-            "The physical unload must NOT be sent once Emergency Stop has been engaged"
-        )
-        let error = try XCTUnwrap(viewModel.actionError)
-        XCTAssertTrue(
-            error.contains("Emergency Stop"),
-            "The error must explicitly name Emergency Stop as the reason the unload was withheld, not silently return: \(error)"
-        )
-    }
-
-    /// Bishop review finding (parity with `clearActiveSpoolAssignment()`'s
-    /// own Hicks review finding 14 fix): the assignment is ALREADY cleared
-    /// server-side once the first leg succeeds, so the local
-    /// `printer.spoolInfo` snapshot must be reconciled immediately — before
-    /// Emergency Stop preempts the physical unload — not left showing an
-    /// assigned spool the server no longer has recorded.
-    func testEjectFilamentOverridesStalePrinterSnapshotWhenEmergencyStopPreemptsUnload() async throws {
-        let printer = try TestData.decodePrinter(from: Self.assignedPrinterJSON)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        guard let before = viewModel.effectiveSpoolInfo, before.hasActiveSpool else {
-            XCTFail("Setup: printer must start with an active spool assignment")
-            return
-        }
-        mockService.beforeSetActiveSpool = { [weak viewModel] in
-            await MainActor.run { viewModel?.engageEmergencyStopSafetyOverrideForTesting() }
-        }
-
-        await viewModel.ejectFilament()
-
-        XCTAssertFalse(
-            viewModel.effectiveSpoolInfo?.hasActiveSpool ?? true,
-            "The local snapshot must show the assignment cleared even though Emergency Stop preempted the physical unload"
-        )
-    }
-
-    /// Same parity fix, different early-return path: the physical unload
-    /// leg itself fails AFTER the assignment was already cleared. The local
-    /// snapshot must still be reconciled, not left showing a stale
-    /// assignment.
-    func testEjectFilamentOverridesStalePrinterSnapshotWhenPhysicalUnloadFails() async throws {
-        let printer = try TestData.decodePrinter(from: Self.assignedPrinterJSON)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        guard let before = viewModel.effectiveSpoolInfo, before.hasActiveSpool else {
-            XCTFail("Setup: printer must start with an active spool assignment")
-            return
-        }
-        mockService.unloadFilamentErrorToThrow = NetworkError.invalidResponse
-
-        await viewModel.ejectFilament()
-
-        XCTAssertFalse(
-            viewModel.effectiveSpoolInfo?.hasActiveSpool ?? true,
-            "The local snapshot must show the assignment cleared even though the physical unload leg failed"
-        )
-    }
-
-    /// Hicks review finding: the local `printer.spoolInfo` reconciliation
-    /// above must be GATED on `hasActionAuthority`, not unconditional. If
-    /// `configure(printerService:)` hot-swaps mid-flight, a NEWER session
-    /// may already have published its OWN active-spool truth (e.g. via a
-    /// fresh `loadPrinter()`/live update) between eject's assignment-clear
-    /// leg succeeding (against the OLD, now-retired service) and this
-    /// point. The retired eject must not overwrite that with stale
-    /// "cleared" state.
-    func testEjectFilamentDoesNotOverwriteReplacementServicesPublishedSpoolStateAfterHotSwap() async throws {
-        let printer = try TestData.decodePrinter(from: Self.assignedPrinterJSON)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-        guard let before = viewModel.effectiveSpoolInfo, before.hasActiveSpool else {
-            XCTFail("Setup: printer must start with an active spool assignment")
-            return
-        }
-
-        let newService = MockPrinterService()
-        newService.printerToReturn = printer
-        mockService.beforeSetActiveSpool = { [weak viewModel] in
-            await MainActor.run {
-                guard let viewModel else { return }
-                // The replacement session hot-swaps in and publishes its
-                // OWN active spool — simulating a fresh loadPrinter()/live
-                // update that completed for the NEW session WHILE the
-                // retired eject (targeting the OLD service) was still
-                // suspended in its own network call.
-                viewModel.configure(printerService: newService)
-                if var updatedPrinter = viewModel.printer {
-                    updatedPrinter.spoolInfo = PrinterSpoolInfo(hasActiveSpool: true, activeSpoolId: 99)
-                    viewModel.printer = updatedPrinter
-                }
-            }
-        }
-
-        await viewModel.ejectFilament()
-
-        XCTAssertEqual(
-            viewModel.effectiveSpoolInfo?.activeSpoolId, 99,
-            "A retired eject must not overwrite the replacement session's own published spool state"
-        )
-        XCTAssertTrue(
-            viewModel.effectiveSpoolInfo?.hasActiveSpool ?? false,
-            "The replacement session's active spool must remain visible, not clobbered by the retired eject's stale clear"
-        )
-    }
-
-    /// Bishop review finding: `lastSetSpoolInfo` (this view model's OWN
-    /// internal optimistic-state cache, never written by a replacement
-    /// service and never reset by a refresh) must be cleared
-    /// UNCONDITIONALLY, not gated on `hasActionAuthority` like
-    /// `printer.spoolInfo` correctly is. A STALE `lastSetSpoolInfo` left
-    /// over from an earlier successful assignment, if not cleared by a
-    /// hot-swapped eject, would resurface once the REPLACEMENT session's
-    /// own refresh reports `hasActiveSpool: false` — `effectiveSpoolInfo`
-    /// falls through to `lastSetSpoolInfo ?? printer?.spoolInfo` in exactly
-    /// that case.
-    func testEjectFilamentClearsStaleLastSetSpoolInfoEvenAfterHotSwapWhenReplacementPublishesCleared() async throws {
-        let printer = try TestData.decodePrinter(from: Self.assignedPrinterJSON)
-        mockService.printerToReturn = printer
-        await viewModel.loadPrinter()
-
-        // Establish a STALE `lastSetSpoolInfo` via a normal, successful
-        // assignment BEFORE the hot-swap below — `setActiveSpool` sets it
-        // internally on success.
-        await viewModel.setActiveSpool(makeSpool(id: 7))
-        guard let staleBefore = viewModel.effectiveSpoolInfo, staleBefore.hasActiveSpool else {
-            XCTFail("Setup: a stale lastSetSpoolInfo must be recorded before the hot-swap")
-            return
-        }
-
-        let newService = MockPrinterService()
-        newService.printerToReturn = printer
-        mockService.beforeSetActiveSpool = { [weak viewModel] in
-            await MainActor.run {
-                guard let viewModel else { return }
-                viewModel.configure(printerService: newService)
-                // The replacement session's own refresh concludes there is
-                // NO active spool.
-                if var updatedPrinter = viewModel.printer {
-                    updatedPrinter.spoolInfo = PrinterSpoolInfo(hasActiveSpool: false)
-                    viewModel.printer = updatedPrinter
-                }
-            }
-        }
-
-        await viewModel.ejectFilament()
-
-        XCTAssertFalse(
-            viewModel.effectiveSpoolInfo?.hasActiveSpool ?? true,
-            "A stale lastSetSpoolInfo from before the hot-swap must not resurrect an active spool once the replacement session reports none"
-        )
-    }
-
     // MARK: - actionError Observability (Hicks review finding — the
     // #2400 `@Observable` trap)
 
@@ -2543,28 +2249,29 @@ final class PrinterDetailViewModelTests: XCTestCase {
     // shared `actionError` let two concurrent operations silently clobber
     // each other's error message)
 
-    /// Both eject AND Emergency Stop are genuinely concurrent and BOTH
-    /// fail. Completion order 1: eject completes FIRST. Emergency Stop's
-    /// own error, set when it completes SECOND, must not be lost, and it
-    /// must not clobber eject's own error either.
-    func testConcurrentFailingEjectAndEmergencyStopPreserveBothErrorsWhenEjectCompletesFirst() async throws {
+    /// Both the assignment clear AND Emergency Stop are genuinely
+    /// concurrent and BOTH fail. Completion order 1: the clear completes
+    /// FIRST. Emergency Stop's own error, set when it completes SECOND,
+    /// must not be lost, and it must not clobber the clear's own error
+    /// either.
+    func testConcurrentFailingClearAssignmentAndEmergencyStopPreserveBothErrorsWhenClearCompletesFirst() async throws {
         let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
-        // Eject's first leg (`setActiveSpool`) fails via the shared
+        // The clear (`setActiveSpool`) fails via the shared
         // `errorToThrow`; Emergency Stop fails via its OWN dedicated error
         // so the two produce DISTINGUISHABLE messages.
         mockService.errorToThrow = NetworkError.invalidResponse
         mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
-        let ejectEntered = ShiftTaskResultGate<Void>()
-        let ejectRelease = ShiftTaskResultGate<Void>()
+        let clearEntered = ShiftTaskResultGate<Void>()
+        let clearRelease = ShiftTaskResultGate<Void>()
         mockService.beforeSetActiveSpool = {
-            await ejectEntered.succeed(())
-            _ = try? await ejectRelease.wait()
+            await clearEntered.succeed(())
+            _ = try? await clearRelease.wait()
         }
-        let ejectTask = Task { await viewModel.ejectFilament() }
-        _ = try await ejectEntered.wait()
+        let clearTask = Task { await viewModel.clearActiveSpoolAssignment() }
+        _ = try await clearEntered.wait()
 
         let stopEntered = ShiftTaskResultGate<Void>()
         let stopRelease = ShiftTaskResultGate<Void>()
@@ -2576,22 +2283,22 @@ final class PrinterDetailViewModelTests: XCTestCase {
         let stopTask = Task { await viewModel.confirmAction() }
         _ = try await stopEntered.wait()
 
-        // Eject completes FIRST.
-        await ejectRelease.succeed(())
-        await ejectTask.value
-        let afterEject = try XCTUnwrap(viewModel.actionError)
+        // The clear completes FIRST.
+        await clearRelease.succeed(())
+        await clearTask.value
+        let afterClear = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
-            afterEject.contains("Invalid server response"),
-            "Eject's own error must be visible immediately after it completes: \(afterEject)"
+            afterClear.contains("Invalid server response"),
+            "The clear's own error must be visible immediately after it completes: \(afterClear)"
         )
 
-        // Emergency Stop completes SECOND — must not clobber eject's error.
+        // Emergency Stop completes SECOND — must not clobber the clear's error.
         await stopRelease.succeed(())
         await stopTask.value
         let combined = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
             combined.contains("Invalid server response"),
-            "Eject's error must survive Emergency Stop completing second: \(combined)"
+            "The clear's error must survive Emergency Stop completing second: \(combined)"
         )
         XCTAssertTrue(
             combined.contains("The Emergency Stop request was rejected on Ender 3."),
@@ -2600,23 +2307,23 @@ final class PrinterDetailViewModelTests: XCTestCase {
     }
 
     /// Same scenario, REVERSED completion order: Emergency Stop completes
-    /// FIRST. Eject's own error, set when it completes SECOND, must not be
-    /// lost, and it must not clobber Emergency Stop's error either.
-    func testConcurrentFailingEjectAndEmergencyStopPreserveBothErrorsWhenEmergencyStopCompletesFirst() async throws {
+    /// FIRST. The clear's own error, set when it completes SECOND, must not
+    /// be lost, and it must not clobber Emergency Stop's error either.
+    func testConcurrentFailingClearAssignmentAndEmergencyStopPreserveBothErrorsWhenEmergencyStopCompletesFirst() async throws {
         let printer = try TestData.decodePrinter(from: TestJSON.printerMinimal)
         mockService.printerToReturn = printer
         await viewModel.loadPrinter()
         mockService.errorToThrow = NetworkError.invalidResponse
         mockService.emergencyStopErrorToThrow = NetworkError.serverErrorMessage(502, "Internal detail")
 
-        let ejectEntered = ShiftTaskResultGate<Void>()
-        let ejectRelease = ShiftTaskResultGate<Void>()
+        let clearEntered = ShiftTaskResultGate<Void>()
+        let clearRelease = ShiftTaskResultGate<Void>()
         mockService.beforeSetActiveSpool = {
-            await ejectEntered.succeed(())
-            _ = try? await ejectRelease.wait()
+            await clearEntered.succeed(())
+            _ = try? await clearRelease.wait()
         }
-        let ejectTask = Task { await viewModel.ejectFilament() }
-        _ = try await ejectEntered.wait()
+        let clearTask = Task { await viewModel.clearActiveSpoolAssignment() }
+        _ = try await clearEntered.wait()
 
         let stopEntered = ShiftTaskResultGate<Void>()
         let stopRelease = ShiftTaskResultGate<Void>()
@@ -2637,17 +2344,17 @@ final class PrinterDetailViewModelTests: XCTestCase {
             "Emergency Stop's own error must be visible immediately after it completes: \(afterStop)"
         )
 
-        // Eject completes SECOND — must not clobber Emergency Stop's error.
-        await ejectRelease.succeed(())
-        await ejectTask.value
+        // The clear completes SECOND — must not clobber Emergency Stop's error.
+        await clearRelease.succeed(())
+        await clearTask.value
         let combined = try XCTUnwrap(viewModel.actionError)
         XCTAssertTrue(
             combined.contains("The Emergency Stop request was rejected on Ender 3."),
-            "Emergency Stop's error must survive eject completing second: \(combined)"
+            "Emergency Stop's error must survive the clear completing second: \(combined)"
         )
         XCTAssertTrue(
             combined.contains("Invalid server response"),
-            "Eject's own error must also be present, not lost: \(combined)"
+            "The clear's own error must also be present, not lost: \(combined)"
         )
     }
 
@@ -4161,7 +3868,6 @@ extension PrinterDetailViewModelTests {
             ("startNextJob", { await vm.startNextJob(job) }),
             ("dispatch", { await vm.dispatch(job, to: UUID()) }),
             ("setActiveSpool", { await vm.setActiveSpool(self.makeSpool()) }),
-            ("ejectFilament", { await vm.ejectFilament() }),
             ("clearActiveSpoolAssignment", { await vm.clearActiveSpoolAssignment() }),
             ("bindToolheadSpool", { await vm.bindToolheadSpool(self.makeSpool(), at: 0) }),
             ("prepareReadyConfirmation", { await vm.prepareReadyConfirmation() }),

@@ -251,7 +251,7 @@ struct PrinterFilamentPresentation: Equatable, Sendable {
     func disabledReason(for action: PrinterFilamentAction) -> String? {
         guard action.target.printerID == printerID else { return "Printer target changed" }
         if case .slot = action.target {
-            // Current native Set/Change/Eject/NFC/swap flows are printer-level only.
+            // Current native Set/Change/Clear/NFC/swap flows are printer-level only.
             return "Slot-specific changes are not supported"
         }
         if let reason = action.disabledReason { return reason }

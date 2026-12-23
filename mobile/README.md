@@ -164,7 +164,8 @@ To diagnose environmental drift, compare identical tests/reference blobs under
 identical pinned Xcode/runtime/build, family, scale and locale; do not assume
 every failure is environmental or conflate XCUI failures with image drift.
 The [snapshot policy and complete inventory](PrintFarmerTests/Views/__Snapshots__/README.md)
-retains one stable dark destructive-button golden (two host-family PNGs).
+retains no strict pixel goldens; the last one was removed with the unreachable
+eject control (#4318).
 Backend/loading/job-state and Tune sensor coverage uses focused assertions;
 volatile component screenshots are labeled review-only attachments, not pixel
 gates. Prefer state, command, accessibility and bounded-layout contracts over new
@@ -447,7 +448,7 @@ revision in `If-Match` and `X-Queue-Only: true` so it cannot stop a print
 that started after review.
 
 Camera/live view, queue, history, maintenance, Mainsail, auto-dispatch,
-failure detection, NFC and spool assignment/Eject utilities remain available
+failure detection, NFC and spool assignment utilities remain available
 under their existing gates.
 
 ### Native control transport contract
@@ -569,7 +570,7 @@ methods do not invent support or silently issue substitute commands.
 
 Controls now shows separate **Extrude / Retract** and **Load / Unload / Change
 filament** actions. These are physical printer requests, not Assign/Change
-spool or Clear assignment. Existing NFC and combined Eject remain unchanged.
+spool or Clear assignment. Existing NFC assignment remains unchanged.
 Physical requests are printer-level: no MMU lane or tool is selected. A
 successful response means the request was accepted; follow printer prompts
 and verify completion yourself.
