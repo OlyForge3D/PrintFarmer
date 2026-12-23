@@ -403,7 +403,10 @@ export function FocusTemperatureChart({ model, live, idleTools, now }: { model: 
       ) : <>
         {model.mode === 'first' ? (
           <p role="status" className="grid min-h-36 place-content-center text-center text-sm text-pf-text-secondary">
-            The graph starts with the next reading.
+            {/* A sensor with several readings but no line means they arrived too far apart, not that none followed. */}
+            {model.series.some(series => series.measured.length > 1)
+              ? 'Readings are too far apart to draw a line yet.'
+              : 'The graph starts with the next reading.'}
           </p>
         ) : (
           <div ref={measure}>

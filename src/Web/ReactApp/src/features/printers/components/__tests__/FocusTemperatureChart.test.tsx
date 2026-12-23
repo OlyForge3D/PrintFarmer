@@ -75,7 +75,8 @@ describe('FocusTemperatureChart', () => {
     expect(container.querySelector('svg[role="img"] circle')).toBeNull();
     unmount();
     chart(buildFocusChart({ sensors: [bed], live: lone }));
-    expect(screen.getByRole('status')).toHaveTextContent('The graph starts with the next reading.');
+    expect(screen.getByRole('status')).toHaveTextContent('Readings are too far apart to draw a line yet.');
+    expect(screen.getByRole('status')).not.toHaveTextContent('next reading');
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'View recorded readings' })).toBeVisible();
   });
