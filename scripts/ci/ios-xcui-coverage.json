@@ -1,0 +1,58 @@
+{
+  "areas": {
+    "Auth": ["LoginFlowUITests", "OnboardingAdvancesToLoginUITests", "ColdOfflineShellUITests", "OperatorShellUITests"],
+    "Components": "full",
+    "Dashboard": ["OperatorShellUITests", "ColdOfflineShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests"],
+    "Filament": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "PrinterListUITests", "FilamentCoverageUITests", "RootTitleAlignmentLargeTypeUITests", "SheetLifecycleInteractionUITests", "Issue3259ControlIdleAccessibilityUITests", "OperatorShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests"],
+    "Jobs": ["QueueReorderUITests", "QueueRecentFailuresAccessibilityUITests", "JobDetailIPadNavigationUITests", "OperatorShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "Issue3259MockupNormalUITests"],
+    "Maintenance": "full",
+    "Notifications": "full",
+    "PrinterControls": ["PrinterDetailPanelsUITests", "PrinterDetailHeaderUITests", "Issue3259MockupNormalUITests", "Issue3259ControlIdleUITests", "Issue3259ControlIdleAccessibilityUITests", "Issue3484MissingRuntimeFactorsUITests", "Issue3496TuneSensorsUITests", "SheetLifecycleInteractionUITests"],
+    "Printers": ["PrinterListUITests", "PrinterCardFailureUITests", "FarmSearchTapUITests", "FarmScrollControlUITests", "PrinterDetailPanelsUITests", "PrinterDetailHeaderUITests", "Issue3259MockupNormalUITests", "Issue3259ControlIdleUITests", "Issue3259ControlIdleAccessibilityUITests", "Issue3484MissingRuntimeFactorsUITests", "Issue3496TuneSensorsUITests", "Issue3496SnapshotCameraLayoutUITests", "Issue3496MjpegCameraLayoutUITests", "SheetLifecycleInteractionUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "ContentUnavailableDynamicTypeUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests"],
+    "Scan": ["ScanStationUITests", "ScanSpoolLifecycleUITests", "BarcodeIntakeMeasurementUITests", "SheetLifecycleInteractionUITests", "ToolbarContrastUITests", "OperatorShellUITests"],
+    "Settings": "full"
+  },
+  "sharedTestFiles": [
+    "AppStoreScreenshotUITests.swift",
+    "EdgeAwareAccessibilityAudit.swift",
+    "PrinterDetailPanelsUITests.swift",
+    "PrintFarmerUITests.swift",
+    "RootTitleAlignmentUITests.swift",
+    "ScanStationUITests.swift",
+    "ShiftTasksUITests.swift"
+  ],
+  "shards": [
+    ["LoginFlowUITests", "OperatorShellUITests", "BarcodeIntakeMeasurementUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "OnboardingAdvancesToLoginUITests"],
+    ["ScanSpoolLifecycleUITests", "ScanStationUITests", "QueueReorderUITests", "Issue3259ControlIdleUITests", "Issue3484MissingRuntimeFactorsUITests"],
+    ["ContentUnavailableDynamicTypeUITests", "PrinterListUITests", "PrinterCardFailureUITests", "FarmSearchTapUITests", "FarmScrollControlUITests", "RootTitleAlignmentLargeTypeUITests", "FilamentCoverageUITests", "ToolbarContrastUITests"],
+    ["ColdOfflineShellUITests", "UIWaitBudgetTests", "PrinterDetailHeaderUITests", "Issue3259ControlIdleAccessibilityUITests", "QueueRecentFailuresAccessibilityUITests", "SheetLifecycleInteractionUITests", "JobDetailIPadNavigationUITests", "PrinterDetailPanelsUITests", "Issue3259MockupNormalUITests", "Issue3496SnapshotCameraLayoutUITests", "Issue3496MjpegCameraLayoutUITests", "Issue3496TuneSensorsUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentColdOfflineUITests"]
+  ],
+  "iPadOnly": ["JobDetailIPadNavigationUITests"],
+  "separateSteps": {
+    "LoginFlowUITests": "login",
+    "BarcodeIntakeMeasurementUITests": "barcode",
+    "ScanSpoolLifecycleUITests": "scanLifecycle",
+    "ContentUnavailableDynamicTypeUITests": "contentUnavailable"
+  },
+  "notHosted": {
+    "AppStoreScreenshotUITests": "App Store screenshot plan",
+    "CatalogVisualAccessibilityUITests": "visual catalog plan",
+    "CatalogRootVisualAccessibilityUITests": "visual catalog plan",
+    "Issue3259MockupAccessibilityUITests": "approval screenshot capture only",
+    "PrinterSensorsLiveBackendUITests": "requires an isolated live backend",
+    "QueryTimeoutDiagnosticUITests": "intentionally failing opt-in probes"
+  },
+  "notHostedMethods": {
+    "Issue3259MockupNormalUITests": ["testCaptureApprovedScreensAtNormalTextSize"],
+    "Issue3259ControlIdleUITests": ["testCaptureApprovedIdleControlScreen"]
+  },
+  "testBases": [
+    "Issue3259MockupCaptureUITests",
+    "Issue3259MockupTestBase",
+    "Issue3496CameraLayoutUITests",
+    "PrintFarmerUITestCase",
+    "QueueUITestBase",
+    "ScanInteractionTestCase",
+    "ScreenshotCaptureUITestCase"
+  ]
+}

@@ -724,6 +724,30 @@ so an open PR picks up a workflow change on its next `synchronize` or
 close and reopen); re-running an existing run reuses that run's merge commit and
 workflow.
 
+**Affected iOS XCUI.** The Ubuntu **Select iOS XCUI** job maps the PR's
+merge-base change set to test classes using
+[`ios-xcui-coverage.json`](../scripts/ci/ios-xcui-coverage.json). It reports the
+selected classes and runner count in the job summary. Unused matrix jobs are
+never created. Focused changes pack the selected classes separately for iPhone
+and iPad, retaining dedicated invocations for known slow suites. New or edited
+test files select their classes; files with shared harness code run the full
+matrix. Shared app code, tooling, test plans, unknown inputs, and unavailable
+diffs also run the full matrix. Docs-only, web-only, and backend-only changes
+allocate no XCUI runners. Unit Tests (iOS), Filament accessibility (iPad), and
+the required Build (iOS) check keep their existing PR routing.
+
+Pushes to `development` run all four XCUI shards per device family without
+repeating the PR archive or unit jobs. Manual dispatch still qualifies only the
+unsigned device archive. XCUI is not a required check. The hosted matrix does
+not run dedicated screenshot capture, live-backend, or opt-in failure-probe
+suites; those have separate workflows or local entry points.
+
+When adding an XCTest class or a directory under `Views/`, update its coverage
+entry in the manifest. Use an explicit full-run mapping for views that cannot
+be isolated safely. Required CI tooling tests check the source inventory against
+the manifest. To preview a selection from the repository root, run
+`node scripts/ci/select-ios-xcui.mjs --paths mobile/PrintFarmer/Views/Scan/ScanFlowView.swift`.
+
 **`infra` and the `Farm.Web.Api` test legs (issue #2033):** an `src/infra/**`-only
 change no longer selects the `Farm.Web.Api.Tests`/`Farm.Web.IntegrationTests` matrix
 legs. Those legs restore/build/test `Farm.Web.Api.csproj` (or its `Farm.Web.Api`

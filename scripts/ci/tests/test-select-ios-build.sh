@@ -640,17 +640,10 @@ case_downstream_jobs_skip_only_on_explicit_false() {
     grep -n "if:.*should_run == 'true'" "$workflow" | grep -v 'needs\.select\.result' >&2
     return 1
   fi
-  # The simulator jobs must also ignore a stale `false` left by a selector that
-  # wrote its output and then failed (#4225).
-  local gate
-  for gate in "needs.build.result == 'success'" "needs.test.result == 'success'"; do
-    if ! grep -qF "$gate && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
-      echo "  downstream job gated on [$gate] trusts should_run without needs.select.result" >&2
-      return 1
-    fi
-  done
-  if ! grep -q "needs.select.outputs.should_run != 'false'" "$workflow"; then
-    echo "  no job gates on should_run != 'false' — downstream fail-safe lost" >&2
+  # Unit/Filament tests must ignore a stale `false` (#4225). Dynamic XCUI
+  # routing is exercised by test-ios-pr-ci-routing.mjs.
+  if ! grep -qF "needs.build.result == 'success' && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
+    echo "  downstream unit job trusts should_run without needs.select.result" >&2
     return 1
   fi
 }
