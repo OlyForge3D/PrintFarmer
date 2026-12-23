@@ -83,15 +83,16 @@ test('manual PR archive qualification cannot shadow protected checks or launch s
   const protectedNames = ['Build (iOS)', 'Select iOS build', 'Unit Tests (iOS)',
     'Filament accessibility (iPad)', 'Select affected tests', 'CI tooling tests', 'CI summary'];
   for (const job of Object.values(pr.jobs)) {
-    const name = runInNewContext(job.name.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
+    const name = !job.name.startsWith('${{') ? job.name : runInNewContext(job.name.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
       github: { event_name: 'workflow_dispatch' },
+      inputs: { full_xcui: false },
       matrix: {},
     });
     assert.ok(!protectedNames.includes(name), `Manual qualification shadows ${name}`);
     assert.doesNotMatch(name, /^XCUI /);
   }
+  assert.match(pr.jobs.test.if, /github\.event_name == 'pull_request'/);
   for (const name of ['test', 'xcui-shards']) {
-    assert.match(pr.jobs[name].if, /github\.event_name == 'pull_request'/);
     assert.equal(pr.jobs[name]['runs-on'], 'xcode-27');
     assert.ok(stepIndex(pr.jobs[name], 'resolve-ios-simulator.sh --verify-toolchain') <
       stepIndex(pr.jobs[name], '.buildversion == "24B8117"'));

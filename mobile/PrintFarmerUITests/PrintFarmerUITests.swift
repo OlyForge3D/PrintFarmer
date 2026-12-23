@@ -2038,6 +2038,40 @@ final class UIWaitBudgetTests: XCTestCase {
         XCTAssertEqual(UITestLaunchEnvironment.mismatches(in: app.launchEnvironment), [])
     }
 
+    /// Both entry points fail before touching the app when its harness
+    /// environment is incomplete; launch never reaches `willLaunch`.
+    func testEntryPointsRefuseAnAppWithoutTheHarnessEnvironment() {
+        let app = XCUIApplication.printFarmerUITest(arguments: ["--uitesting"])
+        app.launchEnvironment["AG_ASYNC_LAYOUTS"] = "1"
+        var willLaunchRan = false
+        let entryPoints: [(String, () -> Void)] = [
+            ("launch", { app.launchForPrintFarmerUITest(willLaunch: { willLaunchRan = true }) }),
+            ("activation", { app.activateForPrintFarmerUITest() }),
+        ]
+        for (action, enter) in entryPoints {
+            let options = XCTExpectedFailure.Options()
+            options.issueMatcher = {
+                $0.compactDescription.contains("UI-test \(action) is missing harness environment [\"AG_ASYNC_LAYOUTS\"]")
+            }
+            XCTExpectFailure("The \(action) entry point refuses the environment", options: options, failingBlock: enter)
+        }
+        XCTAssertFalse(willLaunchRan, "willLaunch must not run once the guard fails")
+    }
+
+    /// Activation refuses an app that is not running, rather than letting
+    /// `activate()` relaunch it outside the launch path.
+    func testActivationRefusesAnAppThatIsNotRunning() {
+        let app = XCUIApplication.printFarmerUITest(arguments: ["--uitesting"])
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning, "The terminated app must start notRunning")
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { $0.compactDescription.contains("UI-test activation would relaunch a terminated app") }
+        XCTExpectFailure("Activation refuses a terminated app", options: options) {
+            app.activateForPrintFarmerUITest()
+        }
+        XCTAssertEqual(app.state, .notRunning, "The refused activation must not relaunch the app")
+    }
+
     func testLaunchGuardRejectsEnvironmentWithoutSynchronousLayouts() {
         XCTAssertEqual(UITestLaunchEnvironment.mismatches(in: [:]), ["AG_ASYNC_LAYOUTS", "PFARM_UI_TESTING"])
         XCTAssertEqual(
@@ -2046,10 +2080,13 @@ final class UIWaitBudgetTests: XCTestCase {
         )
     }
 
-    /// Every launch and relaunch must go through the harness entry points, so
-    /// none can start the app with asynchronous AttributeGraph layouts (#3035).
+    /// Every launch, relaunch and activation must go through the harness entry
+    /// points, so none can start the app with asynchronous AttributeGraph
+    /// layouts (#3035).
     /// A lexical guard, not a parser: it strips comments and tolerates
     /// whitespace and line breaks, but not string literals that mimic calls.
+    /// It cannot see a bare `launch()` or `activate()` inside an
+    /// `XCUIApplication` extension; only the two entry points may use one.
     /// Other apps, such as SpringBoard, are built by bundle identifier and never
     /// launched, so they are out of scope.
     func testEveryUITestLaunchUsesHarnessEntryPoints() throws {
@@ -2093,7 +2130,9 @@ final class UIWaitBudgetTests: XCTestCase {
             launches += try Self.locations(of: Self.rawLaunch, in: code, file: source)
             applicationConstructions += try Self.locations(of: Self.rawApplication, in: code, file: source)
         }
-        XCTAssertEqual(launches, [], "Launch through launchForPrintFarmerUITest")
+        XCTAssertEqual(
+            launches, [], "Launch through launchForPrintFarmerUITest and activate through activateForPrintFarmerUITest"
+        )
         XCTAssertEqual(applicationConstructions.count, 1, "Construct apps with printFarmerUITest: \(applicationConstructions)")
     }
 
@@ -2264,7 +2303,9 @@ final class QueryTimeoutDiagnosticUITests: PrintFarmerUITestCase {
 
 /// Environment every PrintFarmer UI-test launch carries. Create apps with
 /// `XCUIApplication.printFarmerUITest(arguments:)` and launch them with
-/// `launchForPrintFarmerUITest()`, so no launch or relaunch can drop a key.
+/// `launchForPrintFarmerUITest()` or activate them with
+/// `activateForPrintFarmerUITest()`, so no launch, relaunch or activation can
+/// drop a key.
 enum UITestLaunchEnvironment {
     /// `AG_ASYNC_LAYOUTS=0` (#3035). iOS 26 AttributeGraph builds type layouts
     /// on a low-priority queue and compares values as unequal until they exist.
@@ -2297,13 +2338,32 @@ extension XCUIApplication {
     func launchForPrintFarmerUITest(
         willLaunch: () -> Void = {}, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let mismatches = UITestLaunchEnvironment.mismatches(in: launchEnvironment)
-        guard mismatches.isEmpty else {
-            XCTFail("UI-test launch is missing harness environment \(mismatches)", file: file, line: line)
-            return
-        }
+        guard hasHarnessEnvironment(for: "launch", file: file, line: line) else { return }
         willLaunch()
         launch()
+    }
+
+    /// The only activation entry point for PrintFarmer UI tests. It returns a
+    /// running app to the foreground. Because `activate()` would relaunch a
+    /// terminated app outside the launch path (no launch window, and not the
+    /// state the caller is testing), it fails instead; relaunch through
+    /// `relaunchAppForTest(additionalArguments:)`.
+    func activateForPrintFarmerUITest(file: StaticString = #filePath, line: UInt = #line) {
+        guard hasHarnessEnvironment(for: "activation", file: file, line: line) else { return }
+        guard state != .notRunning else {
+            XCTFail("UI-test activation would relaunch a terminated app", file: file, line: line)
+            return
+        }
+        activate()
+    }
+
+    private func hasHarnessEnvironment(for action: String, file: StaticString, line: UInt) -> Bool {
+        let mismatches = UITestLaunchEnvironment.mismatches(in: launchEnvironment)
+        guard mismatches.isEmpty else {
+            XCTFail("UI-test \(action) is missing harness environment \(mismatches)", file: file, line: line)
+            return false
+        }
+        return true
     }
 }
 

@@ -245,6 +245,7 @@ case_ios_support_paths_run_build() {
       "scripts/ci/boot-ios-simulator.sh" \
       "scripts/ci/test-resolve-ios-simulator.sh" \
       "scripts/ci/select-ios-build.sh" \
+      "scripts/ci/ios-build-inputs.regex" \
       "scripts/ci/tests/test-select-ios-build.sh"; do
     repo="$(mktemp -d)"
     init_repo "$repo" || { rm -rf -- "$repo"; return 1; }
@@ -261,6 +262,27 @@ case_ios_support_paths_run_build() {
       return 1
     fi
     : > "$out"
+  done
+}
+
+case_missing_or_invalid_build_input_policy_runs_archive() {
+  local out="$1" repo base_sha head_sha policy
+  repo="$(mktemp -d)"
+  # shellcheck disable=SC2064
+  trap "rm -rf -- '$repo'" RETURN
+  init_repo "$repo" || return 1
+  base_sha="$(git -C "$repo" rev-parse HEAD)"
+  commit_file "$repo" "src/api/sample.cs" "non-iOS change" || return 1
+  head_sha="$(git -C "$repo" rev-parse HEAD)"
+  mkdir "$repo/selector"
+  cp "$SELECTOR" "$repo/selector/select-ios-build.sh"
+  policy="$repo/selector/ios-build-inputs.regex"
+  for pattern in missing '[' '.*'; do
+    [[ "$pattern" == missing ]] || printf '%s\n' "$pattern" > "$policy"
+    : > "$out"
+    SELECTOR="$repo/selector/select-ios-build.sh" run_selector "$repo" "$out" \
+      EVENT_NAME=pull_request PR_BASE_SHA="$base_sha" PR_HEAD_SHA="$head_sha" || return 1
+    assert_eq "$pattern fails closed" "$(get_output "$out" should_run)" true || return 1
   done
 }
 
@@ -640,17 +662,10 @@ case_downstream_jobs_skip_only_on_explicit_false() {
     grep -n "if:.*should_run == 'true'" "$workflow" | grep -v 'needs\.select\.result' >&2
     return 1
   fi
-  # The simulator jobs must also ignore a stale `false` left by a selector that
-  # wrote its output and then failed (#4225).
-  local gate
-  for gate in "needs.build.result == 'success'" "needs.test.result == 'success'"; do
-    if ! grep -qF "$gate && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
-      echo "  downstream job gated on [$gate] trusts should_run without needs.select.result" >&2
-      return 1
-    fi
-  done
-  if ! grep -q "needs.select.outputs.should_run != 'false'" "$workflow"; then
-    echo "  no job gates on should_run != 'false' — downstream fail-safe lost" >&2
+  # Unit/Filament tests must ignore a stale `false` (#4225). Dynamic XCUI
+  # routing is exercised by test-ios-pr-ci-routing.mjs.
+  if ! grep -qF "needs.build.result == 'success' && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false')" "$workflow"; then
+    echo "  downstream unit job trusts should_run without needs.select.result" >&2
     return 1
   fi
 }
@@ -665,6 +680,7 @@ TESTS=(
   case_api_wire_contract_fixtures_run_build
   case_backend_api_shape_skips_ios_but_selects_linux_contract_tests
   case_ios_support_paths_run_build
+  case_missing_or_invalid_build_input_policy_runs_archive
   case_lookalike_paths_do_not_run_build
   case_unresolvable_merge_base_fails_safe
   case_missing_shas_fails_safe

@@ -2,6 +2,13 @@ name: iOS PR CI
 
 on:
   workflow_dispatch:
+    inputs:
+      full_xcui:
+        description: Run the full XCUI matrix instead of archive qualification
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 10 * * *'
   pull_request:
     types: [opened, synchronize, reopened]
     # No `paths:` filter — every PR must produce the required "Build (iOS)"
@@ -12,7 +19,7 @@ on:
     # "Build (iOS)" turn green quickly instead of never posting.
 
 concurrency:
-  group: ios-pr-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: ios-pr-${{ github.event_name == 'workflow_dispatch' && inputs.full_xcui && 'workflow_dispatch-xcui' || github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -32,6 +39,7 @@ jobs:
   # to skip work cheaply instead of never running.
   # ---------------------------------------------------------------------------
   select:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full_xcui)
     name: ${{ github.event_name == 'workflow_dispatch' && 'Select distribution archive qualification' || 'Select iOS build' }}
     runs-on: ubuntu-latest
     outputs:
@@ -71,7 +79,7 @@ jobs:
     # when `select` didn't succeed, and the step-level conditions below treat
     # a non-successful `select` the same as `should_run == 'true'`: fail safe
     # toward running the real build rather than silently passing unvalidated.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full_xcui)) }}
     # Only an explicit `false` from a successful selector posts this required
     # check from an ubuntu runner; anything else (failed, skipped or cancelled
     # selector, empty or unexpected output, manual dispatch) requests the
@@ -361,113 +369,46 @@ jobs:
             mobile/build/FilamentAttachments/
           retention-days: 7
 
+  select-xcui:
+    name: Select iOS XCUI
+    if: github.event_name == 'pull_request' || (github.event_name == 'schedule' && github.ref == 'refs/heads/development') || (github.event_name == 'workflow_dispatch' && inputs.full_xcui)
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Plan XCUI jobs
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_XCUI: ${{ inputs.full_xcui }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/select-ios-xcui.mjs
+      - name: Verify XCUI matrix handoff
+        env:
+          PLAN_RUN: ${{ steps.select.outputs.run }}
+          PLAN_MATRIX: ${{ steps.select.outputs.matrix }}
+        run: node scripts/ci/select-ios-xcui.mjs --verify-handoff
+
   xcui-shards:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
+    name: ${{ github.event_name == 'workflow_dispatch' && !inputs.full_xcui && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
     runs-on: xcode-27
-    timeout-minutes: 138
-    needs: [select, test]
-    # Avoid allocating eight macOS runners until unit coverage passes; retain
-    # the selector's fail-safe behavior by skipping only explicit false.
-    if: ${{ github.event_name == 'pull_request' && !cancelled() && needs.test.result == 'success' && (needs.select.result != 'success' || needs.select.outputs.should_run != 'false') }}
-    # Retired Attention/Tasks/Two-modes screens have no shipping destinations.
-    # Shell, Scan and offline suites cover retained flows.
+    # Allow two separately budgeted suites plus a regular group, then leave
+    # runner setup, artifact upload and crash report collection headroom.
+    timeout-minutes: 190
+    needs: [select, test, select-xcui]
+    # Evaluate before matrix expansion: an empty plan never allocates a runner.
+    # Scheduled and manually requested full runs don't repeat the archive or
+    # unit jobs. Keep the existing PR gate when the build selector runs tests.
+    if: ${{ !cancelled() && needs.select-xcui.result == 'success' && needs.select-xcui.outputs.run == 'true' && ((github.event_name == 'schedule' && github.ref == 'refs/heads/development') || (github.event_name == 'workflow_dispatch' && inputs.full_xcui) || (github.event_name == 'pull_request' && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.select.result == 'success' && needs.select.outputs.should_run == 'false')))) }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - key: iphone-1
-            family: iPhone
-            shard: 1
-            prefix: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-            selectors: >-
-              -only-testing:PrintFarmerUITests/LoginFlowUITests
-              -only-testing:PrintFarmerUITests/OperatorShellUITests
-              -only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests
-              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
-          - key: iphone-2
-            family: iPhone
-            shard: 2
-            prefix: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests
-              -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/QueueReorderUITests
-          - key: iphone-3
-            family: iPhone
-            shard: 3
-            prefix: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/PrinterListUITests
-              -only-testing:PrintFarmerUITests/FarmSearchTapUITests
-              -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
-              -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
-              -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
-              -only-testing:PrintFarmerUITests/FilamentCoverageUITests
-              -only-testing:PrintFarmerUITests/ToolbarContrastUITests
-          - key: iphone-4
-            family: iPhone
-            shard: 4
-            prefix: iPhone
-            device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ColdOfflineShellUITests
-              -only-testing:PrintFarmerUITests/UIWaitBudgetTests
-              -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
-              -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
-              -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
-              -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
-          - key: ipad-1
-            family: iPad
-            shard: 1
-            prefix: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
-            selectors: >-
-              -only-testing:PrintFarmerUITests/LoginFlowUITests
-              -only-testing:PrintFarmerUITests/OperatorShellUITests
-              -only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests
-              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
-          - key: ipad-2
-            family: iPad
-            shard: 2
-            prefix: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ScanSpoolLifecycleUITests
-              -only-testing:PrintFarmerUITests/ScanStationUITests
-              -only-testing:PrintFarmerUITests/QueueReorderUITests
-          - key: ipad-3
-            family: iPad
-            shard: 3
-            prefix: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/PrinterListUITests
-              -only-testing:PrintFarmerUITests/FarmSearchTapUITests
-              -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
-              -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
-              -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
-              -only-testing:PrintFarmerUITests/FilamentCoverageUITests
-              -only-testing:PrintFarmerUITests/ToolbarContrastUITests
-          - key: ipad-4
-            family: iPad
-            shard: 4
-            prefix: iPad
-            device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
-            selectors: >-
-              -only-testing:PrintFarmerUITests/ColdOfflineShellUITests
-              -only-testing:PrintFarmerUITests/UIWaitBudgetTests
-              -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
-              -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
-              -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
-              -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
-              -only-testing:PrintFarmerUITests/JobDetailIPadNavigationUITests
+      matrix: ${{ fromJSON(needs.select-xcui.outputs.matrix) }}
     defaults:
       run:
         working-directory: mobile
@@ -501,7 +442,7 @@ jobs:
         timeout-minutes: 10
         env:
           IOS_SIMULATOR_DEVICE_FAMILY: ${{ matrix.family }}
-          IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.prefix }}
+          IOS_SIMULATOR_DEVICE_PREFIX: ${{ matrix.family }}
           IOS_SIMULATOR_DEVICE_PREFERENCE: ${{ matrix.device_preference }}
         run: |
           RUNTIME_ID="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
@@ -586,7 +527,7 @@ jobs:
 
       - name: Run login XCUI
         id: login-xcui
-        if: matrix.shard == 1
+        if: matrix.login
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -610,7 +551,7 @@ jobs:
       # retry headroom (#4289).
       - name: Run barcode intake measurement XCUI
         id: barcode-intake-xcui
-        if: ${{ matrix.shard == 1 && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure') }}
+        if: ${{ matrix.barcode && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure') }}
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -632,7 +573,7 @@ jobs:
 
       - name: Run scan lifecycle XCUI
         id: scan-lifecycle
-        if: matrix.shard == 2
+        if: ${{ matrix.scanLifecycle && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure') }}
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -656,7 +597,7 @@ jobs:
       # shard 3's main invocation and its retry headroom (#4277).
       - name: Run content-unavailable Dynamic Type XCUI
         id: content-unavailable-xcui
-        if: matrix.shard == 3
+        if: ${{ matrix.contentUnavailable && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure') }}
         timeout-minutes: 25
         run: |
           set -o pipefail
@@ -676,57 +617,15 @@ jobs:
             -resultBundlePath "build-${{ matrix.key }}/ContentUnavailable.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/ContentUnavailable.log"
 
-      # About 10-12 minutes of contrast audits; its own budget keeps shard 3's
-      # main invocation and its retry headroom (#4319).
-      - name: Run toolbar contrast XCUI
-        id: toolbar-contrast-xcui
-        if: matrix.shard == 3 && !cancelled() && (success() || steps.content-unavailable-xcui.conclusion == 'failure')
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
-            -project PrintFarmer.xcodeproj \
-            -scheme PrintFarmer \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
-            -destination-timeout 90 \
-            -derivedDataPath "build-${{ matrix.key }}" \
-            -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages" \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO \
-            -only-testing:PrintFarmerUITests/ToolbarContrastUITests \
-            -parallel-testing-enabled NO \
-            -disable-concurrent-destination-testing \
-            -resultBundlePath "build-${{ matrix.key }}/ToolbarContrast.xcresult" \
-            2>&1 | tee "build-${{ matrix.key }}/ToolbarContrast.log"
-
       - name: Run XCUI shard
-        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure' || steps.content-unavailable-xcui.conclusion == 'failure' || steps.toolbar-contrast-xcui.conclusion == 'failure') }}
-        timeout-minutes: 25
+        if: ${{ matrix.selectors != '' && !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure' || steps.content-unavailable-xcui.conclusion == 'failure') }}
+        timeout-minutes: 55
         env:
           SELECTORS: ${{ matrix.selectors }}
         run: |
           set -o pipefail
           read -r -a selectors <<< "$SELECTORS"
-          if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" || "${{ matrix.shard }}" == "3" ]]; then
-            selectors=("${selectors[@]:1}")
-          fi
-          dedicated=""
-          if [[ "${{ matrix.shard }}" == "1" ]]; then
-            dedicated="-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
-          elif [[ "${{ matrix.shard }}" == "3" ]]; then
-            dedicated="-only-testing:PrintFarmerUITests/ToolbarContrastUITests"
-          fi
-          if [[ -n "$dedicated" ]]; then
-            remaining=()
-            for selector in "${selectors[@]}"; do
-              if [[ "$selector" != "$dedicated" ]]; then
-                remaining+=("$selector")
-              fi
-            done
-            selectors=("${remaining[@]}")
-          fi
-          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
+          python3 scripts/run-tests.py --retry-failed-tests --invocation-timeout 3240 -- test-without-building \
             -project PrintFarmer.xcodeproj \
             -scheme PrintFarmer \
             -configuration Debug \
@@ -792,14 +691,6 @@ jobs:
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.xcresult
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.events.jsonl
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.timing.json
-            mobile/build-${{ matrix.key }}/ToolbarContrast.xcresult
-            mobile/build-${{ matrix.key }}/ToolbarContrast.log
-            mobile/build-${{ matrix.key }}/ToolbarContrast.events.jsonl
-            mobile/build-${{ matrix.key }}/ToolbarContrast.timing.json
-            mobile/build-${{ matrix.key }}/ToolbarContrast-first.timing.json
-            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.xcresult
-            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.events.jsonl
-            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.timing.json
             mobile/build-${{ matrix.key }}/XCUIShard.xcresult
             mobile/build-${{ matrix.key }}/XCUIShard.log
             mobile/build-${{ matrix.key }}/XCUIShard.events.jsonl

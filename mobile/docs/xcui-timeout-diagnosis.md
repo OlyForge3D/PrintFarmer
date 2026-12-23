@@ -81,17 +81,13 @@ shard 4 already reported 860-1006 seconds. Shard 4 keeps the single
 
 PR #4330 (#4319) extends the Remember Code contrast case in
 `ToolbarContrastUITests`. In run `51255365556` (#4277's head) that case took
-44 seconds on iPhone and 53 on iPad; the extended case takes about 115-125
-seconds locally on both. The same run's shard-3 shard-step invocation already used
-1315 seconds on iPad (1283 of tests, 616 of them `ToolbarContrastUITests`) and
-1147 on iPhone (1114 of tests, 482 of them `ToolbarContrastUITests`). The
-longer case would leave the iPad invocation no room for a retry of its
-363-second scan-result case. `ToolbarContrastUITests` therefore runs in its
-own shard-3 step, `toolbar-contrast-xcui`, after `content-unavailable-xcui`.
-The shard step omits the class and still runs if either dedicated step fails.
-Each step keeps its own budget, 25-minute limit and retry, result, log, events
-and timing artifacts. On iPad this projects about 700 seconds for each of the
-shard step and the contrast step.
+44 seconds on iPhone and 53 on iPad. In the PR's own runs, the whole class took
+649-874 seconds per family without a retry (790 on iPhone and 1050 on iPad with
+one), and the rest of shard 3's shard step took 642-812 seconds. Together they
+would have exhausted the earlier 1440-second shard-step budget, so the PR first
+ran the class in a dedicated step. #4328 then raised the shard-step budget to
+3240 seconds with a 55-minute limit, so the class stays in shard 3's shard
+step: about 1700 seconds on iPad, or about 1900 with a Remember Code retry.
 
 Rendered-contrast checks settle on four consecutive identical full-screen
 frames within 20 seconds. In run `51375629874` each iPad poll took about
@@ -865,6 +861,11 @@ changes or loosened assertions.
   the #3013 launch window only after that check passes. The base
   `setUp()` launch, the `PrinterDetailPanelsUITests` accessibility-text
   relaunch and both `LoginFlowUITests` preserve-state relaunches use it.
+- `activateForPrintFarmerUITest()` is the only activation entry point, because
+  `activate()` launches an app that is not running. It applies the same
+  check, and fails rather than relaunching a terminated app outside the
+  launch path. The `ContentUnavailableDynamicTypeUITests` background-and-return
+  refresh uses it (#4331).
 - `UIWaitBudgetTests` asserts the factory's environment and the guard's
   mismatch detection. It also scans every Swift source under
   `PrintFarmerUITests/` so that a raw `XCUIApplication()`, `.launch()` or
