@@ -98,7 +98,7 @@ export function usePrinterControls(
   // The dedicated shutdown command addresses all heaters; use targeted zeros for partial support.
   const supportsHeaterShutdown = backendCapabilities?.supportsHeaterShutdown === true
     && supportsHotendTemperature && supportsBedTemperature;
-  const canCooldownNow = hasWritableHeater && canCooldown({ ...eligibility, supportsHeaterShutdown });
+  const canCooldownNow = hasWritableHeater && canCooldown(eligibility);
 
   // Lock synchronously for same-tick clicks. Cancel and Stop only block their
   // own duplicates. Dropped actions are never replayed on settlement.

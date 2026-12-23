@@ -431,7 +431,8 @@ describe('compact fleet telemetry and layout', () => {
       send(cached, true);
       const nozzle = () => screen.getByTestId('temperature-gauge-nozzle');
       const bed = () => screen.getByTestId('temperature-gauge-bed');
-      expect(nozzle()).toHaveTextContent('194 degrees Celsius, age unknown');
+      expect(nozzle()).toHaveTextContent('194 degrees Celsius, stale');
+      expect(nozzle()).not.toHaveTextContent('age unknown');
       expect(nozzle().querySelector('line')).toBeNull();
       expect(bed().querySelector('line')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));

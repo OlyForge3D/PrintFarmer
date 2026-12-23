@@ -457,7 +457,7 @@ describe('shared command handlers', () => {
     expect(commands.homePrinter).not.toHaveBeenCalled();
   });
 
-  it('keeps explicit heater shutdown while printing, blocks heat presets, and enforces heater limits', async () => {
+  it('blocks heat presets and heater shutdown while printing, then enforces heater limits and uses shutdown when idle', async () => {
     const { result, rerender } = renderHook(({ value }) => usePrinterControls(value,
       { ...capabilities, supportsHeaterShutdown: true }, { capabilities: {
         id: 'limits-1', printerId: printer.id, printerName: printer.name,
@@ -466,11 +466,12 @@ describe('shared command handlers', () => {
         maxHotendTemp: 180, maxBedTemp: 120,
       } }),
     { initialProps: { value: printer }, wrapper: Wrapper });
+    expect(result.current.temperatureProps.canCooldown).toBe(false);
     await act(async () => {
       await result.current.temperatureProps.onApplyPreset('PLA');
       await result.current.temperatureProps.onApplyPreset('cooldown');
     });
-    expect(commands.turnOffHeaters).toHaveBeenCalledExactlyOnceWith(printer.id);
+    expect(commands.turnOffHeaters).not.toHaveBeenCalled();
     expect(commands.setTemperatures).not.toHaveBeenCalled();
     rerender({ value: { ...printer, state: 'Idle' } });
     await act(async () => { await result.current.temperatureProps.onApplyPreset('PLA'); });
@@ -478,10 +479,15 @@ describe('shared command handlers', () => {
     expect(commands.setTemperatures).not.toHaveBeenCalled();
     await act(async () => { await result.current.temperatureProps.onApplySingleHeaterPreset('bed', 'PLA'); });
     expect(commands.setTemperatures).toHaveBeenCalledExactlyOnceWith(printer.id, { bed: 60 });
+    await act(async () => { await result.current.temperatureProps.onApplyPreset('cooldown'); });
+    expect(commands.turnOffHeaters).toHaveBeenCalledExactlyOnceWith(printer.id);
   });
 
-  it.each(['Printing', 'Paused'])('disables cooldown and presets while %s without a heater shutdown, keeping manual targets', async state => {
-    const caps = { ...capabilities, supportsHotendTemperature: true, supportsBedTemperature: true, supportsTemperatureControlDuringPrint: true };
+  it.each([
+    ['Printing', false], ['Paused', false], ['Printing', true], ['Paused', true],
+  ] as const)('disables cooldown and presets while %s (heater shutdown: %s), keeping manual targets', async (state, supportsHeaterShutdown) => {
+    const caps = { ...capabilities, supportsHotendTemperature: true, supportsBedTemperature: true,
+      supportsTemperatureControlDuringPrint: true, supportsHeaterShutdown };
     const { result } = renderHook(() => usePrinterControls({ ...printer, state }, caps), { wrapper: Wrapper });
     expect(result.current.temperatureProps.canCooldown).toBe(false);
     expect(result.current.temperatureProps.presetsDisabled).toBe(true);

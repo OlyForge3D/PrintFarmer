@@ -100,7 +100,7 @@ export function TemperatureArcGauge({
   const stateLabel = telemetry.state === 'missing' && unavailableLabel
     ? unavailableLabel
     : telemetry.state === 'stale'
-      ? age ? `stale · ${age}` : 'age unknown'
+      ? age ? `stale · ${age}` : STATE_LABELS.stale
       : STATE_LABELS[telemetry.state];
   const description = [
     label,

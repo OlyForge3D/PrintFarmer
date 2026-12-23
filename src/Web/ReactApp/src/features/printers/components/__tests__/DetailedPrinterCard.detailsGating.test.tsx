@@ -127,7 +127,7 @@ describe('DetailedPrinterCard printerDetails gating (#1146 item 4)', () => {
     toastErrorMock.mockClear();
   });
 
-  it.each(['Printing', 'Paused'])('keeps manual edits but disables presets and uses explicit heater shutdown while %s', async state => {
+  it.each(['Printing', 'Paused'])('keeps manual edits but disables presets and heater shutdown while %s', async state => {
     render(<DetailedPrinterCard printer={makePrinter({ state, backend: PrinterBackend.Moonraker, activeExtruderId: 'extruder',
       sensors: [{ id: 'extruder', displayName: 'Extruder', kind: 'Nozzle', available: true, readings: [],
         writable: [{ quantity: 'TargetTemperature', unit: 'Celsius', min: 0, max: 300, step: null, allowZero: true }] }],
@@ -141,8 +141,9 @@ describe('DetailedPrinterCard printerDetails gating (#1146 item 4)', () => {
     }} />);
     expect(screen.getByRole('spinbutton', { name: 'Extruder target temperature' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Apply temperature preset' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cooldown' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Cooldown' }));
-    await waitFor(() => expect(turnOffHeatersMock).toHaveBeenCalledExactlyOnceWith('printer-1'));
+    expect(turnOffHeatersMock).not.toHaveBeenCalled();
     expect(setTemperaturesMock).not.toHaveBeenCalled();
   });
 

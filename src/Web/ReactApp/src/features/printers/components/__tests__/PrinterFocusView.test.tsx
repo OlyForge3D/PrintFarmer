@@ -355,7 +355,8 @@ describe('PrinterFocusView', () => {
       const undated = { ...printer, hotendObservedAtUtc: undefined, bedObservedAtUtc: undefined };
       const { rerender } = render(<ScalarFocus p={undated} />, { wrapper: Wrapper });
       const hotend = screen.getByTestId('temperature-gauge-nozzle');
-      expect(hotend).toHaveTextContent('247.8 degrees Celsius, age unknown');
+      expect(hotend).toHaveTextContent('247.8 degrees Celsius, stale');
+      expect(hotend).not.toHaveTextContent('age unknown');
       expect(hotend.querySelector('line')).toBeNull();
       const measuredAt = new Date().toISOString();
       const fresh = { ...printer, hotendObservedAtUtc: measuredAt, bedObservedAtUtc: measuredAt, bedTarget: 0 };
