@@ -81,17 +81,19 @@ const hasStatusFunction = expression => /\b(always|success|failure|cancelled)\(\
 
 // Simulates the build job for one selector outcome. `failStep` makes that step
 // exit non-zero, so the walk follows Actions' implicit success() step gating.
-function simulate({ event = 'pull_request', selectResult, shouldRun, reason = '', failStep, cancelled = false, paths = null }) {
+function simulate({ event = 'pull_request', fullXCUI = false, ref = 'refs/heads/development',
+  selectResult, shouldRun, reason = '', failStep, cancelled = false, paths = null }) {
   const outputs = {};
   if (shouldRun !== undefined) outputs.should_run = shouldRun;
   if (reason) outputs.reason = reason;
   let failed = false;
   const context = {
-    github: { event_name: event },
+    github: { event_name: event, ref },
+    inputs: { full_xcui: fullXCUI },
     matrix: {},
     needs: {
       select: { result: selectResult, outputs },
-      'select-xcui': { result: 'success', outputs: { run: String(selectXCUI({ event, paths }).include.length > 0) } },
+      'select-xcui': { result: 'success', outputs: { run: String(selectXCUI({ event, paths, fullXCUI }).include.length > 0) } },
     },
     functions: {
       always: () => true,
@@ -102,7 +104,7 @@ function simulate({ event = 'pull_request', selectResult, shouldRun, reason = ''
   };
   const name = evaluate(build.name, context);
   if (!evaluate(build.if, context)) {
-    return { name, conclusion: 'skipped', steps: [] };
+    return { name, conclusion: 'skipped', steps: [], context };
   }
   const runsOn = evaluate(build['runs-on'], context);
   const steps = [];
@@ -131,7 +133,7 @@ const realBuildSteps = build.steps.map(step => step.name).filter(name => name !=
 test('trigger and required context are unchanged: every PR still posts Build (iOS)', () => {
   assert.deepEqual(pr.on.pull_request, { types: ['opened', 'synchronize', 'reopened'] });
   assert.equal(build.needs, 'select');
-  assert.deepEqual(pr.on.push, { branches: ['development'] });
+  assert.equal(pr.on.push, undefined);
   assert.equal(pr.jobs.select['runs-on'], 'ubuntu-latest');
   for (const job of ['test', 'xcui-shards']) assert.equal(pr.jobs[job]['runs-on'], 'xcode-27');
   assert.doesNotMatch(JSON.stringify(build), /continue-on-error/);
@@ -207,6 +209,7 @@ test('manual distribution qualification still archives on xcode-27 without simul
   assert.equal(result.name, 'iOS distribution archive qualification');
   assert.equal(result.runsOn, 'xcode-27');
   assert.deepEqual(result.steps, realBuildSteps);
+  assert.equal(evaluate(pr.jobs['select-xcui'].if, result.context), false);
   assert.deepEqual(downstream(result, 'success'), { testRuns: false, xcuiRuns: false });
 });
 
@@ -217,17 +220,23 @@ test('a cancelled run does not start the build job on any runner', () => {
   assert.equal(result.runsOn, undefined);
 });
 
-test('development pushes run the full XCUI matrix without repeating the archive or simulator unit jobs', () => {
-  const result = simulate({ event: 'push' });
-  assert.equal(result.conclusion, 'skipped');
-  const needs = {
-    'select-xcui': { result: 'success', outputs: { run: String(selectXCUI({ event: 'push' }).include.length > 0) } },
-    test: { result: 'skipped' },
-    build: { result: 'skipped' },
-  };
-  const context = { github: { event_name: 'push' }, needs, functions: { cancelled: () => false } };
-  assert.equal(evaluate(pr.jobs.test.if, context), false);
-  assert.equal(evaluate(pr.jobs['xcui-shards'].if, context), true);
+test('only the nightly development schedule and opt-in dispatch run full XCUI without archive or unit jobs', () => {
+  assert.deepEqual(pr.on.schedule, [{ cron: '37 10 * * *' }]);
+  assert.deepEqual(pr.on.workflow_dispatch.inputs.full_xcui,
+    { description: 'Run the full XCUI matrix instead of archive qualification', type: 'boolean', default: false });
+  assert.equal(pr.jobs['select-xcui'].steps.find(step => step.id === 'select').env.FULL_XCUI, '${{ inputs.full_xcui }}');
+  for (const [options, runs] of [
+    [{ event: 'schedule' }, true],
+    [{ event: 'schedule', ref: 'refs/heads/other' }, false],
+    [{ event: 'workflow_dispatch', fullXCUI: true }, true],
+    [{ event: 'push' }, false],
+  ]) {
+    const result = simulate(options);
+    assert.equal(result.conclusion, 'skipped');
+    assert.equal(evaluate(pr.jobs.select.if, result.context), false);
+    assert.equal(evaluate(pr.jobs['select-xcui'].if, result.context), runs);
+    assert.deepEqual(downstream(result, 'skipped'), { testRuns: false, xcuiRuns: runs });
+  }
 });
 
 test('an XCUI-specific full trigger still runs when unchanged build routing skips unit tests', () => {

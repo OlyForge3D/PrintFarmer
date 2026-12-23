@@ -2,8 +2,13 @@ name: iOS PR CI
 
 on:
   workflow_dispatch:
-  push:
-    branches: [development]
+    inputs:
+      full_xcui:
+        description: Run the full XCUI matrix instead of archive qualification
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 10 * * *'
   pull_request:
     types: [opened, synchronize, reopened]
     # No `paths:` filter — every PR must produce the required "Build (iOS)"
@@ -34,7 +39,7 @@ jobs:
   # to skip work cheaply instead of never running.
   # ---------------------------------------------------------------------------
   select:
-    if: github.event_name != 'push'
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full_xcui)
     name: ${{ github.event_name == 'workflow_dispatch' && 'Select distribution archive qualification' || 'Select iOS build' }}
     runs-on: ubuntu-latest
     outputs:
@@ -74,7 +79,7 @@ jobs:
     # when `select` didn't succeed, and the step-level conditions below treat
     # a non-successful `select` the same as `should_run == 'true'`: fail safe
     # toward running the real build rather than silently passing unvalidated.
-    if: ${{ github.event_name != 'push' && !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full_xcui)) }}
     # Only an explicit `false` from a successful selector posts this required
     # check from an ubuntu runner; anything else (failed, skipped or cancelled
     # selector, empty or unexpected output, manual dispatch) requests the
@@ -366,7 +371,7 @@ jobs:
 
   select-xcui:
     name: Select iOS XCUI
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || (github.event_name == 'schedule' && github.ref == 'refs/heads/development') || (github.event_name == 'workflow_dispatch' && inputs.full_xcui)
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.select.outputs.run }}
@@ -380,6 +385,7 @@ jobs:
         id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
+          FULL_XCUI: ${{ inputs.full_xcui }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci/select-ios-xcui.mjs
@@ -390,16 +396,16 @@ jobs:
         run: node scripts/ci/select-ios-xcui.mjs --verify-handoff
 
   xcui-shards:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
+    name: ${{ github.event_name == 'workflow_dispatch' && !inputs.full_xcui && 'Simulator UI tests (not part of archive qualification)' || format('XCUI ({0}, shard {1})', matrix.family, matrix.shard) }}
     runs-on: xcode-27
     # Allow two separately budgeted suites plus a regular group, then leave
     # runner setup, artifact upload and crash report collection headroom.
     timeout-minutes: 190
     needs: [select, test, select-xcui]
     # Evaluate before matrix expansion: an empty plan never allocates a runner.
-    # Development pushes already passed PR checks and don't repeat the archive
-    # or unit jobs. Keep the existing PR gate when the build selector runs tests.
-    if: ${{ github.event_name != 'workflow_dispatch' && !cancelled() && needs.select-xcui.result == 'success' && needs.select-xcui.outputs.run == 'true' && (github.event_name == 'push' || needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.select.result == 'success' && needs.select.outputs.should_run == 'false')) }}
+    # Scheduled and manually requested full runs don't repeat the archive or
+    # unit jobs. Keep the existing PR gate when the build selector runs tests.
+    if: ${{ !cancelled() && needs.select-xcui.result == 'success' && needs.select-xcui.outputs.run == 'true' && ((github.event_name == 'schedule' && github.ref == 'refs/heads/development') || (github.event_name == 'workflow_dispatch' && inputs.full_xcui) || (github.event_name == 'pull_request' && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.select.result == 'success' && needs.select.outputs.should_run == 'false')))) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-xcui.outputs.matrix) }}

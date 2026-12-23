@@ -741,9 +741,12 @@ tooling changes allocate no XCUI runners. Unit Tests (iOS),
 Filament accessibility (iPad), and the required Build (iOS) check keep their
 existing PR routing.
 
-Pushes to `development` run all four XCUI shards per device family without
-repeating the PR archive or unit jobs. Manual dispatch still qualifies only the
-unsigned device archive. XCUI is not a required check. The hosted matrix does
+The full XCUI matrix runs nightly at 10:37 UTC on `development`, not on pushes.
+It runs all four shards per device family without repeating the PR archive or
+unit jobs. To request the same matrix manually, use
+`gh workflow run ios-pr-ci.yml --ref development -f full_xcui=true`.
+Manual dispatch without that option still qualifies only the unsigned device
+archive. XCUI is not a required check. The hosted matrix does
 not run dedicated screenshot capture, live-backend, or opt-in failure-probe
 suites; those have separate workflows or local entry points.
 

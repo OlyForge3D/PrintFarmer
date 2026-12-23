@@ -40,7 +40,7 @@ final class NewAliasedSuite: AliasBase {}`],
   const updated = [...tests, ...additional];
   for (const name of ['NewMultilineSuite', 'NewAliasedSuite', 'NewCommentedSuite']) {
     assert.ok(coverageProblems(updated).includes(`XCTest class unmapped: ${name}`));
-    for (const event of ['pull_request', 'push']) {
+    for (const event of ['pull_request', 'schedule']) {
       const selected = selectXCUI({ event, paths: [`mobile/PrintFarmerUITests/${file}`], tests: updated });
       assert.equal(selected.mode, 'full');
       assert.deepEqual(selected.include.filter(row => suiteNames(row).includes(name)).map(row => row.family), ['iPhone', 'iPad']);
@@ -57,7 +57,7 @@ test('capture method drift catches both stale exclusions and new hosted capture 
   const updated = tests.map(suite => suite.name === name ? changed : suite);
   assert.ok(coverageProblems(updated).includes(`Capture exclusion not found: ${name}/testCaptureApprovedScreensAtNormalTextSize`));
   assert.ok(coverageProblems(updated).includes(`Hosted capture method not excluded: ${name}/testCaptureNewScreen`));
-  assert.throws(() => selectXCUI({ event: 'push', tests: updated }), /Hosted capture method not excluded/);
+  assert.throws(() => selectXCUI({ event: 'schedule', tests: updated }), /Hosted capture method not excluded/);
   assert.throws(() => selectXCUI({
     event: 'pull_request', paths: ['mobile/PrintFarmerUITests/PrinterDetailPanelsUITests.swift'], tests: updated,
   }), /Hosted capture method not excluded/);
@@ -177,7 +177,9 @@ test('shared, toolchain, unknown and harness changes retain four full shards per
     assert.equal(plan.mode, 'full', path);
     assert.equal(plan.include.length, 8, path);
   }
-  const plan = selectXCUI({ event: 'push', paths: ['docs/CI.md'] });
+  const plan = selectXCUI({ event: 'schedule', paths: ['docs/CI.md'] });
+  assert.equal(plan.mode, 'full');
+  assert.deepEqual(selectXCUI({ event: 'workflow_dispatch', fullXCUI: true }).include, plan.include);
   for (const family of ['iPhone', 'iPad']) {
     const rows = plan.include.filter(job => job.family === family);
     const classes = rows.flatMap(suiteNames).sort();
@@ -203,6 +205,7 @@ test('non-iOS changes and manual archive qualification allocate no XCUI runners'
     assert.deepEqual(select(path).include, [], path);
   }
   assert.deepEqual(selectXCUI({ event: 'workflow_dispatch', paths: null }).include, []);
+  assert.deepEqual(selectXCUI({ event: 'push', paths: null }).include, []);
 });
 
 test('no-impact is explicit; missing, malformed, or unrunnable planner outputs fail the handoff', () => {
@@ -286,7 +289,7 @@ test('emitted shards fit the job timeout and the wrapper can use the regular ste
   const invocationSeconds = Number(regular.run.match(/--invocation-timeout (\d+)/)?.[1]);
   assert.ok(invocationSeconds >= 24 * 60 && invocationSeconds < 60 * regular['timeout-minutes']);
 
-  const plans = [selectXCUI({ event: 'push' }), select('mobile/PrintFarmer/Views/Scan/ScanFlowView.swift')];
+  const plans = [selectXCUI({ event: 'schedule' }), select('mobile/PrintFarmer/Views/Scan/ScanFlowView.swift')];
   for (const row of plans.flatMap(plan => plan.include)) {
     const active = [...fixed, ...specialSteps.filter(([, flag]) => row[flag]).map(([step]) => step)];
     if (row.selectors) active.push(regular);

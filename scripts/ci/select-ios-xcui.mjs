@@ -300,9 +300,16 @@ function job(family, shard, classes) {
   };
 }
 
-export function selectXCUI({ event, paths, tests = inventory() }) {
-  if (event === 'workflow_dispatch') return { mode: 'none', reason: 'Manual archive qualification', include: [] };
-  const selection = event === 'push' ? { mode: 'full', reason: 'Development push' } : classify(paths, tests);
+export function selectXCUI({ event, paths, fullXCUI = false, tests = inventory() }) {
+  if (event === 'workflow_dispatch' && !fullXCUI) {
+    return { mode: 'none', reason: 'Manual archive qualification', include: [] };
+  }
+  if (event !== 'pull_request' && event !== 'schedule' && event !== 'workflow_dispatch') {
+    return { mode: 'none', reason: 'Event does not run XCUI', include: [] };
+  }
+  const selection = event === 'pull_request' ? classify(paths, tests) : {
+    mode: 'full', reason: event === 'schedule' ? 'Nightly development coverage' : 'Manual full XCUI run',
+  };
   if (selection.mode === 'none') return { ...selection, include: [] };
   const problems = [...planProblems(), ...captureProblems(tests)];
   if (problems.length) throw new Error(problems.join('\n'));
@@ -363,7 +370,7 @@ function main() {
   const event = process.env.EVENT_NAME ?? 'pull_request';
   const paths = process.argv[2] === '--paths' ? process.argv.slice(3) :
     event === 'pull_request' ? prPaths(process.env.PR_BASE_SHA, process.env.PR_HEAD_SHA) : null;
-  const { mode, reason, include } = selectXCUI({ event, paths });
+  const { mode, reason, include } = selectXCUI({ event, paths, fullXCUI: process.env.FULL_XCUI === 'true' });
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `run=${include.length > 0}\nmatrix=${JSON.stringify({ include })}\n`);
   }
