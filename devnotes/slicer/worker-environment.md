@@ -10,14 +10,12 @@ This reference lists environment variables common to all per-engine slicing work
 ## Connectivity
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `ConnectionStrings__Redis` | Yes (for distributed slicing) | (none) | Redis endpoint used for job queue operations and status pub/sub. |
 | `Worker__StorageEndpoint` | Yes | `http://api:5245` (compose) | Base URL of API / storage service for artifact upload callbacks (e.g. G-code). |
 
-## Worker Identity & Queueing
+## Worker Identity & Workspace
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
 | `Worker__InstanceId` | No | Auto-generated GUID (random per process) | Stable identity used to upsert the worker/service record on redeploy instead of creating a duplicate (issue #1528); always issued a fresh API key regardless of match. Must be distinct per worker — `deploy-docker.sh` sets it automatically (single deployments via `ORCA_WORKER_INSTANCE_ID`; scaled deployments get a literal value per generated service block, issue #1847). See "Redeploy identity" below for how the registry keeps this usable across a graceful shutdown. |
-| `Worker__QueueName` | Yes | (engine-specific initializer) | Redis list / stream / queue name from which jobs are consumed. Distinct per engine. |
 | `Worker__WorkingDirectory` | No | `/app/temp` | Scratch space for slicing operations; periodically cleaned. |
 
 ### Redeploy identity
@@ -84,9 +82,7 @@ Change the host port by updating compose or deployment manifests—do not change
 ## Minimal Required Set (Typical Deployment)
 At minimum set:
 ```
-ConnectionStrings__Redis=redis:6379
 Worker__StorageEndpoint=http://api:5245
-Worker__QueueName=<engine-queue-name>
 ```
 Optional but recommended:
 ```
@@ -95,7 +91,6 @@ Logging__LogLevel__Default=Information
 ```
 
 ## Validation Checklist
-- Redis reachable
 - API storage endpoint resolves & returns 200 on health
 - Working directory writable
 - Engine binary executable (or auto-detect succeeds)

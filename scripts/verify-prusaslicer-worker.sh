@@ -116,7 +116,6 @@ test_container_startup() {
         --name "${CONTAINER_NAME}" \
         -p 8083:8080 \
         -e ASPNETCORE_ENVIRONMENT=Development \
-        -e ConnectionStrings__Redis=redis://localhost:6379 \
         "${IMAGE_NAME}"; then
         
         log_info "Container started successfully"

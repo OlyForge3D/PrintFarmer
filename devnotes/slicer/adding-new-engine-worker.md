@@ -3,8 +3,8 @@
 This guide walks through creating a new dedicated engine worker (e.g., Cura, SuperSlicer) following the current per‑engine pattern.
 
 ## High-Level Flow
-1. API enqueues slice job (engine-specific queue name)
-2. Redis delivers job to engine worker
+1. API persists the slice job in the database queue
+2. Engine worker claims the job via `POST /api/slice/claim` (`HttpJobPollerService`)
 3. Worker downloads model/assets, invokes engine binary, streams progress
 4. Worker uploads resulting G-code back to API / storage service
 5. Worker reports status + metrics (success/failure, duration)
@@ -13,7 +13,6 @@ This guide walks through creating a new dedicated engine worker (e.g., Cura, Sup
 - Project folder: `src/<engine>slice-worker/` (e.g., `src/cura-worker/`)
 - Assembly/Product name: `Farm.Worker.<Engine>` (PascalCase)
 - Docker image tag: `printfarmer/<engine>-worker`
-- Redis queue name: `slicing:<engine>:jobs`
 - Logger category prefix: `Slicing.<Engine>`
 
 ## Required Artifacts
@@ -22,19 +21,18 @@ This guide walks through creating a new dedicated engine worker (e.g., Cura, Sup
 | `<engine>-worker.csproj` | Worker project file (.NET 10, ASP.NET Core minimal host) |
 | `Program.cs` | Host builder, DI wiring, hosted services registration |
 | `Services/<Engine>SlicingPipelineService.cs` | Orchestrates job lifecycle (download → run → upload) |
-| `Services/QueueConsumerService.cs` | Dequeues Redis jobs, invokes pipeline |
+| `Services/QueueConsumerService.cs` | Derives from `HttpJobPollerService`; claims API jobs, invokes pipeline |
 | `Services/<Engine>BinaryLocator.cs` | Discovers or validates engine binary path |
-| `Health/ReadinessHealthCheck.cs` | Ensures dependencies (Redis, binary) are ready |
+| `Health/ReadinessHealthCheck.cs` | Ensures dependencies (binary, profiles) are ready |
 | `Health/LivenessHealthCheck.cs` | Simple process heartbeat |
 | `Dockerfile.<engine>` | Image layering on `Dockerfile.slicer-base` |
-| `appsettings.json` | Minimal config (Redis, logging) |
+| `appsettings.json` | Minimal config (worker, registry, logging) |
 | `README.md` (optional) | Engine specific notes |
 
 ## Environment Variables (Pattern)
 | Variable | Purpose | Example |
 |----------|---------|---------|
 | `ASPNETCORE_URLS` | Kestrel binding | `http://+:8080` |
-| `ConnectionStrings__Redis` | Redis endpoint | `redis:6379` |
 | `Worker__StorageEndpoint` | API/storage base URL | `http://api:5245` |
 | `Worker__<Engine>BinaryPath` | Explicit path override | `/opt/engine/bin/app` |
 | `Worker__WorkingDirectory` | Temp workspace | `/app/temp` |
@@ -79,7 +77,7 @@ Recommended callbacks:
 | Scenario | Action |
 |----------|--------|
 | Binary missing | Mark readiness unhealthy; retry periodically |
-| Redis transient failure | Log warning; exponential backoff; continue |
+| API claim transient failure | Log warning; exponential backoff; continue |
 | Job payload corrupt | Mark job Failed; include validation errors |
 | Upload failure (transient) | Retry with capped attempts (e.g., 3) |
 | Upload failure (permanent) | Failed with reason + preserve local artifact for debug |
@@ -112,10 +110,9 @@ ENTRYPOINT ["dotnet", "Farm.Worker.Engine.dll"]
       dockerfile: Dockerfile.cura
     environment:
       ASPNETCORE_URLS: http://+:8080
-      ConnectionStrings__Redis: redis:6379
       Worker__StorageEndpoint: http://api:5245
     depends_on:
-      - redis
+      - api
     restart: unless-stopped
 ```
 
@@ -133,10 +130,10 @@ ENTRYPOINT ["dotnet", "Farm.Worker.Engine.dll"]
 
 ## Readiness Checklist
 - [ ] Binary present & executable
-- [ ] Redis connectivity verified
+- [ ] API claim endpoint reachable
 - [ ] Working directory writable
 - [ ] Configuration parsed (log on load)
-- [ ] Queue subscription active
+- [ ] Job poller running
 
 ## Common Pitfalls
 | Pitfall | Mitigation |

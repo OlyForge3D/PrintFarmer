@@ -130,7 +130,6 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8081
-      - ConnectionStrings__Redis=redis:6379
       - Worker__StorageEndpoint=${MONO_API_ENDPOINT:-http://api:5001}
       - Worker__WorkingDirectory=/app/temp
       - Worker__OrcaSlicerPath=/opt/orcaslicer/bin/orca-slicer
@@ -141,8 +140,6 @@ services:
       - orcaslicer_temp:/app/temp
       - gcode_storage:/app/gcode
     depends_on:
-      redis:
-        condition: service_healthy
       api:
         condition: service_healthy
 
