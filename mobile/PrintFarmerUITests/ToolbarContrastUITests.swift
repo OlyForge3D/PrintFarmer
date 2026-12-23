@@ -73,28 +73,94 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         }
     }
 
-    /// Remember Code's section headers must pass the native contrast audit in
-    /// light appearance at the default size, where the system list-header grey
-    /// did not.
-    func testRememberCodeHeadersMeetContrastInLightAppearance() throws {
+    /// Remember Code's section headers and actions must pass contrast in light
+    /// appearance at the default size: the system list-header grey did not, and
+    /// neither did the app accent the untinted actions inherited (#4319).
+    func testRememberCodeHeadersAndActionsMeetContrastInLightAppearance() throws {
+        // Report every control, not only the first failure.
+        continueAfterFailure = true
         // Remember Code needs the demo intake service, which the App Store
-        // screenshot fixture replaces.
+        // screenshot fixture replaces. The fault makes Add Spool offer Retry.
         relaunchAppForTest(additionalArguments: [
             "-pf_theme_mode", "light",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
             "--uitesting-scan-code", "X0022Z40I1",
+            "--uitesting-scan-intake-fault", "alias-save-unreachable",
         ])
         XCUIDevice.shared.orientation = .portrait
         try spoolTap(app.buttons["navigation.scan"])
         try spoolTap(app.buttons["scan.primary"])
         try spoolRequire(app.navigationBars["Remember Code"])
         try assertHeaderPassesContrastAudit("Choose Existing Filament")
+        let list = app.collectionViews["mapBarcode.list"]
         let showCreate = app.buttons["mapBarcode.showCreate"]
         for _ in 0..<4 where !(showCreate.exists && showCreate.isHittable) {
             app.swipeUp()
         }
+        try assertActionMeetsContrastFloor(showCreate, text: "Create New Filament", name: "create-new-filament", icon: true)
         try spoolTap(showCreate)
         try assertHeaderPassesContrastAudit("New Filament")
+
+        // Picker rows pair a primary-colour title with the tinted value; measure the value.
+        let material = app.buttons["mapBarcode.material"]
+        try assertActionMeetsContrastFloor(material.staticTexts["Select…"], text: "Select…", name: "material-value")
+        try assertActionMeetsContrastFloor(
+            app.buttons["Vendor, None"].staticTexts["None"], text: "None", name: "vendor-value"
+        )
+        try spoolTap(material)
+        try spoolTap(app.buttons["PLA"].firstMatch)
+        let filamentName = app.textFields["Filament Name"]
+        try spoolTap(filamentName)
+        filamentName.typeText("Contrast check\n")
+        let create = app.buttons["mapBarcode.create"]
+        for _ in 0..<4 where !create.isHittable { list.swipeUp() }
+        XCTAssertTrue(create.isEnabled, "Create is measured enabled")
+        try assertActionMeetsContrastFloor(create, text: "Create and Add Spool", name: "create", icon: true)
+        let chooseExisting = app.buttons["Choose Existing Instead"]
+        for _ in 0..<4 where !chooseExisting.isHittable { list.swipeUp() }
+        try assertActionMeetsContrastFloor(chooseExisting, text: "Choose Existing Instead", name: "choose-existing-instead")
+
+        try spoolTap(chooseExisting)
+        for (picker, option) in [
+            ("mapBarcode.selectMaterial", "PLA"),
+            ("mapBarcode.selectVendor", "Prusa Research"),
+            ("mapBarcode.selectFilament", "Prusament PLA (#1)"),
+        ] {
+            try spoolTap(app.buttons[picker])
+            try spoolTap(app.buttons[option].firstMatch)
+        }
+        let addSpool = app.buttons["mapBarcode.addSpool"]
+        for _ in 0..<3 where !addSpool.isHittable { list.swipeUp() }
+        try assertActionMeetsContrastFloor(addSpool, text: "Add Spool", name: "add-spool", icon: true)
+        try spoolTap(addSpool)
+        let retry = app.buttons["mapBarcode.retry"]
+        try spoolRequire(retry)
+        for _ in 0..<4 where !retry.isHittable { list.swipeDown() }
+        try assertActionMeetsContrastFloor(retry, text: "Retry", name: "retry", icon: true)
+    }
+
+    /// The rendered glyphs clear 4.5:1 and the native audit reports neither the
+    /// control nor its visible text. A Label's icon in a list row ignores the
+    /// button tint, and the text measurement can't see it, so it is checked
+    /// separately against the 3:1 non-text floor.
+    private func assertActionMeetsContrastFloor(
+        _ element: XCUIElement, text: String, name: String, icon: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        try spoolRequire(element)
+        let result = try measureRenderedTextContrast(of: element, in: app, name: "remember-code-\(name)-light")
+        XCTAssertGreaterThanOrEqual(result.ratio, 4.5, "\(name) rendered contrast", file: file, line: line)
+        let labels = Set([element.label, text])
+        XCTAssertFalse(
+            result.auditIssues.contains { issue in labels.contains { issue.contains(": \($0) {{") } },
+            "\(name): \(result.auditIssues)", file: file, line: line
+        )
+        if icon {
+            let image = element.images.firstMatch
+            try spoolRequire(image)
+            let glyph = try measureRenderedTextContrast(of: image, in: app, name: "remember-code-\(name)-icon-light")
+            XCTAssertGreaterThanOrEqual(glyph.ratio, 3, "\(name) icon contrast", file: file, line: line)
+        }
     }
 
     private func assertHeaderPassesContrastAudit(
