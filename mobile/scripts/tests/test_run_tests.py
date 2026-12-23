@@ -329,13 +329,25 @@ class EventTests(unittest.TestCase):
         )
         self.assertIn("timeout-minutes: 25", content_step)
         self.assertIn("test-without-building", content_step)
+        toolbar_step = workflow.split("      - name: Run toolbar contrast XCUI\n", 1)[1]
+        toolbar_step = toolbar_step.split("\n      - name:", 1)[0]
+        self.assertIn("id: toolbar-contrast-xcui", toolbar_step)
+        self.assertIn(
+            "if: matrix.shard == 3 && !cancelled() && "
+            "(success() || steps.content-unavailable-xcui.conclusion == 'failure')\n",
+            toolbar_step,
+        )
+        self.assertIn("-only-testing:PrintFarmerUITests/ToolbarContrastUITests", toolbar_step)
+        self.assertIn("timeout-minutes: 25", toolbar_step)
+        self.assertIn("test-without-building", toolbar_step)
         shard_step = workflow.split("      - name: Run XCUI shard\n", 1)[1]
         shard_step = shard_step.split("\n      - name:", 1)[0]
         self.assertIn(
             "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
             "|| steps.barcode-intake-xcui.conclusion == 'failure' "
             "|| steps.scan-lifecycle.conclusion == 'failure' "
-            "|| steps.content-unavailable-xcui.conclusion == 'failure') }}",
+            "|| steps.content-unavailable-xcui.conclusion == 'failure' "
+            "|| steps.toolbar-contrast-xcui.conclusion == 'failure') }}",
             shard_step,
         )
         self.assertIn(
@@ -356,6 +368,11 @@ class EventTests(unittest.TestCase):
                 self.assertNotIn(
                     "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
                     selectors_by_shard[key][1:],
+                )
+                self.assertEqual(
+                    selectors_by_shard[key].count("PrintFarmerUITests/ToolbarContrastUITests"),
+                    1,
+                    "Shard 3 selects ToolbarContrastUITests once, for its dedicated step",
                 )
         for key in ("iphone-1", "ipad-1"):
             with self.subTest(key=key):
@@ -1138,6 +1155,14 @@ class RunnerTests(unittest.TestCase):
                 65,
             ),
             (
+                "Run toolbar contrast XCUI",
+                "ipad-3",
+                "build-ipad-3/ToolbarContrast",
+                "-only-testing:PrintFarmerUITests/ToolbarContrastUITests",
+                "success",
+                0,
+            ),
+            (
                 "Run XCUI shard",
                 "ipad-3",
                 "build-ipad-3/XCUIShard",
@@ -1224,8 +1249,13 @@ class RunnerTests(unittest.TestCase):
                         args,
                     )
                     expected_selectors = expected_selectors[1:]
-                if key is not None and key.endswith("-1") and step == "Run XCUI shard":
-                    dedicated = "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
+                dedicated_by_shard = {
+                    "1": "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+                    "3": "-only-testing:PrintFarmerUITests/ToolbarContrastUITests",
+                }
+                shard = key.rsplit("-", 1)[1] if key is not None else None
+                if shard in dedicated_by_shard and step == "Run XCUI shard":
+                    dedicated = dedicated_by_shard[shard]
                     self.assertNotIn(dedicated, args)
                     self.assertNotIn("", args)
                     expected_selectors.remove(dedicated)

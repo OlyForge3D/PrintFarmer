@@ -670,8 +670,32 @@ jobs:
             -resultBundlePath "build-${{ matrix.key }}/ContentUnavailable.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/ContentUnavailable.log"
 
+      # About 10-12 minutes of contrast audits; its own budget keeps shard 3's
+      # main invocation and its retry headroom (#4319).
+      - name: Run toolbar contrast XCUI
+        id: toolbar-contrast-xcui
+        if: matrix.shard == 3 && !cancelled() && (success() || steps.content-unavailable-xcui.conclusion == 'failure')
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath "build-${{ matrix.key }}" \
+            -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            -only-testing:PrintFarmerUITests/ToolbarContrastUITests \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            -resultBundlePath "build-${{ matrix.key }}/ToolbarContrast.xcresult" \
+            2>&1 | tee "build-${{ matrix.key }}/ToolbarContrast.log"
+
       - name: Run XCUI shard
-        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure' || steps.content-unavailable-xcui.conclusion == 'failure') }}
+        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure' || steps.content-unavailable-xcui.conclusion == 'failure' || steps.toolbar-contrast-xcui.conclusion == 'failure') }}
         timeout-minutes: 25
         env:
           SELECTORS: ${{ matrix.selectors }}
@@ -681,10 +705,16 @@ jobs:
           if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" || "${{ matrix.shard }}" == "3" ]]; then
             selectors=("${selectors[@]:1}")
           fi
+          dedicated=""
           if [[ "${{ matrix.shard }}" == "1" ]]; then
+            dedicated="-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests"
+          elif [[ "${{ matrix.shard }}" == "3" ]]; then
+            dedicated="-only-testing:PrintFarmerUITests/ToolbarContrastUITests"
+          fi
+          if [[ -n "$dedicated" ]]; then
             remaining=()
             for selector in "${selectors[@]}"; do
-              if [[ "$selector" != "-only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests" ]]; then
+              if [[ "$selector" != "$dedicated" ]]; then
                 remaining+=("$selector")
               fi
             done
@@ -756,6 +786,14 @@ jobs:
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.xcresult
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.events.jsonl
             mobile/build-${{ matrix.key }}/ContentUnavailable-retry.timing.json
+            mobile/build-${{ matrix.key }}/ToolbarContrast.xcresult
+            mobile/build-${{ matrix.key }}/ToolbarContrast.log
+            mobile/build-${{ matrix.key }}/ToolbarContrast.events.jsonl
+            mobile/build-${{ matrix.key }}/ToolbarContrast.timing.json
+            mobile/build-${{ matrix.key }}/ToolbarContrast-first.timing.json
+            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.xcresult
+            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.events.jsonl
+            mobile/build-${{ matrix.key }}/ToolbarContrast-retry.timing.json
             mobile/build-${{ matrix.key }}/XCUIShard.xcresult
             mobile/build-${{ matrix.key }}/XCUIShard.log
             mobile/build-${{ matrix.key }}/XCUIShard.events.jsonl
