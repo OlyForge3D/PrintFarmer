@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "status": "observed",
   "meaning": "Observed static debt only; not human approval, design/WCAG compliance, rendered coverage or a CI gate.",
-  "inspectedCommit": "d03e97284554ed928431b35d8a61a6808bcc2d57",
+  "inspectedCommit": "31d969acf239dc2c8b509505c8f1d4995dc10110",
   "source": "Immutable tracked Git blobs; working-tree source edits and untracked files are not inspected.",
   "provenance": {
     "detector": {
@@ -503,7 +503,7 @@
     },
     "config": {
       "source": "Inspected commit; local overrides ignored",
-      "inspectedCommit": "d03e97284554ed928431b35d8a61a6808bcc2d57",
+      "inspectedCommit": "31d969acf239dc2c8b509505c8f1d4995dc10110",
       "effective": {
         "hook": {
           "enabled": true,
@@ -540,8 +540,8 @@
         },
         {
           "file": "mobile/DESIGN.md",
-          "sha256": "1602b3026bef27751b0f270c71d2ccb5f74c1462924a6e1d3b43f59416f6b011",
-          "gitBlob": "406977135d8c70a8418df3e194b8b8285c542189"
+          "sha256": "edb94d6f671f924e26809daba5a4f0024bdfb123687c7de3ae839cf80bea48a2",
+          "gitBlob": "6d655649b4c46e284d43be962dd5fb0aaed63ad6"
         }
       ]
     },
@@ -591,30 +591,30 @@
     "disposition": "Blocker is a detector classification, not a baseline gate. Either advisory:true or severity:advisory is advisory here; changed-file CI continues its existing advisory:true-only behavior."
   },
   "summary": {
-    "files": 3388,
-    "scanned": 1144,
-    "excluded": 743,
+    "files": 3402,
+    "scanned": 1140,
+    "excluded": 761,
     "unsupported": 1501,
-    "blockers": 14,
+    "blockers": 13,
     "advisories": 33,
-    "suppressed": 3,
+    "suppressed": 4,
     "designSystem": 34,
     "genericStatic": 16,
     "platforms": {
       "web": {
-        "files": 3135,
-        "scanned": 920,
-        "excluded": 743,
+        "files": 3145,
+        "scanned": 912,
+        "excluded": 761,
         "unsupported": 1472,
-        "blockers": 12,
+        "blockers": 11,
         "advisories": 0,
-        "suppressed": 3,
+        "suppressed": 4,
         "designSystem": 0,
         "genericStatic": 15
       },
       "ios": {
-        "files": 244,
-        "scanned": 220,
+        "files": 248,
+        "scanned": 224,
         "excluded": 0,
         "unsupported": 24,
         "blockers": 0,
@@ -889,12 +889,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Models/AutoDispatchModels.swift",
-      "gitBlob": "6f1e983554c33e136f0a28fa72f6123eac8012f2",
+      "gitBlob": "12e370ebdbb0ba2e20790f360f6a3a1c8ac8488a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "efb69070245c9450afa4ad4e1835d638d0df51d44a46cc5e6534c9a9ed956fcb",
+      "sha256": "cc3a9f486c1e945b9d895358394a5645ee93ab6db974d7e66af35264d3c33519",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -966,12 +966,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Models/FilamentModels.swift",
-      "gitBlob": "9b77497a901e887e5af1425514acfad428282b4b",
+      "gitBlob": "cb21ff9733eeef9b387de84c0d4d0ba84beee3ae",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "d6f53515fc58e748dd7b1688a0eedb213ef1c8d2b1ce4546478ee73bd3dedc10",
+      "sha256": "fb9df8435df367ae8264575cd68191afcb05a25484820b96304be15654f5bf33",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -999,12 +999,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Models/Models.swift",
-      "gitBlob": "3ad6cafdfab3bf9f19148a7838c4d458ffffb077",
+      "gitBlob": "9cb84c889d1a9b408b986e40aa2c19921d230560",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "e24c8d4bdd08b21386caf1223464104cba43442f400023fecff54d36090d0255",
+      "sha256": "38d6a33a717bd7edd6e6197a7727e4dfd9489716f0534bc430edd6cbad6c0584",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1054,12 +1054,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Models/PrinterFilamentPresentation.swift",
-      "gitBlob": "ced73af83d5986a0ef4272f1f3e68db854964e01",
+      "gitBlob": "d00429259aef081ad63b75fbd67817f1e7d56fc4",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "9526a9812dd0e90d92bef743b67e3b0c60012b9f6378fb48ed131ab17bee55da",
+      "sha256": "7d53f18cdac30767467a69cd1b7b0795240541556f2f5810089140ab4b5178a5",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1076,12 +1076,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Models/PrinterRunActionPresentation.swift",
-      "gitBlob": "7d65216aa07d1c19f48fe33a04c6700f94c14f86",
+      "gitBlob": "06bcdf6ab3e2d58516aebcc49b41fd169f7ac3d9",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "76fc60c140f74fe50d7b2081490af6d1d53978b2288b3174f4b842fb9425837b",
+      "sha256": "029791ac28717982ce3d610e9c4cc431a19fc02e09af7017e60ebe00ee06571d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1175,23 +1175,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Navigation/AppRouter+Scanning.swift",
-      "gitBlob": "0c3fe7f25e93582bb683c34423d5ff540a23c376",
+      "gitBlob": "b6cffb66363c678a9715ceb6c28a28682479b35f",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "980b5c55e5b46f3dc8923905d2f32701bc7d642be49d47683bad595ea53d24e7",
+      "sha256": "862ebfc80b98f0997ddaa800842e958c7a89f77bf7b8ef6863777da07cdce8f0",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Navigation/AppRouter.swift",
-      "gitBlob": "282454a86ed8d0cb9f8f2213cc324ca4faa94583",
+      "gitBlob": "073d786de7657fcc0628f6561e48dac3d3439cfc",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "f10382410315ee253f7a29fdc81e77200bb92ed21d22c4748fd518487ddb8185",
+      "sha256": "4c684ceb105e967d25115230d6e1611ce0cae5e3f143a1c6133f9a15e9b9f703",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1337,12 +1337,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Protocols/JobServiceProtocol.swift",
-      "gitBlob": "639acb4455523cc0098ed4f5a0991b06592c80bd",
+      "gitBlob": "eafbb16d656f360ce9710d0a4bae69ee4349738c",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "87fb7ceb8a2569bd49c4aa0d7382d677ea4ac081b43d58e25f0eabd951c5a8c7",
+      "sha256": "449578ba165cdf6f24d86c1b2ae712b7235d317d04ebd3587a09b18dfb71ec73",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1469,12 +1469,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/APIClient.swift",
-      "gitBlob": "9c677298ee99676f381089b3bdcb9bfdb00bb86a",
+      "gitBlob": "1a70c141d6b44214284f6d9d0a03148d74868a20",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "3cb16586db5cc334e82206da2b7a93146265fd4f889b430f06119ca55e338629",
+      "sha256": "e68530e70170a1698e12c48b74b55c28fbae9906b0662cf855d1538f2a946e0a",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1623,12 +1623,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoBarcodeIntakeService.swift",
-      "gitBlob": "91174ea0fe7cf4b68b909cb6df595ad9c709aa4e",
+      "gitBlob": "0378485923374a65ed796e4cd7e071605baee061",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "9bae25402bc174c974af03ef80a3f5d2a444ca0734b69a3bad966182fc5e4a06",
+      "sha256": "884695e4e743513731455d3a96c6c4594f8157e31e7708a8e810357dfe104d23",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1678,23 +1678,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoJobAnalyticsService.swift",
-      "gitBlob": "870703f5dc6aa5c1baaffde62b9e7d723183e69e",
+      "gitBlob": "a0e13b47d97112938a9ba1c3e09bdf21f3ec0eaf",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "f7208a62ae7d37a20c178c54c9e66da5cedb831eb57a5f932a96e562589d09ca",
+      "sha256": "f8b82fd06eb3ec94fffb4b2d04085ed10cc070ce526856775605354fa8b5c1b8",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoJobService.swift",
-      "gitBlob": "c1ce86063d3ae4c8f43df184e52e9537c51fda5c",
+      "gitBlob": "482ac04fbc7d566055e04cbf5a9146fc5a8ad23f",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "c03875755ab8437459688d7e8f86158007032d76323b242d469afd6b5b2fb0f7",
+      "sha256": "f82acbbefecdbc8c0c4bdcbe720b8cc755913ed7b230d388fd8fdbe6d5e14b7d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1722,12 +1722,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoNotificationService.swift",
-      "gitBlob": "ecc1fe31fc9dda35621af77216a731af988e8f7c",
+      "gitBlob": "55f9e569a9ff05ee6ec2c70e1768298123e2d889",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "da71ce8bf0d067c8784a38f1a47fb15d5411f4f4dbfbd78effa76e0bdd3e6853",
+      "sha256": "fab3942a58c0e2a8882e7ecdd414939af1495fadc03c109ead8355c0226e331e",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1755,12 +1755,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoPrinterService.swift",
-      "gitBlob": "ad3f49b65861e5c227e3e887eab4107550a5e9d9",
+      "gitBlob": "fd358e4186e63deb15c75e0a965eebd8a1c02e0e",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "b2d20144b0e9ccbdf08c6ced580b96f33ae54288073adcfaecc5520ab2a844c1",
+      "sha256": "0b96ab1bddd1ff00de75c05502325e3f1a8c9c63ae9a10b3cb20f74e1bf2f8a2",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1777,23 +1777,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoSignalRService.swift",
-      "gitBlob": "2c17d73ca76012552668ff0c56fba301169237ec",
+      "gitBlob": "e6d215d6dc1c7094ce742d9225d58834cccc2e59",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "6a40e9542d058906e5695fffb4a7f9dcb489e22d9eac8e7e89dd12f615b48ac9",
+      "sha256": "6de47fc1cd0f34a8019d94219ddbf05b0774f80767a5fa973ae5b97400bd931c",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Services/Demo/DemoSpoolService.swift",
-      "gitBlob": "e27832f9983c4df432abab2e33e5903970474ebb",
+      "gitBlob": "ca66e582bdd85a24fb7717154601937cdf7f65ce",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "e90cca8d2b0ef56d1c30ffb8caefa272adab69d7919a45c21d5126f46f1b4bcc",
+      "sha256": "856f0b54070e00f9157efc292850405c9b76ca3ae16c97b8089cdc9d09d0defb",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1805,6 +1805,17 @@
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
       "sha256": "4ec712de132e3a4117086ca2fec9e7535afcd42121b39948423d1c9b53bc74ae",
+      "designContext": "mobile",
+      "designSystemChecks": []
+    },
+    {
+      "file": "mobile/PrintFarmer/Services/Demo/DemoUnavailableContent.swift",
+      "gitBlob": "4f3be70c904ee42c2f7733e840e73907842866e8",
+      "gitMode": "100644",
+      "platform": "ios",
+      "disposition": "scanned",
+      "engine": "swiftui-same-line-target",
+      "sha256": "e07f5031b270e453091f0e698e1410fdbc93dda002bf09ccd80ed193c99610cb",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -1942,12 +1953,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/JobService.swift",
-      "gitBlob": "c3a6b26155337ffcdaa9dc9dece8574ca87c29e3",
+      "gitBlob": "16b70af90b11707ba6e2993c8e47c295b0fba5f3",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "80e111e5e359bf83767bb640be8b640fe38452d2cf4a87b64e3651ba66546ec2",
+      "sha256": "5292ecc5e284f67fc02be8abdbdaadce225e0d195713da3e872eb0fc9535f280",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2085,12 +2096,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Services/PrinterService.swift",
-      "gitBlob": "7fba2553085d19ec5e052ef168b6e0f93908c45b",
+      "gitBlob": "23b51f83d786aa3469d3056dc8e52fc81c35ee6a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "c90cf958b3247acae60e858c1712e52be57c02594e43b9da744f51897308a02e",
+      "sha256": "02ce92a84c1e1f826b6c8870b9e4db01c8eb9dcec3ab6f669eda539802f5806d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2327,23 +2338,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Utilities/UITestBootstrap.swift",
-      "gitBlob": "4f54b6ce87b87c103a0f2640a48acd2a02128fe5",
+      "gitBlob": "4419fcbb62c4bdee64495b4872f316386bdb1d11",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "53f4ae6a2dc72e1817b13115d5fca3351d78d377482b0136c7a5cb25f9803d9f",
+      "sha256": "66e462278428e10b845ac652c8758d1c6e2be3c655346d146386522a73ee9d3d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/AddSpoolViewModel.swift",
-      "gitBlob": "7d5a60dd361ab1f6142de37870a457818c41ae5d",
+      "gitBlob": "316ef9cdb1c233c84e2a65316f448cd7356fa344",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "62d2f34b4162788c3ea89a2499ec4da7285fa6b82482a1c303fa0f117341978b",
+      "sha256": "9756d8c841c8d15d34c3b281adb2af82e4c8e7e5c2bed39c2cc4d554f0f6cc6b",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2371,12 +2382,12 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/AutoDispatchViewModel.swift",
-      "gitBlob": "4ef9fb0ae7f4b916cb32eaf32417b6797bbad111",
+      "gitBlob": "11189bd6561aa8075d562916bb85c6b97d837cf7",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "cad4117aa744df205907ac60e482b692ca6340599735219007c372e053b4177d",
+      "sha256": "c2d437f9aa12f12e130089d229934c5dba522330e2f12a7a5670cf9704dbe726",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2404,34 +2415,34 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/DashboardViewModel.swift",
-      "gitBlob": "e74877ebc409cbd43699c83111d28940ea6612bb",
+      "gitBlob": "2451492ae452db8984b7e8ee5ff277a6bdb42455",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "9649855d28c1270aa22103ff3a5944440f49dbc6338df9d5dfa097367c89f9b6",
+      "sha256": "0aa628232cf4789f52a1a39b0324605af51fcb80cfaf1513fdd2d58a0e1da739",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/JobDetailViewModel.swift",
-      "gitBlob": "85c84d2ea92e58f22b0bc9283baa9c67a063e0e8",
+      "gitBlob": "0d7f8c4b8e0a4983ccf7c1901776ff3637433d67",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "ed821b224c77bb40ab5e1f2c8e19ac119d77a7c9c88fbefda952203b4c1ffd90",
+      "sha256": "db0ff46655026607a177e70a8468eab3379e1d88adb0d52e2f84887aa25ce688",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/JobListViewModel.swift",
-      "gitBlob": "2b4fbb0cfbbc6053c6ffe94721a0f02b1f0f1527",
+      "gitBlob": "f09372af1cf2525fedb5388130791da1f66e24b6",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "bd9ad3c4166fe2644e5ea95898c76b12efe5846584175210b4ffbb0f2e1c789c",
+      "sha256": "22af65b9cd7e2fdf97b7215f03367066ef73ac05c497e889b2a3dde637055300",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2459,12 +2470,12 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/OfflineQueueStatusViewModel.swift",
-      "gitBlob": "3397e6aab29274f96f8ed802deb7f5f669749264",
+      "gitBlob": "068ecf75a138edbfc122868c2051386e22861c2a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "cff8428d2b03311afaad77312a74b430db76c103b8f42134fbbf7cba295e4d4b",
+      "sha256": "5d17a29ae0afb650d67eb63fe92987d9540ae683009af0c542a22c48a1cdfd5d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2481,23 +2492,23 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/PrinterControlsViewModel.swift",
-      "gitBlob": "06bf6485aaaf74a1cf3cf4bde4d1f0deac571964",
+      "gitBlob": "3594bde300c6c13f7a54a2d30373d11eb05fb5c6",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "37dcf261d4b9d6990ffa55c6c9879077e63514c075efa8c96b04aa1e2d7922e8",
+      "sha256": "69149448c9e429160dd90a793805eb57d70926fb722ab1307c7d40ce3892f215",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/PrinterDetailViewModel.swift",
-      "gitBlob": "1decb27e37899a7c40fedccfcffa14f887d629ad",
+      "gitBlob": "3121e0d09f24ab2ee448a4ce80ede5cf929c389f",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "e9c8c1f8b46dadaa2ea10e4a2fa602d2da14a040e4fcc845f23e2f3de0c86311",
+      "sha256": "390943f29bd51f856ff82a550a8f019fbfbe9549c1178c5cace5d1b984435974",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2525,12 +2536,12 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/ScanViewModel.swift",
-      "gitBlob": "da1799427957913128626be1a294cb73a21c148a",
+      "gitBlob": "950c09d7edda9539a7a854c9b9b6da5c5270dc49",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "aabdc85424d9e75ff51b831f1315aa6c4b214168573f47ab1ad29c2334d88fe3",
+      "sha256": "e3217b860f97918d6ee0a9a0b0f7a7fda7a19a7c678db1579bb457ae0ab56a53",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2569,12 +2580,12 @@
     },
     {
       "file": "mobile/PrintFarmer/ViewModels/SpoolInventoryViewModel.swift",
-      "gitBlob": "a7682ed4b1306f14b14d64428571cc7699b10dfa",
+      "gitBlob": "90b6bffc4ccc38af46d5ba1c231742c215abd3d5",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "4ff0e3b57481c1767764f82faf62a9189d8384cf330120c85181129b278db5dc",
+      "sha256": "60e7983faac380ab032a943dbbc1c762db24fbf069343a94126c3e64ea8004dd",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2602,12 +2613,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Auth/CertificateTrustView.swift",
-      "gitBlob": "a4207e6312a67e5acc603151b02ed758e9dd0f79",
+      "gitBlob": "b21ecbe86ea8a298e46e739842515b8342fcfa91",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "162fd796b4685cb821e73e269eda88a1990add4b3eec8222fb2f9ce176d409a5",
+      "sha256": "a46318ca7a6afd27bd6e3e971028d74e6368b2a6b7a76ce7c60f256e0a0fba94",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2646,12 +2657,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Components/ActionButtonStyle.swift",
-      "gitBlob": "2b6cee2d9b48db66919d73f7639d5a68ce3c0a62",
+      "gitBlob": "0bea758056fc0c256d522715d34d9c90b9b67289",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "004ede3f657899c8fa4865e14d400a19db17a368e6031aef885a99ce059e391d",
+      "sha256": "1293ab720557aaaf1d110e47097af2456493c9460b0ba6ba8d6bace6b730de45",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2690,23 +2701,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Components/DynamicTypeText.swift",
-      "gitBlob": "cc2e28c54416497744d2fbb67a9e202a6771a440",
+      "gitBlob": "8a98b85b2f3b37a272a832ba6f29a4bbbd24294c",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "9c3f47a790c97280f7edc742d7db97704f05d3ea5fa521e8f80b600f93ffd0e7",
+      "sha256": "c47c2a7c6c5ccda219a1e2768729eeba6da58ff9bfdb50bdee92ba537a112fc1",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Components/EmptyStateView.swift",
-      "gitBlob": "10e22639a0b41684e4560fd162d1875bad4c1780",
+      "gitBlob": "455e0d36583e0b6ca809518945469b14e1f0774a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "a382e89d3dad841e4895ae64c679f95abfefcae6877c4a3a2708ab8f54c759f5",
+      "sha256": "f3b28d581bf246101e722ad38982290b28f2b918c5d7b3b9663636ab5e394cc1",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2762,6 +2773,17 @@
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
       "sha256": "5d9f4d3464fd5d0f742820cb7cbf0f0803bbe8a98a16fe28980f6b4911dda399",
+      "designContext": "mobile",
+      "designSystemChecks": []
+    },
+    {
+      "file": "mobile/PrintFarmer/Views/Components/MeasurementEntryRow.swift",
+      "gitBlob": "c4b3d25cdcaf874a6403983e29e4c7819945b3d8",
+      "gitMode": "100644",
+      "platform": "ios",
+      "disposition": "scanned",
+      "engine": "swiftui-same-line-target",
+      "sha256": "4aa8d1a57fcc8aaa68882912d5b95b638424ed999c986a131573bad996e9d40d",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2822,23 +2844,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Components/PrinterRunActionBar.swift",
-      "gitBlob": "ee8ecb84a290657554fd4eb6eccb93ec54108daa",
+      "gitBlob": "ed5dcdd3f6fe1cd4d3165194e01eb53f8bca6b1a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "1ac785faf803a9eaa3c2c4a621a0811317c0476d2dd2f6eac44333e78175cf3d",
+      "sha256": "8c6f6dfef6b208a87ea6568f9bfaf3ca928d957b33352d63c5ff9627add8a0da",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Components/RootNavigationChrome.swift",
-      "gitBlob": "c612ab56ecbb1fba1eadc1990c3fb7e2f2ea55de",
+      "gitBlob": "2108b8625a51a44a9e7269498c6d6c37193cc0b7",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "18829f31091b96bb77e7dd13e1792e94207ae51606bed0a9bb7a2512a6f90f59",
+      "sha256": "97ad97a52ada837e37d8eb1342badcf362518ce8a0c0bd0797f60091e2493634",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2877,56 +2899,56 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/ContentView.swift",
-      "gitBlob": "1951d045d89f20395e1c2e88abc562492067f356",
+      "gitBlob": "a9708d981a55397a75854a4b769cdde092ab3590",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "480a01c3891417472ddb183c6d22542b41307bb3f5e3bb6605ea4f8de7c4bfb1",
+      "sha256": "ae8549f25f164d12e13b4bba1d68d8817165963f5c61a0e3149c6528007c5acd",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Dashboard/DashboardView.swift",
-      "gitBlob": "9db0ed3cdd623e66540a83e8f1d86dedc627f2bd",
+      "gitBlob": "70d6ce89bb962a5d847a391526deb0c1fa270092",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "8d61f51ca9615b39d1099765befc5a27bd3384d93018d2d765b5bb3e6899aa76",
+      "sha256": "4cd47af0c71430e26fe8ec620fce9de1e2239f44434e9ccbfe62ffa08ec770e5",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/AddSpoolView.swift",
-      "gitBlob": "0cd7ab47bdc7cf082b36854d006feae6e38b1320",
+      "gitBlob": "b0a001cca4440bd493f00ed42dfeee4d57da73ee",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "34f164ad1434d4e3df16dafe6dced922e9b67034449f8ad8571f7fde67f6e86b",
+      "sha256": "e22371223f3740e05985a78934e334c65f87dc03f72b03bee2ba8df6655273ff",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/BarcodeIntakeView.swift",
-      "gitBlob": "f6c1031bca3eed7681f9a949eb30b0ee5f726a47",
+      "gitBlob": "b215183ffb4e3a5ba7dbff892f6e366ccd631e0e",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "c1799db8c569be95e16d3f015608b34fee1a5df2a7758a5b81bf25de41b0ab21",
+      "sha256": "4a8b2eeae9d7e931a877d0428a415cce3f0f2617816e6806ad84670416847c96",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/NFCTagLinkView.swift",
-      "gitBlob": "9bff209d34b1f4a759507c7d0676c1a04934ae4a",
+      "gitBlob": "1039f01aaf39a7ba442d8266a42cbda642db6605",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "44a6283ee0ab8949e6f62f5b382ee87bcb59c6a2f1f4f0d40437cee3630f302d",
+      "sha256": "685a4818b8c9b8a12ad631afaa24416d01f805b905b3abb3ecd408368a4080bf",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -2943,56 +2965,78 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/QRScannerView.swift",
-      "gitBlob": "2be7ab1e3011b097da8615aa35a3d2b8dd0d2c37",
+      "gitBlob": "5cfee4fbc50c9b0916e783421682f494142e48ec",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "d08e108236288262d229d980b51965970cd3532aca395c83bb0a75452cea0c4d",
+      "sha256": "bf878af2c2575889196e83d128596c2a5c70d753d2069285f274b4bff1b5b985",
+      "designContext": "mobile",
+      "designSystemChecks": []
+    },
+    {
+      "file": "mobile/PrintFarmer/Views/Filament/SpoolInventoryRowView.swift",
+      "gitBlob": "542cd7a9081334e8a0b1e78e277cd4db32de5dfb",
+      "gitMode": "100644",
+      "platform": "ios",
+      "disposition": "scanned",
+      "engine": "swiftui-same-line-target",
+      "sha256": "e0fb1b5dcc31dd2afda1a7c6a61a30b384e8f9b6b13dcfeb1397800327c542d0",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/SpoolInventoryView.swift",
-      "gitBlob": "3e5a6fa1129a99ba723552ab63e90b54b9753e71",
+      "gitBlob": "cedb17488bbdf4a27e685bcc2181844f4354fd49",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "6f744862301cca0711d96f20dd29d8584c9e82002054ea4bdb3f55be300230d2",
+      "sha256": "88958b701f593feaaaee75275dd887150054d20438d9190b4f95daacc7f713e3",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Filament/SpoolPickerView.swift",
-      "gitBlob": "1da7059c815a0bd1ca4e7feb6401716243eaa5ba",
+      "gitBlob": "fd02324c44b90fae93cce4cca2be02dcd4795a43",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "11d351f8aa7b9bed98919ffefe5a94b3b918305c81561ffad2a142d13cb1513a",
+      "sha256": "bee77aee29cc357e00606875ee4ba9fcd138f3e282d94ce2358d53cbe90e2710",
+      "designContext": "mobile",
+      "designSystemChecks": []
+    },
+    {
+      "file": "mobile/PrintFarmer/Views/Filament/UnknownBarcodeView.swift",
+      "gitBlob": "609618f09f551f4be92cb33cfa875a36dcbbbafb",
+      "gitMode": "100644",
+      "platform": "ios",
+      "disposition": "scanned",
+      "engine": "swiftui-same-line-target",
+      "sha256": "f5614733919271e4a41f2d39247508562d08aad6d8a0e0d6105daf0fbebbe2b1",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Jobs/JobDetailView.swift",
-      "gitBlob": "e9732e6ef9451175ac08bf64a25e7ee9a7200053",
+      "gitBlob": "f4467299726d9562eb69fd623d4a01a7eef1b6c9",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "53a1003bc4a5dab0fc1049fb0191bb0060194f6b33cad8246c3c654af16a52de",
+      "sha256": "eda0a46f0ddffd644a0984ff276eabd3199564ab024717ac86a7e2b492715794",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Jobs/JobListView.swift",
-      "gitBlob": "cde4bf5e267faebc817a389a10195cfed6633757",
+      "gitBlob": "ea3fb5be6a0433558068e2b68ebe0cd7b464996f",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "81682b3955a402b4f3b23cfeb47b8febdf249c5774b51b28150efac4978d7df3",
+      "sha256": "045b99c5acbb40e6599a81dc31c1c82bf6bbc9b75d51460017dc8861faf3248f",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -3020,12 +3064,12 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Notifications/NotificationsView.swift",
-      "gitBlob": "8b50648e8234abd6840f3d9841f8480c55c767b2",
+      "gitBlob": "6bd5efbdf13e2938da5ad33027a41c02c31d1c2c",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "458c82fb7a68276b982b882e0d86441bc3cb823b33d45c9f91b52362ddf22826",
+      "sha256": "87a02249602e3c97ccdcff9f7efe59268038c219cea704ec25b3753772783d26",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -3064,23 +3108,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/PrinterControls/PreheatSubgroup.swift",
-      "gitBlob": "4bdb2f202ebd87cb83b75c0f7720ea10c43749f3",
+      "gitBlob": "9f720823482718e13658f9539d8ddb7e429250ad",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "22b0b35cbbcd4b9fe8a05c894120134cf6fe2fd17773865500592110e5cf5b0e",
+      "sha256": "7e52ca115310f12ca4841ebce8439a2a792777ab4fe98112e75189438a7597a4",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/PrinterControls/PrinterControlsAccess.swift",
-      "gitBlob": "2d7f48987341cbefe0e433e7ecc564e493a56b4b",
+      "gitBlob": "9a2adb1a3d2501442ed34ae46406693dc964dd06",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "98bb0c42fc049cea0b2f48bf2f6141dd957b47408a3458b8202c0524e28f9c9e",
+      "sha256": "c7d1a14b44964426ed211913502aeb4b190dc0ef34db197a79852b864130a596",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -3119,78 +3163,78 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Printers/AutoDispatchSection.swift",
-      "gitBlob": "59f46cdc873f983b946034255640bd1ae592ee0f",
+      "gitBlob": "b06b78a3d15bb2815c7b8cbeccf95f2bf03581b0",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "c6d756dfd6f770a59f4e461979c0c2841f54c5b44d48f08088b81bc05c6fe7f6",
+      "sha256": "dd4a7a1eb0526ce2c970b70b823c3f0b2d5897a50f5715b1f983c744510cfeb2",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Printers/PrinterDetailPanelsHost.swift",
-      "gitBlob": "c641399fd946a77e94f7993807a4be9fd71bc63a",
+      "gitBlob": "9634a0c97f32665b480e4928bcbd9fde82e63a4d",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "bf6f851c57d1b4b79d36730774125c88154178b8ea134ec0a616d045a19219db",
+      "sha256": "d915a1a5cbc44b29185966de0352330bcb9af80362a27d06e25e9d83f9958db5",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Printers/PrinterDetailView.swift",
-      "gitBlob": "207563404e5026c98ef2bd14c2d56342e135039d",
+      "gitBlob": "a654a00d64e3ff84ca6dbdc8a84eddd6d136f0d2",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "8fecf626124bc5fd00bac39a3a87d3d37041e909235e58e08762c673c7653691",
+      "sha256": "a5b63ef2e2e12dd7aa19be5ed524a3d849c45d1958bcdbe90862aef2e7661087",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Printers/PrinterListView.swift",
-      "gitBlob": "4114789f28b899144e7fb91baf2a15958f54eb4e",
+      "gitBlob": "cc4843a0e8ece3a3d3bb44bf10caaaf83ede20c0",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "5a8f80164560964dd703ea5c3f9c3b23e679fd452a1312dc2335a9f84fc6bb7e",
+      "sha256": "8de6e07ffd1d80d6410e22b4f58bcf06dcff027084351e8f6674c4c23462a73a",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/RootView.swift",
-      "gitBlob": "beef009afa28e78d4ecc89ec0966b2a4db6db026",
+      "gitBlob": "b84c8ca15c64509bfca6f7d7e7b92bf0d4a9f7d9",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "6709ca5904e8a56221cee0a7914ff8ef9f535c59f641b604097a166e1a14ad3c",
+      "sha256": "cd404f29678992b8d87ca2c5055e9aa8a5fd8976947a81ce809c1e7c308e0b41",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Scan/OfflineQueueStatusView.swift",
-      "gitBlob": "ead264b47006cec5c341bcc5efb03a64664fe1a6",
+      "gitBlob": "b832c41c210db787bc1835b6dfee25d003a05111",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "f76585d88e81ad5ebc0c05d312ff0077675fbd228726c1ba3f95dd49403b7c92",
+      "sha256": "76199eeee56c2d1ddda1a9a7048a8d144a64723cef6f04e51eb191a9bbd122b8",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Scan/ScanFlowView.swift",
-      "gitBlob": "e79d732c79a4c81ef0029a9d60d25c9db6459454",
+      "gitBlob": "64c263820067dbdc5c5bb11902afe18887397eab",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "451e91db4527a465cbd65c01d51a480a3dd969324c551355a0dd0144c55dd58b",
+      "sha256": "e010f3be6cdfa060ab6da5c4d4c9f01023937d3793164418da30dbbeb1ebc8c1",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -3218,23 +3262,23 @@
     },
     {
       "file": "mobile/PrintFarmer/Views/Settings/ServerManagementViews.swift",
-      "gitBlob": "88caf0d9ea170cb839c3f19841e5567a337d9c34",
+      "gitBlob": "c3e6ef55d4ee945c77e451e274a001f159295e4a",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "1beefe3dead35fbdc1659b4f7908ae5a3f28f248d0677692d7eae997c3560ec4",
+      "sha256": "72fd07259776167ac3f5e12b05c20b891a520c066d5d6e085c15e1e4d3823162",
       "designContext": "mobile",
       "designSystemChecks": []
     },
     {
       "file": "mobile/PrintFarmer/Views/Settings/SettingsView.swift",
-      "gitBlob": "64527b4ef6472aff67d01d8b591ccf9798fba3d1",
+      "gitBlob": "d91b5961f0bb471b256323e13b40611fdf41aedc",
       "gitMode": "100644",
       "platform": "ios",
       "disposition": "scanned",
       "engine": "swiftui-same-line-target",
-      "sha256": "27c883c2d375087fc405456fd7c43459579055769e1ad0cecc55bd71740506e2",
+      "sha256": "0ec8c4c7c863082cc40da8a86c3daeba49f873ef9f8cce5308550d7bb3fa7b6e",
       "designContext": "mobile",
       "designSystemChecks": []
     },
@@ -3411,7 +3455,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/README.md",
-      "gitBlob": "4da2c70e8abff752d2f5d567d77511f201d57287",
+      "gitBlob": "6b1544e7d9aace4d05eac62d9093ca57d8c887ae",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -3435,7 +3479,23 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/compact-printer-focus.spec.ts",
-      "gitBlob": "9c14182f6899900b4b9048246567db0b2d3ab303",
+      "gitBlob": "4f884266858f316b7aa3ad73ddb7a4bfc6d0950d",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/e2e/dashboard-stat-labels.spec.ts",
+      "gitBlob": "088accfccc6f3e996e1caf694e240dba41d8e6e6",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/e2e/direct-print-controls.spec.ts",
+      "gitBlob": "e3a95e7a40c8aa1c4cc4459e980eb466a6604c0b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3475,7 +3535,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/admin-webhooks.spec.ts",
-      "gitBlob": "3e4b0e60eabfc66574fd276e2eef09231c87e7f1",
+      "gitBlob": "d66211880801176af84dfd7fbe6ff458a80d15ab",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3539,7 +3599,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/harvest-outcomes.spec.ts",
-      "gitBlob": "4a3a61095a2ae93d9defdb075ebe5c33af02a12b",
+      "gitBlob": "6adb75661c23e987e424e34a62d12faab94cc59b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3563,7 +3623,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/location-queue-task-workflows.spec.ts",
-      "gitBlob": "2be97bd7a3dbc5d5f13ef6c227e1ed845ea67fdd",
+      "gitBlob": "5761946fc5caecc00744ec7a2e95c76ecd263965",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3579,7 +3639,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/maintenance-scheduling.spec.ts",
-      "gitBlob": "0443387570a0e05000b0674af2ce7dcc7a79ed3f",
+      "gitBlob": "0fbe8c2efa67ddcd0a27712d2c5b0c7b1c482e74",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3603,7 +3663,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/printer-camera.spec.ts",
-      "gitBlob": "0a13067920bc208676ee8ee0efe1bede7fe4f61e",
+      "gitBlob": "e96ac5a7056fa78113cf7a645cdf2a0f479aed65",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3611,7 +3671,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/printer-details.spec.ts",
-      "gitBlob": "e1c6094bcbc1b6c2864b729f2502cc251f2fd830",
+      "gitBlob": "7a5e36904c29fd334f0cd77f07015f789e3a8952",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3619,7 +3679,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/printer-files.spec.ts",
-      "gitBlob": "da1126e0e39a2f59d7173b81d9161d09e59edcfc",
+      "gitBlob": "68d182982efe001fcad36c035bd5c6dfa36ea11e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3659,7 +3719,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/printer-sensors-live.spec.ts",
-      "gitBlob": "0cd8d5cafc260886bde9c9cbb1db73a1929f2fdc",
+      "gitBlob": "0bc42effb9c9072a232ae8792d104235843bbe69",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3683,7 +3743,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/emulator/queue-realtime-auth.spec.ts",
-      "gitBlob": "f2862463a0664831ac6bedf158640bcfd65627fc",
+      "gitBlob": "9e287ca059075854786a0aebc97c5ecb73d3dcbc",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3819,7 +3879,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/fixtures/printers-hub.ts",
-      "gitBlob": "8b1da3e4d05d62b167a4563836a2c7114b67a601",
+      "gitBlob": "35956e2efe71bf0ba824098b159b7c2f071c0979",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -3914,6 +3974,14 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/e2e/history-rerun-intent.spec.ts",
+      "gitBlob": "8e0c2e2f65156fb97ba47147e9966b3e1dd40cdd",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/e2e/inventory-toolbar.spec.ts",
       "gitBlob": "334fa68141164dc96980977d0ed977d3d8c16085",
       "gitMode": "100644",
@@ -3971,7 +4039,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/marketing/fixtures.ts",
-      "gitBlob": "8c2b985d7d1e6e57179f0591b1c85a702b52300e",
+      "gitBlob": "49858f088ca97298f37cd48e8ef943edeab23a9f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -4010,6 +4078,14 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/e2e/marketing/printer-discovery-tour.spec.ts",
+      "gitBlob": "7953ff810d72dcf3c2bbb5407fb03fd61e50b8b6",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/e2e/marketing/printer-file-index.spec.ts",
       "gitBlob": "ba5d86e304e591a87ce5b66e9b09a183c2f5bd45",
       "gitMode": "100644",
@@ -4019,7 +4095,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/marketing/queue-action-glyphs.spec.ts",
-      "gitBlob": "471a94825d3bc6488fc8fa508ca410a450ca81ee",
+      "gitBlob": "a3f1d4c86ce4b657655bb5c3f6f1b1c2c2bddefb",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -4083,7 +4159,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/marketing/visual-scenes.ts",
-      "gitBlob": "90fce2943922ca89e12a3bbfea0cfa47a7302ed7",
+      "gitBlob": "7d4456e05b64a55b28ecc8e3141547c0792e86c4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -4091,7 +4167,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/marketing/visual-test-helpers.ts",
-      "gitBlob": "82a5496e276fd3fc2c4ee60709038194709d24e6",
+      "gitBlob": "1c78d62db9d0b459348bcdc6b3313af47ddc016b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -4170,6 +4246,14 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/e2e/page-tour-help.spec.ts",
+      "gitBlob": "18e0676bc9627e23bd3e95c7c3b709a5f5862ebf",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/e2e/print-styles.spec.ts",
       "gitBlob": "724ef0af6881d89494ce13b8200ad4d9cc5ea702",
       "gitMode": "100644",
@@ -4203,7 +4287,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/printer-sensors-polish.spec.ts",
-      "gitBlob": "c64390c79f57df7cd992c1b22561dffbcd2c3390",
+      "gitBlob": "3c1f4ce8354b5a5db643120ddc7f21d98614806a",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -4212,6 +4296,14 @@
     {
       "file": "src/Web/ReactApp/e2e/printer-service-status.spec.ts",
       "gitBlob": "92943b9768ee98d54faaff255a1dc3e85037a847",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/e2e/profile-import-motion.spec.ts",
+      "gitBlob": "016a2cb482bae761c04abc9f68b51830624da426",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -4228,6 +4320,14 @@
     {
       "file": "src/Web/ReactApp/e2e/setup-wizard-mobile-scroll.spec.ts",
       "gitBlob": "388b7279b82497ba1b33da6935adbe1ada1802c7",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/e2e/skip-object-plate-map.spec.ts",
+      "gitBlob": "a63c5555bc634253f088e4f848ee8b1bf884249d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -4339,7 +4439,7 @@
     },
     {
       "file": "src/Web/ReactApp/e2e/ui-coverage/catalog.json",
-      "gitBlob": "521f11d6f760acde2b0e3ae1b1dc3e76478e1be6",
+      "gitBlob": "25b1435249962a71b2df98ee2976c9bdea1f0bee",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -4510,7 +4610,7 @@
     },
     {
       "file": "src/Web/ReactApp/package-lock.json",
-      "gitBlob": "0c1a53ee67591803886e6a21ce1be3989dd7fb7b",
+      "gitBlob": "18d5a64d32ca147ac9dc031fa69bd5108d167790",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -4518,7 +4618,7 @@
     },
     {
       "file": "src/Web/ReactApp/package.json",
-      "gitBlob": "c1778a34130e3356ad6234365ed72e03efea1a9f",
+      "gitBlob": "896d4da931826dcd1a30d753e810c5e836d033e2",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -15887,7 +15987,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/auth/__tests__/sensitiveQueryCache.test.ts",
-      "gitBlob": "23861c9b56cd6b161409ba17c16901e7b4350bd2",
+      "gitBlob": "ab704e24b76ddd5705e0656215e1f8bc2e312544",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -15947,12 +16047,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/auth/sensitiveQueryCache.ts",
-      "gitBlob": "9427684d7c1ba1a6a8819ffff620a70ffd457cb4",
+      "gitBlob": "8089545e842bf6d0d1c979a34bf9b484a6366377",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "046c464f5e42e4d74884d43b513008d02581ffb768f15573883e19c8e6428558",
+      "sha256": "4a9c529a178ecbd09e95941b7b065fbc3fd962f3222534e1dde3f231e6502838",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -16098,12 +16198,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/HelpButton.tsx",
-      "gitBlob": "7d368d016e9bfe5440a19aa78d058367e1f73040",
+      "gitBlob": "5857249f15a08487abf5ebd1bc8a40c431e48723",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "f27a7dd37b6e1f46f4989b54e32693d1a0c8427f0f8f960ad01bc0b8c99b45e4",
+      "sha256": "8e82a500997525bbb920dca842f7b243352946144556936cf69d09f50d589b88",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -16375,7 +16475,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/__tests__/HelpButton.test.tsx",
-      "gitBlob": "e9dbc3ce231a5b6e3c9a3f1fb1610e3b429feb87",
+      "gitBlob": "da2e8df152105980d6b96620306d21fb480f92c9",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -16751,12 +16851,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/modals/Modal.tsx",
-      "gitBlob": "140e8c9c600ff0445c3cfadf067b4ed68391443f",
+      "gitBlob": "3ef24b675f9085b986da7dd794b7afbb5866c602",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "c214418d3d9bb0c17c956158560d0f31cfd84e81eb62b1bfcda5c016773ea33c",
+      "sha256": "d4564e89c887072c286efb0c24621b879fd103829db9e3772112ffc112253ffb",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -16819,12 +16919,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/modals/modalStack.ts",
-      "gitBlob": "820dcd6e4483dc22cb389481da4bd2acd6277a48",
+      "gitBlob": "8d4321c0b30d8d0ae393029f8ad0ecd8d6a6af19",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "68fb3d895710423b9ec16806e1fe6a93923bc60a7ea64992c63be47eb8003c52",
+      "sha256": "f73ef80a0023904f62f40a613e5f749428b387f40d7b48180f45b0a1edb91978",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -17028,12 +17128,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/ui/InfoTooltip.tsx",
-      "gitBlob": "674e8f7c54b08a53590b262f0ec5826bfc76bfc8",
+      "gitBlob": "e2d4db9ef3049457a63c9629ffd40dca858f4b73",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "a2671f8cf6f58f36d4a13098a75067d6499279b3e5f57a6498ba8209b37ebb78",
+      "sha256": "53d5d0db735cfe238d95ceceb79feb71d02516e3de9ef0fcee7cab227e8d9e47",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -17321,7 +17421,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/components/ui/__tests__/InfoTooltip.test.tsx",
-      "gitBlob": "98ba0c061ad167de0753ee74bdf1a41bf1784c06",
+      "gitBlob": "df4909f015137550ae25fc26d33c3bf1fb54a42b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -17780,12 +17880,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/common/hooks/usePageTour.ts",
-      "gitBlob": "983167c2786c3cdd40d5806e95cfd98927a897f4",
+      "gitBlob": "980448ad879ad34274b1652c5c2c05c5b672633e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "553f19c09b3941dd8014787eb20aa3db1e9904449929365f92371878a407a354",
+      "sha256": "d8f52809a605e30ee2e286a2416f95ad4280f28d4be323e239c1c289a0bce88f",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -18247,6 +18347,17 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/common/utils/print-control-feedback.ts",
+      "gitBlob": "2c7c6e0cb828372adc624f7144e93a224692e0b9",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "05b4db7fa513d39c7aa3edb7309488e1b47ff6fbdc8667183ef9b8cb542fd15d",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/common/utils/printerBackendIcon.tsx",
       "gitBlob": "d25f2223eb67b8592d51f3b8d6d44849f34d29d2",
       "gitMode": "100644",
@@ -18372,28 +18483,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "4d5aeaad835b70cb5f946669f22b5a07d5752f323f2d4ba7a33f35f547b2492c",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/components/TagDisplay.tsx",
-      "gitBlob": "41b314531153e35df5e9e2bbe9cbd1b21b922756",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "bd384b83210522520f7b82f992d169edb727efe62989915617b7de2509e2af93",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/components/TagInput.tsx",
-      "gitBlob": "307205fe22e1bf173c4bec53201255ad5cae3e1f",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "eef87a2326e4e78629d76dcd75aaf3ad3693aa070680437acc177b34131b8f38",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -18560,7 +18649,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/design-system/DESIGN-LANGUAGE.md",
-      "gitBlob": "e8b31436a994c00ca7148f141c3be6be5627d118",
+      "gitBlob": "691377dedf7920f231b063d08c951e560fced556",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -18590,78 +18679,78 @@
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/blueprint.css",
-      "gitBlob": "86d800a50fa8d6d7d7a0f6459c87e3a050d6142c",
+      "gitBlob": "bb9f5204e5867167d99317839db7b22b3012044b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "ac3c8ab187d28a76d0cac8f0227f2eb21b4c041f1df3115f6e61e6145ad2465f",
+      "sha256": "a66ec1cd6b3684b00f6b6aec296e9bc3ece72c37815f7bfe2851f5157d6f1e52",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/dark.css",
-      "gitBlob": "567b68f3ff2c95490afbaff8e5e47b473cdfa23a",
+      "gitBlob": "18df80dd745f62681143a037e0804695a4b94026",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "ac035b38408a8a400ed75d248b8297d06a0892453f445ec03171627c4f3dd2da",
+      "sha256": "41427bddca699b79b4a6e18353683dbdf7defec88255fbf93de1049f4be6f64c",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/farm.css",
-      "gitBlob": "c18751d41909c884b5fb52090f6572f61356bc34",
+      "gitBlob": "43a940375a63fdb75d2aa4ea5b1a8eea1b00cbcc",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "f56659b6419c5e086da72debf95f3e2cd02b962508a2bbbf5a9349b391ecafc0",
+      "sha256": "6e8496a9851c7e6d925c82797459f81677a627c9f9cae8834b2eed6c867b4b07",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/forge.css",
-      "gitBlob": "d5217a4ec869ebc4c51f8e4d8e981457cd91638d",
+      "gitBlob": "66a6780fdef72cc225a955b96f9db241188e0009",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "303be93f1df918a7765cb904a817225706c2a0b7e466ad895859f4dbcfb3ccc5",
+      "sha256": "4d0bd931587bfe47bb2451ad97875cc86d83b58e5b30f4a16b1f96d23e7f7986",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/light.css",
-      "gitBlob": "854c5146a69815a0e016bbebca1086ceaad67efa",
+      "gitBlob": "a4aa756d776a7c3155d39da44618d1f9986aeed5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "cb0314cd6fe051166bcea51f5c6151e74e735ad9c86a650277b9434f0c3347db",
+      "sha256": "a577d24bb9d4c76586c3d0ecf2496ce56a550765e2d53c8c32e0db13b9951dc4",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/matrix.css",
-      "gitBlob": "7a3b9e53d29b3b264871574afdaf9963dcd61c80",
+      "gitBlob": "d2a1d9f5797f692923887382d028dde9973975b6",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "d95bfb4c4cacc9481944a771ff709ff87613136a450797e5f80ed684173f720c",
+      "sha256": "abd54ed388bea31951a040b79e70bf955e9b38b5139d7c54a2db330b00ac94ae",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/ratos.css",
-      "gitBlob": "d832853c6dd8ac1b45a64d0979323d46a54142d1",
+      "gitBlob": "91623949329360aca0637b3ba709ad8589d62972",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "7f08365ace9858df9da1c108ed84cd79160d0651afe7ccc88d166e0bde447a84",
+      "sha256": "ffd76ef27a0112b5a5568a0382d673a57644271853d09227089f566a70bf3449",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -18678,12 +18767,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/design-system/themes/voron.css",
-      "gitBlob": "3c39ff2bd6ff334d32be1f097491f403e60d7abb",
+      "gitBlob": "6be102406bc126e2eef2fbc4b6a03f6ab103ad73",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "0e5020acbedcdbe469091500905d22bea8612c06518c42ba16cad0af2cf7f5c9",
+      "sha256": "d07516a0198a34a4a833dfa0e7caaa3a3820afe83ea99119679cc4d0bd08b092",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -19023,12 +19112,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/admin/registry/adminDestinations.ts",
-      "gitBlob": "d81443bd7c27d09debdb859c7010d1e3a291a3b4",
+      "gitBlob": "a16cf4d969490b069452b64899c55096e381d7b5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "4ad3eb5bf515c7e1011e8692fdb8113ef3e83dca4ecd199aeecd0ec231d7ba40",
+      "sha256": "ab91acac42d228443c158dcedfe51360b968ebb6bed9d0145a59d887b465d651",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -19484,12 +19573,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/auto-dispatch/pages/AutoDispatchDashboardPage.tsx",
-      "gitBlob": "b07d5c89751eb0fb6bdf4aee09f19940cb219a8b",
+      "gitBlob": "7f1a4aa4131efa15274da904848294bf354b87bd",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "70dd000fd849fdb4a7583cb04ef033698bb51eae3aa4751e8d77247f05930cf1",
+      "sha256": "ac417d845bc75e4af377601f1a01749e40387d43274735d4ec1b17bb196c11ef",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -19506,12 +19595,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/cameras/components/CameraManagementPanel.tsx",
-      "gitBlob": "232449a72bfc78240c2cfb1b358fb50df2c69fab",
+      "gitBlob": "3c225951a9b5974f1aea9559130be33ac8157f5b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "aa8646b6b3d1f45aff5c459c750082a010a5a1a8eccdf5e074b84e74d374ce05",
+      "sha256": "cacbe7b5a6cd9c080e92dd82ea81f8e90e43c24cc36b1f863920d15b250d305c",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -19528,23 +19617,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/cameras/components/EditCameraModal.tsx",
-      "gitBlob": "827c8426a35a77aa2094d11c7045243e8be0f536",
+      "gitBlob": "5fe83cf6093f3cd7bb55d84077e146d6a1a92471",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "977f98fd5df4719625dcbdf0753ece9b0998a9bf3ef69ac917a5b6fc88ef4aca",
+      "sha256": "26449b0f5b19f8ad346fa2653d6c7776506d1797bd51b87910af181931bcf806",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/cameras/hooks/useAuthenticatedMjpegStream.ts",
-      "gitBlob": "a6c16264783bd521da707a2e0ed8d5bb835bf9e1",
+      "gitBlob": "180b8068e2a1f4b374af6d6a09b4d241cce4c9d8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "c2fc2f245482c71ad85210648deeb4649777a916c4971b5524a6588916140049",
+      "sha256": "0d0ee6440ba2c074a0b1038339d0a693083b7701a384f4ace509a3c7a29248ca",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -19605,12 +19694,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/cameras/pages/CamerasPage.tsx",
-      "gitBlob": "bf65fb573ffa54bbea81d49899aa4be0ca9799d8",
+      "gitBlob": "34933aaea0d61320a8948789ede26a734c0d7c68",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "488df5b28587d8df20042bd7f11a6dd992a35f0b938710ddc005de3aa9e4b777",
+      "sha256": "b23cea15601fd021e4d7d9a6e03e0ea0f4e6f6e5e6befb5fdb79c962e147539b",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -20491,7 +20580,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/files/components/PrinterFileCatalog.test.tsx",
-      "gitBlob": "e4ce4ed1509a09288b94478f680126d14f681cf4",
+      "gitBlob": "87ca94bad620c2fac30c5917b532229e4fa32233",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -20499,12 +20588,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/files/components/PrinterFileCatalog.tsx",
-      "gitBlob": "5c752d4cb0444a419cab6c82bda4d892053ee166",
+      "gitBlob": "63ea2f83c881528ac6a8c7b4583e74efa0d69664",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "004c0aaac0a3276b77eb6c14c8abf2d9ee0bdbb7f6da6445213de26e26e6e7aa",
+      "sha256": "5672de5236b2039e78c0e1d2515be4e6b1fa93a905a0f0ab4ae9bc8600206c61",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -20763,12 +20852,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/gcode/components/QueueGcodeModal.tsx",
-      "gitBlob": "56ad6a6be3b037f4a946a15dcace69791284f71d",
+      "gitBlob": "1f1c98c4607a37235650e3fd39b1f710f5f0ca57",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "47e1bb63dbd7aca45f56167545e786610e135901e6c2a0063f8884d68b9e962c",
+      "sha256": "ea4019765faa702fe072f4298e533ac34c592768789deea634b2cda96be55ac4",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -20790,7 +20879,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/gcode/components/__tests__/QueueGcodeModal.directStart.test.tsx",
-      "gitBlob": "e025fe0a4794036aeedd4cb5f818cbe8a6eaf088",
+      "gitBlob": "155e903343aa308d080a9d13fabb97bd6cbde65e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -20804,17 +20893,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "ece53007b25eccce48f5f41372a779f43d6b33897d12191cbccb17d6ccd6e910",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/gcode/components/file-health/FileHealthDashboard.tsx",
-      "gitBlob": "bea4b07270b0a462b1ce714d07480e2bfadc8036",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "200583071fb9213ea1f009578aacc2f139ffe6651b9285076dbeb288afcd51e5",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -20848,17 +20926,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "d9974f4133558a991e8532cccbd7957ed511231fdd369842336e6fbb42e8e253",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/gcode/components/file-health/index.ts",
-      "gitBlob": "bc78f3f45df4e62010b06ac5db07b20ec700ac0b",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "4c8dfad8b78fc31e532b0c814a5d56b084ac61df054bbd4c2e0c0a42b97ba61c",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -21799,17 +21866,6 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/models3d/components/3d/index.ts",
-      "gitBlob": "d33800c41519bb24296c5989512ed9129b3fbe0d",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "8bdf6c365e51f302927aa97da96065d9fcb040bbb0a88ee01df58b0f8b615cf3",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/models3d/components/3d/useNozzleGeometry.test.ts",
       "gitBlob": "92d7fe5523eaba217f6b537c79674ad07a70df5d",
       "gitMode": "100644",
@@ -22063,39 +22119,6 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/monitoring/components/GrafanaEmbedPanels.tsx",
-      "gitBlob": "2c92c34c55197e84d300d361997da46bf74083d8",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "d737171fa5d170e6462b015efa4c307a5d7485b97a5f8fbe487f7cafdbff63f2",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/monitoring/components/MetricsSummaryWidgets.tsx",
-      "gitBlob": "0d781d25ab7c9fbbd30fec9919a7f3d5318717d6",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "15e2c94eef16c24e4e7c6dcf9db489e794f283b4a1381eba6f940a3aebbf3d58",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/monitoring/hooks/useStreamingMetrics.ts",
-      "gitBlob": "b48df3c54af3ad2d9bf6e01a4d48b569621102b0",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "8fc27725906170e6c8c4a6e179c14b93e758c5de1caa273728898c324232650b",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/nfc/components/NfcDeviceDetailModal.tsx",
       "gitBlob": "8f1edf5fc8b1ff9ce9db8fe887a35a702a7f46a5",
       "gitMode": "100644",
@@ -22177,36 +22200,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "824883546eb9957c5a55acb670677db04877e9ad3cac0dfda8ad8bb70ac53e1e",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/nfc/types/__tests__/parseSpoolId.test.ts",
-      "gitBlob": "ad9729d47131ffa4cebd3c758733cfa5f8a6c076",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "excluded",
-      "reason": "Test, fixture, generated/build or vendored directory."
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/nfc/types/index.ts",
-      "gitBlob": "80352045cac44df4a0b47613ed8687fe858acd2e",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "9ebfea6ecf261f978fa771bbdb6befa96a33084b6d71772cc88b81e21590d68a",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/nfc/types/nfc.ts",
-      "gitBlob": "b0d9a7c82b560714f91c38add59dd7a9e077dada",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "1894f69dec7af2e1094e99fc37c49aad8778962b613d82601523be3718ca1909",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22651,7 +22644,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/__tests__/BedClearBanner.test.tsx",
-      "gitBlob": "c768d8fc9d8ea2269c873b30d68ab68c5c36d5cc",
+      "gitBlob": "51894a1b1bbd11fa3f7225027e0d9632718c3366",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -22667,12 +22660,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/ActiveJobsWidget.tsx",
-      "gitBlob": "299de4de0cfe387a96053eb6578cb3c40fd327fb",
+      "gitBlob": "cbdde59c11a779fa9515bea8044f1bd2f449d28d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "03ddd72851b1ee9e5d54114e987f2601f61ebc097002d2849212bf78ba934c64",
+      "sha256": "6cbb3b540dd257302a7b72ba9df8205032c6b6130a89dd86d80e3d9ed1ceb357",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22711,12 +22704,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/BedClearBanner.tsx",
-      "gitBlob": "e67a1bbb862be072c29a9724cf63b2390881d16c",
+      "gitBlob": "e116c6ee9c68f1f64a17df6efc112441aca16867",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "a960aa98551b3198571899818d6ab93e39f44780f2fa842ffa1837b6bfa532d3",
+      "sha256": "6bffa9410c0d6cee3342bbd4fd5445f2b4adb56866f057416fef0b5100cfd7fd",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22733,12 +22726,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/CameraCard.tsx",
-      "gitBlob": "b715b611177896b4393d615e14f85f2dfe80416c",
+      "gitBlob": "0210b7412f9d97a63b9f4aef0a5e434785eb80e4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "f01ddf991ab18d1559c395c69763e3b5d53c79f9f227c4abf57064a750af8c73",
+      "sha256": "80f0d05e501775d00a165669ee3edb544dee6fc89ce263c9d418fc9c2e567902",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22755,12 +22748,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/CompactPrinterCard.tsx",
-      "gitBlob": "57463ecc86dd55ce84491df80f4db067a37c92d8",
+      "gitBlob": "0e4565df0ebeced92d1189dd72d38a61dd1e8f89",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "833eb3cad5f683953dde4fec49a3479ba9a8e4adc98b3e20fec7ba722c3d03c4",
+      "sha256": "6f759dd80ed8fc8a4260a77cff64baf7b7b3a7887bdd2df089a1d325763568ea",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22810,12 +22803,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/DetailedPrinterCard.tsx",
-      "gitBlob": "265be8b4f7bc6431a0bbaef8aff4ccba284f9206",
+      "gitBlob": "c198526dce580944cf07e977d191e322cc12589a",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "e6252a16957a4c85ca00fb309486400642b8f7f4f72d336f81a0026d0a011763",
+      "sha256": "a32a87aee16c28110f666bcc225a85874928729aefe953acfe5e7fffe714e799",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22832,12 +22825,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/EditPrinterModal.tsx",
-      "gitBlob": "418e3320ac6f4fa7fecdbacc6a63fe0a0fc2286e",
+      "gitBlob": "eb5d43332c4a74ab060fd476d40f24370eac1e6d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "bac92143d6481d653ef9526c8942dbb282c866beb69ced807dd3e91aa7e18e2d",
+      "sha256": "4f312644561324bd0474629c43a4f04e2e3f27d6de7ccd1e825c47594b059528",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22908,17 +22901,6 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/printers/components/FilamentOverrideModal.tsx",
-      "gitBlob": "8c8f9cf1b10af2ad39a4d25cd42f0f177d6d3beb",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "144f506a4cb3ee491dda2c315f3e4fe5ed30ae9b07cac3dc5039b5bba91bf6ab",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/printers/components/FocusHistoryReadings.tsx",
       "gitBlob": "d0e6a87a355e43d701210f8401989f5ae55f5726",
       "gitMode": "100644",
@@ -22941,17 +22923,6 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/printers/components/FocusSkipObject.tsx",
-      "gitBlob": "6bba21c8f9cea4c0ba8f50680b0f3e093f729674",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "e5193a143819c7a8b9fb3961a5c51778f444dc5dc9d5cd184ea696a52d8d9280",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/printers/components/FocusTelemetry.tsx",
       "gitBlob": "4303f7e804d32d867ae2892752a3d12ecc595295",
       "gitMode": "100644",
@@ -22964,12 +22935,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/FocusTemperatureChart.tsx",
-      "gitBlob": "e6ab812650ae37d0c1d66ab76dce8070985f53b3",
+      "gitBlob": "1e75e986cd76dcfa2667b0dae046795bfd6e130f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "27e46b3e2d14ae9bdf5056ac1a19d286eca15575fb05b5f7fd82ef9f2b8d44e9",
+      "sha256": "655fd1d5ad4ee6095cba5e5602d5c6784a090354dc45c1dd2faf2dcbb495d7dc",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -22997,45 +22968,45 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/ManualCameraEntries.tsx",
-      "gitBlob": "fda50ba279ad30cb35c6a068d4593b1f002e5a3e",
+      "gitBlob": "6d7678c262a37ccb0bd2a243866c94c46a3ff86e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "b9c38796ba729ee79209010fbd2cb916cf86bdbcf329f6dfb9e8bdacd07ae86a",
+      "sha256": "730409b2b0c4caafdec83d25f2f4bff29edf3def777e5abb5aab948ed914a3c6",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/MarkBedClearButton.tsx",
-      "gitBlob": "22718209d8e10e30f6bc7666e2cfeabb09f30daf",
+      "gitBlob": "a1d7807eba85858eb848bac15a880950d6887ad4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "fe144c8e9cb6645d741dc8ffc635be6a608830b57f6a12eb000671ebc27980f7",
+      "sha256": "e3b66007aabefd31b0a30f64c58e53f92200ec5c6171f8eeab68edd12b7c86d2",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/MaterialLoadout.tsx",
-      "gitBlob": "7e70f28fb4e88d911441094720255b58ea82cefe",
+      "gitBlob": "4d024b95c3d3e0711d128fa3b3c1d98ea009d8c6",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "822c7326f61482f40f64cb8ca211b39476d60969ca0d294374ec236b6eacb16d",
+      "sha256": "1e71713351edcde03b4cb667180fc0517a697822d927ef27200371d0c49c3c4b",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/MmuControlBox.tsx",
-      "gitBlob": "116d3e7fd37d19666db846e670eca5c98fdede7d",
+      "gitBlob": "89b2aec559051e127502632e369526583cb16de3",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "13146ce4bd5348507e2f4cda8c5434e4a1477877dcbba115cce77d19f2b01652",
+      "sha256": "23ed2f487c2c8e491a56185743be0158b08431717f56492b602817a7851b4868",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23052,12 +23023,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/MovementControlSection.tsx",
-      "gitBlob": "e880c4d9ae80e1d41f36849b2eaa37dd462209bb",
+      "gitBlob": "dceed23a159ea5bca356757a1bf83224267ba12f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "42e1660c3c6eef2aa68123e02e36895275053731d42c709cb4bda507b4356454",
+      "sha256": "05e7386f38bfd192d6e8791d62efd3d36f75d99b39eb9e0fa8840be234880f37",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23096,23 +23067,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterActionBar.tsx",
-      "gitBlob": "bdb5489db5eac8a26b37a1361410efaeaf530fa8",
+      "gitBlob": "af6ea096a84ac841df401c6748c5dbfcf37d0bf0",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "3a5c748ecdf4e45d69408ac0a9254877307dfa2f22f5d8037a747f704b54240c",
+      "sha256": "8037bf8c8367b97b25676ffd82ba870673687cfe7bfb3a6c5ce4a7d02ebcd2ef",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterCameraPreview.tsx",
-      "gitBlob": "40016eeb83dc262c837203b58ed160b8153777a3",
+      "gitBlob": "90a287b58d34ed2471ece97876f3b2d28c5219a4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "522ae9a01593090a2124a1b52c7709d0b5289086b7295fd8dedfed5c73b08217",
+      "sha256": "828322f07d917ca03f337f9a5ed155922858361d06e84faf6921350cdd80efa0",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23162,34 +23133,34 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterCoordinateRow.tsx",
-      "gitBlob": "f465461c1988ad6e779fe60f69a0acdf0b7a58b2",
+      "gitBlob": "7ef7b1fabf914cd73e4c2580346162fab2ac9fc0",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "88b41426f3e04c4b00e50128296117989c7b1f42d987ed8a0315e29c8e31958c",
+      "sha256": "3008bb4baea89cde42d1d7386c3d7cb616c303581f672b4d2b315eef31596f76",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterDashboard.tsx",
-      "gitBlob": "655e9311150b8dbaf79d78f4efc61f7206eff54a",
+      "gitBlob": "4a4aa5a287f54dd9a10f2e6f6acd6e2e5208f7d5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "5358ca3eb7b9932e041a029e0fd0cb23c9b90437105289bc6393181f5980b8d1",
+      "sha256": "6eb2a77d1c6f0e9e3d3491bf258eb068ee90e0cecd40523b44615ee60c503bf0",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterDetailsSidebar.tsx",
-      "gitBlob": "93d04d2dc5ad5973ca39d7da39a5bfdabd94eae4",
+      "gitBlob": "06835f66480d139a9d355c8a52e72cabbd73fbac",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "17531781fdc1085d7eb293e4de3cccd98ba8d9413aa456e3ab43640b1a30979f",
+      "sha256": "e22e5c514689f9d4c0bd8f523496ea2c7e2c1e1e91a87f6f79f20ca8af222048",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23239,23 +23210,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterFocusView.css",
-      "gitBlob": "11da0641977eb7f5ba9b871e8068f2daf2611f4c",
+      "gitBlob": "57b430a2e8704e2e2bc5d929c8198bbee7db0f52",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "7616887fd82b5e758f88e5ce2184a770af15a427c180205a938ad0f29cfa0739",
+      "sha256": "7e8cc965b6865dc9897c27ee8688d31cf4c125fd6da31e11d081d9bc8d160705",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterFocusView.tsx",
-      "gitBlob": "6cde848c4de4bed0a40cf370964297ee3a50ee0d",
+      "gitBlob": "9a2ebdc37c0935e46d5dde17c4fb8df1b9798f0d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "0e5f0a60dd60f889a65f3e701a2629289bc4e13b09923cb2bc6d42f6971c4571",
+      "sha256": "7c762059a6ff48fd99c06d258d426a8b0f6556eaf22e64be7c3f240fe7408339",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23316,12 +23287,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterSensorsPanel.tsx",
-      "gitBlob": "8301e0b6eaf3e1a46f0d48e20c2a922f8527581e",
+      "gitBlob": "79d26c70cc2a2fe11b78aaa4740e7be64a4ec12d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "cbbd4c402ddff911344d170297029a7468a0ed00045d8dc9856f725ded19f090",
+      "sha256": "c1e684abae95efe3b462b04a0668edb1552284224aec09cde7ff7296836cc7c9",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23360,12 +23331,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/PrinterValueControl.tsx",
-      "gitBlob": "fb639fd17d3914319a2ddfb5246515bd84c1a259",
+      "gitBlob": "74d8a780f74e5062dc8d701632a7b1732cbd26e3",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "23b20bfbb02c2a5bbe70a16af6506cdfcb582237b999c2e0fee7fa7b38cf9862",
+      "sha256": "36191c85850ea380c6cfaeeb683433bbf7377a300ee5e4baba02d62383ab4b41",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23382,12 +23353,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/RuntimeFactorControls.tsx",
-      "gitBlob": "3b71fdca83b3ce609da1a54f4609fff33154c8b7",
+      "gitBlob": "4a4c4211bd6df3f59e6eaf6685b23c3aa5e335f7",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "22a1c278f673e2ec078c4d30233c3f4e3f317ab4683ced7ff4f18ed8a2491c8b",
+      "sha256": "c10e025265fdb8db5acef4583c1dd257b69a64950e822308a387b963a383eac1",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23415,23 +23386,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/TemperatureControlSection.tsx",
-      "gitBlob": "8fbca5f1c38fd8a4dfce177536b03797a95d1e12",
+      "gitBlob": "e16e3c422e218ac813b6da130f05288c69ccc4ce",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "93b6e7e2f88f72b581e09f8052aa2706e3671055d2fec1ca2682f0e42622880e",
+      "sha256": "3968f1c1036f81cea81f8afc9a1c0d487e4025d361c38653aaa2ecffb77a1c0f",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/TemperaturePresetMenu.tsx",
-      "gitBlob": "7d932df6ec2c3ce2e7b78a75d8450781ae8f9f92",
+      "gitBlob": "54ed1e4bc6379c4cbf017ef159b2933ab65fd8ee",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "e33cac700c015b6e3de3ab6b980e775e07f6a095bf4bd0b5d2a0fc4909a701a6",
+      "sha256": "dcc6c850cdf7f58c6155a7280005320f0df7e5d28b345cb08182cfce1035d842",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -23448,7 +23419,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/ActiveJobsWidget.test.tsx",
-      "gitBlob": "c5aef2e76372b5c7228b2ba72d64ba25185f88bd",
+      "gitBlob": "74e36e17777a808d25f6de59fb0b92f2e3761901",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23472,7 +23443,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/AddPrinterModal.test.tsx",
-      "gitBlob": "3fd68a96638a8d177d4813422cb1b4160b4112e2",
+      "gitBlob": "b440e10b5af55e9498c3eb529c69a6f9661e5690",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23496,7 +23467,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/DetailedPrinterCard.detailsGating.test.tsx",
-      "gitBlob": "f5b1141298bbe8e9740d70f4435a71cc86cd971c",
+      "gitBlob": "42593f9c03c776423075e17f9827d0cfcea9fb09",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23512,7 +23483,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/DetailedPrinterCard.inlineDetails.test.tsx",
-      "gitBlob": "75d2ff2cd1f915aa8a39f84c359316ce397806ea",
+      "gitBlob": "863bcd981b07a778ade465284177a151301d7496",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23536,7 +23507,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/EditPrinterModal.test.tsx",
-      "gitBlob": "8b50fb23f970489e61bed34d2aaf1a58d35514a7",
+      "gitBlob": "e638569dc9817d86a25820f84a9fa195fcd3ffff",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23544,7 +23515,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/FocusTemperatureChart.test.tsx",
-      "gitBlob": "e79c5568189518d90a1a8937ec22c33a86238304",
+      "gitBlob": "fb10795638c46d46811cfd570451cc7444fc3d9b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23560,7 +23531,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/MarkBedClearButton.test.tsx",
-      "gitBlob": "5ef5d9ff5048fc057880770bc8a8fc9e68efbac0",
+      "gitBlob": "ab2a5e89e818e678182bd7ef1b08363aad973cb0",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23584,7 +23555,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/MaterialLoadout.test.tsx",
-      "gitBlob": "dd6991a11678667e4ae390db55a903d34116b0dc",
+      "gitBlob": "7bf33d4f861798f89fcdbc32d8dfb82c44315594",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23592,7 +23563,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/MmuControlBox.test.tsx",
-      "gitBlob": "0211363e9754c32f6e4939e58945287522d6711a",
+      "gitBlob": "37379a6279694844a709c685653766da2a3d0d4d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23624,7 +23595,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterCamerasSection.test.tsx",
-      "gitBlob": "ece4a06a9498b965e3e8ec40faf279ff341326ef",
+      "gitBlob": "3a84d4c661589afbadd89bb3aeb651fa9598d764",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23664,7 +23635,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterCoordinateRow.test.tsx",
-      "gitBlob": "dd930124b1e024a4f511a81ced2603989758270f",
+      "gitBlob": "4327fc08351349d85e93c9b5973edab611bec3e5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23688,7 +23659,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterDetailsSidebar.test.tsx",
-      "gitBlob": "6a9cfdad73e092b6d7bea04d966a0e2da2491409",
+      "gitBlob": "921c242a3f4f499502eeda598abb5d40756cf5a8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23728,7 +23699,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterFocusView.test.tsx",
-      "gitBlob": "32138a07b6536fe92a4592def08908eb680c9f89",
+      "gitBlob": "ec92487963df03acd51ed06e2ecd81f0042d4802",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23760,7 +23731,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterMotionControls.integration.test.tsx",
-      "gitBlob": "f0459b71a1e40cea2b1591cd7415a98ece382657",
+      "gitBlob": "22d068754f0b6a10ac7875313b7c2d0b7a005e14",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23768,7 +23739,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/PrinterSensorsPanel.test.tsx",
-      "gitBlob": "cba5a5c30b6c32efbd8522bb99e36bcf74990828",
+      "gitBlob": "d575a28cb859f6a2399afafa3bbf5e41a6f1b3d8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23792,7 +23763,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/RuntimeFactorControls.test.tsx",
-      "gitBlob": "4cb41fb3867bc1baa34270992a86157d0b694e4d",
+      "gitBlob": "1c33b263a135e2dd626f45b0b9ebece389c03feb",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23800,7 +23771,15 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/SharedPrinterControls.test.tsx",
-      "gitBlob": "3c48a2ba7c4dfd238d4660922fbcb20f453d702e",
+      "gitBlob": "c45297b84aea11b962d4945c134b1a8a8d6f7c8d",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/components/__tests__/SkipObjectDialog.test.tsx",
+      "gitBlob": "4c8501bc531b4340dd3159182bdfd65dfef1dfbf",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23808,7 +23787,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/components/__tests__/TemperatureControlSection.test.tsx",
-      "gitBlob": "d37bd710c2c6d09da7012bfe429715e1f26ac2fc",
+      "gitBlob": "71ccec96ba739b5c5c26824482016bdea6dca8b9",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -23894,6 +23873,39 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/features/printers/components/skip-object/SkipObjectDialog.css",
+      "gitBlob": "fa9212603f29c00d37dc09246face29536bf6453",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "2d0fa73560f77e5cfd891426ff34e848c9303049b2e5da61e03b82a747591dac",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/components/skip-object/SkipObjectDialog.tsx",
+      "gitBlob": "58d358dbf0d1703407dfc5d8ba0b4ad3fc370e9a",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "cdfe0980ddf505d2d9ffb38dd84be8f2a38f39073a5166ef2d2e6ebe0a5dfe52",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/components/skip-object/SkipObjectEntry.tsx",
+      "gitBlob": "c3388fb2e4eb12c1fc3b26003371423b863e3aa5",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "bf9be388a4ccf6463f202e088cfb2362b11571095473a8018f2db61f7b2c2b75",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/features/printers/constants/mmuProtocol.ts",
       "gitBlob": "3d0e4cd95d56581d7bf2600bdb86854b7ed092ab",
       "gitMode": "100644",
@@ -23962,6 +23974,14 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/src/features/printers/hooks/__tests__/useLivePrintJobObjects.test.tsx",
+      "gitBlob": "b9984e8d745145cd5d3a902793ba96ca1a186716",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/src/features/printers/hooks/__tests__/usePrinterDisconnects.test.ts",
       "gitBlob": "2978fd2a2d388d957f670687bf51393593a80b16",
       "gitMode": "100644",
@@ -24017,12 +24037,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/hooks/use-printer-controls.ts",
-      "gitBlob": "6dfd08c22db33f519d9bf8e45447a3772cb25351",
+      "gitBlob": "b944d8755b1d31799a5c85d6e0da9ad725f1dd2f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "2d8a321dff3ea12d81927e16aed9432a2a57f0018257bb412e391bdd4bee2325",
+      "sha256": "eced13919946c97983dc10db9af4bbe91fe0f026e0bf7b0bb555039e8f80fb41",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24058,23 +24078,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/hooks/useAutoDispatch.ts",
-      "gitBlob": "09be9d6bc4db375693e4aed32b7d2232e97a76ec",
+      "gitBlob": "c33a071cb86ba5c750b93ba3510e08fd985c5736",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "d27244414c880cdc81a85b22b19ee0c1ef5e1072e9e6eec827725a0eb043cf44",
+      "sha256": "39864d237b5f033a0206c3fd443c921ed6ce4b1670aebfc06b45ef0a913aacf3",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/hooks/useBedClearReadyFlow.ts",
-      "gitBlob": "dc74176b251be9bae66da3b265a737418f68384a",
+      "gitBlob": "b03eb4fb8468bb13b6c2d99a0f3aae18402f1e46",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "963dfbe92f16dfe13b0175864632a0d839d51441b1906209a28fe6ea08188cd0",
+      "sha256": "75f4075d4bfd3480ec50594bd2bef59463db212bcea8140729217c14b1b15540",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24113,12 +24133,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/hooks/useFailureDetectionAlert.ts",
-      "gitBlob": "4de5bace4f51e86da4d3d19954da867f23d464ef",
+      "gitBlob": "747bf28a2d4427df543a0286a9a5499cbc67deb8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "99a265f73286f45283e6f9338f1fac8ac9e55cba377890f69c656b0c3e4fbb41",
+      "sha256": "88b0f82f2d7ac9894bf66c75893f9c376f56eebd677d57ba5ec1c63d34cfbf04",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24145,6 +24165,28 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/features/printers/hooks/useLivePrintJobObjects.ts",
+      "gitBlob": "a4c0bf85e8f93721dd502baa1aedc4a7e43e2bda",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "e8539d3c5deed6c1ab6368170c7415809dac83fa98ac956a59d1071d57a6d27b",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/hooks/useMarkBedClearControl.ts",
+      "gitBlob": "f0cbde127808428866d0bdd6009c68fe09cc2f4c",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "3e52d925defbe76da3ed0cb74331e4e4a9837f2d012f07c528294220983b51e0",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/features/printers/hooks/usePrinterDisconnects.ts",
       "gitBlob": "1ed6678629950b2c6aacb49a30b2c7b830d26c3b",
       "gitMode": "100644",
@@ -24157,12 +24199,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/hooks/usePrinterFailureDetectionStatus.ts",
-      "gitBlob": "27f6bce2fa42fa978167d76de322b002c052f7d3",
+      "gitBlob": "5d130cb7262eb39a5d1b324c5964bda05aa12a89",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "c414b146f456339fce125aab0510bbfd4fd6d3a000ec26cc653c3825c9f9958e",
+      "sha256": "06122d4f83247d5956452a5f907a6ca3e5125029c496150778770af057e7724b",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24256,18 +24298,18 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/pages/PrintersPage.tsx",
-      "gitBlob": "0a27e1e91ef7e74ab3d797374da7f78df5c99cde",
+      "gitBlob": "e45e22f1f052285072c90433b09b638e915d660c",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "cb1da20d8cdef7126f4f3ee897f071f0e1e580df3fa0a39eba8e39ac7bdceb55",
+      "sha256": "1705cc0dc49accd07ecdca36ceaa2941d02c3b5daf943ed77e713c398879f3a6",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/pages/__tests__/PrintersPage.discoverButton.a11y.test.tsx",
-      "gitBlob": "03b661cbb724829d7c7b33db871e70406b4d0a0d",
+      "gitBlob": "2fc1f266d40912ccc1a808006ef19da5888e0837",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -24283,7 +24325,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/pages/__tests__/PrintersPage.test.tsx",
-      "gitBlob": "702527309da133fd6cfb9a6a90265917241ef311",
+      "gitBlob": "c63096606221f97e80e13e58d43f5fb3a7357cc8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -24321,7 +24363,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/__tests__/focusTemperatureChart.test.ts",
-      "gitBlob": "1393829fbfe8606717885a5795c9e8d9d9adc184",
+      "gitBlob": "46bd11141ae85a5a26b2b068057834815222417f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -24330,6 +24372,14 @@
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/__tests__/isEligibleMaintenanceToolhead.test.ts",
       "gitBlob": "36d5b5ff2cc26c57da8b3263df23dd1a0b1c6988",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/utils/__tests__/manualCameraDraft.test.ts",
+      "gitBlob": "beb4d4dd7fa614fd51a8a4ccdd144d9de8b53d44",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -24346,6 +24396,14 @@
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/__tests__/materialSlotState.test.ts",
       "gitBlob": "23de6af0a777227fc59a07b1316f0d342ba726c8",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/utils/__tests__/plateGeometry.test.ts",
+      "gitBlob": "15703f78db137e5e3c6f4099a68429b8a634d572",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -24475,12 +24533,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/focusTemperatureChart.ts",
-      "gitBlob": "c8518e4d2e1598f51ac4cd24bc78d12ec06c95de",
+      "gitBlob": "2428ae09c4ee67ce10c3a88a98e7ef40efb0ab3c",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "06e1dc92dbd85ddbf39ae805998a371d328127c2e15f6f4c7611a282a005c122",
+      "sha256": "a563c89274e4da52b2933c6b19f23fc37c8e0e814b87da19613555b75db0ea6d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24519,12 +24577,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/manualCameraDraft.ts",
-      "gitBlob": "1252bf54b56b9791ebb5355f658d9027584669c6",
+      "gitBlob": "956392f55d25a4d7aa570fcd6101c37a286cc349",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "4a79bf9237c27fd858eafcd19af996be92f1db593ad5b31a0a9ba61ff29e7346",
+      "sha256": "78e95d5c8935d2235e2af33a727003185232d4d7bb949a9e1c3fcb1eb48109be",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24558,6 +24616,17 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "2b304dafccf7eca3654119822fb148b5c1680e2260964712797f66280cb56843",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/printers/utils/plateGeometry.ts",
+      "gitBlob": "3e9390ede6ee3f7be90dfff89a4648c49dec33f2",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "071a1009f53df62e8f5aa76ecd9ce4765b5b60bfa9415c18116b33da0fa2c575",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24618,12 +24687,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/printers/utils/printerSupport.ts",
-      "gitBlob": "b67c79430888596b74bf04b8e15cb61a9ab56cbb",
+      "gitBlob": "85bbbef189a675053efde497b975992d7f629d86",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "9713765059207bfa131ace729a92d794891eff3711101e02063973ab76384e98",
+      "sha256": "a29bdff4759040693629c0c94f8e831412b43228d94872297ac8b267549fd8ea",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24778,6 +24847,88 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/__tests__/PrusaConnectLocalServersPage.test.tsx",
+      "gitBlob": "9ecd1adddd26ba94047b60ab1ce8fafa4a1fa401",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/__tests__/deviceStatus.test.ts",
+      "gitBlob": "09a4c4a464fadf0fe23ca72f2968689847fa0271",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/components/DeviceStatusCell.tsx",
+      "gitBlob": "4ac957329c9bc4039bbbaac9f48c36cdc3330a67",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "9513beb858657bf08badfdeea85c8913b6c3dc43267542160d5345e5c7f6bd71",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/components/PrusaConnectLocalServerModal.tsx",
+      "gitBlob": "9c7089e15ff1d301bc565fa5725b2bf2c95ed2f7",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "46980653e9099f359929f4f8ab3335ba79be6d7be026f9c5553c526bffe16a25",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/components/ResolveDeviceModal.tsx",
+      "gitBlob": "f1284bd1bf77021e814559b12a37b9ea3933385e",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "11448145d458e76a5b993a3ae74819d194c24521b94a5fee46b8bdc7de08479c",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/hooks/usePrusaConnectLocalServers.ts",
+      "gitBlob": "8939c8b0d47eb1e1be9b186ac4017560e8534130",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "80c83f294a3854923aa074ca575dfa6f53bb456caa155a7596269caf10a68dec",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/pages/PrusaConnectLocalServersPage.tsx",
+      "gitBlob": "8b6d4b92929b3aead71e61339a4de2d636b9ff2b",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "09d01b0974aefd00169b94eb0d7871d37ed58d20855e19e5cc763d728b890f84",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/prusa-connect-local/utils/deviceStatus.ts",
+      "gitBlob": "4b056f226267aade26fad137dddaf9bd30f53ac9",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "9cd83149c7e3cd758ff37f03e6f99828d91cce72efaa2f2a4b79df75d05586c7",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/features/queue/components/AutoDispatchGlobalToggle.tsx",
       "gitBlob": "f7c51cdc27303456693a97d9a9f7b9a5117ceefb",
       "gitMode": "100644",
@@ -24801,12 +24952,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/DispatchRecoveryDialog.tsx",
-      "gitBlob": "8ea816eb44e7ebaae938a6c9492a20193f01e233",
+      "gitBlob": "d226ac5f1bbac34d23c7e0171887dd9a73bb8cb5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "701b2b50d63582cf5c752cad721d5c048e15a31a2fea486309a7882ce1488cbd",
+      "sha256": "8ad7eae3349a6479d481b3911a94c6717ffe2c8a325f8af60f3003292c87ce54",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/queue/components/EnqueueRequestCheck.tsx",
+      "gitBlob": "2ffc795c3cf93989b4e7d35b5dd584c68520cd2e",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "a9f9a74e43adbf00a64f5060bd69c87b59bde19e32c6b88bcb2766c98563e5ac",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24899,6 +25061,17 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/features/queue/components/ManualStartCheck.tsx",
+      "gitBlob": "5103b322d9b3b2c26ba9ab0abd636035451c5e07",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "fd97803e7593b1ae7da3b9c456da6f928f362da0da1f8cec83935a78b9589c8e",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/features/queue/components/ModelFiltersBar.tsx",
       "gitBlob": "8a52a048d4e0f2a6b84851a0a345bce1b8743c82",
       "gitMode": "100644",
@@ -24933,23 +25106,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/QueueHistoryTab.tsx",
-      "gitBlob": "591e632c0e300261edf10f7920f901550fe6cb38",
+      "gitBlob": "8df460181b4a4220cbb2393b9fba11723ff06f17",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "6a1b99296bae8ef34bf759e301c33d269c5695667d6499b453a6b6691aaf89a6",
+      "sha256": "00738b0d87cf4604d3eb6c3d24d95a575063cfd48252a9c97b15939562e317b6",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/QueueJobActionButton.tsx",
-      "gitBlob": "f27bf689be50692274a79fbfaa25b3285af250e4",
+      "gitBlob": "76fa9549e2f1f7029204cdac01ce25654537235a",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "d168dc04b795d689a5418cc7f2934c5395fa7b77f56ecb516ad92f869cb10a7a",
+      "sha256": "a7f71429b882da1f6b172b4c37594e8d4cbdfddc16f6ac5c1572fc542ef9f050",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -24966,23 +25139,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/QueueJobsCollectionViews.tsx",
-      "gitBlob": "688a2d506321ce6d66c9e783c2fff2d651850fe7",
+      "gitBlob": "a12a9ff75c545c1da89c8bec783221bcbe496ab9",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "4381eaca38ce7ed39755fe81a480ea5ff67787ee8d6c25d1bd92bbc1e8afae9f",
+      "sha256": "38a153781fd42069513c2a3c3ceee90501ba19da67ef7700f22caf0ecddef68b",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/QueueJobsTable.tsx",
-      "gitBlob": "9dd4148bab6000a87d5fcd84f53687b407f9bea6",
+      "gitBlob": "bdfb042163d023246349d794a32f4057bcbda6f7",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "b867eba736052cc39d30be56799ab26010080acaaed09fe4f961aaef8d56fcaf",
+      "sha256": "ebb057f038fdfd169e236b141dea81b5dccc15f1b999418201f6d331faf6b51d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -25009,6 +25182,17 @@
       "designSystemChecks": []
     },
     {
+      "file": "src/Web/ReactApp/src/features/queue/components/StartCheckStatus.tsx",
+      "gitBlob": "888e57278a0428620cbe8d056d60983fe107700b",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "b0aaf3a46fa583b48bbe90275b47938d97eeb4948c533db74087c0129ed02689",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
       "file": "src/Web/ReactApp/src/features/queue/components/__tests__/AutoDispatchGlobalToggle.test.tsx",
       "gitBlob": "ab7ee43a39ca3be5afa6a9bbf5bec0abf4f4a1e4",
       "gitMode": "100644",
@@ -25026,7 +25210,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/__tests__/DispatchRecoveryDialog.test.tsx",
-      "gitBlob": "ebc63d4090dfb229a84f2fa47df6201373d1074e",
+      "gitBlob": "6e7c48ec8e2e53ebe213a23e6460debaa8654404",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -25122,7 +25306,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/__tests__/QueueJobsCollectionViews.test.tsx",
-      "gitBlob": "9002f32784f780cc4f869d9520ea7d5b27b7af7e",
+      "gitBlob": "6c6599d8d8d8fa81644fb0420efd0a67352287d8",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -25130,7 +25314,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/components/__tests__/QueueJobsTable.test.tsx",
-      "gitBlob": "8bddf4b64533f344a03c153e2025dc691a8ca082",
+      "gitBlob": "31aa8d3a2e9197a9619a6ef39f9de8a2e640585f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -25147,6 +25331,14 @@
     {
       "file": "src/Web/ReactApp/src/features/queue/components/__tests__/QueueTimelineTab.test.tsx",
       "gitBlob": "baf1b7057a7ae2714b3e8aff71132ad15ba77d2a",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/features/queue/components/__tests__/StartCheckStatus.test.tsx",
+      "gitBlob": "5e09b7bf9d96b3e2b63a71d3fb98d8e1c24acf4b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -25181,12 +25373,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/hooks/useDispatchReconciliation.ts",
-      "gitBlob": "83ae0337f67451e779592e9385374f7aee7e6cb7",
+      "gitBlob": "6d342298f0e1ebb024dd5a48404d1a501c334642",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "0cd32aa7ad99e620df877c4830f6c42f9ef8a4208bbd19ef8de12b07059d4841",
+      "sha256": "c97687b19abc3f5914c9d65b5f167b3e65f1b7669a5ab9ccae2cb46c74a295ef",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -25203,12 +25395,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/queue/pages/PrintQueueDashboardPage.tsx",
-      "gitBlob": "07caf143d19a34cdcadc6f74df132b2a4db9c68a",
+      "gitBlob": "ff51ae5cd6df811922d20b185ce005880aff21d6",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "39aed44152412eebc2c5edbfc5f69a39e87a76685beb36334be55253973a62a7",
+      "sha256": "ce790bd6467cd5c324831779711926b154d502d81ca9daeead01490e3087ea3a",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -25622,12 +25814,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/settings/pages/SettingsShell.tsx",
-      "gitBlob": "c73f22e49f5de5edb6a8b306c4d9be789761acd1",
+      "gitBlob": "fc584772203b6bd73a90e5b2b2e7c13fe95adbe5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "e084597612c02c3d4ccb04cf3e37f6750d68d4b8af7492936463d04903a6401c",
+      "sha256": "d6b3607ecac99ad37b6929bd1571745a278419bad3a4da43bcbc412dc174e31f",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -25666,12 +25858,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/settings/types.ts",
-      "gitBlob": "630974e16c82b241bf12b0f10790e8a90dd3b957",
+      "gitBlob": "e7f9efb5b17f84308ed4a20be028fc39260077c2",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "b18d45e90ed350c67be5d98d05916d70a2fa738bc7c8b58240b9592ce8687e3b",
+      "sha256": "863fa4340bc504bdada19c81dc9a1cfccce6553014ec17f66d97ca01fe070e88",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -25886,50 +26078,6 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
-      "file": "src/Web/ReactApp/src/features/slicer/components/comparison/CompatibilityMatrix.tsx",
-      "gitBlob": "b223d54ca91e70b77585c4a92298fa4b987c03d7",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "88c9e16d68a9b6f7f584f27e120a857ddda04e84a254e04083e0ef768708d948",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/comparison/ProfileComparisonModal.tsx",
-      "gitBlob": "b902bb326d8ad5ba7f089cbf7edb05d46db5def6",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "b6297f33c88270d372dd7bb8fd506f31288aeb0190c0c0e0755a8bce3db4bba2",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/comparison/ProfileDiffView.tsx",
-      "gitBlob": "326ff81eaab436fedeeebcdca11011e9e17213dc",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "b3e96a2463e492d873a3ce5f9d2155103b7df2f41d8b14f532c42d0d1c686612",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/comparison/index.ts",
-      "gitBlob": "68de1e1cec7986a0c3500b56a73ed2e9036d010f",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "3652d828ddeae0544c65cd3453d57b4feb44a9611891c777b0e5b2c76fbb7f9d",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/slicer/components/detail/InheritanceBadge.tsx",
       "gitBlob": "67131e4a6c57d374b19d2bcea266fddd307eb040",
       "gitMode": "100644",
@@ -25975,22 +26123,11 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/slicer/components/detail/README.md",
-      "gitBlob": "7589e65de244d86e55bb42e0894c9985a0c13f9d",
+      "gitBlob": "68adb4276920e3b53247c4ac3fd39df3ba2bd0fc",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
       "reason": "Non-supported source/asset type; no binary, SVG, JSON, storyboard or asset-catalog inspection."
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/detail/index.ts",
-      "gitBlob": "2b536854c2cb19f3f156f215a63930fedf59a7e4",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "02407caa6d5019eccbc1349e3ba285e01ab208df24030ae5f417d8167e039e8d",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/slicer/components/filamentProfileEditorAdapter.ts",
@@ -26004,17 +26141,6 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/slicer/components/import/ImportConflictResolver.tsx",
-      "gitBlob": "3c6c4feed0be3c1b504fdace408b8477bff27e75",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "92281e7497fad1a0b73540aa53535635e59a1f92504bec22a97dd3365ef553d9",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/slicer/components/import/ImportMappingTable.tsx",
       "gitBlob": "d3e82da7f07cff760a94d1f032b33b0598307696",
       "gitMode": "100644",
@@ -26022,39 +26148,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "542672cf82eadac16f90e164fbfab0f8099e142097b98ce11723a893f3743fa3",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/import/ImportPreviewCard.tsx",
-      "gitBlob": "34c0174b8495179dd0cb2f64b56c8665454da7dc",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "bef547e075101196bb63cdb83bee8a4acd33ac679bab423a479da29323f3a6e4",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/import/ImportSummaryPanel.tsx",
-      "gitBlob": "2bff6280e1e1bd040eaebdcf13db9b100bbbc6d1",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "50de518095846f1a072e2a55266134993a6d18c4ddc0e72ddd298f166578d65c",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/import/index.ts",
-      "gitBlob": "533e615e469ac3b34628e2017103c8465cb7cce9",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "65487c0d5f72580d29435da1286920536996c490a9ae22a907b60088dc18af9d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -26439,56 +26532,12 @@
       "designSystemChecks": []
     },
     {
-      "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/SchemaCategoryPanel.tsx",
-      "gitBlob": "a90900bafdea2c4eb52eaf9a57f79f8136c21f91",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "46af7715a77d3cd5aaeb92808cd595cd00520eb22968e4ccb0b610af8cc53449",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/SchemaField.tsx",
-      "gitBlob": "91fa31f868fdc15c3567dbc9a1ab649509840d55",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "8cb67ade1fc1573293066828a047396b541931195a2180ea89740ff6a31a3f59",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/SchemaSettingsEditor.tsx",
-      "gitBlob": "3d7bf2be8ead1c38d4785d3370ad89740cca1e60",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "42d979d843bc23363c16139bbd1660a744f88751eafe972001c3f115753cb109",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
       "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/__tests__/useProfileSchema.test.tsx",
       "gitBlob": "8e599352e44f251ce44149b14850a6c5775896bd",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
       "reason": "Test, fixture, generated/build or vendored directory."
-    },
-    {
-      "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/index.ts",
-      "gitBlob": "71c8b84d4a4c246b76a2f9cb14f44911c7eaf910",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "c9bbe28dfe06271d3fc7e7d5251e24ddc7083075dc183f2bbd022ddbcda10a85",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/features/slicer/components/settings/schema/useProfileSchema.ts",
@@ -27000,7 +27049,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/slicer/pages/__tests__/NewSliceJobPage.test.tsx",
-      "gitBlob": "7ad13ce2f7d29a3c21f311fc51366dcf40c17d6f",
+      "gitBlob": "611c5f280b0c2ddff5ab0bb0fd144cac43f344e6",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -27666,12 +27715,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/features/tasks/components/profile-wizard/ImportProgressModal.tsx",
-      "gitBlob": "49738853962f445ba250be5d110ed853a83439fe",
+      "gitBlob": "cdef3861d60589121a2d4180745dcd62a50c3dc2",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "4450d5269ec6e6fa7776ecc5c30a373e2eaf221be8ca3f39a348f399cbb94096",
+      "sha256": "e6d2f8b26fa8aff7b14c6c11bb68e16733cf4e33f76eafe639233982dc1a047d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -27817,12 +27866,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/index.css",
-      "gitBlob": "dd9d970d4abbd07d424d9e5643cd116b5a030570",
+      "gitBlob": "04dcc66fbfec96cf5b5303f5aff880255bfc23b9",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "9626407c898dcd36334463d5e4902af20abe5a16f574b2518b50dc55af3d9a82",
+      "sha256": "63ea5996c1c4108182ee04e80a4cc1828b1eff72ef087f7c6fd87ec0701cc132",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -27856,6 +27905,14 @@
     {
       "file": "src/Web/ReactApp/src/services/__tests__/api.local-library-folders.test.ts",
       "gitBlob": "e1fcaacf6e2cdeae940fb01e9f0cf0a2d1110168",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/services/__tests__/api.print-controls.test.ts",
+      "gitBlob": "180d9a1e5728b5b37f82c8f27b121294b38f4211",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -27903,7 +27960,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/__tests__/autoDispatchApi.test.ts",
-      "gitBlob": "7010f0c03d60d618ce14e1e714b951234e5e07db",
+      "gitBlob": "dc83a25964fef4f4c2d927e4b955bc6a442b8a5e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -27911,7 +27968,15 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/__tests__/cameraService.test.ts",
-      "gitBlob": "1f1d30f0ee3212b9cff69b9f6af7f22ff6bd91b2",
+      "gitBlob": "5747b9fec653e5bcfab8e85a3db35a18f70c9bf9",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/services/__tests__/history-rerun-intent.test.ts",
+      "gitBlob": "21007233ea98e4dcab9b6987ea73aa168d3c390f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -27991,7 +28056,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/__tests__/printJobQueueService.test.ts",
-      "gitBlob": "49fa64ba47bd306b304e2080bd5795d7bb00cc8b",
+      "gitBlob": "fcc6c236add473c71754b36e8752bbc31e50323e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -28007,7 +28072,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/__tests__/printer-signalr.test.ts",
-      "gitBlob": "5093a94897418174af9f9df2f34f547e4abfa760",
+      "gitBlob": "22944eaf8f7f1a5e5a6ee13c689ed83ecaa35c2c",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -28146,12 +28211,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/api.ts",
-      "gitBlob": "04052dac6a9d070d7739904efc67c00aa5492749",
+      "gitBlob": "22c5e801e75d11c1b41e86d378fbb954736d0f75",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "d62ad96eecd578490496cbae7b23916ebea14fc879f1a34da60bb2d7c0db5b2c",
+      "sha256": "c3fc6b52b7e99c138fca6c4d47f8e803a50a49b9b2f3c941bf472b7404927be2",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28168,12 +28233,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/api/autoDispatchApi.ts",
-      "gitBlob": "2d1996dad72883258debbfd6baaa466547672b3f",
+      "gitBlob": "21238ec6d1612370d15716e06381ee66dca4bb43",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "a4b64fbbb9dae9d6abd7939213f28948d4e99bee5a3fcbb38fa2f3875bb2c7c3",
+      "sha256": "7ddcd62e1d760fb150161b40b655ac336a58e539ae8e11c375d006ac2ea6be56",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28185,6 +28250,17 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "6beada9c8dc3b9b290f8d7c5732e4b07c4d4d5499a4ed678c01a1bbc510ddb84",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/services/api/history-rerun-intent.ts",
+      "gitBlob": "7bad6b6f501fa5e539589123cc00cc2170003ba9",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "6ef1315b96d43e66ed6ea01e1aac7292575f7ea7c1129de7f433da40061f0c93",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28207,6 +28283,17 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "22c9f10820eaf5d11ecb072302f9b8b172c2576c5fbcff475f14793cfa1547e9",
+      "designContext": "src/Web/ReactApp",
+      "designSystemChecks": []
+    },
+    {
+      "file": "src/Web/ReactApp/src/services/api/manualStart.ts",
+      "gitBlob": "efdb2884026d05ebc4fb01854d595e2bda4e5722",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "scanned",
+      "engine": "impeccable-regex",
+      "sha256": "b79bfcf9847f649e625477fecd2a79061ef06e4378dc3e75f9da28794c54ea4d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28344,12 +28431,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/jobQueueService.ts",
-      "gitBlob": "56d4e444cc7da0b0df059c35c5217947483fb60f",
+      "gitBlob": "8bd0c286ee64831ed10efd67f45c839bc428b953",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "a4adc0088df94d58291ed48b77d62c039eb87ed1c533bc7288ed762403ec11f4",
+      "sha256": "cc4c14fa3c15171baf8c546fd15f96dd1fb352ac2549f258d1e5fd29a304d89d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28454,12 +28541,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/printJobQueueService.ts",
-      "gitBlob": "259c6419eda751a25c36fa4f5df6926cc0c0980c",
+      "gitBlob": "b113a1ff8df95d45aa91c515391080b464312583",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "e5160bf2829bea301b92525d69a71928c94b1f277d7cbce66e153482992adf26",
+      "sha256": "fcac96346320ce3199ec11deed1a8ee5565cfe71ad4907cf49f5746605c32e45",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28476,12 +28563,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/printer-signalr.ts",
-      "gitBlob": "da3c5ca3e328a6460cf3190be2dbfe064a3517e1",
+      "gitBlob": "1d9d1f1b27dfb7422ff7ecb1e473992f413033a9",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "0477b2623a20849399d231352a8acb80be321bad8badb6de0752d3432068b717",
+      "sha256": "121e4630bacb6fb3c4cb5390b7d733859a8e4de639cb6a0ab7bac0482fc3f5a8",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28520,12 +28607,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/services/printerService.ts",
-      "gitBlob": "077e31f369944a91cba2f1d57af9fcb83c525e0f",
+      "gitBlob": "eaac4dccc102491ebb45b55381f538d4dad3c9db",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "e2bc0ae90af28c5fda3de7f7ee4637920b716380cb6ffd195408b661d41d3923",
+      "sha256": "470cb1af532b9f226417d16554aa8f434ce0c01a5bb924235fe5b4d7fc654bae",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -28756,12 +28843,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/styles/print.css",
-      "gitBlob": "511f8dd93203f974c8f38d859d19c5dc4e901b02",
+      "gitBlob": "e7f7e9fe22b4b9163bca8997e5f01b1941a37944",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "fcca36068da627bbdfec7cde2ae0939872bbfdba2e941b5d2f4a3a2e5a0330e4",
+      "sha256": "938aeccf347f897ab812762cd49e95fae6b8eba667d81bc17e00aebffea2b20e",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -29094,7 +29181,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/components/Modal.test.tsx",
-      "gitBlob": "9c8532933520f5fb4d0b796c002ea46ec23a3704",
+      "gitBlob": "80252116c39d9498539c3bdf4f76c761c3d54707",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29294,7 +29381,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/admin/AdminControlCenterPage.test.tsx",
-      "gitBlob": "650221397cfb28a7cf83f4c079a0ba26a36f6566",
+      "gitBlob": "a8fdcae1f75af1fb9397b08f5b3a10aa9a14f0f6",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29486,7 +29573,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/admin/SettingsPageFieldDeepLink.test.tsx",
-      "gitBlob": "336a9ff0d10e9f2ad6dd4125d4cbec0a6071e87c",
+      "gitBlob": "89edfc0328b479ff2dd7722560c71ea287e2d602",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29566,7 +29653,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/admin/adminDestinationsAccess.test.ts",
-      "gitBlob": "1571933e95e3c186a941ff8762553c33f9dcd654",
+      "gitBlob": "0b4171cbffb0b16607ea0d46582fd0b528809733",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29677,8 +29764,16 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/src/test/features/auto-dispatch/AutoDispatchDashboardCalibration.test.tsx",
+      "gitBlob": "5fa72697371f5a7b3a97ccaf56f9fd61f523725d",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/src/test/features/auto-dispatch/AutoDispatchDashboardPage.test.tsx",
-      "gitBlob": "f1511559df01740b70e6b1c47d29da160b9c326c",
+      "gitBlob": "6dacc52dc9cb1214a736cef90b5be9dbbc707a23",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29686,7 +29781,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/auto-dispatch/bed-clear-idempotency.test.tsx",
-      "gitBlob": "0d0122195437a4c0855332aea6c10e0e2c367fdd",
+      "gitBlob": "22cdfaa890f696ef8d4f5adf3d0f3e46974d327f",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29742,7 +29837,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/cameras/EditCameraModal.test.tsx",
-      "gitBlob": "5658367faa29530fd9ab0dfd82872bc4ec4c094c",
+      "gitBlob": "25bb1954aeaced79eaf149d8915fc004621d06c4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29750,7 +29845,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/cameras/authenticatedCameraPreview.test.tsx",
-      "gitBlob": "dc73d83906c40e1489c1a70fe740451862275a3c",
+      "gitBlob": "ec1868d0f8dfd2f9a4bc04fc1a9ab81a9a28b16a",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29965,8 +30060,16 @@
       "reason": "Test, fixture, generated/build or vendored directory."
     },
     {
+      "file": "src/Web/ReactApp/src/test/features/printers/calibration-ready-after-abort.test.tsx",
+      "gitBlob": "8ff3e3eb366179b1d266c4637cd566fc0a313c84",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
       "file": "src/Web/ReactApp/src/test/features/printers/camera-card-preview.test.tsx",
-      "gitBlob": "2f0e7a248865b05ce2a9f9cc3887076543cc9af2",
+      "gitBlob": "79f8c5dd0aad2c8843d7a40003e7b63496b995c5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -29982,7 +30085,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/printers/compact-printer-pendingready-live.test.tsx",
-      "gitBlob": "d24b2cd372f10d48dae1e2812f0633ff2aa906d1",
+      "gitBlob": "b46be940e9ee8836851975bf9479c9a263632328",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30006,7 +30109,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/printers/printer-camera-preview.maximize.test.tsx",
-      "gitBlob": "c293735a545779c7e9db17c60193d5c28707bddf",
+      "gitBlob": "95e47c3c755a1875c220f380482e27f5b45b36a4",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30014,7 +30117,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/printers/printer-camera-preview.test.tsx",
-      "gitBlob": "db21c15a04f767afe2b2c00684c83d3b446befed",
+      "gitBlob": "b3016fbb5ba3423ab902ee2448fb485b2cee4a68",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30046,7 +30149,15 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/queue/PrintQueueDashboardDirectStart.test.tsx",
-      "gitBlob": "be5c0f5c830b8cfde27f4929327067871e5ff361",
+      "gitBlob": "7be912d5e23f41901abdb3cec112b21d66f026a1",
+      "gitMode": "100644",
+      "platform": "web",
+      "disposition": "excluded",
+      "reason": "Test, fixture, generated/build or vendored directory."
+    },
+    {
+      "file": "src/Web/ReactApp/src/test/features/queue/PrintQueueDashboardHistoryRerun.test.tsx",
+      "gitBlob": "cfe07c9d7c0f1747c4454906df43966769b9cfe5",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30158,7 +30269,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/settings/SettingsShell.test.tsx",
-      "gitBlob": "e2da93c8f8803717da8aa606521247ec7c7ddad2",
+      "gitBlob": "9c4c1a8221f12bf524a8cf10f96ac97a956905eb",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30230,7 +30341,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/settings/settings-navigation.test.ts",
-      "gitBlob": "c28e25a11c1c668799b764d5f65e85d8762a330d",
+      "gitBlob": "c0e3f273e209acc08cb9ebebd17343ffc2c93b05",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30430,7 +30541,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/features/table-sort-remaining.test.tsx",
-      "gitBlob": "3cbadbde44c8df02674c680d3509dd3a80995b25",
+      "gitBlob": "613ac5fcbe34adeadf1e88321f4c8937a8e7bc04",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30438,7 +30549,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/fixtures/harvest-dialog-harness.tsx",
-      "gitBlob": "dd2ad76c73810ac58545b8c787e3b9f0552bbd39",
+      "gitBlob": "3e795d57bd977dbbab34d784c6c07c6414402353",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30486,7 +30597,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/fixtures/printer-sensors-ui.tsx",
-      "gitBlob": "7ea53f9b41efc7951961b8ab710654f747830483",
+      "gitBlob": "dace673d41d2bd39c612836e2d8699c23629eba1",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30558,7 +30669,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/services/api.test.ts",
-      "gitBlob": "f6cc16e5f62752c2bb2004bec89394a346251c52",
+      "gitBlob": "c940f467bc1b0b6ce278fe49306a39b7b34ab167",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30614,7 +30725,7 @@
     },
     {
       "file": "src/Web/ReactApp/src/test/styles/buttonVariantSourceContract.test.ts",
-      "gitBlob": "321567a5c351a87fbfebfefde66d58887f7379e5",
+      "gitBlob": "6bda7573a6ce42a522393d07ee714fb4a2f67e3d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -30880,23 +30991,23 @@
     },
     {
       "file": "src/Web/ReactApp/src/types/api.ts",
-      "gitBlob": "a89f56736e6a6f87a7615825f4e92a0771bfdbac",
+      "gitBlob": "ab8133fe6dbf75d0315317bdb177aa238be2f70d",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "115c213a63254625551d3bc258b27186808f7bc5b7eea3ae1c42b9edc55e9508",
+      "sha256": "3857be1a86ba519fdd7bb3e4b1076976b47dc4153265c0f46682e1f7c5234471",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
     {
       "file": "src/Web/ReactApp/src/types/components.ts",
-      "gitBlob": "f5fe4384eb7149aef44a97260ff24369eb510df9",
+      "gitBlob": "9fca0ab91391059248557768b62fb3dca5264f7e",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "8a151dce4e31d3f7185d29015a7645a507805176987cab646b3f4226dace7526",
+      "sha256": "88035152d76862a015648747d8d8e40d7ffeabd3482c391885ca2080cc39e57d",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -30979,12 +31090,12 @@
     },
     {
       "file": "src/Web/ReactApp/src/types/queue.ts",
-      "gitBlob": "ef0d92ef56999ec20b46a4df1aa9c9a2a18ce499",
+      "gitBlob": "91aa11aa9c3f79d6005ac6db332817ea33044999",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "scanned",
       "engine": "impeccable-regex",
-      "sha256": "324615720d3986f3ce54b1974a0428239f55865ffcbe87399117d3d83543081c",
+      "sha256": "d64a873f86e3bd4e62f6f7bf7f8837f4cf84d8aaf4bacaa289d89ab678d38f95",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -31018,17 +31129,6 @@
       "disposition": "scanned",
       "engine": "impeccable-regex",
       "sha256": "8977044bec0816b90ccd61ddc85a1f18937433b6ec4f95d48bb82ad442e75139",
-      "designContext": "src/Web/ReactApp",
-      "designSystemChecks": []
-    },
-    {
-      "file": "src/Web/ReactApp/src/types/worker.ts",
-      "gitBlob": "1076e034ae13c7008e59e80f580a8c7653fef420",
-      "gitMode": "100644",
-      "platform": "web",
-      "disposition": "scanned",
-      "engine": "impeccable-regex",
-      "sha256": "8837248734ce3dc3efcaea0f1a4d1ad3e788255e37b8761ae7e18c7fe5a719e2",
       "designContext": "src/Web/ReactApp",
       "designSystemChecks": []
     },
@@ -31123,7 +31223,7 @@
     },
     {
       "file": "src/Web/ReactApp/tsconfig.app.json",
-      "gitBlob": "ef0c1218838f056df1dcd21d62d1f5092c396409",
+      "gitBlob": "237dcf351bfa54ddcf680441628bd8f07e9da68b",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "unsupported",
@@ -31163,7 +31263,7 @@
     },
     {
       "file": "src/Web/ReactApp/tsconfig.test.json",
-      "gitBlob": "d3cfd74b984ba5c1b89e5c57f8dbfdb26d933fb5",
+      "gitBlob": "5733a76da1b0bbc9b041de905516152727c5dfa1",
       "gitMode": "100644",
       "platform": "web",
       "disposition": "excluded",
@@ -31956,12 +32056,12 @@
       "severity": "warning",
       "category": "slop",
       "file": "src/Web/ReactApp/src/features/tasks/components/profile-wizard/ImportProgressModal.tsx",
-      "line": 86,
+      "line": 6,
       "snippet": "animate-bounce (Tailwind)",
       "platform": "web",
       "engine": "impeccable-regex",
       "ruleFamily": "generic-static",
-      "disposition": "blocker",
+      "disposition": "suppressed",
       "locationPrecision": "source-line"
     },
     {
