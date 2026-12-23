@@ -59,6 +59,9 @@ describe('FocusTemperatureChart', () => {
       expect(container.querySelector('circle')).toBeNull();
       expect(screen.queryByText(/First (reading|sample)/)).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'View recorded readings' })).toBeVisible();
+      // No plot to point at, so the help must not offer chart interactions.
+      expect(document.body).toHaveTextContent('Readings accumulate while this page is open.');
+      expect(document.body).not.toHaveTextContent(/Point at or tap the chart|arrow keys/);
       unmount();
     }
   });

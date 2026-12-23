@@ -137,7 +137,7 @@ function help(model: FocusChartModel, idleTools: boolean) {
       ? `Disconnected from ${clock.format(gap.start)} to ${clock.format(gap.end)}. Missing readings are never filled in.`
       : `No readings from ${clock.format(gap.start)} to ${clock.format(gap.end)}. Missing readings are never filled in.`);
   }
-  if (model.mode !== 'waiting') {
+  if (model.mode === 'history') {
     lines.push('Point at or tap the chart, or focus it and use the arrow keys, to read every sensor and its target at one time.');
   }
   return lines.join(' ');
