@@ -190,13 +190,16 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
     {
         _ = await SeedAsync("legacy-key", null, null);
         SensitiveDataBackfillStatus status = new();
-        await using AppDbContext db = new(_options);
+        DbContextOptions<AppDbContext> options = new DbContextOptionsBuilder<AppDbContext>(_options)
+            .AddInterceptors(new WaitForCancellationInterceptor())
+            .Options;
+        await using AppDbContext db = new(options);
         SensitiveDataBackfillService service = new(db, _provider, status, NullLogger<SensitiveDataBackfillService>.Instance)
         {
-            Deadline = TimeSpan.Zero,
+            Deadline = TimeSpan.FromMilliseconds(50),
         };
 
-        SensitiveDataBackfillResult? result = await service.RunAsync();
+        SensitiveDataBackfillResult? result = await service.RunAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
         result.Should().BeNull();
         status.Current.Should().Be(new SensitiveDataBackfillSnapshot(null, Failed: true));
@@ -296,6 +299,20 @@ public sealed class SensitiveDataBackfillServiceTests : IAsyncLifetime, IDisposa
         public byte[] Protect(byte[] plaintext) => throw new IOException("Key ring is read-only.");
 
         public byte[] Unprotect(byte[] protectedData) => throw new IOException("Key ring is read-only.");
+    }
+
+    // Keep the read pending so the service's deadline wins regardless of query or timer scheduling.
+    private sealed class WaitForCancellationInterceptor : DbCommandInterceptor
+    {
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return result;
+        }
     }
 
     /// <summary>Simulates an edit that lands between the backfill read and its conditional update.</summary>

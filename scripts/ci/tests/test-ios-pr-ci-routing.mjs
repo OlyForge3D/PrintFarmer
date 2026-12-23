@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import yaml from 'js-yaml';
+import { selectXCUI } from '../select-ios-xcui.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const pr = yaml.load(readFileSync(new URL('.github/workflows/ios-pr-ci.yml', root), 'utf8'));
@@ -80,15 +81,20 @@ const hasStatusFunction = expression => /\b(always|success|failure|cancelled)\(\
 
 // Simulates the build job for one selector outcome. `failStep` makes that step
 // exit non-zero, so the walk follows Actions' implicit success() step gating.
-function simulate({ event = 'pull_request', selectResult, shouldRun, reason = '', failStep, cancelled = false }) {
+function simulate({ event = 'pull_request', fullXCUI = false, ref = 'refs/heads/development',
+  selectResult, shouldRun, reason = '', failStep, cancelled = false, paths = null }) {
   const outputs = {};
   if (shouldRun !== undefined) outputs.should_run = shouldRun;
   if (reason) outputs.reason = reason;
   let failed = false;
   const context = {
-    github: { event_name: event },
+    github: { event_name: event, ref },
+    inputs: { full_xcui: fullXCUI },
     matrix: {},
-    needs: { select: { result: selectResult, outputs } },
+    needs: {
+      select: { result: selectResult, outputs },
+      'select-xcui': { result: 'success', outputs: { run: String(selectXCUI({ event, paths, fullXCUI }).include.length > 0) } },
+    },
     functions: {
       always: () => true,
       cancelled: () => cancelled,
@@ -98,7 +104,7 @@ function simulate({ event = 'pull_request', selectResult, shouldRun, reason = ''
   };
   const name = evaluate(build.name, context);
   if (!evaluate(build.if, context)) {
-    return { name, conclusion: 'skipped', steps: [] };
+    return { name, conclusion: 'skipped', steps: [], context };
   }
   const runsOn = evaluate(build['runs-on'], context);
   const steps = [];
@@ -127,14 +133,17 @@ const realBuildSteps = build.steps.map(step => step.name).filter(name => name !=
 test('trigger and required context are unchanged: every PR still posts Build (iOS)', () => {
   assert.deepEqual(pr.on.pull_request, { types: ['opened', 'synchronize', 'reopened'] });
   assert.equal(build.needs, 'select');
-  assert.equal(build.if, '${{ !cancelled() }}');
+  assert.equal(pr.on.push, undefined);
   assert.equal(pr.jobs.select['runs-on'], 'ubuntu-latest');
   for (const job of ['test', 'xcui-shards']) assert.equal(pr.jobs[job]['runs-on'], 'xcode-27');
   assert.doesNotMatch(JSON.stringify(build), /continue-on-error/);
 });
 
 test('web-only PR such as #4170 reports Build (iOS) from ubuntu without any Xcode work', () => {
-  const result = simulate({ selectResult: 'success', shouldRun: 'false', reason: 'no iOS-relevant paths changed' });
+  const result = simulate({
+    selectResult: 'success', shouldRun: 'false', reason: 'no iOS-relevant paths changed',
+    paths: ['src/Web/ReactApp/src/App.tsx'],
+  });
   assert.equal(result.name, 'Build (iOS)');
   assert.equal(result.runsOn, 'ubuntu-latest');
   assert.deepEqual(result.steps, ['Report skip reason']);
@@ -200,6 +209,7 @@ test('manual distribution qualification still archives on xcode-27 without simul
   assert.equal(result.name, 'iOS distribution archive qualification');
   assert.equal(result.runsOn, 'xcode-27');
   assert.deepEqual(result.steps, realBuildSteps);
+  assert.equal(evaluate(pr.jobs['select-xcui'].if, result.context), false);
   assert.deepEqual(downstream(result, 'success'), { testRuns: false, xcuiRuns: false });
 });
 
@@ -208,4 +218,49 @@ test('a cancelled run does not start the build job on any runner', () => {
   const result = simulate({ selectResult: 'cancelled', shouldRun: 'false', cancelled: true });
   assert.equal(result.conclusion, 'skipped');
   assert.equal(result.runsOn, undefined);
+});
+
+test('only the nightly development schedule and opt-in dispatch run full XCUI without archive or unit jobs', () => {
+  assert.deepEqual(pr.on.schedule, [{ cron: '37 10 * * *' }]);
+  assert.deepEqual(pr.on.workflow_dispatch.inputs.full_xcui,
+    { description: 'Run the full XCUI matrix instead of archive qualification', type: 'boolean', default: false });
+  assert.equal(pr.jobs['select-xcui'].steps.find(step => step.id === 'select').env.FULL_XCUI, '${{ inputs.full_xcui }}');
+  for (const [options, runs] of [
+    [{ event: 'schedule' }, true],
+    [{ event: 'schedule', ref: 'refs/heads/other' }, false],
+    [{ event: 'workflow_dispatch', fullXCUI: true }, true],
+    [{ event: 'push' }, false],
+  ]) {
+    const result = simulate(options);
+    assert.equal(result.conclusion, 'skipped');
+    assert.equal(evaluate(pr.jobs.select.if, result.context), false);
+    assert.equal(evaluate(pr.jobs['select-xcui'].if, result.context), runs);
+    assert.deepEqual(downstream(result, 'skipped'), { testRuns: false, xcuiRuns: runs });
+  }
+});
+
+test('manual XCUI deduplicates separately from archive qualification and preserves PR concurrency', () => {
+  const group = context => pr.concurrency.group.replace(/\$\{\{[^}]+\}\}/g,
+    expression => evaluate(expression, context));
+  const ref = 'refs/heads/development';
+  const manual = full_xcui => group({ github: { event_name: 'workflow_dispatch', ref }, inputs: { full_xcui } });
+  assert.equal(pr.concurrency['cancel-in-progress'], true);
+  assert.equal(manual(false), `ios-pr-workflow_dispatch-${ref}`);
+  assert.equal(manual(true), `ios-pr-workflow_dispatch-xcui-${ref}`);
+  assert.equal(group({ github: { event_name: 'pull_request', head_ref: 'feature', ref: 'refs/pull/42/merge' } }),
+    'ios-pr-pull_request-feature');
+});
+
+test('an XCUI-specific full trigger still runs when unchanged build routing skips unit tests', () => {
+  const result = simulate({
+    selectResult: 'success', shouldRun: 'false', paths: ['scripts/ci/select-ios-xcui.mjs'],
+  });
+  assert.deepEqual(downstream(result, 'success'), { testRuns: false, xcuiRuns: true });
+});
+
+test('planner failure cannot launch stale simulator work or suppress the archive and unit checks', () => {
+  const result = simulate({ selectResult: 'success', shouldRun: 'true' });
+  result.context.needs['select-xcui'].result = 'failure';
+  assert.equal(result.runsOn, 'xcode-27');
+  assert.deepEqual(downstream(result, 'success'), { testRuns: true, xcuiRuns: false });
 });
