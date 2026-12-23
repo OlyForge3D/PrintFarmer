@@ -23,6 +23,11 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **QR scanner unavailable message (#3729)** — On devices without barcode
+  scanning, the "Scanner Unavailable" message now follows every text size,
+  keeps its camera icon at the largest sizes and scrolls instead of being cut
+  off.
+
 - **Job History Done (#4166)** — Done now stays in one place at the top of
   Job History at every text size, with its full 44-point target. It used to
   sit in the navigation bar at standard text sizes and move to a row above
