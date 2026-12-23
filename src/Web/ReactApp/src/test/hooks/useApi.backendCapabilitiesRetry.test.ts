@@ -42,6 +42,19 @@ describe('usePrinterBackendCapabilities Unknown discovery retry', () => {
     expect(read).toHaveBeenCalledTimes(1 + UNKNOWN_CAPABILITIES_MAX_RETRIES);
   });
 
+  it('counts failed re-reads toward the bound', async () => {
+    const read = vi.spyOn(apiClient, 'getPrinterBackendCapabilities')
+      .mockResolvedValueOnce([capabilities('Unknown')])
+      .mockRejectedValue(new Error('unreachable'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHook(() => usePrinterBackendCapabilities(), { wrapper: wrapperFor(client) });
+    await advance(0);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await advance(UNKNOWN_CAPABILITIES_RETRY_MS * (UNKNOWN_CAPABILITIES_MAX_RETRIES + 5));
+    expect(read).toHaveBeenCalledTimes(1 + UNKNOWN_CAPABILITIES_MAX_RETRIES);
+  });
+
   it('stops re-reading once discovery becomes conclusive', async () => {
     const read = vi.spyOn(apiClient, 'getPrinterBackendCapabilities')
       .mockResolvedValueOnce([capabilities('Unknown')])

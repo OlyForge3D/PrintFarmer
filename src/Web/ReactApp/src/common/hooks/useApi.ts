@@ -139,13 +139,13 @@ export const UNKNOWN_CAPABILITIES_MAX_RETRIES = 10;
 
 interface UnknownCapabilitiesRetryState {
   unknownPrinterIds: string;
-  dataUpdatedAt: number;
+  settledAt: number;
   reads: number;
 }
 
 function nextUnknownCapabilitiesRetry(
   data: readonly PrinterBackendCapabilitiesDto[] | undefined,
-  dataUpdatedAt: number,
+  settledAt: number,
   retry: UnknownCapabilitiesRetryState,
 ): number | false {
   const unknownPrinterIds = (data ?? [])
@@ -155,23 +155,28 @@ function nextUnknownCapabilitiesRetry(
     .join(',');
   if (unknownPrinterIds !== retry.unknownPrinterIds) {
     retry.unknownPrinterIds = unknownPrinterIds;
-    retry.dataUpdatedAt = dataUpdatedAt;
+    retry.settledAt = settledAt;
     retry.reads = 0;
-  } else if (dataUpdatedAt !== retry.dataUpdatedAt) {
-    retry.dataUpdatedAt = dataUpdatedAt;
+  } else if (settledAt !== retry.settledAt) {
+    // Failed re-reads count too, so an unreachable API cannot keep the interval alive.
+    retry.settledAt = settledAt;
     retry.reads += 1;
   }
   return unknownPrinterIds && retry.reads < UNKNOWN_CAPABILITIES_MAX_RETRIES ? UNKNOWN_CAPABILITIES_RETRY_MS : false;
 }
 
 export function usePrinterBackendCapabilities(options?: QueryOptions<PrinterBackendCapabilitiesDto[]>) {
-  const unknownRetry = useRef<UnknownCapabilitiesRetryState>({ unknownPrinterIds: '', dataUpdatedAt: 0, reads: 0 });
+  const unknownRetry = useRef<UnknownCapabilitiesRetryState>({ unknownPrinterIds: '', settledAt: 0, reads: 0 });
   return useQuery({
     queryKey: queryKeys.printerBackendCapabilities,
     queryFn: () => apiClient.getPrinterBackendCapabilities(),
     staleTime: 600000, // 10 minutes - backend capabilities rarely change
     // Inconclusive control discovery stays fail-closed but is re-read a bounded number of times.
-    refetchInterval: query => nextUnknownCapabilitiesRetry(query.state.data, query.state.dataUpdatedAt, unknownRetry.current),
+    refetchInterval: query => nextUnknownCapabilitiesRetry(
+      query.state.data,
+      Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt),
+      unknownRetry.current,
+    ),
     ...options,
   });
 }
