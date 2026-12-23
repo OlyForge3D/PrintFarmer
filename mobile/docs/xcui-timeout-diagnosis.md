@@ -79,6 +79,23 @@ load. The same PR's nine `EmptyContentDynamicTypeUITests` and
 shard 4 already reported 860-1006 seconds. Shard 4 keeps the single
 `QueueRecentFailuresAccessibilityUITests` case.
 
+PR #4330 (#4319) extends the Remember Code contrast case in
+`ToolbarContrastUITests`. In run `51255365556` (#4277's head) that case took
+44 seconds on iPhone and 53 on iPad. In the PR's own runs, the whole class took
+649-874 seconds per family without a retry (790 on iPhone and 1050 on iPad with
+one), and the rest of shard 3's shard step took 642-812 seconds. Together they
+would have exhausted the earlier 1440-second shard-step budget, so the PR first
+ran the class in a dedicated step. #4328 then raised the shard-step budget to
+3240 seconds with a 55-minute limit, so the class stays in shard 3's shard
+step: about 1700 seconds on iPad, or about 1900 with a Remember Code retry.
+
+Rendered-contrast checks settle on four consecutive identical full-screen
+frames within 20 seconds. In run `51375629874` each iPad poll took about
+4 seconds, and the status-bar minute tick reset the count at the poll that
+would have settled, so the Remember Code case passed only on retry. The XCUI
+boot step therefore freezes the status bar at 9:41, as catalog and App Store
+captures already do.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app

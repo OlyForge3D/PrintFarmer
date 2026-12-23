@@ -483,8 +483,14 @@ jobs:
           ../scripts/ci/resolve-ios-simulator.sh
           xcrun simctl runtime list -j | jq -c '.[] | {build, kind, mountPath, state}'
 
+      # Contrast checks settle on identical full-screen frames; a live clock
+      # tick can reset them on a slow host, so freeze it as catalog runs do (#4319).
       - name: Boot ${{ matrix.family }} simulator
-        run: ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
+        run: |
+          ../scripts/ci/boot-ios-simulator.sh "$SIMULATOR_UDID"
+          xcrun simctl status_bar "$SIMULATOR_UDID" override \
+            --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --batteryState charged --batteryLevel 100
 
       - name: Build XCUI shard for testing
         timeout-minutes: 20

@@ -133,6 +133,8 @@ struct UnknownBarcodeView: View {
                             } label: {
                                 Label("Retry", systemImage: "arrow.clockwise")
                             }
+                            .tint(selectionTint)
+                            .listItemTint(selectionTint)
                             .disabled(isSaving)
                             .accessibilityLabel("Retry adding spool")
                             .accessibilityIdentifier("mapBarcode.retry")
@@ -162,6 +164,8 @@ struct UnknownBarcodeView: View {
                                 Label("Create New Filament", systemImage: "plus.circle")
                             }
                         }
+                        .tint(selectionTint)
+                        .listItemTint(selectionTint)
                         .accessibilityLabel("Create new filament for barcode")
                         .accessibilityIdentifier("mapBarcode.showCreate")
                     }
@@ -218,6 +222,7 @@ struct UnknownBarcodeView: View {
                                     Label("Add Spool", systemImage: "plus.circle")
                                 }
                                 .tint(selectionTint)
+                                .listItemTint(selectionTint)
                                 .disabled(isSaving)
                                 .accessibilityLabel("\(remembersCode ? "Add spool of" : "Import spool of") \(filament.name ?? "filament #\(filament.id)")")
                                 .accessibilityIdentifier("mapBarcode.addSpool")
@@ -293,6 +298,7 @@ struct UnknownBarcodeView: View {
                         Text(material.name).tag(material.name)
                     }
                 }
+                .tint(selectionTint)
                 .onChange(of: selectedMaterial) { _, newMaterial in
                     applyMaterialDensity(for: newMaterial)
                 }
@@ -312,6 +318,7 @@ struct UnknownBarcodeView: View {
                         Text(vendor.name).tag(Optional(vendor.id))
                     }
                 }
+                .tint(selectionTint)
                 .disabled(isNewFilamentLocked)
             }
 
@@ -386,6 +393,8 @@ struct UnknownBarcodeView: View {
                     Label(createButtonTitle, systemImage: "checkmark.circle")
                 }
             }
+            .tint(selectionTint)
+            .listItemTint(selectionTint)
             .disabled(!canCreateFilament || isSaving)
             .accessibilityLabel(createButtonAccessibilityLabel)
             .accessibilityIdentifier("mapBarcode.create")
@@ -393,6 +402,7 @@ struct UnknownBarcodeView: View {
             Button("Choose Existing Instead") {
                 showCreateForm = false
             }
+            .tint(selectionTint)
             .disabled(isSaving)
         } header: {
             sectionHeader("New Filament")
