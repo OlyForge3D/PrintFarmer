@@ -134,7 +134,8 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         try assertActionMeetsContrastFloor(addSpool, text: "Add Spool", name: "add-spool", icon: true)
         try spoolTap(addSpool)
         let retry = app.buttons["mapBarcode.retry"]
-        try spoolRequire(retry)
+        // Retry can appear above the viewport; reveal it before the hittable check.
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), "Retry appears after the alias-save fault")
         for _ in 0..<4 where !retry.isHittable { list.swipeDown() }
         try assertActionMeetsContrastFloor(retry, text: "Retry", name: "retry", icon: true)
     }
