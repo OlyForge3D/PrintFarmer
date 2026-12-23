@@ -317,18 +317,46 @@ class EventTests(unittest.TestCase):
             lifecycle_step,
         )
         self.assertIn("timeout-minutes: 25", lifecycle_step)
+        content_step = workflow.split(
+            "      - name: Run content-unavailable Dynamic Type XCUI\n", 1,
+        )[1]
+        content_step = content_step.split("\n      - name:", 1)[0]
+        self.assertIn("id: content-unavailable-xcui", content_step)
+        self.assertIn("if: matrix.shard == 3", content_step)
+        self.assertIn(
+            "-only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
+            content_step,
+        )
+        self.assertIn("timeout-minutes: 25", content_step)
+        self.assertIn("test-without-building", content_step)
         shard_step = workflow.split("      - name: Run XCUI shard\n", 1)[1]
         shard_step = shard_step.split("\n      - name:", 1)[0]
         self.assertIn(
             "if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' "
             "|| steps.barcode-intake-xcui.conclusion == 'failure' "
-            "|| steps.scan-lifecycle.conclusion == 'failure') }}",
+            "|| steps.scan-lifecycle.conclusion == 'failure' "
+            "|| steps.content-unavailable-xcui.conclusion == 'failure') }}",
             shard_step,
         )
         self.assertIn(
             'selectors=("${selectors[@]:1}")',
             shard_step,
         )
+        self.assertIn(
+            '|| "${{ matrix.shard }}" == "3" ]]; then\n'
+            '            selectors=("${selectors[@]:1}")',
+            shard_step,
+        )
+        for key in ("iphone-3", "ipad-3"):
+            with self.subTest(key=key):
+                self.assertEqual(
+                    selectors_by_shard[key][0],
+                    "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
+                )
+                self.assertNotIn(
+                    "PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
+                    selectors_by_shard[key][1:],
+                )
         for key in ("iphone-1", "ipad-1"):
             with self.subTest(key=key):
                 self.assertEqual(
@@ -340,6 +368,8 @@ class EventTests(unittest.TestCase):
                     [
                         "PrintFarmerUITests/OperatorShellUITests",
                         "PrintFarmerUITests/BarcodeIntakeMeasurementUITests",
+                        "PrintFarmerUITests/EmptyContentDynamicTypeUITests",
+                        "PrintFarmerUITests/FailedContentDynamicTypeUITests",
                     ],
                 )
 
@@ -1100,6 +1130,24 @@ class RunnerTests(unittest.TestCase):
                 0,
             ),
             (
+                "Run content-unavailable Dynamic Type XCUI",
+                "iphone-3",
+                "build-iphone-3/ContentUnavailable",
+                "-only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests",
+                "failed",
+                65,
+            ),
+            (
+                "Run XCUI shard",
+                "ipad-3",
+                "build-ipad-3/XCUIShard",
+                "-only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests "
+                "-only-testing:PrintFarmerUITests/PrinterListUITests "
+                "-only-testing:PrintFarmerUITests/ToolbarContrastUITests",
+                "success",
+                0,
+            ),
+            (
                 "Run XCUI shard",
                 "iphone-4",
                 "build-iphone-4/XCUIShard",
@@ -1170,7 +1218,7 @@ class RunnerTests(unittest.TestCase):
                         [arg for arg in args if arg.startswith("-only-testing:")],
                         expected_selectors,
                     )
-                if key is not None and key.endswith(("-1", "-2")) and step == "Run XCUI shard":
+                if key is not None and key.endswith(("-1", "-2", "-3")) and step == "Run XCUI shard":
                     self.assertNotIn(
                         expected_selectors[0],
                         args,

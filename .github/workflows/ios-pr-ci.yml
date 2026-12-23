@@ -384,6 +384,8 @@ jobs:
               -only-testing:PrintFarmerUITests/LoginFlowUITests
               -only-testing:PrintFarmerUITests/OperatorShellUITests
               -only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests
+              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
+              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
           - key: iphone-2
             family: iPhone
             shard: 2
@@ -399,13 +401,13 @@ jobs:
             prefix: iPhone
             device_preference: iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e
             selectors: >-
+              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmSearchTapUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
-              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
               -only-testing:PrintFarmerUITests/ToolbarContrastUITests
           - key: iphone-4
             family: iPhone
@@ -418,8 +420,6 @@ jobs:
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
               -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
               -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
-              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
               -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
           - key: ipad-1
             family: iPad
@@ -430,6 +430,8 @@ jobs:
               -only-testing:PrintFarmerUITests/LoginFlowUITests
               -only-testing:PrintFarmerUITests/OperatorShellUITests
               -only-testing:PrintFarmerUITests/BarcodeIntakeMeasurementUITests
+              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
+              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
           - key: ipad-2
             family: iPad
             shard: 2
@@ -445,13 +447,13 @@ jobs:
             prefix: iPad
             device_preference: iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)
             selectors: >-
+              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
               -only-testing:PrintFarmerUITests/PrinterListUITests
               -only-testing:PrintFarmerUITests/FarmSearchTapUITests
               -only-testing:PrintFarmerUITests/FarmScrollControlUITests/testUnsearchedFarmScrollReachesIdlePrinter
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFarmTitleSharesQueueAndFilamentLeadingInset
               -only-testing:PrintFarmerUITests/RootTitleAlignmentLargeTypeUITests/testFilamentFilterChipsScrollOnOneLineAtLargeType
               -only-testing:PrintFarmerUITests/FilamentCoverageUITests
-              -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests
               -only-testing:PrintFarmerUITests/ToolbarContrastUITests
           - key: ipad-4
             family: iPad
@@ -464,8 +466,6 @@ jobs:
               -only-testing:PrintFarmerUITests/PrinterDetailHeaderUITests
               -only-testing:PrintFarmerUITests/Issue3259ControlIdleAccessibilityUITests
               -only-testing:PrintFarmerUITests/QueueRecentFailuresAccessibilityUITests
-              -only-testing:PrintFarmerUITests/EmptyContentDynamicTypeUITests
-              -only-testing:PrintFarmerUITests/FailedContentDynamicTypeUITests
               -only-testing:PrintFarmerUITests/SheetLifecycleInteractionUITests
               -only-testing:PrintFarmerUITests/JobDetailIPadNavigationUITests
     defaults:
@@ -646,15 +646,39 @@ jobs:
             -resultBundlePath "build-${{ matrix.key }}/ScanLifecycle.xcresult" \
             2>&1 | tee "build-${{ matrix.key }}/ScanLifecycle.log"
 
+      # About 12 minutes of Dynamic Type state launches; its own budget keeps
+      # shard 3's main invocation and its retry headroom (#4277).
+      - name: Run content-unavailable Dynamic Type XCUI
+        id: content-unavailable-xcui
+        if: matrix.shard == 3
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python3 scripts/run-tests.py --retry-failed-tests -- test-without-building \
+            -project PrintFarmer.xcodeproj \
+            -scheme PrintFarmer \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
+            -destination-timeout 90 \
+            -derivedDataPath "build-${{ matrix.key }}" \
+            -clonedSourcePackagesDirPath "build-${{ matrix.key }}/SourcePackages" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            -only-testing:PrintFarmerUITests/ContentUnavailableDynamicTypeUITests \
+            -parallel-testing-enabled NO \
+            -disable-concurrent-destination-testing \
+            -resultBundlePath "build-${{ matrix.key }}/ContentUnavailable.xcresult" \
+            2>&1 | tee "build-${{ matrix.key }}/ContentUnavailable.log"
+
       - name: Run XCUI shard
-        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure') }}
+        if: ${{ !cancelled() && (success() || steps.login-xcui.conclusion == 'failure' || steps.barcode-intake-xcui.conclusion == 'failure' || steps.scan-lifecycle.conclusion == 'failure' || steps.content-unavailable-xcui.conclusion == 'failure') }}
         timeout-minutes: 25
         env:
           SELECTORS: ${{ matrix.selectors }}
         run: |
           set -o pipefail
           read -r -a selectors <<< "$SELECTORS"
-          if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" ]]; then
+          if [[ "${{ matrix.shard }}" == "1" || "${{ matrix.shard }}" == "2" || "${{ matrix.shard }}" == "3" ]]; then
             selectors=("${selectors[@]:1}")
           fi
           if [[ "${{ matrix.shard }}" == "1" ]]; then
@@ -724,6 +748,14 @@ jobs:
             mobile/build-${{ matrix.key }}/ScanLifecycle-retry.xcresult
             mobile/build-${{ matrix.key }}/ScanLifecycle-retry.events.jsonl
             mobile/build-${{ matrix.key }}/ScanLifecycle-retry.timing.json
+            mobile/build-${{ matrix.key }}/ContentUnavailable.xcresult
+            mobile/build-${{ matrix.key }}/ContentUnavailable.log
+            mobile/build-${{ matrix.key }}/ContentUnavailable.events.jsonl
+            mobile/build-${{ matrix.key }}/ContentUnavailable.timing.json
+            mobile/build-${{ matrix.key }}/ContentUnavailable-first.timing.json
+            mobile/build-${{ matrix.key }}/ContentUnavailable-retry.xcresult
+            mobile/build-${{ matrix.key }}/ContentUnavailable-retry.events.jsonl
+            mobile/build-${{ matrix.key }}/ContentUnavailable-retry.timing.json
             mobile/build-${{ matrix.key }}/XCUIShard.xcresult
             mobile/build-${{ matrix.key }}/XCUIShard.log
             mobile/build-${{ matrix.key }}/XCUIShard.events.jsonl

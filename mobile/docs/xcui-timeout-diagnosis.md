@@ -64,6 +64,21 @@ iPhone, including 458 and 380 seconds of tests. Adding the moved cases
 projects invocations of about 945 and 835 seconds, leaving about 495 and 605
 seconds of the 1440-second invocation budget.
 
+PR #4277 selected `ContentUnavailableDynamicTypeUITests` in shard 3. In run
+`51194183404` its 19 cases reported 699 seconds on iPad, and the shared iPad
+shard-3 invocation exhausted its 1440-second budget (1377 seconds of completed
+tests, all passing) partway through `ToolbarContrastUITests`, so no retry ran.
+The class now runs in a dedicated shard-3 step, `content-unavailable-xcui`,
+before the shard step, which omits it and still runs if the step fails. The
+step keeps its own budget, 25-minute limit and retry, result, log, events and
+timing artifacts; the shard step returns to its earlier, roughly 1000-second
+load. The same PR's nine `EmptyContentDynamicTypeUITests` and
+`FailedContentDynamicTypeUITests` cases, at a similar per-case cost of about
+37 seconds, run in shard 1's shard step rather than shard 4. That step's
+`OperatorShellUITests` load of about 575-660 seconds leaves room for them, while
+shard 4 already reported 860-1006 seconds. Shard 4 keeps the single
+`QueueRecentFailuresAccessibilityUITests` case.
+
 ### Farm card disappearance invalidation (#3620)
 
 The unsearched control-idle Farm scroll in run `40986691357` aborted app
