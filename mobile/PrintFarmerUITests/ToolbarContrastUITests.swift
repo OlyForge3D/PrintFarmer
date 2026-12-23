@@ -94,9 +94,7 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         try assertHeaderPassesContrastAudit("Choose Existing Filament")
         let list = app.collectionViews["mapBarcode.list"]
         let showCreate = app.buttons["mapBarcode.showCreate"]
-        for _ in 0..<4 where !(showCreate.exists && showCreate.isHittable) {
-            app.swipeUp()
-        }
+        try revealWholly(showCreate, in: list)
         try assertActionMeetsContrastFloor(showCreate, text: "Create New Filament", name: "create-new-filament", icon: true)
         try spoolTap(showCreate)
         try assertHeaderPassesContrastAudit("New Filament")
@@ -113,11 +111,11 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
         try spoolTap(filamentName)
         filamentName.typeText("Contrast check\n")
         let create = app.buttons["mapBarcode.create"]
-        for _ in 0..<4 where !create.isHittable { list.swipeUp() }
+        try revealWholly(create, in: list)
         XCTAssertTrue(create.isEnabled, "Create is measured enabled")
         try assertActionMeetsContrastFloor(create, text: "Create and Add Spool", name: "create", icon: true)
         let chooseExisting = app.buttons["Choose Existing Instead"]
-        for _ in 0..<4 where !chooseExisting.isHittable { list.swipeUp() }
+        try revealWholly(chooseExisting, in: list)
         try assertActionMeetsContrastFloor(chooseExisting, text: "Choose Existing Instead", name: "choose-existing-instead")
 
         try spoolTap(chooseExisting)
@@ -130,14 +128,55 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
             try spoolTap(app.buttons[option].firstMatch)
         }
         let addSpool = app.buttons["mapBarcode.addSpool"]
-        for _ in 0..<3 where !addSpool.isHittable { list.swipeUp() }
+        try revealWholly(addSpool, in: list)
         try assertActionMeetsContrastFloor(addSpool, text: "Add Spool", name: "add-spool", icon: true)
         try spoolTap(addSpool)
         let retry = app.buttons["mapBarcode.retry"]
-        // Retry can appear above the viewport; reveal it before the hittable check.
+        // Retry can appear above the viewport; wait for it, then reveal it.
         XCTAssertTrue(retry.waitForExistence(timeout: 10), "Retry appears after the alias-save fault")
-        for _ in 0..<4 where !retry.isHittable { list.swipeDown() }
+        try revealWholly(retry, in: list)
         try assertActionMeetsContrastFloor(retry, text: "Retry", name: "retry", icon: true)
+    }
+
+    /// Scrolls a row until all of it lies in the list's visible area: below the
+    /// sheet's navigation bar, above the keyboard and inside the sheet. A partly
+    /// clipped row is still hittable, but its pixels can't be measured.
+    private func revealWholly(_ row: XCUIElement, in list: XCUIElement) throws {
+        var swipes = 0
+        while !row.exists && swipes < 4 { list.swipeUp(); swipes += 1 }
+        XCTAssertTrue(row.waitForExistence(timeout: 2), "\(row.label) must exist before it is revealed")
+        var nudges = 0
+        while nudges < 8 && row.exists && !isWhollyVisible(row, in: list) {
+            nudges += 1
+            let area = visibleArea(of: list)
+            let step = min(160, area.height / 3)
+            let start = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: area.midX, dy: area.midY))
+            let below = row.frame.maxY > area.maxY
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: below ? -step : step)))
+        }
+        XCTAssertTrue(
+            isWhollyVisible(row, in: list),
+            "\(row.label) frame \(row.frame) must lie wholly in the list's visible area \(visibleArea(of: list))"
+        )
+    }
+
+    private func visibleArea(of list: XCUIElement) -> CGRect {
+        var area = list.frame.intersection(app.windows.firstMatch.frame)
+        let navigation = app.navigationBars["Remember Code"]
+        if navigation.exists, navigation.frame.maxY > area.minY {
+            let top = navigation.frame.maxY
+            area = CGRect(x: area.minX, y: top, width: area.width, height: max(0, area.maxY - top))
+        }
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists, keyboard.frame.minY < area.maxY {
+            area.size.height = max(0, keyboard.frame.minY - area.minY)
+        }
+        return area
+    }
+
+    private func isWhollyVisible(_ row: XCUIElement, in list: XCUIElement) -> Bool {
+        row.exists && row.isHittable && visibleArea(of: list).insetBy(dx: -0.5, dy: -0.5).contains(row.frame)
     }
 
     /// The rendered glyphs clear 4.5:1 and the native audit reports neither the
