@@ -113,8 +113,7 @@ export function TemperatureArcGauge({
     return (
       <li className="shrink-0 rounded-sm bg-pf-bg-2 px-1.5 text-[11px] leading-4 text-pf-text-secondary" title={description}>
         <span className="sr-only">{description}</span>
-        <span aria-hidden="true">{telemetry.label} <strong className="font-medium tabular-nums">{value === null ? '—' : `${value}°`}</strong>
-          {telemetry.state === 'stale' && ` · ${stateLabel}`}
+        <span aria-hidden="true">{telemetry.label} <strong className={clsx('font-medium tabular-nums', telemetry.state === 'stale' && 'italic text-pf-text-secondary')}>{value === null ? '—' : `${value}°`}</strong>
         </span>
       </li>
     );
@@ -186,8 +185,12 @@ export function TemperatureArcGauge({
         )}
       </span>
       <span aria-hidden="true" className={clsx('inline-flex max-w-full items-center gap-1 truncate text-[11px]', STATE_TEXT[telemetry.state])}>
-        {STATE_GLYPHS[telemetry.state] && value !== null && <span className="text-[0.75em]">{STATE_GLYPHS[telemetry.state]}</span>}
-        <span className="truncate">{stateLabel}</span>
+        {/* Stale readings show no visible age or staleness text; the italic value and grey arc mark them.
+            A non-breaking space keeps the row height so neighbouring gauges stay aligned. */}
+        {telemetry.state === 'stale' ? '\u00a0' : <>
+          {STATE_GLYPHS[telemetry.state] && value !== null && <span className="text-[0.75em]">{STATE_GLYPHS[telemetry.state]}</span>}
+          <span className="truncate">{stateLabel}</span>
+        </>}
       </span>
     </div>
   );

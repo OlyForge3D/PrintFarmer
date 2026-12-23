@@ -345,6 +345,10 @@ describe('PrinterFocusView', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  /** Text a sighted user sees: the gauge's aria-hidden visuals, excluding the screen-reader description. */
+  const visibleText = (el: HTMLElement) =>
+    [...el.querySelectorAll(':scope > [aria-hidden="true"]')].map(n => n.textContent ?? '').join(' ');
+
   it('distinguishes undated, old and freshly reported scalars without adding them to history', () => {
     vi.useFakeTimers();
     try {
@@ -356,7 +360,8 @@ describe('PrinterFocusView', () => {
       const { rerender } = render(<ScalarFocus p={undated} />, { wrapper: Wrapper });
       const hotend = screen.getByTestId('temperature-gauge-nozzle');
       expect(hotend).toHaveTextContent('247.8 degrees Celsius, stale');
-      expect(hotend).not.toHaveTextContent('age unknown');
+      expect(visibleText(hotend)).not.toMatch(/stale|age|ago/);
+      expect(visibleText(hotend)).toContain('247.8°');
       expect(hotend.querySelector('line')).toBeNull();
       const measuredAt = new Date().toISOString();
       const fresh = { ...printer, hotendObservedAtUtc: measuredAt, bedObservedAtUtc: measuredAt, bedTarget: 0 };
@@ -366,6 +371,7 @@ describe('PrinterFocusView', () => {
       expect(screen.getByTestId('temperature-gauge-bed')).toHaveTextContent('80.4 degrees Celsius, target 0.0, cooling');
       act(() => vi.advanceTimersByTime(40_000));
       expect(hotend).toHaveTextContent('247.8 degrees Celsius, stale · 40s ago');
+      expect(visibleText(hotend)).not.toMatch(/stale|age|ago/);
       expect(hotend.querySelector('line')).toBeNull();
       rerender(<ScalarFocus p={{ ...fresh, hotendObservedAtUtc: new Date().toISOString(), hotendTemp: 248, hotendTarget: 248.2 }} />);
       expect(hotend).toHaveTextContent('248.0 degrees Celsius, target 248.2, at temp');
