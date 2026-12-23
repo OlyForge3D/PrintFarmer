@@ -112,6 +112,27 @@ test('diagnostic collector changes exercise the real XCUI setup and cleanup with
   ]);
 });
 
+test('resolver test changes allocate the iPhone job that runs the full resolver self-tests', () => {
+  const resolver = workflow.jobs['xcui-shards'].steps.find(step =>
+    step.run?.includes('scripts/ci/test-resolve-ios-simulator.sh'));
+  const key = resolver?.if?.match(/matrix\.key == '([^']+)'/)?.[1];
+  assert.ok(key);
+  const plan = select('scripts/ci/test-resolve-ios-simulator.sh');
+  assert.equal(plan.mode, 'affected');
+  assert.ok(plan.include.some(row => row.key === key));
+});
+
+test('shared print-action types select both Printer Detail and Jobs regressions', () => {
+  const plan = select('mobile/PrintFarmer/Models/PrinterRunActionPresentation.swift');
+  assert.equal(plan.mode, 'affected');
+  for (const family of ['iPhone', 'iPad']) {
+    const suites = plan.include.filter(row => row.family === family).flatMap(suiteNames);
+    assert.ok(suites.includes('PrinterDetailPanelsUITests'));
+    assert.ok(suites.includes('QueueReorderUITests'));
+    assert.equal(suites.includes('JobDetailIPadNavigationUITests'), family === 'iPad');
+  }
+});
+
 test('farm-card and spool-picker changes retain cross-feature coverage on both families', () => {
   const cards = select('mobile/PrintFarmer/Views/Components/PrinterCardView.swift');
   const pickers = select('mobile/PrintFarmer/ViewModels/SpoolPickerViewModel.swift');
@@ -176,7 +197,7 @@ test('non-iOS changes and manual archive qualification allocate no XCUI runners'
     'scripts/docker/compose-templates/x.yml', 'global.json', '.github/dependabot.yml',
     '.github/workflows/consolidated-release.yml', 'compliance/licensing-policy.json', '.squad/config.json',
     'mobile/PrintFarmerTests/Views/PrinterDetailControlsSnapshotTests.swift',
-    'mobile/scripts/tests/test_run_tests.py', 'scripts/ci/test-resolve-ios-simulator.sh',
+    'mobile/scripts/tests/test_run_tests.py',
     '.github/workflows/ci.yml', '.github/workflows/testflight-beta.yml',
   ]) {
     assert.deepEqual(select(path).include, [], path);

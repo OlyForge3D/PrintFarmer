@@ -231,8 +231,14 @@ function hasRunnableFilters(row) {
 }
 
 function ownedSuites(owner) {
-  if (Array.isArray(owner)) return owner;
-  return Object.hasOwn(coverage.features, owner) ? coverage.features[owner] : coverage.areas[owner];
+  const owners = Array.isArray(owner) ? owner : [owner];
+  const resolved = [];
+  for (const name of owners) {
+    const suites = Object.hasOwn(coverage.features, name) ? coverage.features[name] : coverage.areas[name];
+    if (suites === 'full') return 'full';
+    resolved.push(...(suites ?? [name]));
+  }
+  return resolved;
 }
 
 function classify(paths, tests) {
@@ -242,7 +248,9 @@ function classify(paths, tests) {
     if (!isIOSInput(path)) continue;
     if (Object.hasOwn(coverage.paths, path)) {
       const classes = ownedSuites(coverage.paths[path]);
-      if (!Array.isArray(classes)) return { mode: 'full', reason: 'Unresolved path ownership' };
+      if (!Array.isArray(classes) || classes.some(name => !hosted.has(name))) {
+        return { mode: 'full', reason: 'Shared or unresolved path ownership' };
+      }
       for (const name of classes) selected.add(name);
     } else if (path.startsWith(viewRoot)) {
       const area = path.slice(viewRoot.length).split('/')[0];
