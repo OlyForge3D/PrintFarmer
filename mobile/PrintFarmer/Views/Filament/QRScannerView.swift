@@ -107,6 +107,7 @@ struct QRScannerView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .unavailableContentScrollHost()
     }
 }
 

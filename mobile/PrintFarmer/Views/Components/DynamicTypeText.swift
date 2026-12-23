@@ -9,6 +9,9 @@ struct DynamicTypeText: UIViewRepresentable {
     var textStyle: UIFont.TextStyle = .body
     var numberOfLines = 0
     var lineBreakMode: NSLineBreakMode = .byTruncatingTail
+    /// Set on the UILabel itself: SwiftUI accessibility modifiers on this
+    /// representable are not guaranteed to reach it.
+    var accessibilityTraits: UIAccessibilityTraits = .staticText
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
@@ -23,6 +26,7 @@ struct DynamicTypeText: UIViewRepresentable {
     func updateUIView(_ label: UILabel, context: Context) {
         label.text = text
         label.accessibilityLabel = text
+        label.accessibilityTraits = accessibilityTraits
         label.textColor = textColor
         label.textAlignment = alignment
         label.numberOfLines = numberOfLines

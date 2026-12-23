@@ -33,7 +33,7 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
             ("link-nfc-tag", [
                 "--uitesting-add-spool-lifecycle", "--uitesting-sheet-lifecycle", "--uitesting-add-spool-unlinked-nfc"
             ], "scan.nfc", "Link NFC Tag", ["Cancel", "Create spool"]),
-            ("map-barcode", ["--uitesting-scan-code", "4006381333931"], "scan.primary", "Map Barcode", ["Skip"]),
+            ("map-barcode", ["--uitesting-scan-code", "4006381333931"], "scan.primary", "Map Barcode", []),
         ]
         for size in ["AccessibilityXL", "AccessibilityXXXL"] {
             for site in sites {
@@ -57,8 +57,11 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
                     bar, title: site.bar, buttons: site.buttons, in: app, name: "\(site.name)-\(size)"
                 )
                 if site.name == "map-barcode" {
-                    // Skip continues into Barcode Intake, whose title is now inline (#4224).
-                    try spoolTap(bar.buttons["Skip"])
+                    // The sole inline Skip (#4165) continues into Barcode Intake, whose title is now inline (#4224).
+                    let skips = app.buttons.matching(identifier: "mapBarcode.skip")
+                    XCTAssertFalse(bar.buttons["Skip"].exists, "\(size): Skip must leave the bar for the inline Skip")
+                    XCTAssertEqual(skips.count, 1, "\(size): exactly one inline Skip")
+                    try spoolTap(skips.firstMatch)
                     let intake = app.navigationBars["Barcode Intake"]
                     try spoolRequire(intake)
                     assertNavigationBarFits(
@@ -68,6 +71,45 @@ final class ToolbarContrastUITests: ScanInteractionTestCase {
                 }
             }
         }
+    }
+
+    /// Remember Code's section headers must pass the native contrast audit in
+    /// light appearance at the default size, where the system list-header grey
+    /// did not.
+    func testRememberCodeHeadersMeetContrastInLightAppearance() throws {
+        // Remember Code needs the demo intake service, which the App Store
+        // screenshot fixture replaces.
+        relaunchAppForTest(additionalArguments: [
+            "-pf_theme_mode", "light",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+            "--uitesting-scan-code", "X0022Z40I1",
+        ])
+        XCUIDevice.shared.orientation = .portrait
+        try spoolTap(app.buttons["navigation.scan"])
+        try spoolTap(app.buttons["scan.primary"])
+        try spoolRequire(app.navigationBars["Remember Code"])
+        try assertHeaderPassesContrastAudit("Choose Existing Filament")
+        let showCreate = app.buttons["mapBarcode.showCreate"]
+        for _ in 0..<4 where !(showCreate.exists && showCreate.isHittable) {
+            app.swipeUp()
+        }
+        try spoolTap(showCreate)
+        try assertHeaderPassesContrastAudit("New Filament")
+    }
+
+    private func assertHeaderPassesContrastAudit(
+        _ title: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let header = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", title)).firstMatch
+        try spoolRequire(header)
+        var issues: [String] = []
+        try app.performAccessibilityAudit(for: .contrast) { issue in
+            if issue.element?.label.caseInsensitiveCompare(title) == .orderedSame {
+                issues.append(issue.compactDescription)
+            }
+            return true
+        }
+        XCTAssertEqual(issues, [], "\(title) header contrast", file: file, line: line)
     }
 
     /// #4218: ordinary-size cancellation labels on the iOS 27 toolbar must

@@ -407,7 +407,7 @@ enum UITestBootstrap {
         // the demo factory rather than reassigned afterwards.
         let injectedSnapshotStore: (any FarmSnapshotStoring)?
         if mode == .authenticatedColdOfflineShell {
-            injectedSnapshotStore = Self.coldOfflineSnapshotStore(registry: registry)
+            injectedSnapshotStore = Self.coldOfflineSnapshotStore(registry: registry, fleet: DemoUnavailableContent.cachedFleet(in: arguments))
         } else {
             injectedSnapshotStore = nil
         }
@@ -435,7 +435,7 @@ enum UITestBootstrap {
             services = ServiceContainer.demo(
                 serverRegistry: registry,
                 farmSnapshotStore: injectedSnapshotStore
-            )
+            ).installingUnavailableContent(DemoUnavailableContent.facets(in: arguments))
         }
         #else
         services = ServiceContainer.demo(
@@ -2969,14 +2969,14 @@ enum UITestBootstrap {
     static let coldOfflineConfirmedMillis: Int64 = 1_704_067_200_000
 
     /// Builds the stub snapshot store seeded with a present cached fleet for
-    /// the active namespace. `hydrateActive()` returns it verbatim so the
-    /// `DashboardView` renders the cached read-only cards immediately.
-    static func coldOfflineSnapshotStore(registry: ServerRegistry) -> any FarmSnapshotStoring {
+    /// the active namespace (none if `fleet` is nil). `hydrateActive()` returns
+    /// it verbatim so the `DashboardView` renders the cached read-only cards immediately.
+    static func coldOfflineSnapshotStore(registry: ServerRegistry, fleet: [Printer]? = DemoData.printers) -> any FarmSnapshotStoring {
         let serverID = registry.activeServer?.id ?? UUID()
         let namespace = FarmSnapshotNamespace(serverID: serverID, userID: DemoData.demoUserID)
         let envelope = FarmSnapshotEnvelope(
             namespace: namespace,
-            printers: DemoData.printers,
+            printers: fleet ?? [],
             pendingReadyPrinterIDs: [],
             lastUpdatedAtMillis: coldOfflineConfirmedMillis
         )
@@ -2987,7 +2987,7 @@ enum UITestBootstrap {
             token: 1
         )
         return UITestColdOfflineSnapshotStore(
-            hydration: .snapshot(envelope),
+            hydration: fleet == nil ? .absent : .snapshot(envelope),
             session: session
         )
     }

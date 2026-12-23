@@ -83,6 +83,7 @@ struct DashboardView: View {
                 retryTask = Task { await viewModel.loadDashboard() }
             }
         }
+        .unavailableContentScrollHost()
     }
 
     private var coldOfflineShell: some View {
@@ -103,10 +104,10 @@ struct DashboardView: View {
                     )
                     .accessibilityIdentifier("farm-cached-empty-state")
                 } else {
-                    farmCardsGrid
+                    // On the grid alone: on the Group it overrides the identifier above.
+                    farmCardsGrid.accessibilityIdentifier("cold-offline-shell")
                 }
             }
-            .accessibilityIdentifier("cold-offline-shell")
         }
     }
 
@@ -122,6 +123,7 @@ struct DashboardView: View {
                     retryTask = Task { await viewModel.loadDashboard() }
                 }
             }
+            .unavailableContentScrollHost()
         }
         .accessibilityIdentifier("farm-absent-state")
     }

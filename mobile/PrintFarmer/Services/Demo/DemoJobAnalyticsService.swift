@@ -4,9 +4,11 @@ import Foundation
 
 final class DemoJobAnalyticsService: JobAnalyticsServiceProtocol, @unchecked Sendable {
     private let fixtureDate: Date?
+    private let unavailableContent: Set<DemoUnavailableContent>
 
-    init(fixtureDate: Date? = nil) {
+    init(fixtureDate: Date? = nil, unavailableContent: Set<DemoUnavailableContent> = []) {
         self.fixtureDate = fixtureDate
+        self.unavailableContent = unavailableContent
     }
 
     func getQueuedJobs(filterStatus: String?, filterModel: String?, filterMaterial: String?,
@@ -91,6 +93,7 @@ final class DemoJobAnalyticsService: JobAnalyticsServiceProtocol, @unchecked Sen
                               materialType: "PLA", estimatedFilamentUsageGrams: 42.5,
                               failureReason: "Thermal runaway detected"),
         ]
+        if unavailableContent.contains(.jobsEmpty) { entries = [] }
 
         if let statuses {
             let requestedStatuses = Set(statuses.split(separator: ",").map {

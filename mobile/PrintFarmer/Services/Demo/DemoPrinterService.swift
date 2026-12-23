@@ -8,6 +8,10 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
     /// (#817) to force a canonical load failure so the cached read-only shell
     /// persists. Non-Farm demo behavior is unaffected.
     private let listError: Error?
+    /// UI tests only: asked on every `list(...)`; an error it returns is thrown.
+    private var listFailure: (@Sendable () -> Error?)?
+    /// UI tests only: when set, `get(id:)` throws it.
+    private var detailError: Error?
     private let snapshots: [UUID: Data]
     private let statusOverrides: [UUID: PrinterStatusDetail]
     private let currentJobThumbnails: [UUID: Data]
@@ -56,6 +60,19 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
         self.detailsOverrides = detailsOverrides
     }
 
+    /// UI-test constructor: `list(...)` returns `printers` until `listFailure`
+    /// returns an error, then throws it.
+    convenience init(printers: [Printer], listFailure: @escaping @Sendable () -> Error?) {
+        self.init(printers: printers)
+        self.listFailure = listFailure
+    }
+
+    /// UI-test constructor: `get(id:)` throws `detailError`.
+    convenience init(printers: [Printer], detailError: Error) {
+        self.init(printers: printers)
+        self.detailError = detailError
+    }
+
     /// UI-test offline constructor (#817): `list(...)` throws `offlineError`
     /// so `DashboardViewModel.loadDashboard()` fails and the cold-offline
     /// cached shell stays read-only/stale.
@@ -69,11 +86,12 @@ final class DemoPrinterService: PrinterServiceProtocol, @unchecked Sendable {
     }
 
     func list(includeDisabled: Bool) async throws -> [Printer] {
-        if let listError { throw listError }
+        if let error = listError ?? listFailure?() { throw error }
         return printers
     }
 
     func get(id: UUID) async throws -> Printer {
+        if let detailError { throw detailError }
         guard let printer = printers.first(where: { $0.id == id }) else {
             throw ServiceError.notImplemented("Printer not found in demo data")
         }
