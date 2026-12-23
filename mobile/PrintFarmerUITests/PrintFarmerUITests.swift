@@ -2046,8 +2046,9 @@ final class UIWaitBudgetTests: XCTestCase {
         )
     }
 
-    /// Every launch and relaunch must go through the harness entry points, so
-    /// none can start the app with asynchronous AttributeGraph layouts (#3035).
+    /// Every launch, relaunch and activation must go through the harness entry
+    /// points, so none can start the app with asynchronous AttributeGraph
+    /// layouts (#3035).
     /// A lexical guard, not a parser: it strips comments and tolerates
     /// whitespace and line breaks, but not string literals that mimic calls.
     /// Other apps, such as SpringBoard, are built by bundle identifier and never
@@ -2093,7 +2094,9 @@ final class UIWaitBudgetTests: XCTestCase {
             launches += try Self.locations(of: Self.rawLaunch, in: code, file: source)
             applicationConstructions += try Self.locations(of: Self.rawApplication, in: code, file: source)
         }
-        XCTAssertEqual(launches, [], "Launch through launchForPrintFarmerUITest")
+        XCTAssertEqual(
+            launches, [], "Launch through launchForPrintFarmerUITest and activate through activateForPrintFarmerUITest"
+        )
         XCTAssertEqual(applicationConstructions.count, 1, "Construct apps with printFarmerUITest: \(applicationConstructions)")
     }
 
@@ -2264,7 +2267,9 @@ final class QueryTimeoutDiagnosticUITests: PrintFarmerUITestCase {
 
 /// Environment every PrintFarmer UI-test launch carries. Create apps with
 /// `XCUIApplication.printFarmerUITest(arguments:)` and launch them with
-/// `launchForPrintFarmerUITest()`, so no launch or relaunch can drop a key.
+/// `launchForPrintFarmerUITest()` or activate them with
+/// `activateForPrintFarmerUITest()`, so no launch, relaunch or activation can
+/// drop a key.
 enum UITestLaunchEnvironment {
     /// `AG_ASYNC_LAYOUTS=0` (#3035). iOS 26 AttributeGraph builds type layouts
     /// on a low-priority queue and compares values as unequal until they exist.
@@ -2304,6 +2309,18 @@ extension XCUIApplication {
         }
         willLaunch()
         launch()
+    }
+
+    /// The only activation entry point for PrintFarmer UI tests. `activate()`
+    /// launches the app when it is not running, so it carries the same guard
+    /// as `launchForPrintFarmerUITest()`.
+    func activateForPrintFarmerUITest(file: StaticString = #filePath, line: UInt = #line) {
+        let mismatches = UITestLaunchEnvironment.mismatches(in: launchEnvironment)
+        guard mismatches.isEmpty else {
+            XCTFail("UI-test activation is missing harness environment \(mismatches)", file: file, line: line)
+            return
+        }
+        activate()
     }
 }
 

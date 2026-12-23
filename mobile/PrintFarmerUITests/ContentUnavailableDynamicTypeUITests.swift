@@ -442,7 +442,7 @@ private extension PrintFarmerUITestCase {
         openTab("tab.farm")
         XCTAssertTrue(app.staticTexts["No Printers"].waitForExistence(timeout: 10), "The live Farm starts empty")
         XCUIDevice.shared.press(.home)
-        app.activate()
+        app.activateForPrintFarmerUITest()
         assertErrorState()
     }
 
