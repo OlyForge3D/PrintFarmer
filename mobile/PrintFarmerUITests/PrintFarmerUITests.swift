@@ -2058,6 +2058,20 @@ final class UIWaitBudgetTests: XCTestCase {
         XCTAssertFalse(willLaunchRan, "willLaunch must not run once the guard fails")
     }
 
+    /// Activation refuses an app that is not running, rather than letting
+    /// `activate()` relaunch it outside the launch path.
+    func testActivationRefusesAnAppThatIsNotRunning() {
+        let app = XCUIApplication.printFarmerUITest(arguments: ["--uitesting"])
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning, "The terminated app must start notRunning")
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { $0.compactDescription.contains("UI-test activation would relaunch a terminated app") }
+        XCTExpectFailure("Activation refuses a terminated app", options: options) {
+            app.activateForPrintFarmerUITest()
+        }
+        XCTAssertEqual(app.state, .notRunning, "The refused activation must not relaunch the app")
+    }
+
     func testLaunchGuardRejectsEnvironmentWithoutSynchronousLayouts() {
         XCTAssertEqual(UITestLaunchEnvironment.mismatches(in: [:]), ["AG_ASYNC_LAYOUTS", "PFARM_UI_TESTING"])
         XCTAssertEqual(
