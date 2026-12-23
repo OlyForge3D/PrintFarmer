@@ -339,7 +339,9 @@ describe('PrinterFocusView', () => {
       expect(screen.getByText('The graph starts with the next reading.')).toBeVisible();
       rerender(<LiveFocus p={{ ...observed, sensors: [{ ...tool, lastUpdated: new Date().toISOString() }] }} />);
       expect(gauge()).not.toHaveAttribute('data-temperature-state', 'stale');
-      expect(screen.getByRole('heading', { name: 'Last 40 seconds' })).toBeVisible();
+      // Two readings 40 s apart are separated by a gap, so neither is drawn: no line can be plotted yet.
+      expect(screen.getByText('The graph starts with the next reading.')).toBeVisible();
+      expect(screen.queryByRole('img', { name: /Hotend/ })).not.toBeInTheDocument();
       unmount();
     } finally { vi.useRealTimers(); }
   });

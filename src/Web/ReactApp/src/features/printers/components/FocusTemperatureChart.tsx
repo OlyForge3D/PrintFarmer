@@ -310,10 +310,10 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
         {model.gaps.map(band)}
         {model.series.map(series => (
           <g key={series.id} data-series={series.id} className={tone(series)}>
-            {series.measured.map(run => run.length > 1
-              ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
+            {series.measured.filter(run => run.length > 1).map(run => (
+              <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
                 strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} />
-              : <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
+            ))}
           </g>
         ))}
         {guide !== null && <line data-testid="chart-guide" x1={guide} x2={guide} y1={top} y2={bottom} stroke="currentColor" className="text-pf-text-secondary" />}

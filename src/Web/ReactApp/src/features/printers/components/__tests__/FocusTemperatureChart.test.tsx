@@ -66,6 +66,20 @@ describe('FocusTemperatureChart', () => {
     }
   });
 
+  it('never draws a lone reading between gaps, and falls back to the waiting message when no line can be drawn', () => {
+    const lone = [0, 5, 9].map(minute => sample('heater_bed', t0 + minute * 60_000, 60, 60, true));
+    const { container, unmount } = chart(buildFocusChart({ sensors: [hotend, bed], live: [...run([hotend], { extruder: [215, 215] }), ...lone] }));
+    expect(screen.getByRole('img')).toBeVisible();
+    expect(container.querySelector('[data-series="extruder"] path')).not.toBeNull();
+    expect(container.querySelector('[data-series="heater_bed"] path')).toBeNull();
+    expect(container.querySelector('svg[role="img"] circle')).toBeNull();
+    unmount();
+    chart(buildFocusChart({ sensors: [bed], live: lone }));
+    expect(screen.getByRole('status')).toHaveTextContent('The graph starts with the next reading.');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View recorded readings' })).toBeVisible();
+  });
+
   it('plots measurements only and names every sensor, stalled or not, in a legend below the plot', () => {
     const live = [
       ...run([hotend, bed], { extruder: [248, 250], heater_bed: [80, 80] }),

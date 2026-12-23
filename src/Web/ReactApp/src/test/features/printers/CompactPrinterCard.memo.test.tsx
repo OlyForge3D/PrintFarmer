@@ -397,7 +397,7 @@ describe('compact fleet telemetry and layout', () => {
     expect(screen.getByRole('article')).not.toHaveTextContent(/81°|214°|111°|T0|T1/);
   });
 
-  it('draws extra nozzles as gauges like the active one, beside it, with the same stale treatment', () => {
+  it('draws extra nozzles on their own row of gauges like the active one, with the same stale treatment', () => {
     rendering({ ...printer({ state: 'Printing', progress: 13, activeExtruderId: null, hotendTemp: 111, bedTemp: 60,
       sensors: [81, 214].map((value, i) => ({
         id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true,
@@ -406,8 +406,12 @@ describe('compact fleet telemetry and layout', () => {
       })) }) });
     expect(screen.queryByRole('list', { name: 'Additional nozzle readings' })).not.toBeInTheDocument();
     const row = screen.getByTestId('temperature-gauge-nozzle').parentElement!;
-    expect([...row.children].map(gauge => gauge.getAttribute('data-testid'))).toEqual([
-      'temperature-gauge-nozzle', 'temperature-gauge-other-nozzle', 'temperature-gauge-other-nozzle', 'temperature-gauge-bed']);
+    const extras = screen.getAllByTestId('temperature-gauge-other-nozzle')[0].parentElement!;
+    expect([...row.children].map(gauge => gauge.getAttribute('data-testid'))).toEqual(['temperature-gauge-nozzle', 'temperature-gauge-bed']);
+    expect([...extras.children].map(gauge => gauge.getAttribute('data-testid'))).toEqual(['temperature-gauge-other-nozzle', 'temperature-gauge-other-nozzle']);
+    expect(extras).not.toBe(row);
+    // The card grows for the extra row rather than squeezing every label.
+    expect(screen.getByRole('article')).toHaveClass('h-[364px]');
     const [fresh, stale] = screen.getAllByTestId('temperature-gauge-other-nozzle');
     expect(fresh.className).toBe(screen.getByTestId('temperature-gauge-nozzle').className);
     expect(fresh.querySelector('svg')!.getAttribute('class')).toBe(stale.querySelector('svg')!.getAttribute('class'));
@@ -416,7 +420,7 @@ describe('compact fleet telemetry and layout', () => {
     expect(visibleText(stale)).toMatch(/^T1\s+214°\s*$/);
     expect(stale.querySelector('svg + span')).toHaveClass('italic');
     // One continuous track on every gauge, live or stale: a dash pattern with round caps reads as a chain of dots.
-    for (const gauge of row.children) {
+    for (const gauge of [...row.children, ...extras.children]) {
       const track = gauge.querySelector('[data-arc="track"]')!;
       expect(track).toHaveAttribute('stroke-linecap', 'round');
       expect(track).not.toHaveAttribute('stroke-dasharray');

@@ -115,7 +115,9 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   ].filter(Boolean).join(' · ') : '';
   return (
     <article data-pf-card data-card-state={state.kind} className={clsx(
-      'relative grid h-[292px] w-full min-w-0 grid-rows-[48px_minmax(0,1fr)_56px] rounded-lg border bg-pf-card shadow-sm',
+      'relative grid w-full min-w-0 grid-rows-[48px_minmax(0,1fr)_56px] rounded-lg border bg-pf-card shadow-sm',
+      // A second row of nozzle gauges needs room of its own, so multi-tool cards grow instead of truncating labels.
+      otherNozzles.length ? 'h-[364px]' : 'h-[292px]',
       offline ? 'border-pf-warning/60' : disabled ? 'border-dashed border-pf-border-strong' : 'border-pf-border',
     )}>
       <header className={clsx('flex min-w-0 items-center gap-0.5 rounded-t-lg pr-1', state.headerClassName)}>
@@ -159,14 +161,15 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
           </div>
           <div className="flex min-w-0 flex-col justify-center border-t border-pf-border">
             <div className="grid auto-cols-fr grid-flow-col items-center">
-              {gauges.flatMap((g, i) => [
-                <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />,
-                // Additional nozzles sit beside the active one and look exactly like it.
-                ...(i === gauges.findIndex(n => n.kind === 'Nozzle') ? otherNozzles.map(o =>
-                  <TemperatureArcGauge key={o.id} telemetry={o} now={now} size="dense" testId="temperature-gauge-other-nozzle" />) : []),
-              ])}
+              {gauges.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size={otherNozzles.length ? 'dense' : 'card'} unavailableLabel={disabled ? 'not monitored' : undefined} />)}
               {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
             </div>
+            {otherNozzles.length > 0 && (
+              // Additional nozzles get their own row of gauges that look exactly like the active one.
+              <div className="mt-1 grid auto-cols-fr grid-flow-col items-center">
+                {otherNozzles.map(o => <TemperatureArcGauge key={o.id} telemetry={o} now={now} size="dense" testId="temperature-gauge-other-nozzle" />)}
+              </div>
+            )}
           </div>
         </div>
       )}

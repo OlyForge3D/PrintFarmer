@@ -224,7 +224,8 @@ export function buildFocusChart({ sensors, stored, live, disconnectedAt = [] }: 
   }
   const start = Math.min(...series.map(item => item.measured[0][0].at));
   const source = usedStored ? 'Printer history' : 'This page';
-  if (series.every(item => item.points.filter(point => point.temperature !== null).length <= 1) || start === end) {
+  // Nothing to draw until some sensor has two connected readings; a lone reading between gaps is never plotted.
+  if (series.every(item => item.measured.every(run => run.length < 2)) || start === end) {
     return { mode: 'first', title: 'Temperature history', series, start: end, end, gaps: [], source };
   }
   const gaps = sharedGaps(series).map(gap => ({
