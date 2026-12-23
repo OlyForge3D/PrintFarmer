@@ -75,11 +75,13 @@ test('a Scan view change packs affected suites into one job per family and leave
   }
 });
 
-test('Unknown Barcode changes select the toolbar contrast regression for both families', () => {
+test('Unknown Barcode changes select contrast and accessibility regressions for both families', () => {
   const { mode, include } = select('mobile/PrintFarmer/Views/Filament/UnknownBarcodeView.swift');
   assert.equal(mode, 'affected');
-  assert.deepEqual(include.filter(row => suiteNames(row).includes('ToolbarContrastUITests')).map(row => row.family),
-    ['iPhone', 'iPad']);
+  assert.ok(include.length < 8);
+  for (const suite of ['ToolbarContrastUITests', 'ContentUnavailableDynamicTypeUITests']) {
+    assert.deepEqual(include.filter(row => suiteNames(row).includes(suite)).map(row => row.family), ['iPhone', 'iPad']);
+  }
 });
 
 test('feature-owned models and edited tests accumulate coverage without making unit fixtures run XCUI', () => {
@@ -97,6 +99,7 @@ test('feature-owned models and edited tests accumulate coverage without making u
   for (const family of ['iPhone', 'iPad']) {
     const suites = detail.include.filter(row => row.family === family).flatMap(suiteNames);
     assert.ok(suites.includes('PrinterDetailPanelsUITests'));
+    assert.ok(suites.includes('ContentUnavailableDynamicTypeUITests'));
     assert.ok(!suites.includes('ScanStationUITests'));
   }
 });
@@ -107,6 +110,21 @@ test('diagnostic collector changes exercise the real XCUI setup and cleanup with
     ['iPhone', ['OperatorShellUITests', 'UIWaitBudgetTests']],
     ['iPad', ['OperatorShellUITests', 'UIWaitBudgetTests']],
   ]);
+});
+
+test('farm-card and spool-picker changes retain cross-feature coverage on both families', () => {
+  const cards = select('mobile/PrintFarmer/Views/Components/PrinterCardView.swift');
+  const pickers = select('mobile/PrintFarmer/ViewModels/SpoolPickerViewModel.swift');
+  for (const [plan, suite] of [[cards, 'Issue3259MockupNormalUITests'], [pickers, 'PrinterDetailPanelsUITests']]) {
+    assert.equal(plan.mode, 'affected');
+    assert.ok(plan.include.length < 8);
+    const rows = plan.include.filter(row => suiteNames(row).includes(suite));
+    assert.deepEqual(rows.map(row => row.family), ['iPhone', 'iPad']);
+    if (plan === cards) {
+      for (const row of rows) assert.match(row.selectors,
+        /-skip-testing:PrintFarmerUITests\/Issue3259MockupNormalUITests\/testCaptureApprovedScreensAtNormalTextSize/);
+    }
+  }
 });
 
 test('every class in a changed UI test file runs on its supported families, including secondary classes', () => {
@@ -179,6 +197,7 @@ test('no-impact is explicit; missing, malformed, or unrunnable planner outputs f
     ['', ''], ['true', 'bad JSON'], ['true', '{"include":[]}'], ['false', JSON.stringify({ include })],
     ['true', JSON.stringify({ include: [{ key: 'iphone-1', family: 'iPhone', shard: 1 }] })],
     ['true', single({ ...dedicated, barcode: false, barocde: true })],
+    ['true', single({ ...include[0], barocde: true })],
     ...[
       '   ', '-skip-testing:PrintFarmerUITests/ScanStationUITests',
       '-only-testing:OtherTarget/ScanStationUITests', '-only-testing:PrintFarmerUITests/ScanStationUITests\n',

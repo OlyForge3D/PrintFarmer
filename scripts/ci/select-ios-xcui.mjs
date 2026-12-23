@@ -23,6 +23,7 @@ export const dedicatedSteps = {
   ContentUnavailableDynamicTypeUITests: 'contentUnavailable',
 };
 const dedicatedFlags = Object.values(dedicatedSteps);
+const matrixKeys = new Set(['key', 'family', 'shard', 'device_preference', 'selectors', ...dedicatedFlags]);
 const families = {
   iPhone: 'iPhone 15,iPhone 16,iPhone 17,iPhone 17 Pro,iPhone 17e',
   iPad: 'iPad Pro 13-inch (M5),iPad Pro 11-inch (M5),iPad Air 13-inch (M4),iPad Air 11-inch (M4),iPad (A16),iPad mini (A17 Pro)',
@@ -210,7 +211,8 @@ export function verifyHandoff(run, matrix) {
 }
 
 function hasRunnableFilters(row) {
-  if (!Object.hasOwn(families, row.family) || !Number.isInteger(row.shard) || row.shard < 1 ||
+  if (!row || Object.keys(row).some(key => !matrixKeys.has(key)) ||
+      !Object.hasOwn(families, row.family) || !Number.isInteger(row.shard) || row.shard < 1 ||
       row.key !== `${row.family.toLowerCase()}-${row.shard}` || row.device_preference !== families[row.family] ||
       typeof row.selectors !== 'string' || dedicatedFlags.some(flag => typeof row[flag] !== 'boolean')) return false;
   if (!row.selectors) return dedicatedFlags.some(flag => row[flag]);

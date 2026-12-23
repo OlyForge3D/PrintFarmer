@@ -3,7 +3,7 @@
     "Auth": ["LoginFlowUITests", "OnboardingAdvancesToLoginUITests", "ColdOfflineShellUITests", "OperatorShellUITests"],
     "Components": "full",
     "Dashboard": ["OperatorShellUITests", "ColdOfflineShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests"],
-    "Filament": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "PrinterListUITests", "FilamentCoverageUITests", "RootTitleAlignmentLargeTypeUITests", "SheetLifecycleInteractionUITests", "Issue3259ControlIdleAccessibilityUITests", "OperatorShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "ToolbarContrastUITests"],
+    "Filament": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "PrinterListUITests", "FilamentCoverageUITests", "RootTitleAlignmentLargeTypeUITests", "SheetLifecycleInteractionUITests", "Issue3259ControlIdleAccessibilityUITests", "OperatorShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "ToolbarContrastUITests", "PrinterDetailPanelsUITests"],
     "Jobs": ["QueueReorderUITests", "QueueRecentFailuresAccessibilityUITests", "JobDetailIPadNavigationUITests", "OperatorShellUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "Issue3259MockupNormalUITests"],
     "Maintenance": "full",
     "Notifications": ["OperatorShellUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests"],
@@ -13,9 +13,9 @@
     "Settings": "full"
   },
   "features": {
-    "Barcode": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "ToolbarContrastUITests", "SheetLifecycleInteractionUITests"],
-    "FarmList": ["PrinterListUITests", "PrinterCardFailureUITests", "FarmSearchTapUITests", "FarmScrollControlUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests", "OperatorShellUITests", "ColdOfflineShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests"],
-    "PrinterDetail": ["PrinterListUITests", "PrinterDetailPanelsUITests", "PrinterDetailHeaderUITests", "FarmScrollControlUITests", "Issue3259MockupNormalUITests", "Issue3259ControlIdleUITests", "Issue3259ControlIdleAccessibilityUITests", "Issue3484MissingRuntimeFactorsUITests", "Issue3496TuneSensorsUITests", "Issue3496SnapshotCameraLayoutUITests", "Issue3496MjpegCameraLayoutUITests", "SheetLifecycleInteractionUITests"],
+    "Barcode": ["BarcodeIntakeMeasurementUITests", "ScanSpoolLifecycleUITests", "ScanStationUITests", "ToolbarContrastUITests", "SheetLifecycleInteractionUITests", "ContentUnavailableDynamicTypeUITests"],
+    "FarmList": ["PrinterListUITests", "PrinterCardFailureUITests", "FarmSearchTapUITests", "FarmScrollControlUITests", "RootTitleAlignmentUITests", "RootTitleAlignmentLargeTypeUITests", "RootTitleAlignmentColdOfflineUITests", "OperatorShellUITests", "ColdOfflineShellUITests", "ContentUnavailableDynamicTypeUITests", "EmptyContentDynamicTypeUITests", "FailedContentDynamicTypeUITests", "Issue3259MockupNormalUITests"],
+    "PrinterDetail": ["PrinterListUITests", "PrinterDetailPanelsUITests", "PrinterDetailHeaderUITests", "FarmScrollControlUITests", "Issue3259MockupNormalUITests", "Issue3259ControlIdleUITests", "Issue3259ControlIdleAccessibilityUITests", "Issue3484MissingRuntimeFactorsUITests", "Issue3496TuneSensorsUITests", "Issue3496SnapshotCameraLayoutUITests", "Issue3496MjpegCameraLayoutUITests", "SheetLifecycleInteractionUITests", "ContentUnavailableDynamicTypeUITests"],
     "RunnerSmoke": ["OperatorShellUITests", "UIWaitBudgetTests"]
   },
   "paths": {
