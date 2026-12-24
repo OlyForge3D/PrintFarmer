@@ -212,8 +212,8 @@ public sealed class MoonrakerEmulatorSeeder(
                 tracked.Name = seed.Name;
                 tracked.ServerUrl = seed.ServerUrl;
                 tracked.OriginalServerUrl = seed.ServerUrl;
-                tracked.BackendPort = 7125;
-                tracked.FrontendPort = 7125;
+                tracked.BackendPort = MoonrakerPort(seed.ServerUrl);
+                tracked.FrontendPort = MoonrakerPort(seed.ServerUrl);
                 tracked.Backend = (int)PrinterBackend.Moonraker;
                 tracked.IsEnabled = seed.IsEnabled;
                 tracked.DispatchState =
@@ -239,8 +239,8 @@ public sealed class MoonrakerEmulatorSeeder(
                     Name = seed.Name,
                     ServerUrl = seed.ServerUrl,
                     OriginalServerUrl = seed.ServerUrl,
-                    BackendPort = 7125,
-                    FrontendPort = 7125,
+                    BackendPort = MoonrakerPort(seed.ServerUrl),
+                    FrontendPort = MoonrakerPort(seed.ServerUrl),
                     Backend = (int)PrinterBackend.Moonraker,
                     IsEnabled = seed.IsEnabled,
                     ManufacturerId = manufacturerId,
@@ -284,6 +284,15 @@ public sealed class MoonrakerEmulatorSeeder(
             "Seeded {Count} deterministic Moonraker emulator printers",
             settings.Printers.Count);
         return true;
+    }
+
+    // An explicit port in the seeded URL is authoritative, so a remapped local emulator is not mistaken for
+    // another stack's emulator on 7125. Without one, Moonraker's default applies. Uri cannot distinguish an
+    // explicit scheme default (":80") from no port, so that case also falls back to 7125.
+    private static int MoonrakerPort(string serverUrl)
+    {
+        Uri uri = new(serverUrl);
+        return uri.IsDefaultPort ? 7125 : uri.Port;
     }
 
     private static bool IsDeterministicDiscoveryFixture(Printer printer) =>
