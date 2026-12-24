@@ -1,12 +1,14 @@
 # PrintFarmer Catalog Manifest
 # This file tracks catalog version and file checksums for update detection.
 # The SHA256 hashes are used to determine which files have changed between versions.
-version: "2026.12.11.1"
-lastUpdated: "2026-12-11"
+# Each sha256 is the SHA-256 of the file with CRLF normalized to LF. CatalogManifestIntegrityTests
+# fails when a hash drifts from its file, except for the deliberate holds listed in that test.
+version: "2026.12.24.1"
+lastUpdated: "2026-12-24"
 files:
   manufacturers:
     path: "manufacturers.yaml"
-    sha256: "1d0000064e3341ca41abf5c91bfb70965e64c64f5e0f123118fed7d94f3a795a"
+    sha256: "c48b56d44f3a0e04e613c450e124f5e6d69703cae206ca9f49398f5cd2732bcf"
   printer-models:
     path: "printer-models.yaml"
     sha256: "471411d0a7e81a52f61fd89c98b8cc87bb6844461efeb45b9776426c33e42faf"
@@ -24,6 +26,8 @@ files:
     sha256: "a399046aebc0fc22e5c77ecb24767f5c068d455e251771c1c517c102c5f5e5ea"
   nozzles:
     path: "components/nozzles.yaml"
+    # Held at the pre-#1834 hash (issue #4044). The current file uses nozzleType Diamond, which
+    # older app code silently seeds as Brass, so it must not be offered to older deployments.
     sha256: "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558"
   maintenance-tasks:
     path: "maintenance-tasks.yaml"
