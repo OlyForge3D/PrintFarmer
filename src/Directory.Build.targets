@@ -2,4 +2,20 @@
   <!-- Generated only by the authorized release consumer. Local builds keep their existing metadata. -->
   <Import Project="$(MSBuildThisFileDirectory)ReleaseIdentity.props"
           Condition="Exists('$(MSBuildThisFileDirectory)ReleaseIdentity.props')" />
+
+  <!-- #3864: SignalR server components come from the Microsoft.AspNetCore.App shared framework.
+       The legacy standalone 1.x packages are obsolete and include versions affected by
+       GHSA-67wp-ghc2-fw2g. NuGetAudit only warns (see Directory.Build.props), so fail the build
+       if any project resolves them directly or transitively. -->
+  <Target Name="BlockLegacySignalRServerPackages" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_LegacySignalRServerAsset Include="@(ResolvedCompileFileDefinitions)"
+                                 Condition="'%(NuGetPackageId)' == 'Microsoft.AspNetCore.SignalR' or '%(NuGetPackageId)' == 'Microsoft.AspNetCore.SignalR.Core' or '%(NuGetPackageId)' == 'Microsoft.AspNetCore.Http.Connections'" />
+      <_LegacySignalRServerAsset Include="@(RuntimeCopyLocalItems)"
+                                 Condition="'%(NuGetPackageId)' == 'Microsoft.AspNetCore.SignalR' or '%(NuGetPackageId)' == 'Microsoft.AspNetCore.SignalR.Core' or '%(NuGetPackageId)' == 'Microsoft.AspNetCore.Http.Connections'" />
+    </ItemGroup>
+    <Error Condition="'@(_LegacySignalRServerAsset)' != ''"
+           Code="PF3864"
+           Text="$(MSBuildProjectName) resolves legacy standalone SignalR server package(s): @(_LegacySignalRServerAsset->'%(NuGetPackageId) %(NuGetPackageVersion)'->Distinct()). Use &lt;FrameworkReference Include=&quot;Microsoft.AspNetCore.App&quot; /&gt; instead (GHSA-67wp-ghc2-fw2g)." />
+  </Target>
 </Project>
