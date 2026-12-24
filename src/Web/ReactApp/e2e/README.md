@@ -443,7 +443,8 @@ the emulator reset, the API printer row and status, the emulator's Klippy state
 and one follow-up forced refresh 3 s later. The status-cache fields the scan
 policy reads are server-internal and are listed as not observable. A failed
 delete confirm (#3911) writes `issue-3911-delete-confirm-failure.json` before
-fixture cleanup. It records the confirm status and reason code, the durable
+fixture cleanup. It records whether the confirm request was sent, its HTTP
+status and reason code or transport error, any toast text, the durable
 operation (including `deleteSentAtUtc`) and the Ready emulator's DELETE count.
 The count comes from a 1 ms latency rule with a 1,000-use budget, which the
 emulator reset clears. Both captures are attached to the test result and logged with a

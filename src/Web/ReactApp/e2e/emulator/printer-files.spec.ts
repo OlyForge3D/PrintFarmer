@@ -20,26 +20,55 @@ const DELETE_SCRATCH_FILE = 'e2e-delete-scratch.gcode';
 const CONFIRMED_IDLE_REFUSAL = 'waiting_for_confirmed_idle';
 // Upper bound for the DELETE counter rule; real runs send zero or one delete.
 const DELETE_COUNTER_USES = 1000;
+// Every diagnostic request and wait is bounded so evidence collection cannot hang the test.
+const PROBE_TIMEOUT_MS = 5_000;
+// Added to the test timeout before collecting evidence, so a slow capture cannot turn the
+// original assertion failure into a test timeout.
+const CAPTURE_BUDGET_MS = 60_000;
 // Playwright colors assertion messages; strip the escapes before they reach JSON evidence.
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 
 // Set by beforeEach so a failure capture can report how long after the emulator reset it happened.
 let emulatorResetAt: number | undefined;
 
+function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(ANSI_ESCAPE, '').split('\n')[0];
+}
+
+function delay(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
+}
+
 /**
  * Failure-only diagnostics for #3911 and #4345. The capture is written under the test's output
  * directory and attached by path, so the daily validation reporter records it and retains it
  * with the private browser evidence; the same JSON is logged so the phase log carries it too.
- * Captures never contain the bearer token or the delete confirmation binding.
+ * Captures never contain the bearer token, the delete confirmation binding or unselected
+ * printer fields.
  */
 async function recordDiagnostic(testInfo: TestInfo, name: string, capture: Record<string, unknown>) {
-  console.warn(`[${name}] ${JSON.stringify(capture)}`);
   try {
+    console.warn(`[${name}] ${JSON.stringify(capture)}`);
     const file = testInfo.outputPath(`${name}.json`);
     await writeFile(file, JSON.stringify(capture, undefined, 2), 'utf8');
     await testInfo.attach(name, { path: file, contentType: 'application/json' });
   } catch (error) {
-    console.warn(`[${name}] attachment failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[${name}] capture could not be recorded: ${errorText(error)}`);
+  }
+}
+
+/**
+ * Runs a capture without ever replacing the caller's original failure: the test timeout is
+ * extended first and any capture error is logged instead of thrown.
+ */
+async function captureSafely(testInfo: TestInfo, name: string, capture: () => Promise<void>) {
+  try {
+    if (testInfo.timeout > 0) {
+      testInfo.setTimeout(testInfo.timeout + CAPTURE_BUDGET_MS);
+    }
+    await capture();
+  } catch (error) {
+    console.warn(`[${name}] capture failed: ${errorText(error)}`);
   }
 }
 
@@ -56,7 +85,7 @@ async function probe(read: () => Promise<APIResponse>): Promise<Record<string, u
     }
     return { status: response.status(), body };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: errorText(error) };
   }
 }
 
@@ -77,39 +106,59 @@ function pick(value: unknown, keys: readonly string[]): Record<string, unknown> 
   return Object.fromEntries(keys.filter(key => key in source).map(key => [key, source[key]]));
 }
 
+/** Selected fields of one printer from GET /api/printers; never the full rows. */
+function printerRowEvidence(printers: Record<string, unknown>, printerId: string) {
+  if (!Array.isArray(printers.body)) {
+    return { status: printers.status ?? null, error: printers.error ?? 'response was not a printer list' };
+  }
+  const rows = printers.body as Array<{ id?: string }>;
+  const row = rows.find(printer => printer.id === printerId);
+  return row
+    ? { found: true, ...pick(row, ['isOnline', 'state', 'lastDisconnectedUtc', 'isEnabled', 'inMaintenance']) }
+    : { found: false, count: rows.length };
+}
+
 /**
  * #4345: the scan policy's inputs (the cached RawActivityState, UpdatedAtUtc and online flag,
  * and the Moonraker subscription's _klippyReadyState) are server-internal and not serialized by
  * any API, so a test cannot read them. This records the nearest external evidence at refusal
- * time: the API's printer row and status, the emulator's own Klippy/print state as Moonraker
- * reports it, the time since the emulator reset, and whether a second forced scan 3 s later is
- * still refused (transient readiness race vs. persistent gate state). The test still fails.
+ * time: the API's printer row and live status, the emulator's own Klippy/print state as
+ * Moonraker reports it, the time since the emulator reset, and whether a second forced scan 3 s
+ * later is still refused (transient readiness race vs. persistent gate state). If that follow-up
+ * succeeds it publishes a fresh listing, so a retry starts from a scanned catalog; the test
+ * still fails on the original refusal.
  */
 async function captureConfirmedIdleRefusal(
   page: Page, request: APIRequestContext, testInfo: TestInfo, printerId: string,
   token: string, refusedAt: number, refusalBody: unknown,
 ) {
-  const headers = { Authorization: `Bearer ${token}` };
-  const emulator = getMoonrakerEmulatorUrl('ready');
-  const capturedAt = Date.now();
-  const printers = await probe(() => page.request.get(`${API_BASE_URL}/api/printers`, { headers }));
-  const printerRow = Array.isArray(printers.body)
-    ? (printers.body as Array<{ id?: string }>).find(printer => printer.id === printerId)
-    : printers;
-  const apiStatus = await probe(() => page.request.get(`${API_BASE_URL}/api/printers/${printerId}/status`, { headers }));
-  const emulatorPrinters = await probe(() => request.get(`${emulator}/__emulator/printers`));
-  const serverInfo = await probe(() => request.get(`${emulator}/server/info`));
-  const printerInfo = await probe(() => request.get(`${emulator}/printer/info`));
-  await new Promise(resolve => setTimeout(resolve, 3_000));
-  const followUpAt = Date.now();
-  const followUp = await probe(() => page.request.post(
-    `${API_BASE_URL}/api/printer-files/printers/${printerId}/refresh?force=true`, { headers }));
-  await recordDiagnostic(testInfo, 'issue-4345-confirmed-idle-refusal', {
-    issue: 4345,
-    printerId,
-    refusal: { status: 409, reasonCode: reasonCodeOf(refusalBody), body: refusalBody },
+  const name = 'issue-4345-confirmed-idle-refusal';
+  const refusal = {
+    status: 409,
+    reasonCode: reasonCodeOf(refusalBody) ?? null,
     refusedAtUtc: new Date(refusedAt).toISOString(),
     msSinceEmulatorReset: emulatorResetAt === undefined ? null : refusedAt - emulatorResetAt,
+  };
+  console.warn(`[${name}] refusal ${JSON.stringify(refusal)}`);
+  const headers = { Authorization: `Bearer ${token}` };
+  const timeout = PROBE_TIMEOUT_MS;
+  const emulator = getMoonrakerEmulatorUrl('ready');
+  const capturedAt = Date.now();
+  const printers = await probe(() => page.request.get(`${API_BASE_URL}/api/printers`, { headers, timeout }));
+  const apiStatus = await probe(() =>
+    page.request.get(`${API_BASE_URL}/api/printers/${printerId}/status`, { headers, timeout }));
+  const emulatorPrinters = await probe(() => request.get(`${emulator}/__emulator/printers`, { timeout }));
+  const serverInfo = await probe(() => request.get(`${emulator}/server/info`, { timeout }));
+  const printerInfo = await probe(() => request.get(`${emulator}/printer/info`, { timeout }));
+  await delay(3_000);
+  const followUpAt = Date.now();
+  const followUp = await probe(() => page.request.post(
+    `${API_BASE_URL}/api/printer-files/printers/${printerId}/refresh?force=true`,
+    { headers, timeout: 2 * PROBE_TIMEOUT_MS }));
+  await recordDiagnostic(testInfo, name, {
+    issue: 4345,
+    printerId,
+    refusal: { ...refusal, body: refusalBody },
     notObservable: [
       'cached RawActivityState (JsonIgnore on PrinterStatusDto)',
       'cache UpdatedAtUtc age (no API exposes the status-cache snapshot)',
@@ -117,9 +166,7 @@ async function captureConfirmedIdleRefusal(
       'MoonrakerSubscriptionService._klippyReadyState (private field)',
     ],
     capturedAtUtc: new Date(capturedAt).toISOString(),
-    apiPrinterRow: printerRow
-      ? pick(printerRow, ['isOnline', 'state', 'lastDisconnectedUtc', 'isEnabled', 'inMaintenance'])
-      : printers,
+    apiPrinterRow: printerRowEvidence(printers, printerId),
     apiPrinterStatus: {
       status: apiStatus.status ?? null,
       error: apiStatus.error ?? null,
@@ -147,11 +194,13 @@ async function captureConfirmedIdleRefusal(
   });
 }
 
-interface DeleteOperationResponse {
+interface DeleteOperationTraffic {
+  event: 'request' | 'response' | 'requestfailed';
   method: string;
   path: string;
-  status: number;
   atUtc: string;
+  status?: number;
+  errorText?: string;
   operationId?: string;
   state?: unknown;
   outcome?: unknown;
@@ -159,17 +208,38 @@ interface DeleteOperationResponse {
   deleteSentAtUtc?: unknown;
 }
 
-/** Records every delete-operation API response the UI receives, without the confirmation binding. */
-function recordDeleteOperationResponses(page: Page) {
-  const entries: DeleteOperationResponse[] = [];
+const DELETE_OPERATION_PATH = /^\/api\/printer-file-index\/(?:[^/]+\/delete|delete-operations\/)/;
+
+/**
+ * Records the UI's delete-operation traffic: confirm requests as they are sent, failed requests
+ * with their network error, and every response's selected fields (never the confirmation
+ * binding). Distinguishes "no confirm sent", "confirm failed in transport" and "HTTP error".
+ */
+function recordDeleteOperationTraffic(page: Page) {
+  const entries: DeleteOperationTraffic[] = [];
   const pending: Promise<void>[] = [];
+  const matches = (url: string) => DELETE_OPERATION_PATH.test(new URL(url).pathname);
+  page.on('request', sent => {
+    const path = new URL(sent.url()).pathname;
+    if (matches(sent.url()) && sent.method() === 'POST') {
+      entries.push({ event: 'request', method: sent.method(), path, atUtc: new Date().toISOString() });
+    }
+  });
+  page.on('requestfailed', failed => {
+    if (matches(failed.url())) {
+      entries.push({
+        event: 'requestfailed', method: failed.method(), path: new URL(failed.url()).pathname,
+        atUtc: new Date().toISOString(), errorText: failed.failure()?.errorText ?? 'unknown',
+      });
+    }
+  });
   page.on('response', response => {
-    const path = new URL(response.url()).pathname;
-    if (!/^\/api\/printer-file-index\/(?:[^/]+\/delete|delete-operations\/)/.test(path)) {
+    if (!matches(response.url())) {
       return;
     }
-    const entry: DeleteOperationResponse = {
-      method: response.request().method(), path, status: response.status(), atUtc: new Date().toISOString(),
+    const entry: DeleteOperationTraffic = {
+      event: 'response', method: response.request().method(), path: new URL(response.url()).pathname,
+      status: response.status(), atUtc: new Date().toISOString(),
     };
     entries.push(entry);
     pending.push(response.json().then((body: Record<string, unknown>) => {
@@ -180,7 +250,33 @@ function recordDeleteOperationResponses(page: Page) {
       entry.deleteSentAtUtc = body.deleteSentAtUtc;
     }, () => undefined));
   });
-  return { entries, settled: () => Promise.allSettled(pending) };
+  return {
+    entries,
+    settled: () => Promise.race([Promise.allSettled(pending), delay(2_000)]),
+  };
+}
+
+type ToastWindow = Window & { __pfE2eToasts?: Array<{ atUtc: string; text: string }> };
+
+/**
+ * Sonner toasts disappear within seconds, long before a 15 s assertion fails, so record each
+ * distinct toast text as it renders. The confirm error toast carries the client-side cause.
+ */
+async function recordToasts(page: Page) {
+  await page.evaluate(() => {
+    const target = window as ToastWindow;
+    const seen = new Set<string>();
+    target.__pfE2eToasts = [];
+    new MutationObserver(() => {
+      for (const toast of document.querySelectorAll('[data-sonner-toast]')) {
+        const text = (toast.textContent ?? '').trim();
+        if (text && !seen.has(text)) {
+          seen.add(text);
+          target.__pfE2eToasts!.push({ atUtc: new Date().toISOString(), text });
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  }).catch(() => undefined);
 }
 
 /**
@@ -194,6 +290,7 @@ async function installDeleteCounter(request: APIRequestContext) {
       target: 'Http', effect: 'Latency', latencyMs: 1, method: 'DELETE',
       pathContains: '/server/files/gcodes/', repeating: false, remainingUses: DELETE_COUNTER_USES,
     },
+    timeout: PROBE_TIMEOUT_MS,
   }));
 }
 
@@ -202,13 +299,16 @@ async function readDeleteCount(request: APIRequestContext, counter: Record<strin
   if (typeof ruleId !== 'string') {
     return { count: null, reason: 'counter rule was not installed', install: counter };
   }
-  const rules = await probe(() => request.get(`${getMoonrakerEmulatorUrl('ready')}/__emulator/rules`));
+  const rules = await probe(() =>
+    request.get(`${getMoonrakerEmulatorUrl('ready')}/__emulator/rules`, { timeout: PROBE_TIMEOUT_MS }));
   const rule = Array.isArray(rules.body)
     ? (rules.body as Array<{ id?: string; remainingUses?: number }>).find(candidate => candidate.id === ruleId)
     : undefined;
+  // The emulator applies only the oldest matching rule, so list them all to show whether
+  // another rule could have absorbed a DELETE before the counter saw it.
   return rule && typeof rule.remainingUses === 'number'
-    ? { count: DELETE_COUNTER_USES - rule.remainingUses }
-    : { count: null, reason: 'counter rule no longer listed', rules: rules.status ?? rules.error };
+    ? { count: DELETE_COUNTER_USES - rule.remainingUses, rules: rules.body }
+    : { count: null, reason: 'counter rule no longer listed', rules: rules.body ?? rules.error ?? null };
 }
 
 /**
@@ -217,42 +317,55 @@ async function readDeleteCount(request: APIRequestContext, counter: Record<strin
  */
 async function captureDeleteConfirmFailure(
   page: Page, request: APIRequestContext, testInfo: TestInfo, operation: Locator,
-  responses: ReturnType<typeof recordDeleteOperationResponses>, counter: Record<string, unknown>,
+  traffic: ReturnType<typeof recordDeleteOperationTraffic>, counter: Record<string, unknown>,
   failure: unknown,
 ) {
+  const name = 'issue-3911-delete-confirm-failure';
   const capturedAt = Date.now();
-  await responses.settled();
-  const confirm = responses.entries.find(entry => entry.method === 'POST' && entry.path.endsWith('/confirm'));
-  const operationId = confirm?.path.split('/').at(-2)
-    ?? responses.entries.find(entry => entry.operationId)?.operationId;
+  await traffic.settled();
+  const isConfirm = (entry: DeleteOperationTraffic) => entry.method === 'POST' && entry.path.endsWith('/confirm');
+  const confirmRequest = traffic.entries.find(entry => entry.event === 'request' && isConfirm(entry));
+  const confirmResponse = traffic.entries.find(entry => entry.event === 'response' && isConfirm(entry));
+  const confirmFailure = traffic.entries.find(entry => entry.event === 'requestfailed' && isConfirm(entry));
+  const confirm = {
+    sent: !!confirmRequest,
+    sentAtUtc: confirmRequest?.atUtc ?? null,
+    status: confirmResponse?.status ?? null,
+    reasonCode: confirmResponse?.reasonCode ?? null,
+    respondedAtUtc: confirmResponse?.atUtc ?? null,
+    transportError: confirmFailure?.errorText ?? null,
+  };
+  const toasts = await page.evaluate(() => (window as ToastWindow).__pfE2eToasts ?? null)
+    .catch(() => null);
+  console.warn(`[${name}] confirm ${JSON.stringify({ failure: errorText(failure), confirm, toasts })}`);
+  const operationId = confirmRequest?.path.split('/').at(-2)
+    ?? traffic.entries.find(entry => entry.operationId)?.operationId;
   const token = await getStoredAuthToken(page).catch(() => undefined);
   const durable = operationId && token
     ? await probe(() => page.request.get(`${API_BASE_URL}/api/printer-file-index/delete-operations/${operationId}`,
-      { headers: { Authorization: `Bearer ${token}` } }))
+      { headers: { Authorization: `Bearer ${token}` }, timeout: PROBE_TIMEOUT_MS }))
     : { error: operationId ? 'no stored auth token' : 'no delete operation id was observed' };
   if (durable.body && typeof durable.body === 'object') {
     delete (durable.body as Record<string, unknown>).confirmationBinding;
   }
   const deleteCount = await readDeleteCount(request, counter);
-  const files = await probe(() => request.get(`${getMoonrakerEmulatorUrl('ready')}/server/files/list?root=gcodes`));
+  const files = await probe(() => request.get(
+    `${getMoonrakerEmulatorUrl('ready')}/server/files/list?root=gcodes`, { timeout: PROBE_TIMEOUT_MS }));
   const paths = Array.isArray((files.body as { result?: unknown } | undefined)?.result)
     ? ((files.body as { result: Array<{ path: string }> }).result).map(file => file.path)
     : null;
-  await recordDiagnostic(testInfo, 'issue-3911-delete-confirm-failure', {
+  await recordDiagnostic(testInfo, name, {
     issue: 3911,
-    failure: failure instanceof Error
-      ? failure.message.replace(ANSI_ESCAPE, '').split('\n')[0]
-      : String(failure),
+    failure: errorText(failure),
     capturedAtUtc: new Date(capturedAt).toISOString(),
-    confirm: confirm
-      ? { status: confirm.status, reasonCode: confirm.reasonCode ?? null, atUtc: confirm.atUtc }
-      : { status: null, reason: 'no confirm response was observed' },
+    confirm,
+    toasts,
     operationId: operationId ?? null,
     durableOperation: durable,
     emulatorDeleteRequests: deleteCount,
-    emulatorGcodePaths: paths ?? files,
+    emulatorGcodePaths: paths ?? { status: files.status ?? null, error: files.error ?? null },
     renderedOperation: await operation.innerText({ timeout: 2_000 }).catch(() => null),
-    deleteOperationResponses: responses.entries,
+    deleteOperationTraffic: traffic.entries,
   });
 }
 
@@ -273,7 +386,8 @@ async function openFileCatalog(page: Page, printerId: string, request?: APIReque
       // Keep the raw text when the body is not JSON.
     }
     if (refresh.status() === 409 && reasonCodeOf(body) === CONFIRMED_IDLE_REFUSAL && request && testInfo) {
-      await captureConfirmedIdleRefusal(page, request, testInfo, printerId, token!, refusedAt, body);
+      await captureSafely(testInfo, 'issue-4345-confirmed-idle-refusal', () =>
+        captureConfirmedIdleRefusal(page, request, testInfo, printerId, token!, refusedAt, body));
     }
     expect(refresh.ok(), `Printer-file scan returned ${refresh.status()}: ${text}`).toBe(true);
   }
@@ -420,7 +534,8 @@ test.describe('Printer Files — Moonraker', () => {
 
     const printer = moonrakerSeedReady.get(MOONRAKER_PRINTERS.ready)!;
     const catalog = await openFileCatalog(page, printer.id, request, testInfo);
-    const deleteResponses = recordDeleteOperationResponses(page);
+    const deleteTraffic = recordDeleteOperationTraffic(page);
+    await recordToasts(page);
     const row = catalog.getByRole('row').filter({ hasText: DELETE_SCRATCH_FILE });
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Delete from printer' }).click();
@@ -441,7 +556,8 @@ test.describe('Printer Files — Moonraker', () => {
       await confirm.click();
       await expect(operation).toContainText('Deleted - Acknowledged', { timeout: 15_000 });
     } catch (failure) {
-      await captureDeleteConfirmFailure(page, request, testInfo, operation, deleteResponses, deleteCounter, failure);
+      await captureSafely(testInfo, 'issue-3911-delete-confirm-failure', () =>
+        captureDeleteConfirmFailure(page, request, testInfo, operation, deleteTraffic, deleteCounter, failure));
       throw failure;
     }
 
