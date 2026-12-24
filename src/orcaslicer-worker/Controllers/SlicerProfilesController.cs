@@ -182,6 +182,42 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
     }
 
     /// <summary>
+    /// Get the machine profile hierarchy with only display fields (issue #4334).
+    /// </summary>
+    /// <remarks>
+    /// Same manufacturer and model keys, ordering, and machine rows as <c>GET /api/profiles</c>,
+    /// without filament, process, machine-model, or settings payloads.
+    /// </remarks>
+    /// <param name="manufacturer">Optional manufacturer name to filter by</param>
+    /// <param name="ct">Cancellation token</param>
+    [HttpGet("machine-summary")]
+    [ProducesResponseType(typeof(MachineSummaryHierarchyDto), 200)]
+    public async Task<ActionResult<MachineSummaryHierarchyDto>> GetMachineSummaryAsync([FromQuery] string? manufacturer, CancellationToken ct)
+    {
+        try
+        {
+            // Only machine profiles are loaded: filament and process lists dominate the full response (issue #4334).
+            IList<MachineProfileDto> machineProfiles = await _profileService.ListAvailableMachineProfilesAsync(ct);
+            if (!string.IsNullOrEmpty(manufacturer))
+            {
+                machineProfiles = machineProfiles
+                    .Where(p => (p.Manufacturer ?? "Unknown").Equals(manufacturer, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+
+            MachineSummaryHierarchyDto response = MachineSummaryHierarchyDto.FromMachines(machineProfiles);
+
+            _logger.LogInformation("Returning machine summary of {MachineProfilesCount} machine profiles in {ByHierarchyCount} manufacturers", machineProfiles.Count, response.ByHierarchy.Count);
+            return Ok(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("Error fetching machine profile summary: {Message}", ex.Message);
+            return StatusCode(500, new { error = "Failed to fetch profiles", message = ex.Message });
+        }
+    }
+
+    /// <summary>
     /// Get only machine profiles organized by manufacturer.
     /// </summary>
     /// <param name="ct">Cancellation token</param>
