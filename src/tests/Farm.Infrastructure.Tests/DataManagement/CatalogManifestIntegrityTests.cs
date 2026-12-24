@@ -8,72 +8,90 @@ namespace Farm.Infrastructure.Tests.DataManagement;
 /// <summary>
 /// CatalogUpdateService detects remote catalog changes only by comparing manifest sha256 strings, so a
 /// hash that drifts from its file silently stops that file from ever being delivered (issue #4044).
+/// Current app versions read the v2 manifest; older versions hard-code the legacy manifest, so anything
+/// it points at must stay seedable by pre-#1834 code.
 /// </summary>
 public class CatalogManifestIntegrityTests
 {
     private const string SeedDirectory = "Data/seed";
+    private const string LegacyManifest = "catalog-manifest.yaml";
+    private const string CurrentManifest = "catalog-manifest.v2.yaml";
+    private const string FrozenLegacyDirectory = "legacy/v1/";
 
-    /// <summary>
-    /// Entries deliberately published at an older content hash. Each hold pins both the published hash and
-    /// the current content hash, so any edit to a held file fails until someone re-reviews the hold.
-    /// </summary>
-    private static readonly Dictionary<string, HeldEntry> HeldHashes = new(StringComparer.Ordinal)
+    // NozzleType names understood by app versions that read the legacy manifest. Their seeder silently
+    // maps any other value to Brass, which misclassifies hardened nozzles (issue #4044).
+    private static readonly HashSet<string> LegacyNozzleTypes = new(StringComparer.Ordinal)
     {
-        // #4044: the current nozzles.yaml (from #1834) uses nozzleType Diamond. Pre-#1834 app code falls back
-        // to Brass for unknown types, so offering it remotely would misclassify those nozzles as not hardened.
-        // Old clients ignore unknown manifest fields, so only lift this hold once #4044 provides a gate they
-        // respect, or support for pre-#1834 deployments is deliberately ended.
-        ["nozzles"] = new(
-            Published: "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558",
-            CurrentContent: "f6c76e69506e780dff4c311fa681934c59860df429ef4690530665728c3bc1b1"),
+        "Brass", "HardenedSteel", "StainlessSteel", "TungstenCarbide", "Abrasive", "Unknown",
     };
 
-    public static TheoryData<string> ManifestEntryKeys()
+    public static TheoryData<string, string> ManifestEntries()
     {
-        TheoryData<string> keys = [];
-        foreach (string key in ReadManifest().Files.Keys)
+        TheoryData<string, string> entries = [];
+        foreach (string manifest in new[] { LegacyManifest, CurrentManifest })
         {
-            keys.Add(key);
+            foreach (string key in ReadManifest(manifest).Files.Keys)
+            {
+                entries.Add(manifest, key);
+            }
         }
 
-        return keys;
+        return entries;
     }
 
     [Theory]
-    [MemberData(nameof(ManifestEntryKeys))]
-    public void ManifestEntry_Sha256_MatchesLfNormalizedFileContent(string key)
+    [MemberData(nameof(ManifestEntries))]
+    public void ManifestEntry_Sha256_MatchesLfNormalizedFileContent(string manifest, string key)
     {
-        CatalogFileEntry entry = ReadManifest().Files[key];
+        CatalogFileEntry entry = ReadManifest(manifest).Files[key];
         string actual = ComputeLfNormalizedSha256(Path.Join(SeedDirectory, entry.Path));
 
-        if (HeldHashes.TryGetValue(key, out HeldEntry? held))
-        {
-            entry.Sha256.Should().Be(held.Published, $"'{key}' is held; change its manifest hash only together with the hold");
-            actual.Should().Be(held.CurrentContent, $"'{key}' ({entry.Path}) changed while held; re-review the hold before updating its pinned content hash");
-            return;
-        }
-
-        entry.Sha256.Should().Be(actual, $"the manifest hash for '{key}' ({entry.Path}) must match its LF-normalized content");
+        entry.Sha256.Should().Be(actual, $"the {manifest} hash for '{key}' ({entry.Path}) must match its LF-normalized content");
     }
 
     [Fact]
-    public void HeldHashes_ReferToManifestEntriesAndAreStillNeeded()
+    public void Manifests_ListTheSameEntries()
     {
-        ReadManifest().Files.Keys.Should().Contain(HeldHashes.Keys);
-        HeldHashes.Should().AllSatisfy(hold => hold.Value.CurrentContent.Should().NotBe(hold.Value.Published, $"'{hold.Key}' content matches its published hash, so remove the obsolete hold"));
+        ReadManifest(LegacyManifest).Files.Keys.Should().BeEquivalentTo(ReadManifest(CurrentManifest).Files.Keys);
     }
 
-    private sealed record HeldEntry(string Published, string CurrentContent);
-
-    private static CatalogManifest ReadManifest()
+    [Fact]
+    public void CurrentManifest_NeverPointsAtFrozenLegacyCopies()
     {
-        IDeserializer deserializer = new DeserializerBuilder()
-            .WithNamingConvention(CamelCaseNamingConvention.Instance)
-            .IgnoreUnmatchedProperties()
-            .Build();
-
-        return deserializer.Deserialize<CatalogManifest>(File.ReadAllText(Path.Join(SeedDirectory, "catalog-manifest.yaml")));
+        ReadManifest(CurrentManifest).Files.Values
+            .Should().AllSatisfy(entry => entry.Path.Should().NotStartWith(FrozenLegacyDirectory));
     }
+
+    [Fact]
+    public void LegacyManifest_PointsAtCurrentFileOrFrozenCopy()
+    {
+        Dictionary<string, CatalogFileEntry> current = ReadManifest(CurrentManifest).Files;
+
+        foreach ((string key, CatalogFileEntry entry) in ReadManifest(LegacyManifest).Files)
+        {
+            string[] allowed = [current[key].Path, FrozenLegacyDirectory + current[key].Path];
+            entry.Path.Should().BeOneOf(allowed, $"legacy entry '{key}' must use the live file or its frozen copy");
+        }
+    }
+
+    [Fact]
+    public void LegacyManifest_NozzlesUseOnlyNozzleTypesOlderVersionsUnderstand()
+    {
+        CatalogFileEntry entry = ReadManifest(LegacyManifest).Files["nozzles"];
+        List<NozzleModelSeedDto> nozzles = CreateDeserializer()
+            .Deserialize<List<NozzleModelSeedDto>>(File.ReadAllText(Path.Join(SeedDirectory, entry.Path)));
+
+        nozzles.Should().NotBeEmpty();
+        nozzles.Select(nozzle => nozzle.NozzleType).Should().AllSatisfy(type => LegacyNozzleTypes.Should().Contain(type));
+    }
+
+    private static CatalogManifest ReadManifest(string fileName) =>
+        CreateDeserializer().Deserialize<CatalogManifest>(File.ReadAllText(Path.Join(SeedDirectory, fileName)));
+
+    private static IDeserializer CreateDeserializer() => new DeserializerBuilder()
+        .WithNamingConvention(CamelCaseNamingConvention.Instance)
+        .IgnoreUnmatchedProperties()
+        .Build();
 
     private static string ComputeLfNormalizedSha256(string path)
     {

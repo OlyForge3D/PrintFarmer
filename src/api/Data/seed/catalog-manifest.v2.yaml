@@ -1,0 +1,38 @@
+# PrintFarmer Catalog Manifest (v2 channel)
+# Tracks catalog version and file checksums for remote update detection by current app versions.
+# Each sha256 is the SHA-256 of the file at its path with CRLF normalized to LF;
+# CatalogManifestIntegrityTests enforces this. See README.md for when to change the legacy
+# catalog-manifest.yaml as well.
+version: "2026.12.24.2"
+lastUpdated: "2026-12-24"
+files:
+  manufacturers:
+    path: "manufacturers.yaml"
+    sha256: "c48b56d44f3a0e04e613c450e124f5e6d69703cae206ca9f49398f5cd2732bcf"
+  printer-models:
+    path: "printer-models.yaml"
+    sha256: "471411d0a7e81a52f61fd89c98b8cc87bb6844461efeb45b9776426c33e42faf"
+  filament-types:
+    path: "filament-types.yaml"
+    sha256: "db3d6bef21b3859d3d9951fe96626c87511c529861ffe5484aca3b7aeb324c42"
+  hotends:
+    path: "components/hotends.yaml"
+    sha256: "96be78b18bc15e8ef27287b630aa6d9dfaef9f90f1949674444ce7ab6e2314d7"
+  extruders:
+    path: "components/extruders.yaml"
+    sha256: "ad34d5fccd36781607983a5bd75fb7551ba834fa59683e9835119b74f7d0dbbd"
+  toolheads:
+    path: "components/toolheads.yaml"
+    sha256: "a399046aebc0fc22e5c77ecb24767f5c068d455e251771c1c517c102c5f5e5ea"
+  nozzles:
+    path: "components/nozzles.yaml"
+    sha256: "f6c76e69506e780dff4c311fa681934c59860df429ef4690530665728c3bc1b1"
+  maintenance-tasks:
+    path: "maintenance-tasks.yaml"
+    sha256: "197d1dd3eec37e7e70d5d477e1a1ce9ca76eb29a493f5b0b0545c832c6b6db92"
+  maintenance-components:
+    path: "maintenance-components.yaml"
+    sha256: "8bd18f308f4029fd4eef0c6d46a6c1512e6628cb6f6b44a0543967b2db51e217"
+  maintenance-plans:
+    path: "maintenance-plans.yaml"
+    sha256: "fe6bec09c378afc171b2b8c6c0e147368397f3dce5c3fd2b3b158803b30cba42"
