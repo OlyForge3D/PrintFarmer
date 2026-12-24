@@ -25,6 +25,8 @@ const PROBE_TIMEOUT_MS = 5_000;
 // Added to the test timeout before collecting evidence, so a slow capture cannot turn the
 // original assertion failure into a test timeout.
 const CAPTURE_BUDGET_MS = 60_000;
+// The capture itself must finish well inside that extension; it is abandoned after this.
+const CAPTURE_LIMIT_MS = 45_000;
 // Playwright colors assertion messages; strip the escapes before they reach JSON evidence.
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 
@@ -39,6 +41,11 @@ function delay(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
+/** Resolves to `fallback` if `work` has not settled within `ms`; never rejects. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([work.catch(() => fallback), delay(ms).then(() => fallback)]);
+}
+
 /**
  * Failure-only diagnostics for #3911 and #4345. The capture is written under the test's output
  * directory and attached by path, so the daily validation reporter records it and retains it
@@ -50,8 +57,14 @@ async function recordDiagnostic(testInfo: TestInfo, name: string, capture: Recor
   try {
     console.warn(`[${name}] ${JSON.stringify(capture)}`);
     const file = testInfo.outputPath(`${name}.json`);
-    await writeFile(file, JSON.stringify(capture, undefined, 2), 'utf8');
-    await testInfo.attach(name, { path: file, contentType: 'application/json' });
+    const attached = await within((async () => {
+      await writeFile(file, JSON.stringify(capture, undefined, 2), 'utf8');
+      await testInfo.attach(name, { path: file, contentType: 'application/json' });
+      return true;
+    })(), PROBE_TIMEOUT_MS, false);
+    if (!attached) {
+      console.warn(`[${name}] attachment did not complete within ${PROBE_TIMEOUT_MS} ms`);
+    }
   } catch (error) {
     console.warn(`[${name}] capture could not be recorded: ${errorText(error)}`);
   }
@@ -59,14 +72,18 @@ async function recordDiagnostic(testInfo: TestInfo, name: string, capture: Recor
 
 /**
  * Runs a capture without ever replacing the caller's original failure: the test timeout is
- * extended first and any capture error is logged instead of thrown.
+ * extended first, the whole capture is bounded well inside that extension, and any capture
+ * error is logged instead of thrown.
  */
 async function captureSafely(testInfo: TestInfo, name: string, capture: () => Promise<void>) {
   try {
     if (testInfo.timeout > 0) {
       testInfo.setTimeout(testInfo.timeout + CAPTURE_BUDGET_MS);
     }
-    await capture();
+    const finished = await within(capture().then(() => true), CAPTURE_LIMIT_MS, false);
+    if (!finished) {
+      console.warn(`[${name}] capture did not finish within ${CAPTURE_LIMIT_MS} ms`);
+    }
   } catch (error) {
     console.warn(`[${name}] capture failed: ${errorText(error)}`);
   }
@@ -335,12 +352,13 @@ async function captureDeleteConfirmFailure(
     respondedAtUtc: confirmResponse?.atUtc ?? null,
     transportError: confirmFailure?.errorText ?? null,
   };
-  const toasts = await page.evaluate(() => (window as ToastWindow).__pfE2eToasts ?? null)
-    .catch(() => null);
-  console.warn(`[${name}] confirm ${JSON.stringify({ failure: errorText(failure), confirm, toasts })}`);
+  console.warn(`[${name}] confirm ${JSON.stringify({ failure: errorText(failure), confirm })}`);
+  const toasts = await within(
+    page.evaluate(() => (window as ToastWindow).__pfE2eToasts ?? null), PROBE_TIMEOUT_MS, null);
+  console.warn(`[${name}] toasts ${JSON.stringify(toasts)}`);
   const operationId = confirmRequest?.path.split('/').at(-2)
     ?? traffic.entries.find(entry => entry.operationId)?.operationId;
-  const token = await getStoredAuthToken(page).catch(() => undefined);
+  const token = await within(getStoredAuthToken(page), PROBE_TIMEOUT_MS, undefined);
   const durable = operationId && token
     ? await probe(() => page.request.get(`${API_BASE_URL}/api/printer-file-index/delete-operations/${operationId}`,
       { headers: { Authorization: `Bearer ${token}` }, timeout: PROBE_TIMEOUT_MS }))
