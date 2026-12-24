@@ -436,6 +436,22 @@ Remote deletion must use the authoritative **Files > On printers** catalog
 with exact-source review and explicit irreversible-delete consent; the legacy
 printer-files dialog intentionally disables deletion.
 
+`printer-files.spec.ts` records failure-only diagnostics for two open
+investigations. A forced catalog refresh refused with
+`waiting_for_confirmed_idle` (#4345) writes
+`issue-4345-confirmed-idle-refusal.json`. It records the refusal, the time since
+the emulator reset, the API printer row and status, the emulator's Klippy state
+and one follow-up forced refresh 3 s later. The status-cache fields the scan
+policy reads are server-internal and are listed as not observable. A failed
+delete confirm (#3911) writes `issue-3911-delete-confirm-failure.json` before
+fixture cleanup. It records whether the confirm request was sent, its HTTP
+status and reason code or transport error, any toast text, the durable
+operation (including `deleteSentAtUtc`) and the Ready emulator's DELETE count.
+The count comes from a 1 ms latency rule with a 1,000-use budget, which the
+emulator reset clears. Both captures are attached to the test result and logged with a
+`[issue-…]` prefix. They omit bearer tokens and the delete confirmation
+binding, and the test still fails.
+
 MMU fixtures must configure both the emulator's live protocol and the saved
 printer's `multiMaterial` topology through the real concurrency-checked API.
 Changing only the emulator leaves the single physical T0 seed unchanged and
