@@ -34,6 +34,8 @@ test('initial-admin payload carries the exported bootstrap proof without exposin
   const payloadCommand = script.slice(start, end + "}')\"".length);
   assert.match(payloadCommand, /bootstrapSecret: \$ENV\.PFARM__Setup__BootstrapSecret/);
   assert.doesNotMatch(payloadCommand, /--arg[^\n]*BootstrapSecret/);
+  assert.doesNotMatch(script, /--data-binary "\$(?:setup|login)_payload"/);
+  assert.match(script, /--data-binary @- \\\n\s*"http:\/\/localhost:\$\{API_PORT\}\/api\/setup\/initial-admin" <<<"\$setup_payload"\)"/);
 
   const proof = 'a'.repeat(64);
   const result = spawnSync(

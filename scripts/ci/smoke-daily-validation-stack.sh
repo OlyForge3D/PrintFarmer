@@ -318,8 +318,8 @@ if [[ "$(printf '%s' "$setup_status" | jq -r '.needsSetup')" == "true" ]]; then
     }')"
   setup_response="$(curl --fail --silent --show-error \
     -H 'Content-Type: application/json' \
-    --data-binary "$setup_payload" \
-    "http://localhost:${API_PORT}/api/setup/initial-admin")"
+    --data-binary @- \
+    "http://localhost:${API_PORT}/api/setup/initial-admin" <<<"$setup_payload")"
   if [[ "$(printf '%s' "$setup_response" | jq -r '.success')" != "true" ]]; then
     log "FAIL: API rejected the isolated validation administrator"
     printf '%s\n' "$setup_response"
@@ -333,8 +333,8 @@ login_payload="$(jq -n \
   '{ usernameOrEmail: $username, password: $password }')"
 login_response="$(curl --fail --silent --show-error \
   -H 'Content-Type: application/json' \
-  --data-binary "$login_payload" \
-  "http://localhost:${API_PORT}/api/auth/login")"
+  --data-binary @- \
+  "http://localhost:${API_PORT}/api/auth/login" <<<"$login_payload")"
 smoke_auth_token="$(printf '%s' "$login_response" | jq -r '.token // empty')"
 if [[ -z "$smoke_auth_token" ]]; then
   log "FAIL: API login did not return an access token"
