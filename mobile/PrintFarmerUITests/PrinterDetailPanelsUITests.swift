@@ -122,7 +122,7 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             // At accessibility sizes a card can be taller than the space above the
             // Scan dock and keyboard, so tap near its top edge rather than its centre.
             func tapPoint() -> CGPoint? {
-                guard printerCard.exists, printerCard.isHittable else { return nil }
+                guard printerCard.exists, printerCard.isHittable, farmScroll.exists else { return nil }
                 let card = printerCard.frame
                 let point = CGPoint(x: card.midX, y: card.minY + min(44, card.height / 2))
                 var bottom = farmScroll.frame.maxY
@@ -2034,8 +2034,9 @@ class Issue3496CameraLayoutUITests: PrintFarmerUITestCase {
             )
             XCTAssertGreaterThan(button.frame.minX, title.frame.maxX, "\(identifier) sits right of the title",
                                  file: file, line: line)
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44, file: file, line: line)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44, file: file, line: line)
+            // XCUI frame subtraction can report a 44pt edge as 43.99999999999997.
+            XCTAssertGreaterThanOrEqual(button.frame.width + 1e-9, 44, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(button.frame.height + 1e-9, 44, file: file, line: line)
             XCTAssertFalse(button.label.isEmpty, "\(identifier) keeps its VoiceOver label", file: file, line: line)
         }
         let card = app.descendants(matching: .any)["printer.detail.hero"]

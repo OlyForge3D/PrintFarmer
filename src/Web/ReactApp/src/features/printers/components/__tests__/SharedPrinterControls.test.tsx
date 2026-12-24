@@ -552,6 +552,15 @@ describe('shared command handlers', () => {
     expect(commands.setTemperatures).toHaveBeenCalledTimes(allowed ? 3 : 0);
   });
 
+  it.each([
+    ['PrusaConnectLocal', true],
+    [PrinterBackend.PrusaLink, false],
+  ] as const)('requires confirmed homing before jog only for %s', (backend, required) => {
+    const value = { ...printer, state: 'Idle', backend: backend as PrinterBackend };
+    const { result } = renderHook(() => usePrinterControls(value, { ...capabilities, backend: value.backend }), { wrapper: Wrapper });
+    expect(result.current.movementProps.homingConfirmationRequired).toBe(required);
+  });
+
   it('retains filament load/unload, extrusion direction and speed conversion', async () => {
     const { result, rerender } = renderHook(({ value }) => usePrinterControls(value, capabilities),
       { initialProps: { value: { ...printer, state: 'Idle' } }, wrapper: Wrapper });
