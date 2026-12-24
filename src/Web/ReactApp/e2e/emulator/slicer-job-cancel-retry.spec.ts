@@ -1,5 +1,5 @@
-import type { Page } from '@playwright/test';
-import { test, expect, BASE_URL } from '../fixtures/emulator-setup';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test, expect, BASE_URL, provisionAdminAndLogin } from '../fixtures/emulator-setup';
 import { randomUUID } from 'node:crypto';
 import {
   authHeaders,
@@ -57,7 +57,52 @@ async function uploadZeroNormalModel(page: Page): Promise<UploadedModel> {
   return { id: ((await response.json()) as { id: string }).id, fileName };
 }
 
+/** Workers this test disabled and has not yet re-enabled. */
+const workersToRestore = new Set<string>();
+
+/**
+ * Re-enables every worker the test left disabled. It runs in afterEach, which has its own
+ * timeout budget, and authenticates through a fresh request context, so it does not depend
+ * on the test's page surviving a failure or timeout. Each worker is attempted even when an
+ * earlier one fails.
+ */
+async function restoreWorkers(request: APIRequestContext): Promise<string[]> {
+  const token = await provisionAdminAndLogin(request);
+  if (!token) {
+    return [`could not authenticate to restore workers ${[...workersToRestore].join(', ')}`];
+  }
+  const failures: string[] = [];
+  for (const workerId of [...workersToRestore]) {
+    try {
+      const response = await request.post(`${BASE_URL}/api/workers/${workerId}/enable`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (response.status() === 204) {
+        workersToRestore.delete(workerId);
+      } else {
+        failures.push(`worker ${workerId}: HTTP ${response.status()}`);
+      }
+    } catch (error) {
+      failures.push(`worker ${workerId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return failures;
+}
+
 test.describe('Slice job cancel and retry — deployed stack', () => {
+  test.afterEach(async ({ playwright }) => {
+    if (workersToRestore.size === 0) {
+      return;
+    }
+    const request = await playwright.request.newContext();
+    try {
+      const failures = await restoreWorkers(request);
+      expect(failures, 'Every worker disabled by the test must be re-enabled').toEqual([]);
+    } finally {
+      await request.dispose();
+    }
+  });
+
   test('retries a failed job, cancels the held retry, and requeues it from the jobs table', async ({ page }) => {
     test.setTimeout(420_000);
     await getOnlinePrinters(page);
@@ -93,13 +138,8 @@ test.describe('Slice job cancel and retry — deployed stack', () => {
       // Disabled workers cannot authenticate to claim work, so a retried job stays Queued until they return.
       const enabledWorkers = (await listWorkers(page)).filter((worker) => !worker.isDisabled);
       expect(enabledWorkers.length, 'The stack must register at least one enabled slicer worker').toBeGreaterThan(0);
-      cleanups.push(async () => {
-        const disabled = new Set((await listWorkers(page)).filter((worker) => worker.isDisabled).map((worker) => worker.id));
-        for (const worker of enabledWorkers.filter((candidate) => disabled.has(candidate.id))) {
-          await setWorkerEnabled(page, worker.id, true);
-        }
-      });
       for (const worker of enabledWorkers) {
+        workersToRestore.add(worker.id);
         await setWorkerEnabled(page, worker.id, false);
       }
 
@@ -126,6 +166,7 @@ test.describe('Slice job cancel and retry — deployed stack', () => {
       await retry();
       for (const worker of enabledWorkers) {
         await setWorkerEnabled(page, worker.id, true);
+        workersToRestore.delete(worker.id);
       }
       // The requeued attempt is claimed and processed again; this model always fails.
       await waitForSliceJobStatus(page, jobId, ['Failed']);

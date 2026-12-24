@@ -863,6 +863,13 @@ public class EfSliceJobRepository(SlicerDbContext db) : ISliceJobRepository
                     job.LeaseExpiresAt < now);
             }
 
+            // Fence: the caller authenticated before this point, so an administrator may have
+            // disabled the worker since. Rechecking inside the claiming UPDATE means a disable
+            // committed before the claim statement always wins.
+            Guid claimingWorkerId = worker.WorkerId;
+            claimable = claimable.Where(_ =>
+                !_db.Workers.Any(w => w.Id == claimingWorkerId && w.IsDisabled));
+
             int claimed = await claimable.ExecuteUpdateAsync(
                 setters => setters
                     .SetProperty(job => job.Status, SliceJobStatus.Processing)
@@ -882,6 +889,11 @@ public class EfSliceJobRepository(SlicerDbContext db) : ISliceJobRepository
                 ct);
             if (claimed == 0)
             {
+                if (await _db.Workers.AnyAsync(w => w.Id == claimingWorkerId && w.IsDisabled, ct))
+                {
+                    return null;
+                }
+
                 continue;
             }
 
