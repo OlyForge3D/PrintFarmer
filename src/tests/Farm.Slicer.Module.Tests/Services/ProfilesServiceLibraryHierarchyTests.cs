@@ -278,6 +278,161 @@ public sealed class ProfilesServiceLibraryHierarchyTests
             service.GetWorkerMachineModelsAsync(client, "Qidi", "X Plus", "2.4.1", CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("catalog")]
+    [InlineData("all")]
+    public async Task GetCatalogAttributedMachineSummaryAsync_MatchesFullAttributionMachineRows(string scope)
+    {
+        Guid manufacturerId = Guid.NewGuid();
+        Guid modelId = Guid.NewGuid();
+        const string workerManufacturer = "PrintFarmer-1234567890abcdef";
+        const string alias = "Micron Farm";
+        AllProfilesResponseDto workerResponse = new()
+        {
+            ByHierarchy =
+            {
+                [workerManufacturer] = new ManufacturerProfilesDto
+                {
+                    Name = workerManufacturer,
+                    Models =
+                    {
+                        [alias] = new PrinterModelProfilesDto
+                        {
+                            Name = alias,
+                            ModelId = alias,
+                            MachineProfiles =
+                            [
+                                new MachineProfileDto { Name = "Micron Farm 0.4 nozzle", Manufacturer = workerManufacturer, NozzleDiameter = 0.4 },
+                                new MachineProfileDto { Name = "Micron Farm 0.6 nozzle", Manufacturer = workerManufacturer, NozzleDiameter = 0.6 }
+                            ],
+                            FilamentProfiles = [new FilamentProfileDto { Name = "Generic PLA" }]
+                        }
+                    }
+                },
+                ["Uncatalogued"] = new ManufacturerProfilesDto
+                {
+                    Name = "Uncatalogued",
+                    Models =
+                    {
+                        ["Mystery"] = new PrinterModelProfilesDto
+                        {
+                            Name = "Mystery",
+                            ModelId = "Mystery",
+                            MachineProfiles = [new MachineProfileDto { Name = "Mystery 0.4 nozzle", Manufacturer = "Uncatalogued" }]
+                        }
+                    }
+                }
+            }
+        };
+        ProfilesService service = CreateAttributionService(alias, modelId, manufacturerId, "PrintersForAnts");
+        var handler = new ViewAwareHandler(workerResponse, honourView: true);
+        using HttpClient httpClient = new(handler);
+
+        AllProfilesResponseDto? full =
+            await service.GetCatalogAttributedWorkerHierarchyAsync(httpClient, scope, CancellationToken.None);
+        MachineSummaryHierarchyDto? summary =
+            await service.GetCatalogAttributedMachineSummaryAsync(httpClient, scope, CancellationToken.None);
+
+        handler.Queries.Should().Equal(string.Empty, "?view=machine-summary");
+        summary.Should().NotBeNull();
+        ReferenceEquals(summary!.ByHierarchy.Comparer, StringComparer.OrdinalIgnoreCase).Should().BeTrue();
+        Rows(summary).Should().Equal(Rows(Project(full!)));
+        summary.ByHierarchy.Should().ContainKey("PrintersForAnts");
+        summary.ByHierarchy["PrintersForAnts"].Models[alias].MachineProfiles
+            .Should().OnlyContain(machine => machine.Manufacturer == "PrintersForAnts");
+        summary.ByHierarchy.ContainsKey("Uncatalogued").Should().Be(scope == "all");
+
+        // A worker that predates the view parameter returns the full hierarchy; the summary must still match.
+        using HttpClient legacyClient = new(new ViewAwareHandler(workerResponse, honourView: false));
+        MachineSummaryHierarchyDto? legacySummary =
+            await service.GetCatalogAttributedMachineSummaryAsync(legacyClient, scope, CancellationToken.None);
+        Rows(legacySummary!).Should().Equal(Rows(summary));
+    }
+
+    [Fact]
+    public async Task GetCatalogAttributedMachineSummaryAsync_WorkerError_ThrowsHttpRequestExceptionWithStatus()
+    {
+        ProfilesService service = CreateService(Mock.Of<IPrinterModelAliasService>(), Mock.Of<ICatalogService>());
+        using HttpClient httpClient = new(new StatusHandler(HttpStatusCode.BadGateway));
+
+        HttpRequestException exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.GetCatalogAttributedMachineSummaryAsync(httpClient, "all", CancellationToken.None));
+
+        exception.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+    }
+
+    private static ProfilesService CreateAttributionService(
+        string alias,
+        Guid modelId,
+        Guid manufacturerId,
+        string manufacturerName)
+    {
+        Mock<IPrinterModelAliasService> aliases = new(MockBehavior.Strict);
+        _ = aliases.Setup(service => service.ListAliasesAsync("OrcaSlicer", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new SlicerModelAliasEntry(alias, "OrcaSlicer", modelId)]);
+        Mock<ICatalogService> catalog = new(MockBehavior.Strict);
+        _ = catalog.Setup(service => service.GetModelsAsync(null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(((IReadOnlyList<PrinterModelDto>)[new PrinterModelDto(modelId, "Micron 180", manufacturerId)], null));
+        _ = catalog.Setup(service => service.GetManufacturersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(((IReadOnlyList<ManufacturerDto>)[new ManufacturerDto(manufacturerId, manufacturerName)], null));
+        return CreateService(aliases.Object, catalog.Object);
+    }
+
+    private static MachineSummaryHierarchyDto Project(AllProfilesResponseDto full)
+    {
+        MachineSummaryHierarchyDto summary = new();
+        foreach ((string manufacturerKey, ManufacturerProfilesDto manufacturer) in full.ByHierarchy)
+        {
+            ManufacturerMachineSummaryDto projected = new() { Name = manufacturer.Name };
+            foreach ((string modelKey, PrinterModelProfilesDto model) in manufacturer.Models)
+            {
+                projected.Models[modelKey] = new PrinterModelMachineSummaryDto
+                {
+                    Name = model.Name,
+                    ModelId = model.ModelId,
+                    MachineProfiles = model.MachineProfiles.Select(MachineProfileSummaryDto.From).ToList()
+                };
+            }
+
+            summary.ByHierarchy[manufacturerKey] = projected;
+        }
+
+        return summary;
+    }
+
+    private static IEnumerable<string> Rows(MachineSummaryHierarchyDto summary) =>
+        summary.ByHierarchy.SelectMany(manufacturer => manufacturer.Value.Models.SelectMany(model =>
+            model.Value.MachineProfiles.Select(machine =>
+                $"{manufacturer.Key}|{manufacturer.Value.Name}|{model.Key}|{model.Value.Name}|{model.Value.ModelId}|{machine.Name}|{machine.Manufacturer}|{machine.NozzleDiameter}")));
+
+    private sealed class ViewAwareHandler(AllProfilesResponseDto full, bool honourView) : HttpMessageHandler
+    {
+        public List<string> Queries { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            string query = request.RequestUri!.Query;
+            Queries.Add(query);
+            string json = honourView && query.Contains("view=machine-summary", StringComparison.Ordinal)
+                ? JsonSerializer.Serialize(Project(full))
+                : JsonSerializer.Serialize(full);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("bad gateway") });
+    }
+
     private static ProfilesService CreateService(
         IPrinterModelAliasService aliasService,
         ICatalogService catalogService,

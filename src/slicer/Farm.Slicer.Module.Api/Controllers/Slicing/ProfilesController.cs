@@ -822,14 +822,20 @@ public class ProfilesController(
     /// </summary>
     /// <param name="httpClient">HTTP client for worker communication.</param>
     /// <param name="scope">Either <c>catalog</c> to keep catalog manufacturers or <c>all</c>.</param>
+    /// <param name="view">
+    /// Omitted or <c>full</c> returns <see cref="AllProfilesResponseDto"/>; <c>machine-summary</c>
+    /// returns <see cref="MachineSummaryHierarchyDto"/> with only machine display fields (issue #4334).
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
     [HttpGet("library-hierarchy")]
     [ProducesResponseType(typeof(AllProfilesResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(MachineSummaryHierarchyDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> GetLibraryProfilesHierarchyAsync(
         [FromServices] HttpClient httpClient,
         [FromQuery] string scope = "catalog",
+        [FromQuery] string view = ProfileHierarchyViews.Full,
         CancellationToken ct = default)
     {
         if (scope is not ("all" or "catalog"))
@@ -837,8 +843,20 @@ public class ProfilesController(
             return BadRequest("scope must be 'all' or 'catalog'");
         }
 
+        if (view is not (ProfileHierarchyViews.Full or ProfileHierarchyViews.MachineSummary))
+        {
+            return BadRequest($"view must be '{ProfileHierarchyViews.Full}' or '{ProfileHierarchyViews.MachineSummary}'");
+        }
+
         try
         {
+            if (view == ProfileHierarchyViews.MachineSummary)
+            {
+                MachineSummaryHierarchyDto? summary =
+                    await _profilesService.GetCatalogAttributedMachineSummaryAsync(httpClient, scope, ct);
+                return Ok(summary ?? new MachineSummaryHierarchyDto());
+            }
+
             AllProfilesResponseDto? profiles =
                 await _profilesService.GetCatalogAttributedWorkerHierarchyAsync(httpClient, scope, ct);
             return Ok(profiles ?? new AllProfilesResponseDto());

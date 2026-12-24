@@ -42,12 +42,31 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
     /// Compatible printers are resolved from both explicit compatible_printers arrays and compatible_printers_condition expressions.
     /// </remarks>
     /// <param name="manufacturer">Optional manufacturer name to filter by</param>
+    /// <param name="view">
+    /// Optional response shape: omitted or <c>full</c> returns <see cref="AllProfilesResponseDto"/>;
+    /// <c>machine-summary</c> returns <see cref="MachineSummaryHierarchyDto"/> (issue #4334).
+    /// </param>
     /// <param name="ct">Cancellation token</param>
     /// <returns>All available profiles organized by manufacturer and model</returns>
     [HttpGet]
     [ProducesResponseType(typeof(AllProfilesResponseDto), 200)]
-    public async Task<ActionResult<AllProfilesResponseDto>> GetAllProfilesAsync([FromQuery] string? manufacturer, CancellationToken ct)
+    [ProducesResponseType(typeof(MachineSummaryHierarchyDto), 200)]
+    [ProducesResponseType(400)]
+    public async Task<ActionResult<AllProfilesResponseDto>> GetAllProfilesAsync(
+        [FromQuery] string? manufacturer,
+        [FromQuery] string? view,
+        CancellationToken ct)
     {
+        if (string.Equals(view, ProfileHierarchyViews.MachineSummary, StringComparison.Ordinal))
+        {
+            return await GetMachineSummaryAsync(manufacturer, ct);
+        }
+
+        if (!string.IsNullOrEmpty(view) && !string.Equals(view, ProfileHierarchyViews.Full, StringComparison.Ordinal))
+        {
+            return BadRequest(new { error = $"view must be '{ProfileHierarchyViews.Full}' or '{ProfileHierarchyViews.MachineSummary}'" });
+        }
+
         try
         {
             _logger.LogInformation("Fetching all OrcaSlicer profiles organized by manufacturer and model hierarchy{ManufacturerFilter}", LogSanitizer.Sanitize(string.IsNullOrEmpty(manufacturer) ? string.Empty : $" for manufacturer '{manufacturer}'"));
@@ -177,6 +196,47 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         catch (Exception ex)
         {
             _logger.LogError("Error fetching profiles: {Message}", ex.Message);
+            return StatusCode(500, new { error = "Failed to fetch profiles", message = ex.Message });
+        }
+    }
+
+    private async Task<ActionResult<AllProfilesResponseDto>> GetMachineSummaryAsync(string? manufacturer, CancellationToken ct)
+    {
+        try
+        {
+            // Only machine profiles are loaded: filament and process lists dominate the full response (issue #4334).
+            IList<MachineProfileDto> machineProfiles = await _profileService.ListAvailableMachineProfilesAsync(ct);
+            if (!string.IsNullOrEmpty(manufacturer))
+            {
+                machineProfiles = machineProfiles
+                    .Where(p => (p.Manufacturer ?? "Unknown").Equals(manufacturer, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+
+            // Grouping and ordering must match GetAllProfilesAsync so both views expose identical keys.
+            MachineSummaryHierarchyDto response = new();
+            foreach (IGrouping<string, MachineProfileDto> manufacturerGroup in machineProfiles.GroupBy(p => p.Manufacturer ?? "Unknown"))
+            {
+                ManufacturerMachineSummaryDto manufacturerSummary = new() { Name = manufacturerGroup.Key };
+                foreach (IGrouping<string, MachineProfileDto> modelGroup in manufacturerGroup.GroupBy(m => m.PrinterModel ?? m.Name ?? "Unknown"))
+                {
+                    manufacturerSummary.Models[modelGroup.Key] = new PrinterModelMachineSummaryDto
+                    {
+                        Name = modelGroup.Key,
+                        ModelId = modelGroup.Key,
+                        MachineProfiles = modelGroup.Select(MachineProfileSummaryDto.From).ToList()
+                    };
+                }
+
+                response.ByHierarchy[manufacturerGroup.Key] = manufacturerSummary;
+            }
+
+            _logger.LogInformation("Returning machine summary of {MachineProfilesCount} machine profiles in {ByHierarchyCount} manufacturers", machineProfiles.Count, response.ByHierarchy.Count);
+            return Ok(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("Error fetching machine profile summary: {Message}", ex.Message);
             return StatusCode(500, new { error = "Failed to fetch profiles", message = ex.Message });
         }
     }
