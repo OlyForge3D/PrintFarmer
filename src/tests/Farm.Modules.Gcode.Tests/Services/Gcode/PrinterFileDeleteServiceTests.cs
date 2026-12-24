@@ -312,6 +312,26 @@ public sealed class PrinterFileDeleteServiceTests
     }
 
     [Fact]
+    public async Task Reconcile_HolderNeverReleases_StillRefusesWithoutObservingAsync()
+    {
+        await using Fixture test = await Fixture.CreateAsync();
+        test.Backend.Outcome = PrinterFileDeleteOutcome.OutcomeUnknown;
+        await using AppDbContext db = test.Open();
+        PrinterFileDeleteService service = test.Service(db);
+        PrinterFileDeleteOperation intent = await test.IntentAsync(service);
+        PrinterFileDeleteOperation unknown = (await service.ConfirmAsync(test.Actor, intent.Id, Consent(intent)))!;
+        test.Backend.Missing = true;
+        await using IPrinterFileLease? enrichment = await test.Leases.TryAcquireAsync(test.Source, false);
+        Assert.NotNull(enrichment);
+
+        PrinterFileCommandException refused = await Assert.ThrowsAsync<PrinterFileCommandException>(() =>
+            service.ReconcileAsync(test.Actor, intent.Id));
+        Assert.Equal("source_busy", refused.Reason);
+        Assert.Equal(unknown.ReasonCode, (await service.GetAsync(test.Actor, intent.Id))!.ReasonCode);
+        Assert.Equal(1, test.Backend.Sends);
+    }
+
+    [Fact]
     public async Task CrashAtSendBoundary_RecoveryIsReadOnlyEvenIfNoMutationWasActuallySentAsync()
     {
         await using Fixture test = await Fixture.CreateAsync();

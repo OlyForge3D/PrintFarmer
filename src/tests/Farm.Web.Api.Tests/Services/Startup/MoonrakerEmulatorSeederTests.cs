@@ -297,6 +297,8 @@ public sealed class MoonrakerEmulatorSeederTests
             Name = "Moonraker Ready",
             ServerUrl = "http://moonraker-ready:7125",
             OriginalServerUrl = "http://moonraker-ready:7125",
+            BackendPort = 7125,
+            FrontendPort = 7125,
             ManufacturerId = unknownManufacturerId,
             ModelId = unknownModelId,
             DispatchState = new PrinterDispatchState { PrinterId = seedId },
@@ -388,7 +390,7 @@ public sealed class MoonrakerEmulatorSeederTests
                 new(
                     seedId,
                     seedPrinter.Name,
-                    seedPrinter.ServerUrl,
+                    "http://moonraker-ready:7130",
                     "Unknown",
                     "Unknown"),
             ],
@@ -401,6 +403,10 @@ public sealed class MoonrakerEmulatorSeederTests
         bool reset = await seeder.ResetAsync(CancellationToken.None);
 
         Assert.True(reset);
+        // The existing row is reconciled to the remapped emulator, not left on another stack's 7125.
+        Assert.Equal("http://moonraker-ready:7130", seedPrinter.ServerUrl);
+        Assert.Equal(7130, seedPrinter.BackendPort);
+        Assert.Equal(7130, seedPrinter.FrontendPort);
         printers.Verify(
             repository => repository.RemoveAsync(discoveredPrinter, It.IsAny<CancellationToken>()),
             Times.Once);
