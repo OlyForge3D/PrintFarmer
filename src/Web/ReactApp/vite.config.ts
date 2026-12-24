@@ -224,16 +224,17 @@ function bindHmrToServerHost(): Plugin {
     name: 'printfarmer-bind-hmr-to-server-host',
     // Runs after CLI flags such as `--host` are merged into the config.
     config(config) {
-      const { hmr, ws, host, port } = config.server ?? {};
+      const { hmr, ws, host } = config.server ?? {};
       if (hmr === false || ws === false) return;
       if (typeof hmr === 'object' && hmr.host !== undefined) return;
       if (typeof ws === 'object' && ws.host !== undefined) return;
       const hmrHost = resolveHmrHost(host);
-      if (hmrHost && isIPv6(hmrHost) && port) {
+      if (hmrHost && isIPv6(hmrHost)) {
         // Browsers need a bracketed IPv6 literal but listen() does not, so one
-        // value cannot serve both; carry HMR on the HTTP listener instead. A
-        // strict port keeps the advertised HMR port equal to the bound one.
-        return { server: { ws: { port }, strictPort: true } };
+        // value cannot serve both. A falsy HMR port makes Vite carry HMR on the
+        // HTTP listener and lets browsers use the page's own host and port,
+        // including a fallback or ephemeral port.
+        return { server: { ws: { port: 0 } } };
       }
       return hmrHost ? { server: { ws: { host: hmrHost } } } : undefined;
     },

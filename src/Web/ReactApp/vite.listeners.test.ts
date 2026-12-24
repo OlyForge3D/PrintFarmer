@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { get } from 'node:http';
 import { Server, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
-import { createServer, resolveConfig, type ViteDevServer } from 'vite';
+import { createServer, resolveConfig, type InlineConfig, type ViteDevServer } from 'vite';
 
 const configFile = resolve(__dirname, 'vite.config.ts');
 const loopbackAddresses = ['127.0.0.1', '::1'];
@@ -21,14 +22,43 @@ const freePorts = async (count: number) => {
   return ports;
 };
 
-// Vite only logs listener errors, so surface them instead of waiting for a timeout.
-const listening = (server: Server) =>
+const ipv6LoopbackAvailable = await new Promise<boolean>((done) => {
+  const probe = createNetServer();
+  probe.once('error', () => done(false));
+  probe.listen(0, '::1', () => probe.close(() => done(true)));
+});
+
+// Vite also opens short-lived port probes that may already be closed, so give
+// each captured server a bounded chance to start listening. Vite only logs
+// listener errors other than its probes' EADDRINUSE; surface them.
+const settled = (server: Server) =>
   server.listening
     ? Promise.resolve()
     : new Promise<void>((done, fail) => {
-        server.once('listening', () => done());
-        server.once('error', fail);
+        const timer = setTimeout(done, 2_000);
+        const finish = () => {
+          clearTimeout(timer);
+          done();
+        };
+        server.once('listening', finish);
+        server.once('close', finish);
+        server.once('error', (error: NodeJS.ErrnoException) => {
+          clearTimeout(timer);
+          if (error.code === 'EADDRINUSE') done();
+          else fail(error);
+        });
       });
+
+// The HMR client Vite serves to browsers, with the host and port it will dial.
+const viteClient = (host: string, port: number) =>
+  new Promise<string>((done, fail) => {
+    get({ host, port, path: '/@vite/client' }, (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (body += chunk));
+      response.on('end', () => done(body));
+    }).on('error', fail);
+  });
 
 describe('dev server listener binding', () => {
   const originalDevHost = process.env.PRINTFARMER_DEV_HOST;
@@ -42,30 +72,53 @@ describe('dev server listener binding', () => {
     else process.env.PRINTFARMER_DEV_HOST = originalDevHost;
   });
 
-  it('binds both the HTTP and the separate HMR listener to loopback by default', async () => {
-    delete process.env.PRINTFARMER_DEV_HOST;
-    const [httpPort, hmrPort] = await freePorts(2);
-    const servers = new Map<number, Server>();
+  // Starts the real config and returns every server Vite asked to listen.
+  const startDevServer = async (server: InlineConfig['server']) => {
+    const listeners: Server[] = [];
     const listen = Server.prototype.listen;
     vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server, ...args: unknown[]) {
-      if (args[0] === httpPort || args[0] === hmrPort) servers.set(args[0] as number, this);
+      listeners.push(this);
       return Reflect.apply(listen, this, args) as Server;
     });
-
     devServer = await createServer({
       configFile,
       logLevel: 'silent',
       optimizeDeps: { noDiscovery: true },
-      server: { port: httpPort, strictPort: true, ws: { port: hmrPort } },
+      server: { strictPort: true, ...server },
     });
     await devServer.listen();
+    await Promise.all(listeners.map(settled));
+    return listeners.filter((listener) => listener.listening).map((listener) => listener.address() as AddressInfo);
+  };
 
-    expect([...servers.keys()].sort()).toEqual([httpPort, hmrPort].sort());
-    for (const server of servers.values()) {
-      await listening(server);
-      expect(loopbackAddresses).toContain((server.address() as AddressInfo).address);
-    }
+  it('binds both the HTTP and the separate HMR listener to loopback by default', async () => {
+    delete process.env.PRINTFARMER_DEV_HOST;
+    const [httpPort, hmrPort] = await freePorts(2);
+
+    const bound = await startDevServer({ port: httpPort, ws: { port: hmrPort } });
+
+    expect(bound.map(({ port }) => port).sort()).toEqual([httpPort, hmrPort].sort());
+    for (const { address } of bound) expect(loopbackAddresses).toContain(address);
+    const client = await viteClient('localhost', httpPort);
+    expect(client).toContain(`const hmrPort = ${hmrPort};`);
+    expect(client).toContain('"localhost" || importMetaUrl.hostname');
   }, 60_000);
+
+  it.skipIf(!ipv6LoopbackAvailable)(
+    'serves HMR on the actual HTTP listener for an IPv6 literal host, even on an ephemeral port',
+    async () => {
+      process.env.PRINTFARMER_DEV_HOST = '::1';
+
+      const bound = await startDevServer({ port: 0 });
+
+      expect(bound).toHaveLength(1);
+      expect(bound[0].address).toBe('::1');
+      const client = await viteClient('::1', bound[0].port);
+      expect(client).toContain('const hmrPort = null;');
+      expect(client).toContain('null || importMetaUrl.hostname');
+    },
+    60_000,
+  );
 
   it('points browsers and the HMR listener at the configured host', async () => {
     delete process.env.PRINTFARMER_DEV_HOST;
@@ -76,15 +129,6 @@ describe('dev server listener binding', () => {
     process.env.PRINTFARMER_DEV_HOST = '192.0.2.10';
     const specific = await resolveConfig({ configFile, logLevel: 'silent' }, 'serve');
     expect(specific.server.ws && specific.server.ws.host).toBe('192.0.2.10');
-  });
-
-  it('carries HMR on the HTTP listener for an IPv6 literal host', async () => {
-    process.env.PRINTFARMER_DEV_HOST = '::1';
-    const config = await resolveConfig({ configFile, logLevel: 'silent' }, 'serve');
-
-    expect(config.server.ws && config.server.ws.host).toBeUndefined();
-    expect(config.server.ws && config.server.ws.port).toBe(config.server.port);
-    expect(config.server.strictPort).toBe(true);
   });
 
   it.each([
