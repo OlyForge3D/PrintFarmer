@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import { defineConfig } from 'vitest/config';
+import type { Plugin } from 'vite';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tsconfigPaths from 'vite-tsconfig-paths';
@@ -204,8 +205,37 @@ export function resolveDevServerHost(env: NodeJS.ProcessEnv = process.env): stri
   return env.PRINTFARMER_DEV_HOST?.trim() || 'localhost';
 }
 
+const wildcardHosts = new Set(['0.0.0.0', '::', '0000:0000:0000:0000:0000:0000:0000:0000']);
+
+// Vite serves HMR from a separate listener when the HMR port differs from the
+// HTTP port, and that listener binds every interface unless the HMR host is
+// set. The same value is the hostname browsers use for the socket, so follow
+// the final server host: loopback by default, the chosen address when one is
+// given, and unset for a wildcard opt-in so remote browsers use their origin.
+export function resolveHmrHost(serverHost: string | boolean | undefined): string | undefined {
+  if (serverHost === true || (typeof serverHost === 'string' && wildcardHosts.has(serverHost))) {
+    return undefined;
+  }
+  return typeof serverHost === 'string' && serverHost ? serverHost : 'localhost';
+}
+
+function bindHmrToServerHost(): Plugin {
+  return {
+    name: 'printfarmer-bind-hmr-to-server-host',
+    // Runs after CLI flags such as `--host` are merged into the config.
+    config(config) {
+      const { hmr, ws, host } = config.server ?? {};
+      if (hmr === false || ws === false) return;
+      if (typeof hmr === 'object' && hmr.host !== undefined) return;
+      if (typeof ws === 'object' && ws.host !== undefined) return;
+      const hmrHost = resolveHmrHost(host);
+      return hmrHost ? { server: { ws: { host: hmrHost } } } : undefined;
+    },
+  };
+}
+
 const createConfig = (gitHash: string, buildTime: string) => ({
-  plugins: [react(), tsconfigPaths(), emitVersionJson(gitHash, buildTime)],
+  plugins: [react(), tsconfigPaths(), emitVersionJson(gitHash, buildTime), bindHmrToServerHost()],
   logLevel: 'info', // Only show info and above; suppress debug/warnings
   resolve: {
     // Keep an explicit fallback alias mapping for environments where
@@ -231,7 +261,7 @@ const createConfig = (gitHash: string, buildTime: string) => ({
     host: resolveDevServerHost(),
     port: 3000,
     hmr: {
-      host: undefined,  // Let client determine host from window.location
+      // Host is derived from server.host by bindHmrToServerHost().
       protocol: 'ws',
       port: 3001, // Use a different port for HMR WebSocket to avoid conflicts
     },
