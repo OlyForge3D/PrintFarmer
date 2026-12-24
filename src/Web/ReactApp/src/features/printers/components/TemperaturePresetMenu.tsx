@@ -6,6 +6,8 @@ import { HEATER_LABELS, materialPresets } from '@/features/printers/constants/te
 
 interface TemperaturePresetMenuProps {
   disabled: boolean;
+  supportsHotendTemperature: boolean;
+  supportsBedTemperature: boolean;
   onApplyPreset: (preset: string) => void;
   onApplySingleHeaterPreset: (heater: 'hotend' | 'bed', preset: string) => void;
 }
@@ -29,13 +31,17 @@ function focusPresetItem(menu: HTMLDivElement | null, item: HTMLButtonElement | 
   }
 }
 
-export function TemperaturePresetMenu({ disabled, onApplyPreset, onApplySingleHeaterPreset }: TemperaturePresetMenuProps) {
+export function TemperaturePresetMenu({
+  disabled, supportsHotendTemperature, supportsBedTemperature, onApplyPreset, onApplySingleHeaterPreset,
+}: TemperaturePresetMenuProps) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const focusLast = useRef(false);
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   if (disabled && position) setPosition(null);
+  const groups = GROUPS.filter(({ heater }) => heater === 'hotend' ? supportsHotendTemperature
+    : heater === 'bed' ? supportsBedTemperature : supportsHotendTemperature && supportsBedTemperature);
 
   const close = () => {
     setPosition(null);
@@ -119,7 +125,7 @@ export function TemperaturePresetMenu({ disabled, onApplyPreset, onApplySingleHe
             focusPresetItem(panel.current, items[next]);
           }
         }}>
-        {GROUPS.map(group => <div key={group.label} role="group" aria-label={group.label} className="max-md:grid max-md:gap-2">
+        {groups.map(group => <div key={group.label} role="group" aria-label={group.label} className="max-md:grid max-md:gap-2">
           <div aria-hidden="true" className="px-3 py-1 text-xs font-normal text-pf-text-secondary">{group.label}</div>
           {materialPresets.map(preset => {
             const value = group.heater ? `${group.heater}:${preset.value}` : preset.value;

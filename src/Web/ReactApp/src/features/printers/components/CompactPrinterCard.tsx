@@ -13,6 +13,7 @@ import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
 import { useClock } from '../hooks/useClock';
 import { useFailureDetectionAlert } from '../hooks/useFailureDetectionAlert';
 import { useFailureDetectionPollingEnabled } from '../hooks/useFailureDetectionPolling';
+import { useHorizontalOverflow } from '../hooks/useHorizontalOverflow';
 import { usePrinterFailureDetectionStatus } from '../hooks/usePrinterFailureDetectionStatus';
 import { usePrinterMenuActions } from '../hooks/usePrinterMenuActions';
 import { useQueueSummaryFromFleet } from '../hooks/useQueueSummariesFleet';
@@ -60,6 +61,8 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   const now = useClock(live);
   const gauges = live ? getPrinterTemperatureTelemetry(printer, now) : getTemperaturePlaceholders(printer);
   const otherNozzles = live && !camera ? getOtherNozzleTemperatures(printer, now) : [];
+  const otherNozzleRow = useRef<HTMLDivElement>(null);
+  const otherNozzlesOverflow = useHorizontalOverflow(otherNozzleRow, otherNozzles.length);
   const progress = complete ? getBedClearJobProgress(printer.state, printer.progress) : printing ? getProgressPercent(printer.progress) : null;
   const layers = printing ? getReportedLayers(printer.currentLayer, printer.totalLayers) : null;
   const position = [layers && `Layer ${layers.current}/${layers.total}`, progress !== null && `${Math.round(progress)}%`].filter(Boolean).join(' · ');
@@ -115,7 +118,9 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
   ].filter(Boolean).join(' · ') : '';
   return (
     <article data-pf-card data-card-state={state.kind} className={clsx(
-      'relative grid h-[292px] w-full min-w-0 grid-rows-[48px_minmax(0,1fr)_56px] rounded-lg border bg-pf-card shadow-sm',
+      'relative grid w-full min-w-0 grid-rows-[48px_minmax(0,1fr)_56px] rounded-lg border bg-pf-card shadow-sm',
+      // A second row of nozzle gauges needs room of its own, so multi-tool cards grow instead of truncating labels.
+      otherNozzles.length ? 'h-[364px]' : 'h-[292px]',
       offline ? 'border-pf-warning/60' : disabled ? 'border-dashed border-pf-border-strong' : 'border-pf-border',
     )}>
       <header className={clsx('flex min-w-0 items-center gap-0.5 rounded-t-lg pr-1', state.headerClassName)}>
@@ -163,9 +168,12 @@ export const CompactPrinterCard = memo(function CompactPrinterCard({
               {!gauges.length && <span className="text-center text-xs text-pf-text-secondary">No temperature data reported</span>}
             </div>
             {otherNozzles.length > 0 && (
-              <ul aria-label="Additional nozzle readings" className="mt-0.5 flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:thin]">
-                {otherNozzles.map(g => <TemperatureArcGauge key={g.id} telemetry={g} now={now} size="chip" />)}
-              </ul>
+              // Additional nozzles get their own row of gauges that look exactly like the active one. Columns never
+              // shrink below a gauge's width, so a narrow card scrolls the row instead of overlapping gauges.
+              <div ref={otherNozzleRow} role="group" aria-label="Additional nozzle readings" tabIndex={otherNozzlesOverflow ? 0 : undefined}
+                className="mt-1 grid auto-cols-[minmax(4rem,1fr)] grid-flow-col items-center overflow-x-auto [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-pf-accent">
+                {otherNozzles.map(o => <TemperatureArcGauge key={o.id} telemetry={o} now={now} size="dense" testId="temperature-gauge-other-nozzle" />)}
+              </div>
             )}
           </div>
         </div>

@@ -1,7 +1,7 @@
 import { useIsMutating, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { queryKeys } from '@/common/hooks/useApi';
 import { apiClient } from '@/services/api';
-import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
+import { BACKEND_CONTROL_REJECTED, mutationErrorCode, mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
 import type { CommandResult, MoveRequest, Printer } from '@/types/api';
 
 export interface PrinterMovement extends MoveRequest {
@@ -40,7 +40,8 @@ export function usePrinterMovement(printer?: Pick<Printer, 'id'>) {
       } catch (error) {
         const message = mutationErrorMessage(error, 'Movement request failed');
         const unsupported = mutationErrorStatus(error) === 502 && /does not (support|expose)/i.test(message);
-        const guidance = unsupported || /check the printer/i.test(message)
+        const refused = mutationErrorStatus(error) === 409 && mutationErrorCode(error) === BACKEND_CONTROL_REJECTED;
+        const guidance = unsupported || refused || /check the printer/i.test(message)
           ? message
           : `${message.replace(/[.\s]+$/, '')}. Check the printer before sending another command; it may have already moved.`;
         throw new Error(guidance, { cause: error });

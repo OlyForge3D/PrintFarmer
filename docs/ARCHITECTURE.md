@@ -137,7 +137,7 @@ External API integration (typed HTTP clients via Refit):
 - `IOctoPrintClient` - OctoPrint API
 - `ISdcpClient` - SDCP protocol (generic printers)
 - `IFlashForgeClient` - FlashForge printer API
-- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; upload-and-start dispatch)
+- `IPrusaConnectLocalClient` - Prusa Connect Local API (GET reads; pause/resume/stop commands; per-device home, jog, extrude, heater, speed and flow commands; chamber sensor and target; upload-and-start dispatch)
 - `ISpoolmanClient` - Spoolman integration (filament tracking)
 
 #### Repositories
@@ -656,7 +656,7 @@ App
     - Connections are short-lived per operation; an idle keepalive/ping is not required in the current implementation
     - File operations are not fully implemented yet (e.g., file listing may be empty)
 
-4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch)
+4. **Prusa Connect Local** (Prusa printers managed by a local Prusa Connect Local server; phases 1–3: monitoring, pause/resume/stop and queue dispatch; plus per-device printer controls)
    - One PrintFarmer printer per PCL device. The printer URL includes the device path:
      `http(s)://<pcl-host>:<port>/api/v1/devices/<device-uuid>`. The URL must name a single,
      non-empty UUID with no query, fragment or credentials; hostname resolution keeps the path.
@@ -676,9 +676,10 @@ App
        is not confirmed.
      - **Rejected**: HTTP 400/401/403/404/409/422 (the problem `code`). PCL validates before it
        sends to the printer, so these prove the command was not delivered. An invalid device URL is
-       rejected without a request. HTTP 200 with `ok: false` is also Rejected: a definitive
-       refusal by the printer, reported with its `fault_code` and `machine_reason`. When that
-       refusal contradicts itself (`pending` or `duplicate` is true) it is Unknown instead.
+       rejected without a request. HTTP 200 with `ok: false` is Rejected only for the explicit
+       fault codes `core.printer/COMMAND_REFUSED`, `core.printer/COMMAND_REFUSED_WITHOUT_REASON`
+       or `core.printer/CAPABILITY_NOT_SUPPORTED`, and only when neither `pending` nor `duplicate`
+       is true. An absent, unfamiliar or contradictory fault leaves the outcome Unknown.
      - **Unknown**: any other status, an unreadable result, a timeout or a transport failure.
        Check the printer before retrying.
 
@@ -687,6 +688,87 @@ App
      `abandoned`, `server_restarted`, `outcome_unknown`, unrecognized or unreadable). The plugin
      does not poll. PrintFarmer adds no locks, leases or extra gates; existing authorization,
      Cancel confirmation and Out of Service eligibility are unchanged.
+   - Printer controls (issue #4297, same v0.1.0-beta.4 contract): the existing Home, jog, extrude,
+     nozzle/bed target, speed and flow controls send one registered verb each, with arguments as
+     invariant text:
+
+     | Control | Verb | Arguments |
+     |---|---|---|
+     | Home all / XY / Z | `core.command.home` | none / `axis=XY` / `axis=Z` |
+     | Relative XY jog | `core.command.move` | `x` and/or `y` (mm), `feedrate` (mm/min, default 3000) |
+     | Relative Z jog | `core.command.move_z` | `distance` (mm), `feedrate` (default 600) |
+     | Extrude / retract | `core.command.move_e` | `length` (mm, signed), `feedrate` |
+     | Nozzle target | `core.command.set_nozzle_temperature` | `nozzle_temperature` (whole °C) |
+     | Bed target | `core.command.set_bed_temperature` | `bed_temperature` (whole °C) |
+     | Speed / flow | `core.command.set_speed` / `core.command.set_flow` | `speed` / `flow` (whole %) |
+
+     Because speed and flow are whole percents, the plugin reports `runtimeFactorStepPercent: 1`
+     on backend capabilities; the web slider and the iOS stepper snap to it. The pinned upstream
+     connector refuses speed/flow below 20% (it allows 20–999), so the plugin also reports
+     `runtimeFactorMinimumPercent: 20` and PrintFarmer offers whole percents from 20 to 200 (the
+     shared maximum). A value below 20 is not sent (`pcl_command_not_sendable`). Other backends
+     keep the 1–200 range; an absent minimum means 1.
+
+     Each control is advertised only when the device record's `capabilities` list names its verb
+     (`ISupportsControlCapabilityDiscovery`, a GET cached for one minute per printer identity,
+     URL, revisions and credential). An unreadable record or one without `capabilities` offers no
+     controls and reports movement support as Unknown. Submissions use a fresh key, are sent
+     once and never retried, and map to Accepted/Rejected/Unknown exactly like the lifecycle
+     verbs; only Accepted reports success. A Rejected control (and a request that cannot be
+     expressed, below) raises `PrinterBackendRejectedException`; the API answers HTTP 409 with the
+     refusal reason and `errorCode: "backend_control_rejected"` (or
+     `"backend_control_partially_applied"`), and closes the actuation attempt as failed, so no
+     reconciliation is needed. The web controls show a refusal as final ("Nothing was applied")
+     instead of the uncertain-outcome guidance used for 503.
+     Unknown still answers 503 and requires checking the printer. A refused bed update after
+     an accepted nozzle submission is reported as Unknown, not as partially applied: the nozzle
+     G-code settles on firmware acceptance before it runs, and the bed command is held only until
+     it finishes or a deadline passes, so whether the nozzle target applied is not established.
+     Backends that cannot prove a refusal keep returning `false` (503, outcome unknown).
+     Physical completion is not verified and nothing is
+     polled. Range checks are left to the server (out-of-range values are Rejected before they
+     reach the printer). Requests that cannot be expressed are not sent: a combined XY+Z jog
+     (separate verbs could half-complete), absolute moves (no verb), fractional temperatures or
+     percentages, and non-finite values. When both heater targets are set, the bed target is sent
+     only after the nozzle target is accepted. There is no raw G-code verb, emergency stop or
+     motor disable. The chamber (CORE One) is published in REST status and live updates through
+     the shared `chamber` sensor carrying `/temperature/chamber` and `/temperature/chamber_target`; its
+     target is writable (whole degrees, 0 turns heating off) only when the device lists
+     `core.command.set_chamber_target_temp` with its `chamber.target_temp` argument, the caller
+     may send that verb, and the device's live descriptor (`GET /api/v1/devices/{id}/capabilities`)
+     for the current `capability_epoch` reports a matched profile (`profile_matched: true`) and gives that argument a maximum. The advertised range and
+     the send-time check both come from that descriptor, because PCL profiles cap it per model
+     (CORE One 55 °C, CORE One L 60 °C); a missing, failed or stale descriptor leaves the target
+     read-only and nothing is sent. PCL reports no homed-axes state, so an Accepted `core.command.home`
+     sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
+     only. Acceptance arrives while G28 is still running, so the axes stay pending until telemetry
+     shows the printer busy and then idle, ready, finished or stopped; a home that completes between
+     two telemetry samples is never confirmed and leaves jogging disabled until the next home. Sending
+     any other motion abandons an unconfirmed home, so a later command's busy cycle cannot confirm it.
+     Residual: a busy state re-published from cached device state, or a late quiescent delta read
+     before G28 started, can confirm a home early; the firmware queues or refuses a jog sent meanwhile,
+     and a failed home drops all evidence. Confirmed
+     axes are published as `homedAxes` on live SignalR updates and replay so the jog controls
+     enable. Replay checks the evidence generation and expiry at read time, without adding axes to
+     cached safety telemetry. Empty `homedAxes` explicitly clears the controls, including when
+     offline. A delayed Home response cannot restore invalidated evidence, and a Home the server
+     reports as still pending (`pending: true`) is Accepted but clears the evidence instead of
+     recording it. The evidence is dropped
+     after 10 minutes, on a refused, cancelled, pending or
+     lost home, on disconnect, reconnect (any capability-epoch change; a device without an epoch
+     never keeps evidence) or unreachability, when the device enters any state other than idle,
+     ready, finished or stopped (busy is tolerated while a home or jog PrintFarmer sent is in
+     flight, so telemetry arriving before its response does not drop the evidence, and within two
+     minutes of an accepted one), and on API restart. The evidence is per API process: with several
+     API replicas, only the replica that sent the Home enables jogging from it, and the others keep
+     the jog controls disabled; both outcomes fail closed. Known residuals: PCL reports no motors-off or manual-move signal,
+     so a stepper disable or move made at the printer is bounded only by the 10-minute lifetime; a
+     busy state the printer starts itself within that grace is attributed to the jog; and while the
+     event stream is live, a fast power cycle is only seen at the next device read (30 seconds).
+     Conversely, the jog buttons stay disabled after an accepted Home on a device that reports no
+     capability epoch, with no on-screen reason in Expert help mode (Guided mode keeps showing
+     "Not homed"); that fails safe and the shared UI is unchanged.
+     Hardware behavior has not been verified on a physical printer.
    - Queue dispatch (phase 3, `ISupportsUploadAndPrint`): PrintFarmer stays the queue owner and
      never uses the server's queue, slicer or `/print` route. The existing dispatch readiness
      gates (online, idle, bed clear, fresh telemetry) run unchanged; the plugin advertises a
@@ -787,8 +869,8 @@ App
      printer can read frames only where the server authorizes its credential. The PCL bearer
      token is never forwarded to a separately configured camera snapshot URL. Live view (MJPEG
      or WebRTC), camera setup and pairing are not supported.
-   - Motion and temperature control capabilities report `false`. G-code and live camera view
-     are deferred to later phases. Printers are added by registering their
+   - Motion, heater, speed and flow controls follow the per-device `capabilities` list (above).
+     G-code and live camera view are deferred to later phases. Printers are added by registering their
      server (below) or manually with a device URL.
    - **Server-level discovery (issue #4242).** Register each PCL server once with
      `/api/prusa-connect-local/servers` (`printers:admin`): name, origin URL

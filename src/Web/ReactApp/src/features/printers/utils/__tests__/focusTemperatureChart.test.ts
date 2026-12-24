@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { PrinterSensor, PrinterTemperatureHistory } from '@/types/api';
 import type { PrinterTemperatureHistorySample } from '../../hooks/usePrinterTemperatureHistory';
 import {
-  buildFocusChart, formatGapDuration, formatSpanTitle, listReadings, selectChartSensors,
+  buildFocusChart, formatGapDuration, formatSpanTitle, listReadings, selectChartSensors, smoothPath,
   type ChartSensor,
 } from '../focusTemperatureChart';
 import { getNozzleNames } from '../nozzleNames';
@@ -79,7 +79,7 @@ describe('buildFocusChart', () => {
   it('waits when nothing was reported and shows one reading per sensor as the first reading', () => {
     expect(buildFocusChart({ sensors: [nozzle], live: [] })).toMatchObject({ mode: 'waiting', title: 'Temperature history', series: [] });
     const first = buildFocusChart({ sensors: [nozzle, bed], live: [sample('extruder', t0, 22.1), sample('heater_bed', t0 + 400, 21.4)] });
-    expect(first).toMatchObject({ mode: 'first', title: 'First reading', source: 'This page', end: t0 + 400 });
+    expect(first).toMatchObject({ mode: 'first', title: 'Temperature history', source: 'This page', end: t0 + 400 });
     expect(first.series.map(series => series.latest.temperature)).toEqual([22.1, 21.4]);
   });
 
@@ -166,4 +166,42 @@ describe('formatSpanTitle', () => {
   it.each([
     [45_000, 'Last 45 seconds'], [1_000, 'Last second'], [59_600, 'Last minute'], [120_000, 'Last 2 minutes'], [1_199_000, 'Last 20 minutes'],
   ])('%d ms is %s', (span, title) => expect(formatSpanTitle(span)).toBe(title));
+});
+
+describe('smoothPath', () => {
+  /** Every point of each cubic segment, sampled finely. */
+  function trace(d: string) {
+    const numbers = [...d.matchAll(/-?\d+(?:\.\d+)?/g)].map(match => Number(match[0]));
+    const points: [number, number][] = [[numbers[0], numbers[1]]];
+    for (let i = 2; i + 5 < numbers.length + 1; i += 6) {
+      const [ax, ay] = points[points.length - 1];
+      const [b1x, b1y, b2x, b2y, cx, cy] = numbers.slice(i, i + 6);
+      for (let t = 0.05; t <= 1.0001; t += 0.05) {
+        const u = 1 - t;
+        points.push([u ** 3 * ax + 3 * u * u * t * b1x + 3 * u * t * t * b2x + t ** 3 * cx,
+          u ** 3 * ay + 3 * u * u * t * b1y + 3 * u * t * t * b2y + t ** 3 * cy]);
+      }
+    }
+    return points;
+  }
+
+  it('joins two readings with a straight line', () => {
+    expect(smoothPath([[0, 10], [5, 20]])).toBe('M0.00 10.00L5.00 20.00');
+  });
+
+  it('passes through every reading and never overshoots a step, a spike or a plateau', () => {
+    const readings: [number, number][] = [[0, 100], [10, 100], [20, 20], [30, 20], [40, 60], [50, 61], [60, 140], [70, 140]];
+    const d = smoothPath(readings);
+    expect(d.match(/C/g)).toHaveLength(readings.length - 1);
+    for (const [x, y] of readings) expect(d).toContain(`${x.toFixed(2)} ${y.toFixed(2)}`);
+    const points = trace(d);
+    for (let i = 0; i + 1 < readings.length; i++) {
+      const [[x0, y0], [x1, y1]] = [readings[i], readings[i + 1]];
+      const span = points.filter(([x]) => x >= x0 - 1e-6 && x <= x1 + 1e-6);
+      for (const [, y] of span) {
+        expect(y).toBeGreaterThanOrEqual(Math.min(y0, y1) - 0.01);
+        expect(y).toBeLessThanOrEqual(Math.max(y0, y1) + 0.01);
+      }
+    }
+  });
 });

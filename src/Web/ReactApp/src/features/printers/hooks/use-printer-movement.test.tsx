@@ -93,6 +93,24 @@ describe('direct printer movement', () => {
     expect(apiClient.homePrinter).toHaveBeenCalledOnce();
   });
 
+  it('does not describe a proven printer refusal as uncertain motion', async () => {
+    const message = 'The printer refused the command and did not apply it: busy';
+    vi.mocked(apiClient.movePrinter).mockRejectedValue({
+      message, statusCode: 409, data: { success: false, message, errorCode: 'backend_control_rejected' },
+    });
+    const { result } = setup();
+    await act(async () => expect(result.current.execute({ kind: 'Jog', y: 10 })).rejects.toThrow(new Error(message)));
+    expect(apiClient.movePrinter).toHaveBeenCalledOnce();
+  });
+
+  it('keeps uncertainty guidance for a 409 that is not a proven refusal', async () => {
+    vi.mocked(apiClient.movePrinter).mockRejectedValue({ message: 'Printer is busy', statusCode: 409, data: {} });
+    const { result } = setup();
+    await act(async () => expect(result.current.execute({ kind: 'Jog', y: 10 })).rejects.toThrow(
+      'Printer is busy. Check the printer before sending another command; it may have already moved.',
+    ));
+  });
+
   it('returns a rejected command without invalidating or retrying', async () => {
     vi.mocked(apiClient.homePrinter).mockResolvedValue({ success: false, error: 'Safety check failed' });
     const { result, client } = setup();

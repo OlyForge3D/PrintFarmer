@@ -639,7 +639,9 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
             {
                 ObjectResult error = Assert.IsType<ObjectResult>(response.Result);
                 Assert.Equal(503, error.StatusCode);
-                Assert.False(Assert.IsType<CommandResult>(error.Value).Success);
+                CommandResult command = Assert.IsType<CommandResult>(error.Value);
+                Assert.False(command.Success);
+                Assert.Null(command.ErrorCode);
             }
         }
 
@@ -654,6 +656,7 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         if (outcome != "success")
         {
             Assert.False(await verify.QueueDispatchOutbox.AnyAsync(row => row.EventType == PrinterPhysicalActuationService.EventTypeCompleted));
+            Assert.Contains(QueueAuditOutcomes.Unknown, await verify.QueueOperationAudits.Select(row => row.Outcome).ToListAsync());
         }
 
         PrinterActuationResult next = await CreateActuation(verify).AcquireDirectAsync(printerId, userId.ToString(), "move");
@@ -904,6 +907,72 @@ public sealed class PrinterDirectControlTests : IAsyncLifetime, IAsyncDisposable
         printers.Verify(service => service.MoveToAsync(
             It.IsAny<Guid>(), It.IsAny<double?>(), It.IsAny<double?>(), It.IsAny<double?>(),
             It.IsAny<double?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task HomeAsync_ProvenBackendRefusal_Is409_AndClosesTheAttemptWithoutReconciliation()
+    {
+        printers.Setup(service => service.SendHomeAsync(printerId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrinterBackendRejectedException("core.printer/COMMAND_REFUSED", "The printer refused the command and did not apply it: busy"));
+        await using AppDbContext db = CreateContext();
+
+        ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
+
+        AssertProvenRefusal(response, "The printer refused the command and did not apply it: busy");
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_rejected");
+    }
+
+    [Fact]
+    public async Task MoveToAsync_ProvenBackendRefusal_Is409_AndClosesTheAttemptWithoutReconciliation()
+    {
+        printers.Setup(service => service.MoveToAsync(
+                printerId, 1, null, null, null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrinterBackendRejectedException("pcl_command_not_sendable", "No absolute move. Nothing was sent to the printer."));
+        await using AppDbContext db = CreateContext();
+        PrintersController controller = PrintersControllerControlGuardsTests.CreateController(
+            printers, new Mock<IPrinterStatusCacheReader>(), out _, realActuation: CreateActuation(db));
+
+        ActionResult<CommandResult> response = await controller.MoveToAsync(
+            printerId, new MoveRequest(1, null, null, null), default);
+
+        AssertProvenRefusal(response, "No absolute move. Nothing was sent to the printer.");
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_rejected");
+    }
+
+    [Fact]
+    public async Task HomeAsync_PartiallyAppliedRefusal_IsRecordedAsPartiallyApplied()
+    {
+        printers.Setup(service => service.SendHomeAsync(printerId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new PrinterBackendRejectedException("refused", "The first step was applied, but the second was not.") { PartiallyApplied = true });
+        await using AppDbContext db = CreateContext();
+
+        ActionResult<CommandResult> response = await CreateController(db).HomeAsync(printerId, default);
+
+        AssertProvenRefusal(response, "The first step was applied, but the second was not.", "backend_control_partially_applied");
+        await AssertAttemptClosedAsRejectedAsync(db, "backend_control_partially_applied");
+    }
+
+    private static void AssertProvenRefusal(
+        ActionResult<CommandResult> response, string message, string errorCode = "backend_control_rejected")
+    {
+        ObjectResult error = Assert.IsAssignableFrom<ObjectResult>(response.Result);
+        Assert.Equal(409, error.StatusCode);
+        CommandResult result = Assert.IsType<CommandResult>(error.Value);
+        Assert.False(result.Success);
+        Assert.Equal(message, result.Message);
+        Assert.Equal(errorCode, result.ErrorCode);
+    }
+
+    private static async Task AssertAttemptClosedAsRejectedAsync(AppDbContext db, string reasonCode)
+    {
+        PrinterDispatchState state = await db.PrinterDispatchStates.SingleAsync();
+        Assert.Null(state.PhysicalControlCommandId);
+        Assert.False(state.PhysicalControlRequiresReconciliation);
+        Assert.False(await db.QueueDispatchOutbox.AnyAsync(row => row.EventType == PrinterPhysicalActuationService.EventTypeUnknown));
+        Assert.Single(await db.QueueDispatchOutbox.Where(row => row.EventType == PrinterPhysicalActuationService.EventTypeFailed).ToListAsync());
+        List<string> outcomes = await db.QueueOperationAudits.Select(row => row.Outcome).ToListAsync();
+        Assert.Equal(reasonCode, (await db.QueueOperationAudits.SingleAsync(row => row.Outcome == QueueAuditOutcomes.Failed)).ReasonCode);
+        Assert.DoesNotContain(QueueAuditOutcomes.Unknown, outcomes);
     }
 
     [Fact]

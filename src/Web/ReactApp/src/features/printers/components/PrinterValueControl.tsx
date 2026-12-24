@@ -117,7 +117,7 @@ export function PrinterValueControl({
       setRequest(null);
       setDraft(mode === 'switch' ? null : String(value));
       setError(true);
-      setMessage(`${detail}. ${mode === 'switch' ? 'Toggle again' : 'Press Enter or adjust the control'} to retry.`);
+      setMessage(`${detail.replace(/[.\s]+$/, '')}. ${mode === 'switch' ? 'Toggle again' : 'Press Enter or adjust the control'} to retry.`);
       toast.error(detail);
     } finally {
       busy.current = false;

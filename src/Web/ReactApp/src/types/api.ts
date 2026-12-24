@@ -797,6 +797,7 @@ export interface PrinterBackendCapabilitiesDto {
   supportsMovement: boolean;
   movementSupportStatus?: PrinterMovementSupportStatus;
   supportsRelativeMovement?: boolean;
+  supportedAxes?: string[];
   supportsAbsoluteMovement?: boolean;
   supportsHoming?: boolean;
   supportsHomingXY?: boolean;
@@ -809,6 +810,8 @@ export interface PrinterBackendCapabilitiesDto {
   supportsFilamentUnload?: boolean;
   supportsFilamentChange?: boolean;
   supportsTemperatureControl: boolean;
+  supportsHotendTemperature?: boolean;
+  supportsBedTemperature?: boolean;
   supportsPrinterInformation: boolean;
   supportsHistory: boolean;
   supportsFilamentControl: boolean;
@@ -826,6 +829,10 @@ export interface PrinterBackendCapabilitiesDto {
   /** Independent opt-in operation flags; absent on older servers. */
   supportsSpeedFactorControl?: boolean;
   supportsFlowFactorControl?: boolean;
+  /** Smallest speed/flow increment the backend accepts, e.g. 1 for whole percents; absent means 0.01. */
+  runtimeFactorStepPercent?: number;
+  /** Smallest speed/flow percentage the backend accepts, e.g. 20 for Prusa Connect Local; absent means 1. */
+  runtimeFactorMinimumPercent?: number;
 }
 
 /**
@@ -2823,6 +2830,12 @@ export interface CommandResult {
   message?: string;
   warningCode?: string;
   printerName?: string;
+  /**
+   * `backend_control_rejected`: the printer proved it refused the command (nothing applied).
+   * `backend_control_partially_applied`: an earlier step was applied before a later one was refused.
+   * Compare for equality; a non-null code does not by itself mean nothing was applied.
+   */
+  errorCode?: string;
 }
 
 export interface ActiveJobCommandResult extends CommandResult {

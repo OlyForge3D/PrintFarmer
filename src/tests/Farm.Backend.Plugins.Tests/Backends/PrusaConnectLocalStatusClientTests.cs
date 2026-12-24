@@ -49,6 +49,39 @@ public sealed class PrusaConnectLocalStatusClientTests
     }
 
     [Fact]
+    public async Task GetPrinterStatusAsync_ChamberReported_RespectsCallerWriteCapability()
+    {
+        const string verb = "core.command.set_chamber_target_temp";
+        const string capability = verb + "#chamber.target_temp";
+        string verbs = $"\"{verb}\"";
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath.EndsWith("/capabilities", StringComparison.Ordinal)
+            ? Json(PrusaConnectLocalControlFixtures.CapabilityDescriptor(60, id: "11111111-2222-4333-8444-555555555555"))
+            : Json($$$"""
+            {"kind":"printer","id":"11111111-2222-4333-8444-555555555555","connected":true,"capability_epoch":1,
+             "capabilities":["{{{verb}}}","{{{capability}}}"],"verbs":[{{{verbs}}}],
+             "state":{"/state":"IDLE","/temperature/chamber":32.5,"/temperature/chamber_target":40}}
+            """));
+        using var http = new HttpClient(handler);
+        PrusaConnectLocalStatusClient statusClient = CreateStatusClient(http);
+        Printer printer = CreatePrinter();
+
+        PrinterStatusDto status = await statusClient.GetPrinterStatusAsync(printer, CancellationToken.None);
+        PrinterSensorDto chamber = status.Sensors.Should().ContainSingle().Subject;
+
+        chamber.Id.Should().Be("chamber");
+        chamber.Available.Should().BeTrue();
+        chamber.Readings.Should().Contain(r => r.Quantity == PrinterSensorQuantity.Temperature && r.Value.Number == 32.5);
+        chamber.Readings.Should().Contain(r => r.Quantity == PrinterSensorQuantity.TargetTemperature && r.Value.Number == 40);
+        chamber.Writable.Should().Equal(new PrinterSensorWritableDto(PrinterSensorQuantity.TargetTemperature, 0, 60, 1, PrinterSensorUnit.Celsius));
+
+        verbs = string.Empty;
+        PrinterStatusDto readOnlyStatus = await statusClient.GetPrinterStatusAsync(printer, CancellationToken.None);
+        PrinterSensorDto readOnlyChamber = readOnlyStatus.Sensors.Should().ContainSingle().Subject;
+        readOnlyChamber.Readings.Should().BeEquivalentTo(chamber.Readings);
+        readOnlyChamber.Writable.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task GetPrinterStatusAsync_DisconnectedDevice_IsOfflineNeverIdle()
     {
         using var handler = new Handler(_ => Json(Device(connected: false, "IDLE")));

@@ -176,8 +176,42 @@ final class PrinterBackendCapabilitiesTests: XCTestCase {
             XCTAssertEqual(RuntimeFactor.flow.isSupported(by: caps), flow)
         }
         XCTAssertFalse(RuntimeFactor.speed.isSupported(by: nil))
+        let wholeJson = Data("""
+        { "supportsSpeedFactorControl": true, "runtimeFactorStepPercent": 1,
+          "printerId": "550e8400-e29b-41d4-a716-446655440000", "backend": "Moonraker" }
+        """.utf8)
+        let whole = PrinterBackendCapabilities(
+            wire: try JSONDecoder().decode(PrinterBackendCapabilitiesWireDto.self, from: wholeJson))
+        XCTAssertEqual(whole.runtimeFactorStepPercent, 1)
+        let absentJson = Data("""
+        { "printerId": "550e8400-e29b-41d4-a716-446655440000", "backend": "Moonraker" }
+        """.utf8)
+        XCTAssertEqual(PrinterBackendCapabilities(
+            wire: try JSONDecoder().decode(PrinterBackendCapabilitiesWireDto.self, from: absentJson)
+        ).runtimeFactorStepPercent, 0.01)
         XCTAssertFalse(PrinterBackendCapabilities.fallback(for: .moonraker).supportsSpeedFactorControl)
         XCTAssertFalse(PrinterBackendCapabilities.fallback(for: .moonraker).supportsFlowFactorControl)
+    }
+
+    func testRuntimeFactorMinimumDecodesAndBoundsSteps() throws {
+        func decode(_ minimum: String) throws -> PrinterBackendCapabilities {
+            let json = Data("""
+            { \(minimum) "printerId": "550e8400-e29b-41d4-a716-446655440000", "backend": "Moonraker" }
+            """.utf8)
+            return PrinterBackendCapabilities(
+                wire: try JSONDecoder().decode(PrinterBackendCapabilitiesWireDto.self, from: json))
+        }
+        XCTAssertEqual(try decode("\"runtimeFactorMinimumPercent\": 20,").runtimeFactorMinimumPercent, 20)
+        XCTAssertEqual(try decode("").runtimeFactorMinimumPercent, 1, "Absent minimum keeps the shared 1% floor")
+        for invalid in ["0", "-5", "200", "250"] {
+            XCTAssertEqual(
+                try decode("\"runtimeFactorMinimumPercent\": \(invalid),").runtimeFactorMinimumPercent, 1, invalid)
+        }
+        XCTAssertFalse(RuntimeFactor.isValidPercent(19, minimum: 20))
+        XCTAssertTrue(RuntimeFactor.isValidPercent(20, minimum: 20))
+        XCTAssertTrue(RuntimeFactor.isValidPercent(19), "Default minimum is unchanged")
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 22, delta: -5, granularity: 1, minimum: 20), 20)
+        XCTAssertNil(RuntimeFactor.steppedPercent(from: 20, delta: -5, granularity: 1, minimum: 20))
     }
 
     func testRuntimeFactorValidatesBoundsPrecisionAndSteps() {
@@ -195,6 +229,15 @@ final class PrinterBackendCapabilitiesTests: XCTestCase {
         XCTAssertNil(RuntimeFactor.steppedPercent(from: 200, delta: 5))
         XCTAssertNil(RuntimeFactor.steppedPercent(from: 1, delta: -5))
         XCTAssertNil(RuntimeFactor.steppedPercent(from: nil, delta: 5), "Unknown readback is never treated as 100")
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 100, delta: 5, granularity: 1), 105)
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 87.5, delta: 5, granularity: 1), 93, "Snaps to whole percents")
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 87.5, delta: -5, granularity: 1), 83)
+        XCTAssertEqual(RuntimeFactor.steppedPercent(from: 87.5, delta: 5, granularity: 0.001), 92.5, "Unusable step falls back to 0.01")
+        XCTAssertEqual(RuntimeFactor.granularity(nil), 0.01)
+        XCTAssertEqual(RuntimeFactor.granularity(1), 1)
+        for unusable in [0, -1, 0.001, 250, .nan, .infinity] {
+            XCTAssertEqual(RuntimeFactor.granularity(unusable), 0.01, "\(unusable)")
+        }
         XCTAssertEqual(RuntimeFactor.speed.pathComponent, "speed-factor")
         XCTAssertEqual(RuntimeFactor.flow.pathComponent, "flow-factor")
     }

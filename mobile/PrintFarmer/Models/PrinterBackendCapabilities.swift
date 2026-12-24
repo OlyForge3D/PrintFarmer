@@ -30,6 +30,10 @@ struct PrinterBackendCapabilities: Codable, Equatable, Sendable {
     var supportsHeaterShutdown: Bool = false
     var supportsSpeedFactorControl: Bool = false
     var supportsFlowFactorControl: Bool = false
+    /// Smallest speed/flow increment the backend accepts; 0.01 unless the server says otherwise.
+    var runtimeFactorStepPercent: Double = RuntimeFactor.defaultGranularityPercent
+    /// Smallest speed/flow percentage the backend accepts; 1 unless the server says otherwise.
+    var runtimeFactorMinimumPercent: Double = RuntimeFactor.minimumPercent
     var verifiedSafety: PrinterVerifiedSafetyDto?
     var supportsRelativeMovement: Bool { supportsMovement }
     var supportsHotendTemperature: Bool { supportsTemperatureControl }
@@ -95,6 +99,8 @@ extension PrinterBackendCapabilities {
         supportsHeaterShutdown = wire.supportsHeaterShutdown == true
         supportsSpeedFactorControl = wire.supportsSpeedFactorControl == true
         supportsFlowFactorControl = wire.supportsFlowFactorControl == true
+        runtimeFactorStepPercent = RuntimeFactor.granularity(wire.runtimeFactorStepPercent)
+        runtimeFactorMinimumPercent = RuntimeFactor.minimum(wire.runtimeFactorMinimumPercent)
         verifiedSafety = wire.verifiedSafety
     }
 }
@@ -108,16 +114,33 @@ enum RuntimeFactor: String, CaseIterable, Identifiable, Sendable {
     static let minimumPercent = 1.0
     static let maximumPercent = 200.0
     static let stepPercent = 5.0
+    /// Write precision assumed when the server does not advertise `runtimeFactorStepPercent`.
+    static let defaultGranularityPercent = 0.01
     /// Readback precision used to correlate a write with live status.
     static let readbackTolerance = 0.01
+
+    /// Accepts a server step only if it is a whole number of hundredths within the range.
+    static func granularity(_ value: Double?) -> Double {
+        guard let value, value.isFinite, value >= defaultGranularityPercent,
+              value <= maximumPercent - minimumPercent,
+              abs(value * 100 - (value * 100).rounded()) < 1e-6 else { return defaultGranularityPercent }
+        return value
+    }
+
+    /// Accepts a server minimum only if it is finite and inside the shared range; otherwise 1.
+    static func minimum(_ value: Double?) -> Double {
+        guard let value, value.isFinite, value >= minimumPercent, value < maximumPercent else { return minimumPercent }
+        return value
+    }
 
     var id: String { rawValue }
     var title: String { self == .speed ? "Speed" : "Flow" }
     var pathComponent: String { "\(rawValue)-factor" }
 
-    /// Mirrors backend `PrinterRuntimeFactorLimits.IsValid`: finite, 1...200, two decimals.
-    static func isValidPercent(_ percent: Double) -> Bool {
-        guard percent.isFinite, (minimumPercent...maximumPercent).contains(percent) else { return false }
+    /// Mirrors backend `PrinterRuntimeFactorLimits.IsValid`: finite, minimum...200, two decimals.
+    /// `minimum` is the backend-advertised floor (1 unless the server says otherwise).
+    static func isValidPercent(_ percent: Double, minimum: Double = minimumPercent) -> Bool {
+        guard percent.isFinite, (Self.minimum(minimum)...maximumPercent).contains(percent) else { return false }
         return Decimal(percent).rounded(2) == Decimal(percent)
     }
 
@@ -140,14 +163,21 @@ enum RuntimeFactor: String, CaseIterable, Identifiable, Sendable {
         return value
     }
 
-    /// The next write target one step from the observed readback, kept inside
-    /// the backend write bounds. Readback beyond 200% (never clamped for
-    /// display) can still step down to 200%. Nil when no step is possible.
-    static func steppedPercent(from current: Double?, delta: Double) -> Double? {
+    /// The next write target one step from the observed readback, snapped to the
+    /// backend's `granularity` and kept inside the backend write bounds (`minimum`...200).
+    /// Readback beyond 200% (never clamped for display) can still step down to 200%. Nil
+    /// when no step is possible.
+    static func steppedPercent(
+        from current: Double?, delta: Double, granularity: Double = defaultGranularityPercent,
+        minimum: Double = minimumPercent
+    ) -> Double? {
         guard let current, current.isFinite, delta.isFinite, delta != 0 else { return nil }
-        let raw = ((current + delta) * 100).rounded() / 100
-        let next = min(max(raw, minimumPercent), maximumPercent)
-        guard delta > 0 ? next > current : next < current, isValidPercent(next) else { return nil }
+        let step = Self.granularity(granularity)
+        let floor = Self.minimum(minimum)
+        let snapped = ((current + delta) / step).rounded() * step
+        let raw = (snapped * 100).rounded() / 100
+        let next = min(max(raw, floor), maximumPercent)
+        guard delta > 0 ? next > current : next < current, isValidPercent(next, minimum: floor) else { return nil }
         return next
     }
 }
@@ -207,6 +237,8 @@ struct PrinterBackendCapabilitiesWireDto: Codable, Sendable {
     var supportsHeaterShutdown: Bool?
     var supportsSpeedFactorControl: Bool?
     var supportsFlowFactorControl: Bool?
+    var runtimeFactorStepPercent: Double?
+    var runtimeFactorMinimumPercent: Double?
     let supportedAxes: [String]?
     var verifiedSafety: PrinterVerifiedSafetyDto?
 }

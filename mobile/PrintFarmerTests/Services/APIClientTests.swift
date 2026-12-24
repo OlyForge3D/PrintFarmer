@@ -667,6 +667,32 @@ final class APIClientTests: XCTestCase {
         }
     }
 
+    func testConflictDecodesBackendControlErrorCode() async {
+        let cases: [(String, String?, Bool)] = [
+            (#"{"success":false,"message":"Flow refused.","errorCode":"backend_control_rejected"}"#,
+             "backend_control_rejected", true),
+            (#"{"success":false,"message":"Flow partly applied.","errorCode":"backend_control_partially_applied"}"#,
+             "backend_control_partially_applied", false),
+            (#"{"detail":"Another operation owns the printer."}"#, nil, false),
+        ]
+        for (json, expectedCode, isRejection) in cases {
+            mockAPIClient.stubResponse(json: json, statusCode: 409)
+            do {
+                let _: Printer = try await apiClient.get("/api/printers/\(TestData.testUUID)")
+                XCTFail("Expected conflict for \(json)")
+            } catch let error as NetworkError {
+                guard case .conflict(let api) = error else {
+                    XCTFail("Expected generic conflict, got \(error)")
+                    continue
+                }
+                XCTAssertEqual(api?.errorCode, expectedCode, json)
+                XCTAssertEqual(api?.isBackendControlRejection, isRejection, json)
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
     func testConflictRetainsTypedHarvestPayloads() async {
         for code in ["wrongBin", "partMappingRequired"] {
             mockAPIClient.stubResponse(
