@@ -39,6 +39,13 @@ export function cubeStl(modelKey: string, size = 20): Buffer {
   buffer.write(`e2e cube ${modelKey}`.slice(0, 80), 0, 'ascii');
   buffer.writeUInt32LE(faces.length, 80);
   faces.forEach((face, index) => {
+    // OrcaSlicer rejects binary STL facets with zero normals, so write unit normals.
+    const [a, b, c] = face.map((vertex) => vertices[vertex]);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const length = Math.hypot(...normal);
+    normal.forEach((component, axis) => buffer.writeFloatLE(component / length, 84 + index * 50 + axis * 4));
     let offset = 84 + index * 50 + 12;
     for (const vertex of face) {
       for (const coordinate of vertices[vertex]) {
