@@ -128,7 +128,7 @@ If a change needs newer app code to seed correctly, keep the entry at its previo
 a hold to `CatalogManifestIntegrityTests`, which otherwise fails on any hash drift. A hold pins
 both the published hash and the current content hash, so editing a held file fails the test until
 the hold is re-reviewed. Holds do not protect deployments without a readable local manifest; see
-issue #4349 for version-gated delivery.
+issue #4044 for version-gated delivery.
 
 ## Customization
 

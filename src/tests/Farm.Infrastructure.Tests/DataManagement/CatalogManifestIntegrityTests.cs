@@ -21,7 +21,7 @@ public class CatalogManifestIntegrityTests
     {
         // #4044: the current nozzles.yaml (from #1834) uses nozzleType Diamond. Pre-#1834 app code falls back
         // to Brass for unknown types, so offering it remotely would misclassify those nozzles as not hardened.
-        // Old clients ignore unknown manifest fields, so only lift this hold once #4349 provides a gate they
+        // Old clients ignore unknown manifest fields, so only lift this hold once #4044 provides a gate they
         // respect, or support for pre-#1834 deployments is deliberately ended.
         ["nozzles"] = new(
             Published: "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558",
