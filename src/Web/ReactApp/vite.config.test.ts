@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { buildMetadata } from '../../../scripts/ci/release-metadata.mjs';
 import type { BuildReleaseIdentity } from './src/common/utils/releaseIdentity';
-import { frontendVersionMetadata, resolveGitHash } from './vite.config';
+import { frontendVersionMetadata, resolveDevServerHost, resolveGitHash } from './vite.config';
 
 const inventoryIdentity: BuildReleaseIdentity = {
   releaseId: 'insider:1.2.3-rc.10',
@@ -215,5 +215,16 @@ describe('production commit provenance', () => {
     delete process.env.GIT_SHA;
 
     expect(resolveGitHash('serve')).toMatch(/^(?:dev|[0-9a-f]{40})$/);
+  });
+});
+
+describe('resolveDevServerHost', () => {
+  it('binds to loopback unless a wider host is explicitly requested', () => {
+    expect(resolveDevServerHost({})).toBe('localhost');
+    expect(resolveDevServerHost({ PRINTFARMER_DEV_HOST: '  ' })).toBe('localhost');
+  });
+
+  it('honours an explicit remote-development opt-in', () => {
+    expect(resolveDevServerHost({ PRINTFARMER_DEV_HOST: '0.0.0.0' })).toBe('0.0.0.0');
   });
 });

@@ -197,6 +197,13 @@ const MANUAL_CHUNK_GROUPS: Array<[string, string[]]> = [
   ['vendor-datetime', ['date-fns']],
 ];
 
+// The dev and preview servers bind to loopback unless a caller explicitly opts
+// in to a wider bind (GHSA-p4f5-76q4-ffq7, #4311). Remote development sets
+// PRINTFARMER_DEV_HOST (for example 0.0.0.0) or passes `--host` on the CLI.
+export function resolveDevServerHost(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PRINTFARMER_DEV_HOST?.trim() || 'localhost';
+}
+
 const createConfig = (gitHash: string, buildTime: string) => ({
   plugins: [react(), tsconfigPaths(), emitVersionJson(gitHash, buildTime)],
   logLevel: 'info', // Only show info and above; suppress debug/warnings
@@ -221,7 +228,7 @@ const createConfig = (gitHash: string, buildTime: string) => ({
     ]
   },
   server: {
-    host: '0.0.0.0',  // Listen on all network interfaces
+    host: resolveDevServerHost(),
     port: 3000,
     hmr: {
       host: undefined,  // Let client determine host from window.location
@@ -249,6 +256,7 @@ const createConfig = (gitHash: string, buildTime: string) => ({
     },
   },
   preview: {
+    host: resolveDevServerHost(),
     port: 3000,
   },
   build: {
