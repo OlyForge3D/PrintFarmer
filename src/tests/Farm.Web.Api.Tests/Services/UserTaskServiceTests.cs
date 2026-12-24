@@ -770,39 +770,30 @@ public class UserTaskServiceTests
         List<UserTaskDto> orderedBroadcasts = [];
         TaskCompletionSource<bool> firstCreatedBroadcastEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<bool> allowFirstCreatedBroadcast = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> updatedBroadcastCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Mock<ITaskBroadcaster> broadcaster = CreateBlockingCreatedBroadcastBroadcaster(
             createdBroadcasts,
             updatedBroadcasts,
             orderedBroadcasts,
             firstCreatedBroadcastEntered,
-            allowFirstCreatedBroadcast,
-            updatedBroadcastCompleted);
+            allowFirstCreatedBroadcast);
         UserTaskService firstService = new(repository.Object, _loggerMock.Object, broadcaster.Object);
         UserTaskService secondService = new(repository.Object, _loggerMock.Object, broadcaster.Object);
 
+        // Hold the created broadcast, not the insert: getting to the gate needs no queued continuation.
+        state.AllowFirstInsert();
         using CancellationTokenSource operationCancellation = new();
         Task<UserTaskDto> firstOperation = firstService.CreateOrUpdateProfileImportTaskAsync(
             CreateProfileImportDto(printerModelId, firstPrinterId), operationCancellation.Token);
         try
         {
             await WaitForProfileImportSignalAsync(
-                state.FirstAddAttempted, firstOperation, "first add attempted", state.DescribeProgress, TimeSpan.FromSeconds(5));
+                firstCreatedBroadcastEntered.Task, firstOperation, "first created broadcast entered", state.DescribeProgress, TimeSpan.FromSeconds(5));
 
             Task<UserTaskDto> secondOperation = secondService.CreateOrUpdateProfileImportTaskAsync(
                 CreateProfileImportDto(printerModelId, secondPrinterId), operationCancellation.Token);
-            bool secondAddArmedBeforeInsert = await WaitForSignalAsync(state.SecondAddAttempted, TimeSpan.FromSeconds(1));
-
-            state.AllowFirstInsert();
-            await WaitForProfileImportSignalAsync(
-                firstCreatedBroadcastEntered.Task, firstOperation, "first created broadcast entered", state.DescribeProgress, TimeSpan.FromSeconds(5));
-            state.AllowConflictingInsert();
-
-            if (secondAddArmedBeforeInsert)
-            {
-                await WaitForProfileImportSignalAsync(
-                    updatedBroadcastCompleted.Task, secondOperation, "updated broadcast completed", state.DescribeProgress, TimeSpan.FromSeconds(5));
-            }
+            repository.Verify(r => r.GetByEntityAsync(
+                UserTaskType.ProfileImport, "PrinterModel", printerModelId, It.IsAny<CancellationToken>()), Times.Once);
+            Assert.False(secondOperation.IsCompleted, "The merge must wait until the created broadcast is released.");
 
             _ = allowFirstCreatedBroadcast.TrySetResult(true);
 
@@ -824,8 +815,6 @@ public class UserTaskServiceTests
         finally
         {
             await operationCancellation.CancelAsync();
-            state.AllowFirstInsert();
-            state.AllowConflictingInsert();
             _ = allowFirstCreatedBroadcast.TrySetResult(true);
         }
     }
@@ -1300,8 +1289,7 @@ public class UserTaskServiceTests
         List<UserTaskDto> updatedBroadcasts,
         List<UserTaskDto> orderedBroadcasts,
         TaskCompletionSource<bool> firstCreatedBroadcastEntered,
-        TaskCompletionSource<bool> allowFirstCreatedBroadcast,
-        TaskCompletionSource<bool> updatedBroadcastCompleted)
+        TaskCompletionSource<bool> allowFirstCreatedBroadcast)
     {
         Mock<ITaskBroadcaster> broadcaster = new();
         int createdBroadcastCount = 0;
@@ -1336,21 +1324,11 @@ public class UserTaskServiceTests
                 {
                     orderedBroadcasts.Add(task);
                 }
-
-                _ = updatedBroadcastCompleted.TrySetResult(true);
                 return Task.CompletedTask;
             });
         broadcaster.Setup(b => b.BroadcastPendingTaskCountAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         return broadcaster;
-    }
-
-    private static async Task<bool> WaitForSignalAsync(Task signal, TimeSpan timeout)
-    {
-#pragma warning disable VSTHRD003 // signal is a caller-supplied Task (typically a TaskCompletionSource) this helper waits on with a timeout; not a foreign/UI-thread task in the deadlock sense the rule targets.
-        Task completedTask = await Task.WhenAny(signal, Task.Delay(timeout));
-#pragma warning restore VSTHRD003
-        return completedTask == signal;
     }
 
     private static async Task WaitForProfileImportSignalAsync(
@@ -1500,36 +1478,19 @@ public class UserTaskServiceTests
     {
         private readonly object _sync = new();
         private readonly Dictionary<Guid, UserTask> _tasks = [];
-        private readonly TaskCompletionSource<bool> _firstAddAttempted =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<bool> _allowFirstInsert =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<bool> _firstInsertCompleted =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<bool> _secondAddAttempted =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource<bool> _allowConflictingInsert =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _firstInsertCompleted;
         private int _addAttemptCount;
         private int _reloadAttemptCount;
 
-        public Task FirstAddAttempted => _firstAddAttempted.Task;
-
-        public Task SecondAddAttempted => _secondAddAttempted.Task;
-
         public string DescribeProgress() =>
             $"addAttempts={Volatile.Read(ref _addAttemptCount)}; firstInsertAllowed={_allowFirstInsert.Task.IsCompletedSuccessfully}; " +
-            $"firstInsertCompleted={_firstInsertCompleted.Task.IsCompletedSuccessfully}; " +
-            $"conflictingInsertAllowed={_allowConflictingInsert.Task.IsCompletedSuccessfully}; reloadAttempts={Volatile.Read(ref _reloadAttemptCount)}";
+            $"firstInsertCompleted={Volatile.Read(ref _firstInsertCompleted)}; reloadAttempts={Volatile.Read(ref _reloadAttemptCount)}";
 
         public void AllowFirstInsert()
         {
             _ = _allowFirstInsert.TrySetResult(true);
-        }
-
-        public void AllowConflictingInsert()
-        {
-            _ = _allowConflictingInsert.TrySetResult(true);
         }
 
         public Task<UserTask?> GetOpenTaskAsync(Guid printerModelId, CancellationToken _)
@@ -1556,27 +1517,10 @@ public class UserTaskServiceTests
 
         public async Task AddAsync(UserTask task, CancellationToken ct)
         {
-            int attemptNumber = Interlocked.Increment(ref _addAttemptCount);
-            if (attemptNumber == 1)
+            bool isFirstAdd = Interlocked.Increment(ref _addAttemptCount) == 1;
+            if (isFirstAdd)
             {
-                _ = _firstAddAttempted.TrySetResult(true);
                 await _allowFirstInsert.Task.WaitAsync(ct);
-
-                lock (_sync)
-                {
-                    _tasks[task.Id] = Clone(task);
-                }
-
-                _ = _firstInsertCompleted.TrySetResult(true);
-                return;
-            }
-
-            if (attemptNumber == 2)
-            {
-                _ = _secondAddAttempted.TrySetResult(true);
-                await _firstInsertCompleted.Task.WaitAsync(ct);
-                await _allowConflictingInsert.Task.WaitAsync(ct);
-                throw CreateUniqueConstraintException();
             }
 
             lock (_sync)
@@ -1592,6 +1536,11 @@ public class UserTaskServiceTests
                 }
 
                 _tasks[task.Id] = Clone(task);
+            }
+
+            if (isFirstAdd)
+            {
+                Volatile.Write(ref _firstInsertCompleted, true);
             }
         }
 
