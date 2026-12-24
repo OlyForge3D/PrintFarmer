@@ -278,6 +278,222 @@ public sealed class ProfilesServiceLibraryHierarchyTests
             service.GetWorkerMachineModelsAsync(client, "Qidi", "X Plus", "2.4.1", CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("catalog", true)]
+    [InlineData("all", true)]
+    [InlineData("catalog", false)]
+    [InlineData("all", false)]
+    public async Task GetCatalogAttributedMachineSummaryAsync_MatchesFullAttributionMachineRows(string scope, bool workerHasSummaryRoute)
+    {
+        Guid manufacturerId = Guid.NewGuid();
+        Guid modelId = Guid.NewGuid();
+        const string workerManufacturer = "PrintFarmer-1234567890abcdef";
+        const string alias = "Micron Farm";
+        List<MachineProfileDto> machines =
+        [
+            new() { Name = "Micron Farm 0.4 nozzle", Manufacturer = workerManufacturer, PrinterModel = alias, NozzleDiameter = 0.4 },
+            new() { Name = "Mystery 0.4 nozzle", Manufacturer = "Uncatalogued", PrinterModel = "Mystery" },
+            new() { Name = "Micron Farm 0.6 nozzle", Manufacturer = workerManufacturer, PrinterModel = alias, NozzleDiameter = 0.6 }
+        ];
+        AllProfilesResponseDto workerResponse = new()
+        {
+            ByHierarchy =
+            {
+                [workerManufacturer] = new ManufacturerProfilesDto
+                {
+                    Name = workerManufacturer,
+                    Models =
+                    {
+                        [alias] = new PrinterModelProfilesDto
+                        {
+                            Name = alias,
+                            ModelId = alias,
+                            MachineProfiles = [machines[0], machines[2]],
+                            FilamentProfiles = [new FilamentProfileDto { Name = "Generic PLA" }]
+                        }
+                    }
+                },
+                ["Uncatalogued"] = new ManufacturerProfilesDto
+                {
+                    Name = "Uncatalogued",
+                    Models =
+                    {
+                        ["Mystery"] = new PrinterModelProfilesDto
+                        {
+                            Name = "Mystery",
+                            ModelId = "Mystery",
+                            MachineProfiles = [machines[1]]
+                        }
+                    }
+                }
+            }
+        };
+        ProfilesService service = CreateAttributionService(alias, modelId, manufacturerId, "PrintersForAnts");
+        var handler = new WorkerRoutesHandler(workerResponse, machines, workerHasSummaryRoute);
+        using HttpClient httpClient = new(handler);
+
+        AllProfilesResponseDto? full =
+            await service.GetCatalogAttributedWorkerHierarchyAsync(httpClient, scope, CancellationToken.None);
+        handler.Paths.Clear();
+        MachineSummaryHierarchyDto? summary =
+            await service.GetCatalogAttributedMachineSummaryAsync(httpClient, scope, CancellationToken.None);
+
+        // The summary path must never request the full hierarchy, even from an older worker.
+        string[] expectedPaths = workerHasSummaryRoute
+            ? ["/api/profiles/machine-summary"]
+            : ["/api/profiles/machine-summary", "/api/profiles/machine"];
+        handler.Paths.Should().Equal(expectedPaths);
+        summary.Should().NotBeNull();
+        ReferenceEquals(summary!.ByHierarchy.Comparer, StringComparer.OrdinalIgnoreCase).Should().BeTrue();
+        Rows(summary).Should().Equal(Rows(Project(full!)));
+        summary.ByHierarchy["PrintersForAnts"].Models[alias].MachineProfiles
+            .Select(machine => (machine.Name, machine.Manufacturer))
+            .Should().Equal(("Micron Farm 0.4 nozzle", "PrintersForAnts"), ("Micron Farm 0.6 nozzle", "PrintersForAnts"));
+        summary.ByHierarchy.ContainsKey("Uncatalogued").Should().Be(scope == "all");
+    }
+
+    [Fact]
+    public async Task GetCatalogAttributedMachineSummaryAsync_WorkerError_ThrowsHttpRequestExceptionWithStatus()
+    {
+        ProfilesService service = CreateService(Mock.Of<IPrinterModelAliasService>(), Mock.Of<ICatalogService>());
+        using HttpClient httpClient = new(new StatusHandler(HttpStatusCode.BadGateway));
+
+        HttpRequestException exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.GetCatalogAttributedMachineSummaryAsync(httpClient, "all", CancellationToken.None));
+
+        exception.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+    }
+
+    [Fact]
+    public async Task GetCatalogAttributedMachineSummaryAsync_WorkerStallsAfterHeaders_FailsWithinHttpClientTimeout()
+    {
+        ProfilesService service = CreateService(Mock.Of<IPrinterModelAliasService>(), Mock.Of<ICatalogService>());
+        using HttpClient httpClient = new(new StallingBodyHandler()) { Timeout = TimeSpan.FromMilliseconds(300) };
+
+        // A stall that ignored the deadline would surface as TimeoutException from WaitAsync instead.
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            service.GetCatalogAttributedMachineSummaryAsync(httpClient, "all", CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    private static ProfilesService CreateAttributionService(
+        string alias,
+        Guid modelId,
+        Guid manufacturerId,
+        string manufacturerName)
+    {
+        Mock<IPrinterModelAliasService> aliases = new(MockBehavior.Strict);
+        _ = aliases.Setup(service => service.ListAliasesAsync("OrcaSlicer", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new SlicerModelAliasEntry(alias, "OrcaSlicer", modelId)]);
+        Mock<ICatalogService> catalog = new(MockBehavior.Strict);
+        _ = catalog.Setup(service => service.GetModelsAsync(null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(((IReadOnlyList<PrinterModelDto>)[new PrinterModelDto(modelId, "Micron 180", manufacturerId)], null));
+        _ = catalog.Setup(service => service.GetManufacturersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(((IReadOnlyList<ManufacturerDto>)[new ManufacturerDto(manufacturerId, manufacturerName)], null));
+        return CreateService(aliases.Object, catalog.Object);
+    }
+
+    private static MachineSummaryHierarchyDto Project(AllProfilesResponseDto full)
+    {
+        MachineSummaryHierarchyDto summary = new();
+        foreach ((string manufacturerKey, ManufacturerProfilesDto manufacturer) in full.ByHierarchy)
+        {
+            ManufacturerMachineSummaryDto projected = new() { Name = manufacturer.Name };
+            foreach ((string modelKey, PrinterModelProfilesDto model) in manufacturer.Models)
+            {
+                projected.Models[modelKey] = new PrinterModelMachineSummaryDto
+                {
+                    Name = model.Name,
+                    ModelId = model.ModelId,
+                    MachineProfiles = model.MachineProfiles.Select(MachineProfileSummaryDto.From).ToList()
+                };
+            }
+
+            summary.ByHierarchy[manufacturerKey] = projected;
+        }
+
+        return summary;
+    }
+
+    private static IEnumerable<string> Rows(MachineSummaryHierarchyDto summary) =>
+        summary.ByHierarchy.SelectMany(manufacturer => manufacturer.Value.Models.SelectMany(model =>
+            model.Value.MachineProfiles.Select(machine =>
+                $"{manufacturer.Key}|{manufacturer.Value.Name}|{model.Key}|{model.Value.Name}|{model.Value.ModelId}|{machine.Name}|{machine.Manufacturer}|{machine.NozzleDiameter}")));
+
+    /// <summary>Serves the worker routes from one consistent machine list, like the real worker.</summary>
+    private sealed class WorkerRoutesHandler(
+        AllProfilesResponseDto full,
+        List<MachineProfileDto> machines,
+        bool hasSummaryRoute) : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            Paths.Add(path);
+            object? body = path switch
+            {
+                "/api/profiles" => full,
+                "/api/profiles/machine-summary" when hasSummaryRoute => MachineSummaryHierarchyDto.FromMachines(machines),
+                "/api/profiles/machine" => machines
+                    .GroupBy(machine => machine.Manufacturer)
+                    .ToDictionary(group => group.Key, group => group.ToList()),
+                _ => null
+            };
+            return Task.FromResult(body is null
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+                });
+        }
+    }
+
+    private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("bad gateway") });
+    }
+
+    private sealed class StallingBodyHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new StallingStream())
+            });
+    }
+
+    private sealed class StallingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
+
     private static ProfilesService CreateService(
         IPrinterModelAliasService aliasService,
         ICatalogService catalogService,
