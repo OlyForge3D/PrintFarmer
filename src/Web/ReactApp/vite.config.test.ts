@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { buildMetadata } from '../../../scripts/ci/release-metadata.mjs';
 import type { BuildReleaseIdentity } from './src/common/utils/releaseIdentity';
-import { frontendVersionMetadata, resolveDevServerHost, resolveGitHash } from './vite.config';
+import viteConfig, { frontendVersionMetadata, resolveDevServerHost, resolveGitHash } from './vite.config';
 
 const inventoryIdentity: BuildReleaseIdentity = {
   releaseId: 'insider:1.2.3-rc.10',
@@ -226,5 +226,32 @@ describe('resolveDevServerHost', () => {
 
   it('honours an explicit remote-development opt-in', () => {
     expect(resolveDevServerHost({ PRINTFARMER_DEV_HOST: '0.0.0.0' })).toBe('0.0.0.0');
+  });
+});
+
+describe('dev and preview listener hosts', () => {
+  const originalDevHost = process.env.PRINTFARMER_DEV_HOST;
+
+  afterEach(() => {
+    if (originalDevHost === undefined) delete process.env.PRINTFARMER_DEV_HOST;
+    else process.env.PRINTFARMER_DEV_HOST = originalDevHost;
+  });
+
+  const listenerHosts = async () => {
+    const config = await viteConfig({ command: 'serve', mode: 'development' });
+    return { server: config.server?.host, preview: config.preview?.host };
+  };
+
+  it.each([undefined, '', '   '])('binds both listeners to loopback when PRINTFARMER_DEV_HOST is %j', async (value) => {
+    if (value === undefined) delete process.env.PRINTFARMER_DEV_HOST;
+    else process.env.PRINTFARMER_DEV_HOST = value;
+
+    expect(await listenerHosts()).toEqual({ server: 'localhost', preview: 'localhost' });
+  });
+
+  it('applies the trimmed opt-in host to both listeners', async () => {
+    process.env.PRINTFARMER_DEV_HOST = ' 0.0.0.0 ';
+
+    expect(await listenerHosts()).toEqual({ server: '0.0.0.0', preview: '0.0.0.0' });
   });
 });
