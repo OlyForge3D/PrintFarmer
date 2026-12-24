@@ -244,7 +244,7 @@ public sealed class PrinterFileDeleteServiceTests
         Assert.NotNull(copying);
         await Assert.ThrowsAsync<PrinterFileCommandException>(() =>
             service.ConfirmAsync(test.Actor, intent.Id, Consent(intent)));
-        Assert.Equal(PrinterFileDeleteService.ConfirmLeaseWait, test.Leases.LastCapacityWait);
+        Assert.Equal(PrinterFileDeleteService.InteractiveLeaseWait, test.Leases.LastCapacityWait);
         test.Physical.Verify(x => x.AcquireDirectAsync(It.IsAny<Guid>(), It.IsAny<string>(),
             It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(0, test.Backend.Sends);
@@ -287,6 +287,28 @@ public sealed class PrinterFileDeleteServiceTests
         Assert.NotEqual(replay.ConfirmationBinding, fresh.ConfirmationBinding);
         test.Physical.Verify(x => x.MarkDirectUnknownAsync(It.IsAny<PrinterActuationLease>(),
             "delete_outcome_unknown", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Reconcile_WaitsForBackgroundLeaseHolder_InsteadOfRefusingAsync()
+    {
+        await using Fixture test = await Fixture.CreateAsync();
+        test.Backend.Outcome = PrinterFileDeleteOutcome.OutcomeUnknown;
+        await using AppDbContext db = test.Open();
+        PrinterFileDeleteService service = test.Service(db);
+        PrinterFileDeleteOperation intent = await test.IntentAsync(service);
+        await service.ConfirmAsync(test.Actor, intent.Id, Consent(intent));
+        test.Backend.Missing = true;
+
+        // An enrichment pass holds the source lease and finishes while reconcile waits (#3911).
+        IPrinterFileLease? enrichment = await test.Leases.TryAcquireAsync(test.Source, false);
+        Assert.NotNull(enrichment);
+        test.Leases.ReleaseWhileWaiting = async () => await enrichment.DisposeAsync();
+
+        PrinterFileDeleteOperation reconciled = (await service.ReconcileAsync(test.Actor, intent.Id))!;
+        Assert.Equal("outcome_unknown_observed_absent", reconciled.ReasonCode);
+        Assert.Equal(PrinterFileDeleteService.InteractiveLeaseWait, test.Leases.LastCapacityWait);
+        Assert.Equal(1, test.Backend.Sends);
     }
 
     [Fact]
@@ -623,11 +645,19 @@ public sealed class PrinterFileDeleteServiceTests
 
         public TimeSpan? LastCapacityWait { get; private set; }
 
-        public Task<IPrinterFileLease?> TryAcquireInteractiveAsync(
+        /// <summary>Simulates the competing holder finishing while an interactive acquisition waits.</summary>
+        public Func<ValueTask>? ReleaseWhileWaiting { get; set; }
+
+        public async Task<IPrinterFileLease?> TryAcquireInteractiveAsync(
             Guid printerId, TimeSpan capacityWait, CancellationToken ct = default)
         {
             LastCapacityWait = capacityWait;
-            return TryAcquireAsync(printerId, true, ct);
+            if (occupied && ReleaseWhileWaiting is not null)
+            {
+                await ReleaseWhileWaiting();
+            }
+
+            return await TryAcquireAsync(printerId, true, ct);
         }
 
         public async Task<IPrinterFileLease?> TryAcquireAsync(Guid printerId, bool interactive, CancellationToken ct = default)
