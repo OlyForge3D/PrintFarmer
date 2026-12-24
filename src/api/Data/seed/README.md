@@ -113,6 +113,23 @@ All YAML files use camelCase for property names and follow these conventions:
   url: https://example.com/product
 ```
 
+## Catalog Manifest
+
+`catalog-manifest.yaml` lists each seed file with the SHA-256 of its content after normalizing
+CRLF to LF. Remote catalog updates (`CatalogUpdateService`) download a file only when its
+manifest hash changes, so update the hash and bump `version` whenever you change a seed file:
+
+```bash
+python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read().replace(b'\r\n',b'\n')).hexdigest())" components/nozzles.yaml
+```
+
+Older deployments also read the published manifest and ignore fields their code does not know.
+If a change needs newer app code to seed correctly, keep the entry at its previous hash and add
+a hold to `CatalogManifestIntegrityTests`, which otherwise fails on any hash drift. A hold pins
+both the published hash and the current content hash, so editing a held file fails the test until
+the hold is re-reviewed. Holds do not protect deployments without a readable local manifest; see
+issue #4044 for version-gated delivery.
+
 ## Customization
 
 To customize seed data for your deployment:
