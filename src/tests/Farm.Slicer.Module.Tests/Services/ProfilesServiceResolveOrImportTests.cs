@@ -305,6 +305,156 @@ public class ProfilesServiceResolveOrImportTests
         Assert.Equal(1, result.MachineProfilesImported);
         Assert.Equal(1, result.TotalImported);
         Assert.Single(persisted);
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(("machine", ModelName, SelectiveProfileImportOutcome.Created), (outcome.ProfileType, outcome.ProfileName, outcome.Outcome));
+    }
+
+    public static TheoryData<string, SelectiveProfileImportOutcome> ExistingMachineOutcomes => new()
+    {
+        { "same-model", SelectiveProfileImportOutcome.AlreadyImported },
+        { "other-model", SelectiveProfileImportOutcome.OwnedByOtherModel },
+        { "unscoped", SelectiveProfileImportOutcome.LinkedToModel },
+    };
+
+    /// <summary>
+    /// Issue #3839: a skipped machine must say whether it is an expected duplicate (for this model
+    /// or owned by another model) rather than only incrementing the aggregate skip count.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ExistingMachineOutcomes))]
+    public async Task ImportSelectedProfilesForModelAsync_ExistingMachine_ReportsDuplicateOutcome(string existingScope, SelectiveProfileImportOutcome expected)
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile existing = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            PrinterModelId = existingScope switch
+            {
+                "same-model" => modelId,
+                "other-model" => Guid.NewGuid(),
+                _ => null,
+            },
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existing);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+
+        bool imported = expected == SelectiveProfileImportOutcome.LinkedToModel;
+        Assert.Null(result.Error);
+        Assert.Equal(imported ? 1 : 0, result.MachineProfilesImported);
+        Assert.Equal(imported ? 0 : 1, result.Skipped);
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(expected, outcome.Outcome);
+        Assert.Equal(imported, outcome.Imported);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_MachinePersistenceFailure_ReportsPersistenceFailed()
+    {
+        Guid modelId = Guid.NewGuid();
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("database unavailable"));
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+
+        Assert.Null(result.Error);
+        Assert.Equal(0, result.MachineProfilesImported);
+        Assert.Equal(1, result.Skipped);
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(SelectiveProfileImportOutcome.PersistenceFailed, outcome.Outcome);
+        Assert.False(outcome.Imported);
+    }
+
+    /// <summary>
+    /// A same-named system machine stored under a different hash must be reported as an expected
+    /// duplicate, not attempted as an insert that violates the unowned name index (#3839).
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_SameNameDifferentHash_ReportsOwnedByOtherModel()
+    {
+        Guid modelId = Guid.NewGuid();
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MachineProfile
+            {
+                Id = Guid.NewGuid(),
+                Name = ModelName,
+                IsSystem = true,
+                SlicerType = SlicerType.OrcaSlicer,
+                PrinterModelId = Guid.NewGuid(),
+            });
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(SelectiveProfileImportOutcome.OwnedByOtherModel, Assert.Single(result.Outcomes).Outcome);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static async Task<SelectiveProfileImportResultDto> ImportSingleMachineAsync(Guid modelId, Mock<IMachineProfileRepository> machineRepo)
+    {
+        Mock<ICatalogService> catalogService = new(MockBehavior.Loose);
+        _ = catalogService
+            .Setup(c => c.GetModelByIdAsync(modelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrinterModelDto(modelId, ModelName, Guid.NewGuid()));
+        _ = catalogService
+            .Setup(c => c.GetModelAliasesAsync(modelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<SlicerModelAliasDto> { new(Guid.NewGuid(), modelId, ModelName, "OrcaSlicer") });
+
+        Mock<Farm.Slicer.Module.Services.ISlicersService> slicersService = new(MockBehavior.Loose);
+        _ = slicersService
+            .Setup(s => s.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<SlicerService>
+            {
+                new()
+                {
+                    Name = "orca",
+                    SlicerType = 1,
+                    Host = "http://worker",
+                    Status = "Online",
+                    LastSeen = DateTime.UtcNow,
+                    Version = Farm.Infrastructure.PrinterCalibration.CalibrationContractConstants.SlicerVersion,
+                    CapabilitiesJson = $"[\"{Farm.Infrastructure.PrinterCalibration.CalibrationContractConstants.UpstreamSlicerCapability}\"]"
+                }
+            });
+
+        Mock<IProfileParsingService> parsingService = new(MockBehavior.Loose);
+        _ = parsingService
+            .Setup(p => p.ParseAndPrepare(It.IsAny<string>()))
+            .Returns((string json) => (json, json, "hash"));
+
+        ProfilesService svc = CreateService(
+            machineRepoOverride: machineRepo.Object,
+            catalogServiceOverride: catalogService.Object,
+            slicersServiceOverride: slicersService.Object,
+            parsingServiceOverride: parsingService.Object);
+
+        using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
+            ManufacturerName,
+            ModelName,
+            new List<MachineProfileDto> { new() { Name = ModelName, Manufacturer = ManufacturerName, PrinterModel = ModelName } }));
+
+        return await svc.ImportSelectedProfilesForModelAsync(
+            httpClient,
+            modelId,
+            new SelectiveProfileImportRequest { ManufacturerName = ManufacturerName, SelectedMachineProfiles = new List<string> { ModelName } },
+            CancellationToken.None);
     }
 
     /// <summary>

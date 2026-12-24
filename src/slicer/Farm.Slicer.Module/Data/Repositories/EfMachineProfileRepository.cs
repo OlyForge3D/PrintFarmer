@@ -60,6 +60,11 @@ public class EfMachineProfileRepository(SlicerDbContext db) : IMachineProfileRep
         await _db.MachineProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Hash == hash, ct);
 
     /// <inheritdoc/>
+    public async Task<MachineProfile?> GetUnownedByNameAsync(string name, SlicerType slicerType, CancellationToken ct = default) =>
+        await _db.MachineProfiles.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.CreatedByUserId == null && p.Name == name && p.SlicerType == slicerType, ct);
+
+    /// <inheritdoc/>
     public async Task<bool> OwnerHasNameAsync(Guid ownerUserId, string name, SlicerType slicerType, Guid? excludeProfileId = null, CancellationToken ct = default) =>
         await _db.MachineProfiles.AsNoTracking()
             .AnyAsync(

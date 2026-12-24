@@ -59,6 +59,23 @@ export interface SelectiveProfileImportResult {
   totalImported: number;
   skipped: number;
   error?: string;
+  /** Per-profile import outcome; distinguishes expected duplicates from persistence failures. */
+  outcomes?: SelectiveProfileImportOutcome[];
+}
+
+export interface SelectiveProfileImportOutcome {
+  profileType: 'machine' | 'process' | 'filament';
+  profileName: string;
+  outcome:
+    | 'Created'
+    | 'LinkedToModel'
+    | 'AlreadyImported'
+    | 'OwnedByOtherModel'
+    | 'NotAliasMatched'
+    | 'IncompatibleWithModel'
+    | 'DuplicateInRequest'
+    | 'PersistenceFailed';
+  imported: boolean;
 }
 
 export const officialProfilesService = {

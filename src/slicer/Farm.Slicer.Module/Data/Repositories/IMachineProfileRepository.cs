@@ -31,6 +31,12 @@ public interface IMachineProfileRepository
     Task<MachineProfile?> GetByHashAsync(string hash, CancellationToken ct = default);
 
     /// <summary>
+    /// Gets the unowned (system/stock) profile with exactly this name, the key enforced by
+    /// <c>IX_MachineProfiles_Name_SlicerType_Unowned</c>.
+    /// </summary>
+    Task<MachineProfile?> GetUnownedByNameAsync(string name, SlicerType slicerType, CancellationToken ct = default);
+
+    /// <summary>
     /// Returns whether <paramref name="ownerUserId"/> already owns a machine profile with the given
     /// identity, the key of the per-owner unique index (#3198). Reads only the caller's own rows,
     /// so it never reveals another user's private profile names. Name comparison follows the

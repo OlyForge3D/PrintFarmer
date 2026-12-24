@@ -206,37 +206,37 @@ OrcaSlicer worker during daily phase B.
 | `/slicer` — `NewSliceJobPage` and job selectors | Printer selection | `slicer-workflows.spec.ts` identifies the printer selected by the UI as its default, switches to a different seeded printer, and verifies the sidebar and machine-profile control respond within 15 seconds. |
 | `/files` → `/slicer` — model upload and `SlicerWorkspace` | Model upload, loading, and machine/filament/process selection | `slicer-workflows.spec.ts` uploads a unique generated STL, loads it into the slicer, and selects compatible profiles exposed by the deployed worker; it removes the model afterward. |
 | `/slicer` — `SliceProgressOverlay`, `GcodePreviewModal` | Real slicing and results | `slicer-workflows.spec.ts` submits a slice, waits for worker completion, opens G-code Preview, and confirms the completed job in Jobs. It never sends a print to a printer. |
-| `/profiles/import?modelId=…` → `/admin/settings?scope=system&tab=slicing&sub=profiles` — `SlicerProfilesPage` | Profile import and library tabs | `slicer-profiles.spec.ts` selects a compatible machine and filament; it verifies a new model link when unlinked or an explicit duplicate skip when already linked, then visits all four library tabs. |
-| `/admin/workers` → `/admin/workers?workerTab=jobs` — `WorkerManagementPage` | Worker and job management | `slicer-workers.spec.ts` checks the worker list, status filter, and new-job affordance, then the workflow spec confirms its completed job in the Jobs view. Worker state is not changed. |
+| `/profiles/import?modelId=…` → `/admin/settings?scope=system&tab=slicing&sub=profiles` — `SlicerProfilesPage` | Profile import and library tabs | `slicer-profiles.spec.ts` selects a compatible machine and filament, asserts the per-profile import `outcomes` (created, linked, already imported, or owned by another model, and never `PersistenceFailed`), then visits all four library tabs. |
+| `/admin/settings?scope=system&tab=slicing&sub=profiles` — `SlicerProfilesPage` My Profiles | Custom profile library mutations | `slicer-profile-library.spec.ts` uploads three custom process profiles through the UI, renames one, deletes one from its row, and bulk-deletes the rest, verifying each request payload and the persisted rows. It removes anything it created. |
+| `/slicer` — `SlicerWorkspace` plates | Multi-plate editing | `slicer-workspace-tools.spec.ts` builds two plates from three synthetic models and asserts the slice request carries only plate 2's models and transforms before the job completes. |
+| `/files` — `QuickSliceModal` | Quick Slice | `slicer-quick-slice.spec.ts` quick-slices a library model and asserts the submitted model, engine, and system profile selections before the job completes. |
+| `/admin/workers` → `/admin/workers?workerTab=jobs` — `WorkerManagementPage` | Worker and job management | `slicer-workers.spec.ts` checks the worker list, status filter, and new-job affordance, then the workflow spec confirms its completed job in the Jobs view. |
+| `/admin/workers?workerTab=jobs` — `SliceJobsPanel` | Job retry and cancel | `slicer-job-cancel-retry.spec.ts` slices a deliberately invalid model (zero STL normals) so the job fails, admin-disables the enabled workers to hold the retried job in Queued, cancels it, retries it again, re-enables the workers, and asserts the requeued attempt is reprocessed. Cleanup re-enables every worker it disabled. |
 
 ### Explicit exclusions
 
 - Per-setting edits, custom-profile saves, and proof that each value changes
   generated G-code are not part of phase B, per the user decision. The separate
   isolated `e2e/slicer-settings/` suite covers that contract.
-- Advanced `SlicerWorkspace` tools (painting, text, cut planes, clearance zones,
-  sequential printing, and model transforms), multi-plate editing, profile
-  compare/detail/family workflows, and profile-library edit/delete/export/upload
-  are not exercised. They are separate stateful workflows; the deployed-stack
-  suite focuses on the normal upload → configure → slice → inspect journey and
-  profile import/read-only management.
-- `QuickSliceModal` is not exercised because the suite covers the full slice-job
-  flow instead. `SendToPrinterModal` is excluded because it can dispatch a job
-  to physical hardware.
-- Worker registration/configuration and job retry/cancel/recovery mutations
-  are excluded; the worker/jobs spec is deliberately read-only.
+- Painting (color, support, seam, fuzzy skin), sequential printing/print order,
+  and clearance zones are not part of the slice request contract, so a deployed
+  slice cannot prove them. The text tool produces blob-URL models that the slice
+  payload drops. Cut planes and paint/text placement need 3D-canvas selection,
+  which is not deterministic under headless software WebGL. Evidence is on #3839.
+- Profile compare and the standalone profile detail view are not routed in the
+  app. The profile-family wizard and Orca bundle export are not exercised.
+- `SendToPrinterModal` is excluded because it can dispatch a job to physical
+  hardware. Worker registration/configuration and stuck-job recovery are excluded.
 - Alternate slicer engines are excluded because phase B deploys one OrcaSlicer
   worker. Sending a print to a physical printer is always excluded.
 - The WebGL fallback remains covered by the separate #3828 work and is not
   duplicated here.
 - The deferred advanced workflow coverage is tracked in #3839.
-- The worker filament library is already seeded in the deployed stack, so the
-  profile-import spec verifies compatible filament selection and availability,
-  not creation of a new filament profile. It prefers a compatible worker
-  machine profile missing from the managed library and removes that newly
-  created row; when the deployed profiles are preloaded, it instead verifies
-  model linking or duplicate handling. Broader resettable creation fixtures
-  and per-profile import skip reasons are tracked in #3839.
+- The deployed stack preloads every worker profile, so the profile-import spec
+  proves creation only when a compatible machine profile is missing; otherwise
+  it verifies linking or an expected duplicate through the import `outcomes`.
+  Universal library filaments have no `compatible_printers` and are reported as
+  `IncompatibleWithModel`. An isolated creation fixture is tracked in #3839.
 
 Run the same selection used by daily phase B from
 `src/Web/ReactApp/`:
@@ -251,8 +251,9 @@ Moonraker printer records are used only as slicer targets; these tests do not
 dispatch prints or operate physical printer hardware.
 
 The profile-import test removes newly created profile rows, but importing can
-also link an existing machine profile to the selected printer model. Real
-slices leave completed jobs and artifacts. These effects persist until daily
+also link an existing machine profile to the selected printer model. The
+cancel/retry test briefly disables every enabled slicer worker. Real slices
+leave completed and failed jobs and artifacts. These effects persist until daily
 phase B tears down its disposable validation stack; do not run this selection
 against a shared or production database.
 
