@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 vi.mock('@/services/slicerProfilesService', () => ({
   slicerProfilesService: {
-    getLibraryHierarchy: vi.fn(),
+    getLibraryMachineSummary: vi.fn(),
     getProcessProfilesForMachines: vi.fn(() => Promise.resolve([])),
     getFilamentProfilesForMachines: vi.fn(() => Promise.resolve([])),
     listCustomProfiles: vi.fn(() => Promise.resolve({
@@ -77,33 +77,16 @@ const hierarchyFixture = {
       models: {
         'Micron 180': {
           name: 'Micron 180',
+          modelId: 'Micron 180',
           machineProfiles: machineNames.map((name, index) => ({
             name,
             manufacturer: 'PrintersForAnts',
             nozzleDiameter: index === 0 ? 0.4 : 0.6,
           })),
-          filamentProfiles: [{
-            name: 'Unrelated PLA @MK4S',
-            material: 'PLA',
-            nozzleTemperature: 210,
-            bedTemperature: 60,
-            printSpeed: 60,
-          }],
-          processProfiles: [{
-            name: '0.20mm Standard @MK4S',
-            quality: 'Standard',
-            layerHeight: 0.2,
-            infillPercentage: 15,
-            printSpeed: 60,
-            supports: false,
-          }],
         },
       },
     },
   },
-  machineProfiles: {},
-  filamentProfiles: {},
-  processProfiles: {},
 };
 
 const customProfile = {
@@ -150,7 +133,7 @@ async function selectMicronModel(user = userEvent.setup()) {
 describe('SlicerProfilesPage worker-backed library', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(slicerProfilesService.getLibraryHierarchy).mockResolvedValue(hierarchyFixture);
+    vi.mocked(slicerProfilesService.getLibraryMachineSummary).mockResolvedValue(hierarchyFixture);
     vi.mocked(slicerProfilesService.getProcessProfilesForMachines).mockResolvedValue([]);
     vi.mocked(slicerProfilesService.getFilamentProfilesForMachines).mockResolvedValue([]);
     vi.mocked(slicerProfilesService.listCustomProfiles).mockResolvedValue({
@@ -166,7 +149,7 @@ describe('SlicerProfilesPage worker-backed library', () => {
     renderPage();
 
     expect(await screen.findByText(machineNames[0])).toBeInTheDocument();
-    expect(slicerProfilesService.getLibraryHierarchy).toHaveBeenCalledWith('all');
+    expect(slicerProfilesService.getLibraryMachineSummary).toHaveBeenCalledWith('all');
 
     const manufacturer = screen.getByLabelText<HTMLSelectElement>('Select manufacturer');
     expect(within(manufacturer).getByRole('option', { name: 'PrintersForAnts' })).toBeInTheDocument();
@@ -273,7 +256,7 @@ describe('SlicerProfilesPage worker-backed library', () => {
   });
 
   it('shows a degraded banner while My Profiles remains usable', async () => {
-    vi.mocked(slicerProfilesService.getLibraryHierarchy).mockRejectedValue(
+    vi.mocked(slicerProfilesService.getLibraryMachineSummary).mockRejectedValue(
       Object.assign(new Error('Service unavailable'), { statusCode: 503 }),
     );
     vi.mocked(slicerProfilesService.listCustomProfiles).mockResolvedValue({
@@ -296,7 +279,7 @@ describe('SlicerProfilesPage worker-backed library', () => {
   });
 
   it('renders non-503 failures as request errors rather than worker degradation', async () => {
-    vi.mocked(slicerProfilesService.getLibraryHierarchy).mockRejectedValue(
+    vi.mocked(slicerProfilesService.getLibraryMachineSummary).mockRejectedValue(
       Object.assign(new Error('Invalid library scope'), { statusCode: 400 }),
     );
     renderPage();
@@ -345,7 +328,7 @@ describe('SlicerProfilesPage worker-backed library', () => {
       manufacturer: 'PrintersForAnts',
       nozzleDiameter: 30 - index,
     }));
-    vi.mocked(slicerProfilesService.getLibraryHierarchy).mockResolvedValue({
+    vi.mocked(slicerProfilesService.getLibraryMachineSummary).mockResolvedValue({
       ...hierarchyFixture,
       byHierarchy: {
         PrintersForAnts: {
