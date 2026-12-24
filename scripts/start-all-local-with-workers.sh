@@ -829,6 +829,8 @@ fi
 # Start React dev server (unless --api-only)
 if [[ $API_ONLY -eq 0 ]]; then
   info "Starting React dev server..."
+  # Vite binds to localhost by default; export PRINTFARMER_DEV_HOST=0.0.0.0
+  # before running this script to reach it from other devices (#4311).
   cd "$REACT_DIR"
   if [[ $FOREGROUND -eq 1 ]]; then
     npm run dev > "$REACT_LOG" 2>&1 &
