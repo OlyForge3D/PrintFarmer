@@ -193,7 +193,7 @@ public class ProfilesServiceListCustomProfilesTests
     }
 
     [Fact]
-    public async Task ListCustomProfilesAsync_PreservesOwnedRawJsonAndCompatibilityFields()
+    public async Task ListCustomProfilesAsync_PreservesOwnedRawJsonDescriptionAndCompatibilityFields()
     {
         Guid userId = Guid.NewGuid();
         Guid printerModelId = Guid.NewGuid();
@@ -205,6 +205,7 @@ public class ProfilesServiceListCustomProfilesTests
             CreatedByUserId = userId,
             PrinterModelId = printerModelId,
             RawJson = "{\"process\":\"owned\"}",
+            Description = "Process notes",
             CompatiblePrinters = "Prusa MK4, Bambu X1C"
         };
         FilamentProfile filament = new()
@@ -214,6 +215,7 @@ public class ProfilesServiceListCustomProfilesTests
             IsSystem = false,
             CreatedByUserId = userId,
             RawJson = "{\"filament\":\"owned\"}",
+            Description = "Filament notes",
             CompatiblePrinters = "Prusa MK4"
         };
         MachineProfile machine = new()
@@ -223,7 +225,8 @@ public class ProfilesServiceListCustomProfilesTests
             IsSystem = false,
             CreatedByUserId = userId,
             PrinterModelId = printerModelId,
-            RawJson = "{\"machine\":\"owned\"}"
+            RawJson = "{\"machine\":\"owned\"}",
+            Description = "Machine notes"
         };
 
         ProfilesService svc = CreateService(
@@ -248,6 +251,7 @@ public class ProfilesServiceListCustomProfilesTests
         Assert.Equal(machine.RawJson, profiles[2].RawJson);
         Assert.Equal(printerModelId, profiles[2].PrinterModelId);
         Assert.Null(profiles[2].CompatiblePrinters);
+        Assert.Equal(new[] { "Process notes", "Filament notes", "Machine notes" }, profiles.Select(profile => profile.Description));
     }
 
     [Fact]

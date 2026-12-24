@@ -4174,6 +4174,7 @@ public class ProfilesService(
             CreatedAt = profile.CreatedAt,
             UpdatedAt = profile.UpdatedAt,
             RawJson = profile.RawJson,
+            Description = profile.Description,
             PrinterModelId = profile.PrinterModelId
         };
     }
@@ -4469,6 +4470,7 @@ public class ProfilesService(
         CreatedAt = profile.CreatedAt,
         UpdatedAt = profile.UpdatedAt,
         RawJson = profile.RawJson,
+        Description = profile.Description,
         PrinterModelId = null,
         CompatiblePrinters = SplitCompatiblePrinters(profile.CompatiblePrinters)
     };
@@ -4521,6 +4523,7 @@ public class ProfilesService(
             CreatedAt = profile.CreatedAt,
             UpdatedAt = profile.UpdatedAt,
             RawJson = profile.RawJson,
+            Description = profile.Description,
             PrinterModelId = profile.PrinterModelId
         };
     }
@@ -4558,6 +4561,7 @@ public class ProfilesService(
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 RawJson = p.RawJson,
+                Description = p.Description,
                 PrinterModelId = p.PrinterModelId,
                 CompatiblePrinters = compatiblePrinters
             });
@@ -4582,6 +4586,7 @@ public class ProfilesService(
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 RawJson = p.RawJson,
+                Description = p.Description,
                 PrinterModelId = null,
                 CompatiblePrinters = compatiblePrinters
             });
@@ -4601,6 +4606,7 @@ public class ProfilesService(
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 RawJson = p.RawJson,
+                Description = p.Description,
                 PrinterModelId = p.PrinterModelId
             });
         }
@@ -4674,6 +4680,28 @@ public class ProfilesService(
             ? userId
             : throw new UnauthorizedAccessException($"You do not have permission to {action} this profile.");
 
+    private const int MaxCustomProfileDescriptionLength = 1000;
+
+    /// <summary>
+    /// Applies an update request's description: null leaves it unchanged, blank clears it.
+    /// Rejects values longer than the column limit with a 400 instead of a database failure.
+    /// </summary>
+    private static string? ResolveUpdatedDescription(string? current, string? requested)
+    {
+        if (requested is null)
+        {
+            return current;
+        }
+
+        string trimmed = requested.Trim();
+        if (trimmed.Length > MaxCustomProfileDescriptionLength)
+        {
+            throw new InvalidOperationException($"Description cannot exceed {MaxCustomProfileDescriptionLength} characters.");
+        }
+
+        return trimmed.Length == 0 ? null : trimmed;
+    }
+
     private async Task<CustomProfileDto> UpdateProcessProfileAsync(ProcessProfile profile, UpdateCustomProfileRequestDto request, ProfileViewer caller, CancellationToken ct)
     {
         if (profile.IsSystem)
@@ -4682,6 +4710,7 @@ public class ProfilesService(
         }
 
         Guid userId = RequireProfileOwner(caller, profile.CreatedByUserId, "update");
+        profile.Description = ResolveUpdatedDescription(profile.Description, request.Description);
 
         // The per-owner unique key includes PrinterModelId (#3198), so moving a profile to another
         // printer model can collide just like a rename.
@@ -4736,6 +4765,7 @@ public class ProfilesService(
             CreatedAt = profile.CreatedAt,
             UpdatedAt = profile.UpdatedAt,
             RawJson = profile.RawJson,
+            Description = profile.Description,
             PrinterModelId = profile.PrinterModelId
         };
     }
@@ -4748,6 +4778,7 @@ public class ProfilesService(
         }
 
         Guid userId = RequireProfileOwner(caller, profile.CreatedByUserId, "update");
+        profile.Description = ResolveUpdatedDescription(profile.Description, request.Description);
 
         bool renaming = !string.IsNullOrWhiteSpace(request.Name) && !string.Equals(request.Name, profile.Name, StringComparison.Ordinal);
         if (renaming && await _filamentProfileRepo.OwnerHasNameAsync(userId, request.Name!, profile.Material, profile.SlicerType, profile.Id, ct))
@@ -4806,6 +4837,7 @@ public class ProfilesService(
             CreatedAt = profile.CreatedAt,
             UpdatedAt = profile.UpdatedAt,
             RawJson = profile.RawJson,
+            Description = profile.Description,
             PrinterModelId = null,
             CompatiblePrinters = SplitCompatiblePrinters(profile.CompatiblePrinters)
         };
@@ -4819,6 +4851,7 @@ public class ProfilesService(
         }
 
         Guid userId = RequireProfileOwner(caller, profile.CreatedByUserId, "update");
+        profile.Description = ResolveUpdatedDescription(profile.Description, request.Description);
 
         bool renaming = !string.IsNullOrWhiteSpace(request.Name) && !string.Equals(request.Name, profile.Name, StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(request.Name))
@@ -4867,6 +4900,7 @@ public class ProfilesService(
             CreatedAt = profile.CreatedAt,
             UpdatedAt = profile.UpdatedAt,
             RawJson = profile.RawJson,
+            Description = profile.Description,
             PrinterModelId = profile.PrinterModelId
         };
     }
