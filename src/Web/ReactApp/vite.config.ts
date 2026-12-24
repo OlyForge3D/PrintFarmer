@@ -2,6 +2,7 @@
 import { defineConfig } from 'vitest/config';
 import type { Plugin } from 'vite';
 import { resolve } from 'node:path';
+import { isIPv6 } from 'node:net';
 import react from '@vitejs/plugin-react';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import { execFileSync } from 'node:child_process';
@@ -205,7 +206,8 @@ export function resolveDevServerHost(env: NodeJS.ProcessEnv = process.env): stri
   return env.PRINTFARMER_DEV_HOST?.trim() || 'localhost';
 }
 
-const wildcardHosts = new Set(['0.0.0.0', '::', '0000:0000:0000:0000:0000:0000:0000:0000']);
+const isWildcardHost = (host: string | boolean | undefined) =>
+  host === true || (typeof host === 'string' && (host === '0.0.0.0' || (isIPv6(host) && /^[0:]+$/.test(host))));
 
 // Vite serves HMR from a separate listener when the HMR port differs from the
 // HTTP port, and that listener binds every interface unless the HMR host is
@@ -213,9 +215,7 @@ const wildcardHosts = new Set(['0.0.0.0', '::', '0000:0000:0000:0000:0000:0000:0
 // the final server host: loopback by default, the chosen address when one is
 // given, and unset for a wildcard opt-in so remote browsers use their origin.
 export function resolveHmrHost(serverHost: string | boolean | undefined): string | undefined {
-  if (serverHost === true || (typeof serverHost === 'string' && wildcardHosts.has(serverHost))) {
-    return undefined;
-  }
+  if (isWildcardHost(serverHost)) return undefined;
   return typeof serverHost === 'string' && serverHost ? serverHost : 'localhost';
 }
 
@@ -224,11 +224,16 @@ function bindHmrToServerHost(): Plugin {
     name: 'printfarmer-bind-hmr-to-server-host',
     // Runs after CLI flags such as `--host` are merged into the config.
     config(config) {
-      const { hmr, ws, host } = config.server ?? {};
+      const { hmr, ws, host, port } = config.server ?? {};
       if (hmr === false || ws === false) return;
       if (typeof hmr === 'object' && hmr.host !== undefined) return;
       if (typeof ws === 'object' && ws.host !== undefined) return;
       const hmrHost = resolveHmrHost(host);
+      if (hmrHost && isIPv6(hmrHost) && port) {
+        // Browsers need a bracketed IPv6 literal but listen() does not, so one
+        // value cannot serve both; carry HMR on the HTTP listener instead.
+        return { server: { ws: { port } } };
+      }
       return hmrHost ? { server: { ws: { host: hmrHost } } } : undefined;
     },
   };
