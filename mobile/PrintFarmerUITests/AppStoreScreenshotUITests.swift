@@ -1258,12 +1258,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
 
     private func requireFarmCard(restorePosition: Bool = false) throws {
         let card = app.buttons["farm-card-10000000-0001-0000-0000-000000000001"]
-        let identifiedList = app.scrollViews["farm.printerList"]
-        let list = identifiedList.exists
-            ? identifiedList
-            : app.scrollViews.matching(identifier: "farm.root")
-                .containing(.button, identifier: "farm-card-10000000-0001-0000-0000-000000000001")
-                .firstMatch
+        let list = app.scrollViews["farm.printerList"]
         try require(list)
         var swipes = 0
         while !card.exists && swipes < 20 {
@@ -1326,13 +1321,7 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let card = app.buttons[cardID]
         let scan = app.buttons["navigation.scan"]
         try require(scan)
-        let printerList = app.scrollViews["farm.printerList"]
-        // On iPad the inherited farm.root ID also labels the horizontal filter scroll.
-        let list = printerList.exists
-            ? printerList
-            : app.scrollViews.matching(identifier: "farm.root")
-                .containing(.button, identifier: cardID)
-                .firstMatch
+        let list = app.scrollViews["farm.printerList"]
         // Hittability ignores the opaque Scan footer, which starts 8 pt above its only accessible
         // element, the button. Where the list scrolls beneath that footer, XCTest can still tap a
         // hittable card's frame centre beneath it, so the tap lands on the footer instead (#4103).

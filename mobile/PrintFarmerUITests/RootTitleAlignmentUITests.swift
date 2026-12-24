@@ -76,7 +76,8 @@ class RootTitleAlignmentUITests: PrintFarmerUITestCase {
             XCTAssertEqual(first.frame.minX, title.frame.minX, accuracy: 1,
                            "Resting chips share the title inset; first=\(first.frame) title=\(title.frame)")
         }
-        // The farm.filters container is only exposed to XCUI in compact width.
+        // Regular width uses the system navigation bar title (no navigation.title
+        // element), so bound the first and last chips there.
         let bounded = title.inNavigationBar ? [first, last] : [filters, app.staticTexts["navigation.title"]]
         for element in bounded {
             XCTAssertGreaterThanOrEqual(element.frame.minX, window.minX - 0.5, "\(element.frame) left of \(window)")

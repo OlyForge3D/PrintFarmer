@@ -10,13 +10,6 @@ enum PrinterListNavigationContext: Equatable {
         }
     }
 
-    var accessibilityIdentifier: String {
-        switch self {
-        case .farm:
-            "farm.root"
-        }
-    }
-
     var accessibilityPrefix: String {
         switch self {
         case .farm:
@@ -118,7 +111,6 @@ struct PrinterListView: View {
             viewModel.searchText = ""
             router.pendingNeedsAttentionFilter = false
         }
-        .accessibilityIdentifier(navigationContext.accessibilityIdentifier)
     }
 
     private func navigationStack(
