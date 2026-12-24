@@ -97,7 +97,7 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
 
             await importer.SeedHistoryFromPrintersAsync();
             Dictionary<Guid, PrintJob> jobs = await db.PrintJobs.AsNoTracking().ToDictionaryAsync(job => job.Id);
-            Assert.Equal(2, jobs.Count);
+            Assert.Equal(startCopyBeforeReplay ? 3 : 2, jobs.Count);
             PrintJob copy = jobs[copyId];
             Assert.Equal(copyStarted ? PrintJobStatus.Printing : PrintJobStatus.Queued, copy.Status);
             Assert.Null(copy.ExternalJobId);
@@ -107,12 +107,20 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
             Assert.Equal(0, copy.CompletedCopies);
             Assert.Equal(Operator, copy.CreatorSubject);
             Assert.Equal(original.AssignedPrinterId, copy.AssignedPrinterId);
-            PrintJob linked = jobs[original.Id];
-            Assert.Equal(PrintJobStatus.Completed, linked.Status);
-            Assert.Equal("original-completion", linked.ExternalJobId);
-            Assert.Equal(original.AssignedPrinterId, linked.SourcePrinterId);
-            Assert.Equal(1, linked.CompletedCopies);
-            Assert.Equal("original-owner", linked.CreatorSubject);
+            PrintJob storedOriginal = jobs[original.Id];
+            Assert.Equal(PrintJobStatus.Completed, storedOriginal.Status);
+            Assert.Equal(startCopyBeforeReplay ? null : "original-completion", storedOriginal.ExternalJobId);
+            Assert.Equal(startCopyBeforeReplay ? null : original.AssignedPrinterId, storedOriginal.SourcePrinterId);
+            Assert.Equal(1, storedOriginal.CompletedCopies);
+            Assert.Equal("original-owner", storedOriginal.CreatorSubject);
+            if (startCopyBeforeReplay)
+            {
+                PrintJob providerRow = Assert.Single(jobs.Values, job => job.ExternalJobId == "original-completion");
+                Assert.True(providerRow.WasSeededFromHistory);
+                Assert.Equal(PrintJobStatus.Completed, providerRow.Status);
+                Assert.Equal(original.AssignedPrinterId, providerRow.SourcePrinterId);
+            }
+
             Assert.Equal(
                 startCopyBeforeReplay ? priorWatermark : DateTimeOffset.FromUnixTimeSeconds(start.ToUnixTimeSeconds()).UtcDateTime,
                 (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
@@ -622,6 +630,64 @@ public sealed class PrintJobManagementServiceHistoryRerunRevisionTests : IDispos
         Assert.Equal(1, await db.PrintJobs.CountAsync(job => job.ExternalJobId == "neighbor"));
         Assert.Equal(start.AddSeconds(30).UtcDateTime,
             (await db.PrinterServiceStates.AsNoTracking().SingleAsync()).LastHistorySeedUtc);
+    }
+
+    [Theory]
+    [InlineData(PrinterBackend.Moonraker, false)]
+    [InlineData(PrinterBackend.Moonraker, true)]
+    [InlineData(PrinterBackend.OctoPrint, false)]
+    [InlineData(PrinterBackend.OctoPrint, true)]
+    [InlineData(PrinterBackend.PrusaLink, false)]
+    [InlineData(PrinterBackend.PrusaLink, true)]
+    public async Task SeedHistoryFromPrinters_DelayedTerminalReport_LeavesNativeJobUnlinkedAsync(
+        PrinterBackend backend, bool incremental)
+    {
+        await using SqliteConnection connection = await OpenAsync();
+        await using AppDbContext db = await CreateContextAsync(connection);
+        DateTimeOffset start = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds());
+        DateTime claim = start.AddSeconds(-7).UtcDateTime;
+        PrintJob native = await SeedJobAsync(db, job =>
+        {
+            job.AssignedPrinter!.Backend = (int)backend;
+            if (incremental)
+            {
+                job.AssignedPrinter.ServiceState = new PrinterServiceState { LastHistorySeedUtc = claim.AddMinutes(-1) };
+            }
+
+            job.Status = PrintJobStatus.Printing;
+            job.ActualStartTime = claim;
+            job.ActualEndTime = null;
+            job.UpdatedAt = claim;
+        });
+        const string historyId = "history-benchy";
+        PrintJobManagementService importer = CreateService(db, printers: HistoryProvider(
+            new HistoryJob
+            {
+                JobId = historyId,
+                Filename = native.Name,
+                StartTime = start.ToUnixTimeSeconds(),
+                EndTime = start.AddSeconds(10).ToUnixTimeSeconds(),
+                Status = "completed",
+            }).Object);
+
+        await importer.SeedHistoryFromPrintersAsync();
+        db.ChangeTracker.Clear();
+        await importer.SeedHistoryFromPrintersAsync();
+
+        List<PrintJob> jobs = await db.PrintJobs.AsNoTracking().ToListAsync();
+        Assert.Equal(2, jobs.Count);
+        PrintJob unchanged = Assert.Single(jobs, job => job.Id == native.Id);
+        Assert.Null(unchanged.ExternalJobId);
+        Assert.Null(unchanged.SourcePrinterId);
+        Assert.Equal(claim, unchanged.ActualStartTime);
+        Assert.Null(unchanged.ActualEndTime);
+        Assert.Equal(PrintJobStatus.Printing, unchanged.Status);
+
+        PrintJob imported = Assert.Single(jobs, job => job.ExternalJobId == historyId);
+        Assert.True(imported.WasSeededFromHistory);
+        Assert.Equal(native.AssignedPrinterId, imported.SourcePrinterId);
+        Assert.Equal(start.UtcDateTime, imported.ActualStartTime);
+        Assert.Equal(PrintJobStatus.Completed, imported.Status);
     }
 
     [Fact]

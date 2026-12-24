@@ -3642,6 +3642,9 @@ public class PrintJobManagementService(
                 options.LogPrefix, history.Jobs.Length, printer.Name, isInitialSeed, hasWatermark);
 
             PrinterBackend backend = (PrinterBackend)printer.Backend;
+
+            bool startReceiptLacksOccurrenceId =
+                backend is PrinterBackend.Moonraker or PrinterBackend.OctoPrint or PrinterBackend.PrusaLink;
             DateTime? retryBeforeUtc = null;
 
             // A malformed row with a usable start must stay inside the next fetch range.
@@ -3942,8 +3945,12 @@ public class PrintJobManagementService(
                             endTimeUtc,
                             cancellationToken);
 
+                        // A terminal report alone cannot establish that a different start second
+                        // on a shared filename was the native job. Keep existing active tracking.
+                        bool requireExactStartForNewLink = recoveringWatermark ||
+                            (isTerminalHistoryStatus && startReceiptLacksOccurrenceId);
                         if (matchingExisting is { ExternalJobId: null, SourcePrinterId: null }
-                            && (!recoveringWatermark || HasSameHistoryStart(matchingExisting, startTimeUtc))
+                            && (!requireExactStartForNewLink || HasSameHistoryStart(matchingExisting, startTimeUtc))
                             && protection?.CanLink(matchingExisting.Id, historyJob.JobId, startSecond, mappedStatus.Value) != false)
                         {
                             matchingExisting.ExternalJobId = externalJobId;
