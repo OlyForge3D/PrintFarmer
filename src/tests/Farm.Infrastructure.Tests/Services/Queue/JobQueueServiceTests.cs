@@ -610,6 +610,71 @@ public class JobQueueServiceTests
     }
 
     [Fact]
+    public async Task AddJobToQueueAsync_WithModelAndOnlyUnavailableMatchingPrinter_AssignsThatPrinter()
+    {
+        // Issue #3668: availability ranks model-matched printers but never blocks admission.
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "micron.gcode" };
+        Printer unavailable = new PrinterBuilder().AsOnlineAndReady().Build();
+        unavailable.IsAvailable = false;
+        var request = new QueuePrintJobDto { GcodeFileId = gcodeFile.Id, RequiredPrinterModel = "Micron 180" };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetPrintersMatchingModelAsync("Micron 180", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { unavailable });
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer>());
+        _mockDataService.Setup(x => x.CountQueuedJobsForPrinterAsync(unavailable.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(7);
+
+        JobQueuePrintJobDto? result = await _sut.AddJobToQueueAsync(request, null, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.AssignedPrinterId.Should().Be(unavailable.Id);
+        _mockRepo.Verify(x => x.AddAsync(It.IsAny<PrintJob>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddJobToQueueAsync_WithModel_PrefersReadyPrinterOverUnavailableOrOutOfService()
+    {
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "micron.gcode" };
+        Printer outOfService = new PrinterBuilder().AsOnlineAndReady().Build();
+        outOfService.IsEnabled = false;
+        Printer unavailable = new PrinterBuilder().AsOnlineAndReady().Build();
+        unavailable.IsAvailable = false;
+        Printer ready = new PrinterBuilder().AsOnlineAndReady().Build();
+        var request = new QueuePrintJobDto { GcodeFileId = gcodeFile.Id, RequiredPrinterModel = "Micron 180" };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetPrintersMatchingModelAsync("Micron 180", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { outOfService, unavailable, ready });
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { ready });
+
+        JobQueuePrintJobDto? result = await _sut.AddJobToQueueAsync(request, null, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        result!.AssignedPrinterId.Should().Be(ready.Id);
+    }
+
+    [Fact]
+    public async Task AddJobToQueueAsync_WithModelAndOnlyOutOfServiceMatchingPrinter_ReturnsNull()
+    {
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "micron.gcode" };
+        Printer outOfService = new PrinterBuilder().AsOnlineAndReady().Build();
+        outOfService.IsEnabled = false;
+        var request = new QueuePrintJobDto { GcodeFileId = gcodeFile.Id, RequiredPrinterModel = "Micron 180" };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetPrintersMatchingModelAsync("Micron 180", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { outOfService });
+
+        JobQueuePrintJobDto? result = await _sut.AddJobToQueueAsync(request, null, CancellationToken.None);
+
+        result.Should().BeNull();
+        _mockRepo.Verify(x => x.AddAsync(It.IsAny<PrintJob>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task AddJobToQueueAsync_WhenNoPrinterSupportsMaterial_StillAssignsAPrinter()
     {
         // Issue #3947: SupportedMaterials never excludes a printer from queue admission.
