@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { InfoTooltip } from '@/common/components/ui/InfoTooltip';
 import {
-  formatGapDuration,
+  formatGapDuration, smoothPath,
   type ChartGap, type ChartSeries, type FocusChartModel, type TracePoint,
 } from '@/features/printers/utils/focusTemperatureChart';
 import { PRINTER_TEMPERATURE_STALE_AFTER_MS } from '@/features/printers/utils/printerTemperatureTelemetry';
@@ -137,7 +137,7 @@ function help(model: FocusChartModel, idleTools: boolean) {
       ? `Disconnected from ${clock.format(gap.start)} to ${clock.format(gap.end)}. Missing readings are never filled in.`
       : `No readings from ${clock.format(gap.start)} to ${clock.format(gap.end)}. Missing readings are never filled in.`);
   }
-  if (model.mode !== 'waiting') {
+  if (model.mode === 'history') {
     lines.push('Point at or tap the chart, or focus it and use the arrow keys, to read every sensor and its target at one time.');
   }
   return lines.join(' ');
@@ -155,10 +155,10 @@ function useWidth() {
   return [setBox, width] as const;
 }
 
-function Legend({ series, first }: { series: readonly ChartSeries[]; first: boolean }) {
+function Legend({ series }: { series: readonly ChartSeries[] }) {
   return (
-    <ul aria-label="Chart legend" style={first ? undefined : { paddingLeft: PLOT_LEFT }}
-      className={`m-0 mt-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-pf-text-secondary ${first ? 'justify-center' : ''}`}>
+    <ul aria-label="Chart legend" style={{ paddingLeft: PLOT_LEFT }}
+      className={`m-0 mt-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-xs text-pf-text-secondary`}>
       {series.map(item => (
         <li key={item.id} className="inline-flex items-center gap-1.5">
           <Swatch series={item} />
@@ -184,18 +184,17 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
   );
   const narrow = width < 470;
   const small = width < 315;
-  const first = model.mode === 'first';
   const multi = model.series.some(series => series.toolIndex !== null);
-  const height = first ? 179 : multi ? 224 : 207;
+  const height = multi ? 224 : 207;
   const x0 = PLOT_LEFT;
-  const x1 = first ? width - 127 : width - 12;
+  const x1 = width - 12;
   const top = 17;
   const bottom = height - 32;
   const span = model.end - model.start;
   // Targets still set the scale, so a heater warming up does not rescale the chart when it reaches its target.
   const peak = Math.max(0, ...model.series.flatMap(series => series.points.flatMap(point => [point.temperature ?? 0, point.target ?? 0])));
   const yMax = Math.max(100, Math.ceil(peak / 100) * 100);
-  const x = (at: number) => first ? x1 : x0 + ((x1 - x0) * (at - model.start)) / span;
+  const x = (at: number) => x0 + ((x1 - x0) * (at - model.start)) / span;
   const y = (value: number) => bottom - ((bottom - top) * value) / yMax;
   const gridValues = Array.from({ length: Math.floor(yMax / (yMax > 400 ? 200 : 100)) + 1 }, (_, index) => index * (yMax > 400 ? 200 : 100));
   const ticks = span >= 20 * 60_000 ? 4 : 3;
@@ -232,12 +231,12 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
     node.style.left = `${Math.max(0, Math.min(preferRight ? right : left, available - tipWidth))}px`;
   });
 
-  const line = (points: readonly TracePoint[]) => points.map((point, i) => `${i ? 'L' : 'M'}${x(point.at).toFixed(2)} ${y(point.value).toFixed(2)}`).join('');
+  const line = (points: readonly TracePoint[]) => smoothPath(points.map(point => [x(point.at), y(point.value)] as const));
 
   function pick(event: PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     const position = (event.clientX - rect.left) * (width / (rect.width || width));
-    setSelectedAt(times[nearest(times, first ? model.end : model.start + ((position - x0) / (x1 - x0)) * span)]);
+    setSelectedAt(times[nearest(times, model.start + ((position - x0) / (x1 - x0)) * span)]);
   }
 
   function step(event: KeyboardEvent<HTMLDivElement>) {
@@ -301,31 +300,21 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
             <path d="M-1 1L1 -1 M0 7L7 0 M6 8L8 6" stroke="currentColor" className="text-pf-border" />
           </pattern>
         </defs>
-        {first ? <>
-          <line x1={x1} x2={x1} y1={top} y2={bottom} stroke="currentColor" strokeDasharray="3 4" className="text-pf-text-tertiary" />
-          <text x={x1 - 25} y={77} textAnchor="end" className="fill-pf-text-primary text-[13px] font-semibold tabular-nums">{clockSeconds.format(model.end)}</text>
-          <text x={x1 - 25} y={96} textAnchor="end" className="fill-pf-text-secondary font-mono text-xs">First sample</text>
-        </> : <>
-          {gridValues.map(value => (
-            <g key={value}>
-              <line x1={x0} x2={x1} y1={y(value)} y2={y(value)} stroke="currentColor" className="text-pf-border" />
-              <text x={x0 - 8} y={y(value) + 4} textAnchor="end" className="fill-pf-text-secondary font-mono text-xs">{value}°</text>
-            </g>
-          ))}
-          {Array.from({ length: ticks + 1 }, (_, i) => tick(i))}
-          {model.gaps.map(band)}
-        </>}
-        {model.series.map(series => (
-          <g key={series.id} data-series={series.id} className={tone(series)}>
-            {series.measured.map(run => run.length > 1
-              ? <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
-                strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} />
-              : <circle key={run[0].at} cx={x(run[0].at)} cy={y(run[0].value)} r="2.4" fill="currentColor" />)}
+        {gridValues.map(value => (
+          <g key={value}>
+            <line x1={x0} x2={x1} y1={y(value)} y2={y(value)} stroke="currentColor" className="text-pf-border" />
+            <text x={x0 - 8} y={y(value) + 4} textAnchor="end" className="fill-pf-text-secondary font-mono text-xs">{value}°</text>
           </g>
         ))}
+        {Array.from({ length: ticks + 1 }, (_, i) => tick(i))}
+        {model.gaps.map(band)}
         {model.series.map(series => (
-          <circle key={series.id} data-series-end={series.id} className={tone(series)}
-            cx={x(series.latest.at)} cy={y(series.latest.temperature)} r="3.6" fill="currentColor" />
+          <g key={series.id} data-series={series.id} className={tone(series)}>
+            {series.measured.filter(run => run.length > 1).map(run => (
+              <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
+                strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} />
+            ))}
+          </g>
         ))}
         {guide !== null && <line data-testid="chart-guide" x1={guide} x2={guide} y1={top} y2={bottom} stroke="currentColor" className="text-pf-text-secondary" />}
       </svg>
@@ -412,10 +401,19 @@ export function FocusTemperatureChart({ model, live, idleTools, now }: { model: 
           <span>History starts here when the printer reports.</span>
         </div>
       ) : <>
-        <div ref={measure} className={model.mode === 'first' ? 'mx-auto max-w-[340px]' : undefined}>
-          <Plot model={model} live={live} width={width} reference={reference} />
-          <Legend series={model.series} first={model.mode === 'first'} />
-        </div>
+        {model.mode === 'first' ? (
+          <p role="status" className="grid min-h-36 place-content-center text-center text-sm text-pf-text-secondary">
+            {/* A sensor with several readings but no line means they arrived too far apart, not that none followed. */}
+            {model.series.some(series => series.measured.length > 1)
+              ? 'Readings are too far apart to draw a line yet.'
+              : 'The graph starts with the next reading.'}
+          </p>
+        ) : (
+          <div ref={measure}>
+            <Plot model={model} live={live} width={width} reference={reference} />
+            <Legend series={model.series} />
+          </div>
+        )}
         <FocusHistoryReadings series={model.series} at={model.end} source={`${model.source} · ${clockSeconds.format(model.end)}`} />
       </>}
     </figure>

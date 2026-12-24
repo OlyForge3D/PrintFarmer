@@ -224,8 +224,9 @@ export function buildFocusChart({ sensors, stored, live, disconnectedAt = [] }: 
   }
   const start = Math.min(...series.map(item => item.measured[0][0].at));
   const source = usedStored ? 'Printer history' : 'This page';
-  if (series.every(item => item.points.filter(point => point.temperature !== null).length <= 1) || start === end) {
-    return { mode: 'first', title: 'First reading', series, start: end, end, gaps: [], source };
+  // Nothing to draw until some sensor has two connected readings; a lone reading between gaps is never plotted.
+  if (series.every(item => item.measured.every(run => run.length < 2)) || start === end) {
+    return { mode: 'first', title: 'Temperature history', series, start: end, end, gaps: [], source };
   }
   const gaps = sharedGaps(series).map(gap => ({
     ...gap,
@@ -243,4 +244,35 @@ export function listReadings(series: readonly ChartSeries[]): ReadingRow[] {
     target: point.target,
   }]));
   return rows.sort((a, b) => b.at - a.at || order.get(a.sensorId)! - order.get(b.sensorId)!);
+}
+
+/**
+ * A smooth path through every reading in one run (Steffen's monotone cubic, as d3's curveMonotoneX). It passes
+ * exactly through each reading and never rises above or dips below the two readings on either side of a span,
+ * so it cannot invent a peak or a dip.
+ */
+export function smoothPath(points: readonly (readonly [number, number])[]) {
+  const f = (n: number) => n.toFixed(2);
+  if (points.length < 3) return points.map(([px, py], i) => `${i ? 'L' : 'M'}${f(px)} ${f(py)}`).join('');
+  const slope = (i: number) => (points[i + 1][1] - points[i][1]) / (points[i + 1][0] - points[i][0] || 1);
+  const tangents = points.map((_, i) => {
+    if (i === 0 || i === points.length - 1) return 0;
+    const h0 = points[i][0] - points[i - 1][0];
+    const h1 = points[i + 1][0] - points[i][0];
+    const s0 = slope(i - 1);
+    const s1 = slope(i);
+    const p = (s0 * h1 + s1 * h0) / (h0 + h1 || 1);
+    return (Math.sign(s0) + Math.sign(s1)) * Math.min(Math.abs(s0), Math.abs(s1), 0.5 * Math.abs(p)) || 0;
+  });
+  const last = points.length - 1;
+  tangents[0] = (3 * slope(0) - tangents[1]) / 2;
+  tangents[last] = (3 * slope(last - 1) - tangents[last - 1]) / 2;
+  let d = `M${f(points[0][0])} ${f(points[0][1])}`;
+  for (let i = 0; i < last; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    const dx = (x1 - x0) / 3;
+    d += `C${f(x0 + dx)} ${f(y0 + dx * tangents[i])} ${f(x1 - dx)} ${f(y1 - dx * tangents[i + 1])} ${f(x1)} ${f(y1)}`;
+  }
+  return d;
 }

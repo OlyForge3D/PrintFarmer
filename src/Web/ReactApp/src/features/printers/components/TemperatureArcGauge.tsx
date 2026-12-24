@@ -5,9 +5,11 @@ interface TemperatureArcGaugeProps {
   telemetry: TemperatureTelemetry;
   /** Decimal places for the reading: whole degrees on cards, tenths in Focus. */
   precision?: 0 | 1;
-  size?: 'card' | 'dense' | 'chip' | 'focus' | 'mini';
+  size?: 'card' | 'dense' | 'focus' | 'mini';
   /** Wording when no value may be shown, e.g. "not monitored" for an out-of-service printer. */
   unavailableLabel?: string;
+  /** Overrides the kind-based test id, e.g. for an additional nozzle beside the active one. */
+  testId?: string;
   now: number;
 }
 
@@ -86,6 +88,7 @@ export function TemperatureArcGauge({
   precision = 0,
   size = 'card',
   unavailableLabel,
+  testId,
   now,
 }: TemperatureArcGaugeProps) {
   const max = telemetry.max > 0 ? telemetry.max : 300;
@@ -100,7 +103,7 @@ export function TemperatureArcGauge({
   const stateLabel = telemetry.state === 'missing' && unavailableLabel
     ? unavailableLabel
     : telemetry.state === 'stale'
-      ? age ? `stale · ${age}` : 'age unknown'
+      ? age ? `stale · ${age}` : STATE_LABELS.stale
       : STATE_LABELS[telemetry.state];
   const description = [
     label,
@@ -109,16 +112,6 @@ export function TemperatureArcGauge({
     value === null ? null : stateLabel,
   ].filter(Boolean).join(', ');
 
-  if (size === 'chip') {
-    return (
-      <li className="shrink-0 rounded-sm bg-pf-bg-2 px-1.5 text-[11px] leading-4 text-pf-text-secondary" title={description}>
-        <span className="sr-only">{description}</span>
-        <span aria-hidden="true">{telemetry.label} <strong className="font-medium tabular-nums">{value === null ? '—' : `${value}°`}</strong>
-          {telemetry.state === 'stale' && ` · ${stateLabel}`}
-        </span>
-      </li>
-    );
-  }
   const svgClass = size === 'focus' ? 'h-16 w-[7.5rem]' : size === 'mini' ? 'h-7 w-12' : size === 'dense' ? 'h-5 w-12' : 'h-9 w-16';
   const valueClass = size === 'focus' ? 'text-2xl' : size === 'mini' ? 'text-xs' : size === 'dense' ? 'text-sm' : 'text-base';
 
@@ -126,7 +119,7 @@ export function TemperatureArcGauge({
     <div
       className="flex min-w-0 flex-col items-center leading-tight"
       data-temperature-state={telemetry.state}
-      data-testid={`temperature-gauge-${telemetry.kind.toLowerCase()}`}
+      data-testid={testId ?? `temperature-gauge-${telemetry.kind.toLowerCase()}`}
       title={telemetry.sensorName === telemetry.label ? description : `${telemetry.sensorName} · ${description}`}
     >
       <span className="sr-only">{description}</span>
@@ -141,7 +134,7 @@ export function TemperatureArcGauge({
           className="text-pf-border-strong"
           strokeWidth="7"
           strokeLinecap="round"
-          strokeDasharray={isLive ? undefined : '3 5'}
+          data-arc="track"
         />
         {isLive && (
           <path
@@ -186,8 +179,12 @@ export function TemperatureArcGauge({
         )}
       </span>
       <span aria-hidden="true" className={clsx('inline-flex max-w-full items-center gap-1 truncate text-[11px]', STATE_TEXT[telemetry.state])}>
-        {STATE_GLYPHS[telemetry.state] && value !== null && <span className="text-[0.75em]">{STATE_GLYPHS[telemetry.state]}</span>}
-        <span className="truncate">{stateLabel}</span>
+        {/* Stale readings show no visible age or staleness text; the italic value and grey arc mark them.
+            A non-breaking space keeps the row height so neighbouring gauges stay aligned. */}
+        {telemetry.state === 'stale' ? '\u00a0' : <>
+          {STATE_GLYPHS[telemetry.state] && value !== null && <span className="text-[0.75em]">{STATE_GLYPHS[telemetry.state]}</span>}
+          <span className="truncate">{stateLabel}</span>
+        </>}
       </span>
     </div>
   );

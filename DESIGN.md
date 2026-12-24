@@ -164,6 +164,11 @@ Secondary explanatory text belongs in an accessible tooltip or native
 disclosure, not extra inline labels. Essential values, units, status, errors and
 field labels stay visible.
 
+Owner-recorded exception: web temperature gauges show no text or glyph under a
+stale reading. The italic grey value and an empty grey track (no fill, needle
+or target tick) are the stale cue; the age stays in the accessible description
+and hover title.
+
 Table and card views, and web and native clients, must preserve the same action
 meaning, availability, permissions, reported state and outcomes. Adapt layout
 and interaction to the platform; parity is not pixel identity. The detailed

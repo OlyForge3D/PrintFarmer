@@ -7,6 +7,7 @@
  */
 export const queryKeys = {
   printers: ['printers'] as const,
+  printerBackendCapabilities: ['printers', 'backend-capabilities'] as const,
   printer: (id: string) => ['printers', id] as const,
   printerDetails: (id: string) => ['printers', id, 'details'] as const,
   printerHistory: (id: string, options?: { limit?: number; start?: number; since?: Date; before?: Date; order?: string }) =>

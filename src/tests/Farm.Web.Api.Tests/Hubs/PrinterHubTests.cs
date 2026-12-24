@@ -388,6 +388,53 @@ public class PrinterHubTests : IDisposable
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Theory]
+    [InlineData("request")]
+    [InlineData("subscribe")]
+    [InlineData("batch")]
+    public async Task Replay_WithInteractiveHomingSource_ProjectsCurrentAxesWithoutMutatingCache(string route)
+    {
+        Guid printerId = Guid.NewGuid();
+        string? homed = "xyz";
+        var status = new PrinterStatusDto(printerId, IsOnline: true, State: "Idle")
+            .WithReplayHomedAxes(() => homed);
+        _statusCacheMock.Setup(cache => cache.GetStatus(printerId)).Returns(status);
+        _resourceAuthorizationMock
+            .Setup(service => service.FilterAccessiblePrinterIdsAsync(
+                It.IsAny<ClaimsPrincipal>(),
+                It.IsAny<IReadOnlyCollection<Guid>>(),
+                PrinterGroupAccessLevel.View,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid> { printerId });
+
+        Task ReplayAsync() => route switch
+        {
+            "request" => _hub.RequestPrinterStatusAsync(printerId.ToString()),
+            "subscribe" => _hub.SubscribeToPrinterAsync(printerId.ToString()),
+            "batch" => _hub.SubscribeToPrintersAsync([printerId.ToString()]),
+            _ => throw new ArgumentOutOfRangeException(nameof(route)),
+        };
+
+        await ReplayAsync();
+        homed = null;
+        await ReplayAsync();
+
+        string eventName = route == "batch" ? "printerstatusesreplayed" : "printerupdated";
+        foreach (string axes in new[] { "xyz", string.Empty })
+        {
+            var projected = new PrinterStatusDto(printerId, IsOnline: true, State: "Idle", HomedAxes: axes);
+            _callerMock.Verify(client => client.SendCoreAsync(
+                eventName,
+                It.Is<object?[]>(args => route == "batch"
+                    ? ContainsExactlyStatuses(args, projected)
+                    : Equals(args[0], projected)),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        Assert.Null(status.HomedAxes);
+        Assert.Null(status.SafetyTelemetry);
+    }
+
     [Fact]
     public async Task SubscribeToPrinterAsync_WithoutAccess_DoesNotReadOrReplaySensors()
     {

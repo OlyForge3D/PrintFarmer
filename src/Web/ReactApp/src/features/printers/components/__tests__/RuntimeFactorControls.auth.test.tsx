@@ -181,6 +181,21 @@ describe.each(['speed', 'flow'] as const)('%s physical command authentication bo
     expectNoFabricatedReadback();
   });
 
+  it('states a proven printer refusal plainly, without uncertainty guidance', async () => {
+    mount();
+    await waitFor(() => expect(input(kind)).toBeEnabled());
+    apply(kind, '140');
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const message = 'The printer refused the command and did not apply it: busy';
+    await act(async () => rejectCommand(new AxiosError(message, 'ERR_BAD_REQUEST', requests[0].config, undefined,
+      response(requests[0].config, { success: false, message, errorCode: 'backend_control_rejected' }, 409))));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(`${message}. Nothing was applied; adjust and try again.`);
+    expect(alert).not.toHaveTextContent(/Outcome may be unknown/);
+    expect(requests).toHaveLength(1);
+    expectNoFabricatedReadback();
+  });
+
   it.each(['503', 'timeout'] as const)('does not replay %s at the real transport, and permits deliberate manual recovery', async outcome => {
     mount();
     await waitFor(() => expect(input(kind)).toBeEnabled());

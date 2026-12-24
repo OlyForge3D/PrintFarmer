@@ -106,6 +106,7 @@ public sealed class PrusaConnectLocalStatusClient : IPrinterStatusClient, IManag
             {
                 RawActivityState = status.RawActivityState,
                 FileName = status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
+                Sensors = status.Sensors ?? [],
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

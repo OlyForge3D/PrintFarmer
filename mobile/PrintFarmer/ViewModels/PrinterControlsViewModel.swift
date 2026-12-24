@@ -1204,15 +1204,17 @@ final class PrinterControlsViewModel: ObservableObject {
         guard beginCommand(command) else { return }
         defer { endCommand(command) }
 
-        guard caps.supportsTemperatureControl else {
+        // A bed-only device applies presets to the bed alone, matching the web app.
+        guard sentHotend != nil || sentBed != nil else {
             setError(command: command, message: "Temperature control is unavailable without confirmed backend support.", isRetryable: false)
             return
         }
 
         // Cool down is idle-only (canExecute). It prefers the backend's
-        // all-heaters-off command and otherwise falls back to 0/0 setpoints,
-        // matching the web app.
-        if preset == .coolDown, caps.supportsHeaterShutdown {
+        // all-heaters-off command and otherwise falls back to 0 setpoints for
+        // each supported heater, matching the web app. Shutdown addresses
+        // every heater, so a bed-only device uses its targeted zero instead.
+        if preset == .coolDown, caps.supportsHeaterShutdown, caps.supportsTemperatureControl {
             await perform(command) { [printerService, printer] in
                 try await printerService.turnOffHeaters(printerId: printer.id)
             }
@@ -1332,23 +1334,37 @@ final class PrinterControlsViewModel: ObservableObject {
 
     func canStepRuntimeFactor(_ factor: RuntimeFactor, by delta: Double) -> Bool {
         runtimeFactorUnavailableReason(factor) == nil && canAdjustRuntimeControls
-            && RuntimeFactor.steppedPercent(from: runtimeFactorPercent(factor), delta: delta) != nil
+            && runtimeFactorTarget(factor, by: delta) != nil
     }
 
     /// Steps from the authoritative readback, never from an unconfirmed local value.
     func stepRuntimeFactor(_ factor: RuntimeFactor, by delta: Double) async {
-        guard let target = RuntimeFactor.steppedPercent(from: runtimeFactorPercent(factor), delta: delta) else { return }
+        guard let target = runtimeFactorTarget(factor, by: delta) else { return }
         await setRuntimeFactor(factor, percent: target)
+    }
+
+    private func runtimeFactorTarget(_ factor: RuntimeFactor, by delta: Double) -> Double? {
+        RuntimeFactor.steppedPercent(
+            from: runtimeFactorPercent(factor), delta: delta,
+            granularity: capabilities?.runtimeFactorStepPercent ?? RuntimeFactor.defaultGranularityPercent,
+            minimum: runtimeFactorMinimumPercent
+        )
+    }
+
+    private var runtimeFactorMinimumPercent: Double {
+        capabilities?.runtimeFactorMinimumPercent ?? RuntimeFactor.minimumPercent
     }
 
     func setRuntimeFactor(_ factor: RuntimeFactor, percent: Double) async {
         let command = ControlCommand(kind: .runtimeFactor(factor, percent: percent), startedAt: clock())
         guard beginCommand(command) else { return }
         defer { endCommand(command) }
-        guard supportsRuntimeFactor(factor), RuntimeFactor.isValidPercent(percent) else {
+        let minimum = RuntimeFactor.minimum(runtimeFactorMinimumPercent)
+        guard supportsRuntimeFactor(factor), RuntimeFactor.isValidPercent(percent, minimum: minimum) else {
             setError(
                 command: command,
-                message: "\(factor.title) requires confirmed backend support and a value from 1 to 200 percent.",
+                message: "\(factor.title) requires confirmed backend support and a value from "
+                    + "\(minimum.formatted()) to 200 percent.",
                 isRetryable: false
             )
             return
@@ -1365,10 +1381,24 @@ final class PrinterControlsViewModel: ObservableObject {
                 throw PrinterControlError.rejected(
                     "\(factor.title) control is not supported by this printer. No command was sent."
                 )
+            } catch NetworkError.conflict(let api?) where api.isBackendControlRejection {
+                // Only a backend refusal is known to have applied nothing; ownership
+                // conflicts and partial application keep their own messages.
+                throw PrinterControlError.rejected(
+                    PrinterControlsViewModel.backendControlRejectedMessage(api.displayMessage)
+                )
             }
         }
         guard pendingCommand == command, lastError == nil else { return }
         await refreshSafetyEvidence(refreshDiscovery: false)
+    }
+
+    /// Matches the web wording for a refused speed/flow change.
+    nonisolated static func backendControlRejectedMessage(_ detail: String?) -> String {
+        var text = (detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = text.last, last == "." || last.isWhitespace { text.removeLast() }
+        if text.isEmpty { text = "The printer refused the change" }
+        return "\(text). Nothing was applied; adjust and try again."
     }
 
     /// A 501 proves the backend cannot apply this factor, so hide it until
@@ -1480,9 +1510,11 @@ final class PrinterControlsViewModel: ObservableObject {
     }
 
     func preheatBlockedReason(_ preset: PreheatPreset) -> String? {
-        guard supports(.hotend) else { return "Hotend temperature control is unavailable." }
-        if let reason = heaterTargetError(.hotend, target: preset.hotend) { return reason }
-        if supports(.bed) { return heaterTargetError(.bed, target: preset.bed) }
+        let hasHotend = supports(.hotend)
+        let hasBed = supports(.bed)
+        guard hasHotend || hasBed else { return "Temperature control is unavailable." }
+        if hasHotend, let reason = heaterTargetError(.hotend, target: preset.hotend) { return reason }
+        if hasBed { return heaterTargetError(.bed, target: preset.bed) }
         return nil
     }
 
@@ -1794,9 +1826,10 @@ final class PrinterControlsViewModel: ObservableObject {
         blockedReason
     }
 
-    /// Cool down uses POST /heaters/off when supported; otherwise it sets 0/0 targets while idle.
+    /// Cool down uses POST /heaters/off when supported; otherwise it sets 0 targets while idle.
+    /// A bed-only device always uses its targeted bed zero, because shutdown addresses every heater.
     var supportsHeaterShutdown: Bool {
-        capabilities?.supportsHeaterShutdown == true
+        capabilities?.supportsHeaterShutdown == true && capabilities?.supportsTemperatureControl == true
     }
 
     private var runtimePrinterStateIsSupported: Bool {

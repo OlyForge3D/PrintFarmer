@@ -689,6 +689,18 @@ describe('PrinterSensorsPanel', () => {
     expect(screen.getByText(/Read-only sensor.*retry/)).toBeVisible();
   });
 
+  it('does not double the period when the failure reason already ends with one', async () => {
+    const user = userEvent.setup();
+    mocks.setPrinterSensor.mockRejectedValue(new Error('The printer refused the command and did not apply it.'));
+    renderPanel([fan], { canControl: true });
+    const input = screen.getByRole('spinbutton', { name: 'Set Part Fan Speed' });
+    await user.clear(input);
+    await user.type(input, '65{Enter}');
+    expect(await screen.findByText(
+      'The printer refused the command and did not apply it. Press Enter or adjust the control to retry.',
+    )).toBeVisible();
+  });
+
   it('rolls back and toasts when the command result reports failure', async () => {
     const user = userEvent.setup();
     mocks.setPrinterSensor.mockResolvedValue({ success: false, error: 'Printer busy' });

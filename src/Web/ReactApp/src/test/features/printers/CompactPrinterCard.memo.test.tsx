@@ -337,7 +337,7 @@ describe('compact fleet telemetry and layout', () => {
     expect(screen.getByText('30m left')).toBeInTheDocument();
     expect(screen.getByText(/^ETA - /)).toBeInTheDocument();
     expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('T1 · active, 214 degrees Celsius, target unknown');
-    expect(screen.getByRole('list', { name: 'Additional nozzle readings' })).toHaveTextContent('T0 81°');
+    expect(screen.getByTestId('temperature-gauge-other-nozzle')).toHaveTextContent('T0, 81 degrees Celsius');
     expect(screen.getByTestId('temperature-gauge-chamber')).toHaveTextContent('39 degrees Celsius');
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
     expect(screen.queryByTestId('compact-printer-image')).not.toBeInTheDocument();
@@ -360,6 +360,10 @@ describe('compact fleet telemetry and layout', () => {
     expect(screen.queryByTestId('temperature-gauge-chamber')).not.toBeInTheDocument();
   });
 
+  /** Text a sighted user sees: the gauge's aria-hidden visuals, excluding the screen-reader description. */
+  const visibleText = (el: HTMLElement) =>
+    [...el.querySelectorAll(':scope > [aria-hidden="true"]')].map(n => n.textContent ?? '').join(' ');
+
   it('labels old sensor values as stale and omits them from the live camera readout', () => {
     rendering(printer({
       state: 'Printing', progress: 13, cameraStreamUrl: 'http://camera.invalid/stream',
@@ -370,6 +374,8 @@ describe('compact fleet telemetry and layout', () => {
     }));
     const hotend = screen.getByTestId('temperature-gauge-nozzle');
     expect(hotend).toHaveTextContent(/191 degrees Celsius, stale · \d+m ago/);
+    expect(visibleText(hotend)).not.toMatch(/stale|age|ago/);
+    expect(visibleText(hotend)).toContain('191°');
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
     expect(screen.getByText('13%')).toBeInTheDocument();
     expect(screen.getByRole('article')).not.toHaveTextContent(/191|Hotend|Layer/);
@@ -383,12 +389,74 @@ describe('compact fleet telemetry and layout', () => {
       })) }) };
     rendering(p);
     expect(screen.getByTestId('temperature-gauge-nozzle')).toHaveTextContent('Active tool, unknown');
-    const chips = screen.getByRole('list', { name: 'Additional nozzle readings' });
-    expect(chips).toHaveTextContent('T0 81°');
-    expect(chips).toHaveTextContent('T1 214°');
+    const [t0, t1] = screen.getAllByTestId('temperature-gauge-other-nozzle');
+    expect(visibleText(t0)).toMatch(/^T0\s+81°/);
+    expect(visibleText(t1)).toMatch(/^T1\s+214°/);
     fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
     expect(screen.getByText('13%')).toBeVisible();
     expect(screen.getByRole('article')).not.toHaveTextContent(/81°|214°|111°|T0|T1/);
+  });
+
+  it('draws extra nozzles on their own row of gauges like the active one, with the same stale treatment', () => {
+    rendering({ ...printer({ state: 'Printing', progress: 13, activeExtruderId: null, hotendTemp: 111, bedTemp: 60,
+      sensors: [81, 214].map((value, i) => ({
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true,
+        lastUpdated: new Date(Date.now() - (i === 1 ? 3 * 60_000 : 0)).toISOString(),
+        readings: [{ quantity: 'Temperature', value, unit: 'Celsius' }],
+      })) }) });
+    expect(screen.queryByRole('list', { name: 'Additional nozzle readings' })).not.toBeInTheDocument();
+    const row = screen.getByTestId('temperature-gauge-nozzle').parentElement!;
+    const extras = screen.getAllByTestId('temperature-gauge-other-nozzle')[0].parentElement!;
+    expect([...row.children].map(gauge => gauge.getAttribute('data-testid'))).toEqual(['temperature-gauge-nozzle', 'temperature-gauge-bed']);
+    expect([...extras.children].map(gauge => gauge.getAttribute('data-testid'))).toEqual(['temperature-gauge-other-nozzle', 'temperature-gauge-other-nozzle']);
+    expect(extras).not.toBe(row);
+    // The card grows for the extra row rather than squeezing every label.
+    expect(screen.getByRole('article')).toHaveClass('h-[364px]');
+    const [fresh, stale] = screen.getAllByTestId('temperature-gauge-other-nozzle');
+    expect(fresh.className).toBe(screen.getByTestId('temperature-gauge-nozzle').className);
+    expect(fresh.querySelector('svg')!.getAttribute('class')).toBe(stale.querySelector('svg')!.getAttribute('class'));
+    expect(stale).toHaveAttribute('data-temperature-state', 'stale');
+    expect(stale).toHaveTextContent(/T1, 214 degrees Celsius, stale · \d+m ago/);
+    expect(visibleText(stale)).toMatch(/^T1\s+214°\s*$/);
+    expect(stale.querySelector('svg + span')).toHaveClass('italic');
+    // One continuous track on every gauge, live or stale: a dash pattern with round caps reads as a chain of dots.
+    for (const gauge of [...row.children, ...extras.children]) {
+      const track = gauge.querySelector('[data-arc="track"]')!;
+      expect(track).toHaveAttribute('stroke-linecap', 'round');
+      expect(track).not.toHaveAttribute('stroke-dasharray');
+    }
+  });
+
+  it('keeps many extra nozzles at gauge width in a row that scrolls, and is reachable by keyboard only when it overflows', () => {
+    const GAUGE_COLUMN_PX = 64;
+    const NARROW_ROW_PX = 240;
+    const scrollWidth = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('aria-label') === 'Additional nozzle readings' ? this.children.length * GAUGE_COLUMN_PX : 0;
+    });
+    const clientWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('aria-label') === 'Additional nozzle readings' ? NARROW_ROW_PX : 0;
+    });
+    const nozzles = (count: number) => printer({ state: 'Printing', activeExtruderId: null, hotendTemp: 111,
+      sensors: Array.from({ length: count }, (_, i) => ({
+        id: `tool-${i}`, displayName: `T${i}`, kind: 'Nozzle', available: true, lastUpdated: new Date().toISOString(),
+        readings: [{ quantity: 'Temperature', value: 200 + i, unit: 'Celsius' }],
+      })) });
+    try {
+      const { rerender } = rendering(nozzles(8));
+      const extras = screen.getByRole('group', { name: 'Additional nozzle readings' });
+      expect(within(extras).getAllByTestId('temperature-gauge-other-nozzle')).toHaveLength(8);
+      // A gauge-sized minimum column keeps the 48px arcs from overlapping; the row scrolls instead of growing the card.
+      expect(extras).toHaveClass('auto-cols-[minmax(4rem,1fr)]', 'overflow-x-auto');
+      expect(extras).not.toHaveClass('auto-cols-fr');
+      expect(screen.getByRole('article')).toHaveClass('h-[364px]');
+      expect(extras).toHaveAttribute('tabindex', '0');
+
+      rerender(<CompactPrinterCard printer={nozzles(2)} />);
+      expect(screen.getByRole('group', { name: 'Additional nozzle readings' })).not.toHaveAttribute('tabindex');
+    } finally {
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+    }
   });
 
   it('ages scalar readings out of the camera chip without a new render and restores only a newly observed heater', () => {
@@ -431,7 +499,9 @@ describe('compact fleet telemetry and layout', () => {
       send(cached, true);
       const nozzle = () => screen.getByTestId('temperature-gauge-nozzle');
       const bed = () => screen.getByTestId('temperature-gauge-bed');
-      expect(nozzle()).toHaveTextContent('194 degrees Celsius, age unknown');
+      expect(nozzle()).toHaveTextContent('194 degrees Celsius, stale');
+      expect(visibleText(nozzle())).not.toMatch(/stale|age|ago/);
+      expect(visibleText(nozzle())).toContain('194°');
       expect(nozzle().querySelector('line')).toBeNull();
       expect(bed().querySelector('line')).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Show camera preview' }));
@@ -452,6 +522,8 @@ describe('compact fleet telemetry and layout', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Hide camera preview' }));
       expect(nozzle()).toHaveTextContent(/194 degrees Celsius, stale · \d+s ago/);
       expect(bed()).toHaveTextContent(/62 degrees Celsius, stale · \d+s ago/);
+      expect(visibleText(nozzle())).not.toMatch(/stale|age|ago/);
+      expect(visibleText(bed())).not.toMatch(/stale|age|ago/);
       expect(nozzle().querySelector('line')).toBeNull();
       expect(bed().querySelector('line')).toBeNull();
       const liveBed = { ...measured, bedObservedAtUtc: new Date().toISOString(), isBackendUpdate: true };

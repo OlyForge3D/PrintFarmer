@@ -80,7 +80,7 @@ import {
 } from '@/types/api';
 import type { UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { queueSummariesFleetQueryKey } from '@/features/printers/hooks/useQueueSummariesFleet';
 import { queryKeys } from './queryKeys';
@@ -132,11 +132,51 @@ export function usePrinterCameraUrls(options?: QueryOptions<PrinterCameraUrls[]>
   });
 }
 
+/** The server does not cache failed control discovery, so an Unknown printer is re-read on this cadence. */
+export const UNKNOWN_CAPABILITIES_RETRY_MS = 30_000;
+/** Re-reads per set of Unknown printers; a printer returning online re-reads separately. */
+export const UNKNOWN_CAPABILITIES_MAX_RETRIES = 10;
+
+interface UnknownCapabilitiesRetryState {
+  unknownPrinterIds: string;
+  settledAt: number;
+  reads: number;
+}
+
+function nextUnknownCapabilitiesRetry(
+  data: readonly PrinterBackendCapabilitiesDto[] | undefined,
+  settledAt: number,
+  retry: UnknownCapabilitiesRetryState,
+): number | false {
+  const unknownPrinterIds = (data ?? [])
+    .filter(caps => caps.movementSupportStatus === 'Unknown')
+    .map(caps => caps.printerId)
+    .sort()
+    .join(',');
+  if (unknownPrinterIds !== retry.unknownPrinterIds) {
+    retry.unknownPrinterIds = unknownPrinterIds;
+    retry.settledAt = settledAt;
+    retry.reads = 0;
+  } else if (settledAt !== retry.settledAt) {
+    // Failed re-reads count too, so an unreachable API cannot keep the interval alive.
+    retry.settledAt = settledAt;
+    retry.reads += 1;
+  }
+  return unknownPrinterIds && retry.reads < UNKNOWN_CAPABILITIES_MAX_RETRIES ? UNKNOWN_CAPABILITIES_RETRY_MS : false;
+}
+
 export function usePrinterBackendCapabilities(options?: QueryOptions<PrinterBackendCapabilitiesDto[]>) {
+  const unknownRetry = useRef<UnknownCapabilitiesRetryState>({ unknownPrinterIds: '', settledAt: 0, reads: 0 });
   return useQuery({
-    queryKey: [...queryKeys.printers, 'backend-capabilities'],
+    queryKey: queryKeys.printerBackendCapabilities,
     queryFn: () => apiClient.getPrinterBackendCapabilities(),
     staleTime: 600000, // 10 minutes - backend capabilities rarely change
+    // Inconclusive control discovery stays fail-closed but is re-read a bounded number of times.
+    refetchInterval: query => nextUnknownCapabilitiesRetry(
+      query.state.data,
+      Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt),
+      unknownRetry.current,
+    ),
     ...options,
   });
 }

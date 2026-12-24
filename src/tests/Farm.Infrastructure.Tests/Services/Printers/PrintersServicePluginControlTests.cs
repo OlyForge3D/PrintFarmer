@@ -43,6 +43,29 @@ public sealed class PrintersServicePluginControlTests
     }
 
     [Fact]
+    public async Task ProvenBackendRefusal_PropagatesInsteadOfLookingUnreachable()
+    {
+        await using var db = CreateDbContext();
+        Printer printer = CreatePrinter(PrinterBackend.Moonraker);
+        var client = new Mock<IBackendClient>(MockBehavior.Strict);
+        var refused = new PrinterBackendRejectedException("refused", "The printer refused the command.");
+        client.As<ISupportsMovement>()
+            .Setup(c => c.HomeAsync(printer.BackendUrl, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(refused);
+        client.As<ISupportsTemperatureControl>()
+            .Setup(c => c.SetTemperaturesAsync(printer.BackendUrl, 215, null, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(refused);
+        client.As<ISupportsRuntimeFactorControl>()
+            .Setup(c => c.SetSpeedFactorAsync(printer.BackendUrl, 120, It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(refused);
+        PrintersService service = CreateService(db, printer, client.Object);
+
+        (await Assert.ThrowsAsync<PrinterBackendRejectedException>(() => service.SendHomeAsync(printer.Id, default))).Should().BeSameAs(refused);
+        (await Assert.ThrowsAsync<PrinterBackendRejectedException>(() => service.SetTempsAsync(printer.Id, 215, null, default))).Should().BeSameAs(refused);
+        (await Assert.ThrowsAsync<PrinterBackendRejectedException>(() => service.SetSpeedFactorAsync(printer.Id, 120, default))).Should().BeSameAs(refused);
+    }
+
+    [Fact]
     public async Task BusyPause_PreservesIncidentConflictWithoutChangingDirectControl()
     {
         await using var db = CreateDbContext();

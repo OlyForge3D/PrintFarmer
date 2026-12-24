@@ -3797,7 +3797,7 @@ public class PrintersService(
 
             return await movement.HomeAsync(p.BackendUrl, p.Credential, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException)
+        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException and not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to send home command to printer {Id}", id);
             return false;
@@ -3836,7 +3836,7 @@ public class PrintersService(
 
             return await movement.HomeXYAsync(p.BackendUrl, p.Credential, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException)
+        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException and not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to home XY on printer {Id}", id);
             return false;
@@ -3875,7 +3875,7 @@ public class PrintersService(
 
             return false;
         }
-        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException)
+        catch (Exception ex) when (ex is not PrinterBackendUnsupportedException and not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to home Z on printer {Id}", id);
             return false;
@@ -3923,7 +3923,7 @@ public class PrintersService(
             _logger.LogInformation("Printer {Id} refused temperature command (backend busy)", id);
             return PrinterControlOutcome.BackendBusy;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to set temperatures on printer {Id}", id);
             return PrinterControlOutcome.BackendUnreachable;
@@ -3977,7 +3977,7 @@ public class PrintersService(
             _logger.LogInformation("Printer {Id} refused move command (backend busy)", id);
             return PrinterControlOutcome.BackendBusy;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to move printer {Id}", id);
             return PrinterControlOutcome.BackendUnreachable;
@@ -4028,7 +4028,7 @@ public class PrintersService(
             _logger.LogInformation("Printer {Id} refused moveto command (backend busy)", id);
             return PrinterControlOutcome.BackendBusy;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Failed to move to position on printer {Id}", id);
             return PrinterControlOutcome.BackendUnreachable;
@@ -4545,7 +4545,7 @@ public class PrintersService(
 
             return await execute(capability, printer, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not PrinterBackendRejectedException)
         {
             _logger.LogWarning(ex, "Backend control {Capability} failed for printer {PrinterId}", typeof(TCapability).Name, id);
             return false;

@@ -50,15 +50,35 @@ describe('FocusTemperatureChart', () => {
     expect(screen.queryByRole('button', { name: /recorded readings/ })).not.toBeInTheDocument();
   });
 
-  it('shows the first reading as a single dashed marker, without an elapsed-time axis', () => {
-    chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', t0, 60, 60)] }));
-    expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
-    const plot = screen.getByRole('img');
-    expect(within(plot).getByText('First sample')).toBeVisible();
-    expect(within(plot).queryByText('Now')).not.toBeInTheDocument();
-    expect(within(plot).queryByText(/^(Hotend|Bed)$/)).not.toBeInTheDocument();
-    expect(legendNames()).toEqual(['Hotend', 'Bed']);
-    expect(plot).toHaveAccessibleName(/Hotend: 137\.6 degrees Celsius, target 215 degrees Celsius\. Bed: 60\.0 degrees Celsius, target 60 degrees Celsius\./);
+  it('draws no plot or reading markers until a sensor has a second reading to join', () => {
+    for (const bedAt of [t0, t0 - 60_000]) {
+      const { container, unmount } = chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', bedAt, 60, 60)] }));
+      expect(screen.getByRole('heading', { name: 'Temperature history' })).toBeVisible();
+      expect(screen.getByRole('status')).toHaveTextContent('The graph starts with the next reading.');
+      expect(screen.queryByRole('img')).not.toBeInTheDocument();
+      expect(container.querySelector('circle')).toBeNull();
+      expect(screen.queryByText(/First (reading|sample)/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'View recorded readings' })).toBeVisible();
+      // No plot to point at, so the help must not offer chart interactions.
+      expect(document.body).toHaveTextContent('Readings accumulate while this page is open.');
+      expect(document.body).not.toHaveTextContent(/Point at or tap the chart|arrow keys/);
+      unmount();
+    }
+  });
+
+  it('never draws a lone reading between gaps, and falls back to the waiting message when no line can be drawn', () => {
+    const lone = [0, 5, 9].map(minute => sample('heater_bed', t0 + minute * 60_000, 60, 60, true));
+    const { container, unmount } = chart(buildFocusChart({ sensors: [hotend, bed], live: [...run([hotend], { extruder: [215, 215] }), ...lone] }));
+    expect(screen.getByRole('img')).toBeVisible();
+    expect(container.querySelector('[data-series="extruder"] path')).not.toBeNull();
+    expect(container.querySelector('[data-series="heater_bed"] path')).toBeNull();
+    expect(container.querySelector('svg[role="img"] circle')).toBeNull();
+    unmount();
+    chart(buildFocusChart({ sensors: [bed], live: lone }));
+    expect(screen.getByRole('status')).toHaveTextContent('Readings are too far apart to draw a line yet.');
+    expect(screen.getByRole('status')).not.toHaveTextContent('next reading');
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View recorded readings' })).toBeVisible();
   });
 
   it('plots measurements only and names every sensor, stalled or not, in a legend below the plot', () => {
@@ -89,7 +109,9 @@ describe('FocusTemperatureChart', () => {
     expect(within(plot).queryByText(/Hotend|Bed|Chamber|\d\.\d°/)).not.toBeInTheDocument();
     expect(screen.queryByText('Measured')).not.toBeInTheDocument();
     expect(screen.queryByText('Target')).not.toBeInTheDocument();
-    expect(container.querySelector('[data-series-end="extruder"]')).toHaveAttribute('cx', '468');
+    // One smooth line per trace, ending at the newest reading, with no per-reading or end markers.
+    expect(container.querySelector('svg[role="img"] circle')).toBeNull();
+    expect(container.querySelector('[data-series="extruder"] path')?.getAttribute('d')).toMatch(/^M39\.00 [\d.]+C.*468\.00 [\d.]+$/);
     expect(screen.queryByTestId('chart-tooltip')).not.toBeInTheDocument();
   });
   it('gives every toolhead, the bed and the chamber a distinct line pattern on its trace, legend and tooltip', () => {
@@ -233,18 +255,6 @@ describe('FocusTemperatureChart', () => {
     fireEvent.keyDown(slider, { key: 'Home' });
     expect(tooltipRows()).toEqual([clockSeconds.format(t0), 'Hotend248.0 / 250°C', 'Bed60.0 / 60°C']);
     expect(screen.getByTestId('chart-guide')).toHaveAttribute('x1', '39');
-  });
-
-  it('marks a stale first sample with a dot and reads each first sample at its own time', () => {
-    const { container } = chart(buildFocusChart({ sensors: [hotend, bed], live: [sample('extruder', t0, 137.6, 215), sample('heater_bed', t0 - 60_000, 41, 60)] }));
-    expect(screen.getByRole('heading', { name: 'First reading' })).toBeVisible();
-    expect(container.querySelectorAll('[data-series="heater_bed"] circle')).toHaveLength(1);
-    expect(container.querySelector('[data-series-end="heater_bed"]')).toBeInTheDocument();
-    const slider = screen.getByRole('slider');
-    fireEvent.focus(slider);
-    expect(tooltipRows()).toEqual([clockSeconds.format(t0), 'Hotend137.6 / 215°C', 'Bed—']);
-    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
-    expect(tooltipRows()).toEqual([clockSeconds.format(t0 - 60_000), 'Hotend—', 'Bed41.0 / 60°C']);
   });
 
   it('shows the target recorded with each reading, never the current one', () => {

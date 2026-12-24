@@ -43,6 +43,7 @@ import { HelpButton } from '@/common/components/HelpButton';
 import { useFleetFilamentCoverage } from '@/features/filament-coverage/hooks';
 import { useFleetPrinterTags } from '@/features/printers/hooks/usePrinterTagsFleet';
 import { useFleetQueueSummaries } from '@/features/printers/hooks/useQueueSummariesFleet';
+import { useRefreshCapabilitiesOnReconnect } from '@/features/printers/hooks/useRefreshCapabilitiesOnReconnect';
 import { useDiscoveryAvailable } from '@/features/printers/hooks/useDiscoveryAvailability';
 import { FailureDetectionPollingProvider } from '@/features/printers/hooks/FailureDetectionPollingProvider';
 import { hasFailureDetectionEnabledPrinter } from '@/features/printers/hooks/useFailureDetectionPolling';
@@ -180,6 +181,7 @@ export function PrintersPage() {
     });
     return map;
   }, [printerBackendCapabilitiesQuery.data, printerBackendCapabilitiesQuery.isError]);
+  useRefreshCapabilitiesOnReconnect(displayPrinters);
 
   // React 19: useTransition for async delete operations
   const [,startTransition] = useTransition();

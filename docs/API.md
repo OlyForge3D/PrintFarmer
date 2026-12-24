@@ -318,16 +318,33 @@ offline state.
 
 Read `GET /api/printers/{id}/backend-capabilities` before enabling controls:
 `supportsSpeedFactorControl` and `supportsFlowFactorControl` are independent
-operation flags, currently true only for Moonraker. Other backends report false
-and reject writes with `501`; raw G-code support is not a substitute.
+operation flags, true for Moonraker and for Prusa Connect Local devices that
+declare the speed/flow commands. Other backends report false and reject writes
+with `501`; raw G-code support is not a substitute.
+
+`runtimeFactorStepPercent` (optional) is the smallest increment the backend
+accepts: `0.01` for Moonraker and `1` (whole percents) for Prusa Connect Local.
+It is omitted when neither override is supported; clients treat an absent value
+as `0.01`. A Prusa Connect Local write that is not a whole percent is not sent and
+answers `409` with `errorCode: "backend_control_rejected"`.
+
+`runtimeFactorMinimumPercent` (optional) is the smallest speed/flow percentage
+the backend accepts. Prusa Connect Local advertises `20`, so it accepts whole
+percents from 20 to 200; other backends advertise `1`. Like the step, it is
+omitted when neither override is supported, and clients treat an absent value
+as `1`. A Prusa Connect Local write below 20% is not sent and answers `409` with
+`errorCode: "backend_control_rejected"`.
 
 | Route | Body | Meaning |
 | --- | --- | --- |
 | `POST /api/printers/{id}/speed-factor` | `{"percent": 125}` | Speed multiplier 1.25, flow unchanged |
 | `POST /api/printers/{id}/flow-factor` | `{"percent": 87.5}` | Extrusion multiplier 0.875, speed unchanged |
 
-Both accept finite **1 through 200 percent**, inclusive, with at most two decimal
-places; `100` restores the normal multiplier. These are conservative application
+Both share a validation envelope of finite **1 through 200 percent**, inclusive, with at most two decimal
+places; `100` restores the normal multiplier. A backend can narrow it: the capabilities
+response's `runtimeFactorMinimumPercent` and `runtimeFactorStepPercent` (for example, Prusa
+Connect Local accepts whole percents from 20 only) take precedence, and values outside them are
+refused without being sent. These are conservative application
 write limits, not firmware limits or a guarantee of print quality/safety on every
 machine. Klipper accepts positive percentages without an upper bound. Readback
 may legitimately exceed the application's write range after an external change;
@@ -349,12 +366,19 @@ there is no atomic two-factor update or claim that both succeeded.
 | `400` | Missing, malformed, non-finite, out-of-range or over-precision percent; no command |
 | `401` / `403` | Not signed in / missing Desktop `QueueStart` scope; no command |
 | `404` | Missing printer or insufficient resource access; no command |
-| `409` | Ownership/fence conflict; no command |
+| `409` | Ownership/fence conflict (no command), or a proven backend refusal with `errorCode: "backend_control_rejected"` (nothing applied) |
 | `501` | Unsupported operation; no command |
 | `503` | Offline/unavailable, or an unconfirmed/failed/timed-out backend command |
 
 Validation/unsupported failures use ProblemDetails; command/state outcomes use
-the existing `CommandResult` envelope. A `503` after dispatch can mean an unknown
+the existing `CommandResult` envelope. A `409` carrying
+`errorCode: "backend_control_rejected"` means the printer proved it refused the
+command, or it could not be expressed and was never sent; it is final, not
+uncertain. Compare `errorCode` for equality and treat each code by its own
+definition: `backend_control_partially_applied` (multi-step controls only, never
+speed or flow) means part of the request was applied. An ownership/fence `409`
+carries no `errorCode`; treat any missing or unrecognised value as not proven
+final. A `503` after dispatch can mean an unknown
 physical outcome; inspect status and the printer before retrying. Automatic
 retries can overwrite another operator's update.
 Backend-owned timeouts return the same `503` unknown-outcome envelope without
@@ -399,7 +423,8 @@ for printer visibility and active-print queue ownership/fences.
 Each row separates **Observed** readback from the selected slider value.
 Unknown or explicitly cleared telemetry displays **Unknown**, never an assumed
 100%; external observations outside the write range are shown unchanged.
-Sliders show their 1-200% endpoints and accept 0.01% increments. Releasing a mouse,
+Sliders show their 1-200% endpoints and accept 0.01% increments, or the backend's
+advertised minimum and step (20-200% in whole percents for Prusa Connect Local). Releasing a mouse,
 touch or pen drag sends its final value once; intermediate movements do not send.
 Keyboard adjustments commit on key release, or blur for an unfinished keyboard
 edit. Escape or pointer cancellation discards the edit. There are no Apply
