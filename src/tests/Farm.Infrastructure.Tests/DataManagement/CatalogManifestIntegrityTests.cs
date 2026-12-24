@@ -25,6 +25,18 @@ public class CatalogManifestIntegrityTests
         "Brass", "HardenedSteel", "StainlessSteel", "TungstenCarbide", "Abrasive", "Unknown",
     };
 
+    // MotionType and PrinterBackend names understood by those versions. Their seeder skips unknown values
+    // instead of misclassifying them, but a skipped value still leaves older deployments with stale data.
+    private static readonly HashSet<string> LegacyMotionTypes = new(StringComparer.Ordinal)
+    {
+        "Cartesian", "CoreXY", "Delta", "Unknown",
+    };
+
+    private static readonly HashSet<string> LegacyPrinterBackends = new(StringComparer.Ordinal)
+    {
+        "Unknown", "Moonraker", "PrusaLink", "SDCP", "OctoPrint", "FlashForge",
+    };
+
     public static TheoryData<string, string> ManifestEntries()
     {
         TheoryData<string, string> entries = [];
@@ -83,6 +95,20 @@ public class CatalogManifestIntegrityTests
 
         nozzles.Should().NotBeEmpty();
         nozzles.Select(nozzle => nozzle.NozzleType).Should().AllSatisfy(type => LegacyNozzleTypes.Should().Contain(type));
+    }
+
+    [Fact]
+    public void LegacyManifest_PrinterModelsUseOnlyEnumValuesOlderVersionsUnderstand()
+    {
+        CatalogFileEntry entry = ReadManifest(LegacyManifest).Files["printer-models"];
+        List<PrinterModelSeedDto> models = CreateDeserializer()
+            .Deserialize<List<PrinterModelSeedDto>>(File.ReadAllText(Path.Join(SeedDirectory, entry.Path)));
+
+        models.Should().NotBeEmpty();
+        models.Select(model => model.MotionType).OfType<string>()
+            .Should().AllSatisfy(type => LegacyMotionTypes.Should().Contain(type));
+        models.Select(model => model.DefaultBackend).OfType<string>()
+            .Should().AllSatisfy(backend => LegacyPrinterBackends.Should().Contain(backend));
     }
 
     private static CatalogManifest ReadManifest(string fileName) =>
