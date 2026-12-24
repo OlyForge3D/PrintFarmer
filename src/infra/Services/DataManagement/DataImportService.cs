@@ -830,7 +830,6 @@ public class DataImportService : IDataImportService
                         ModelId = modelId,
                         LocationId = location?.Id,
                         Backend = dto.Backend,
-                        IsAvailable = false, // Always set to unavailable on import for safety
                         ApiKey = ProtectIfNeeded(apiKey),
                         Username = username,
                         Password = ProtectIfNeeded(password)
@@ -853,7 +852,6 @@ public class DataImportService : IDataImportService
 
                     existing.LocationId = location?.Id;
                     existing.Backend = dto.Backend;
-                    existing.IsAvailable = false; // Always set to unavailable on import for safety
                     existing.ApiKey = ProtectIfNeeded(apiKey);
                     existing.Username = username;
                     existing.Password = ProtectIfNeeded(password);

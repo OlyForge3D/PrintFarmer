@@ -251,6 +251,56 @@ public sealed class ClaimNextJobConcurrencyTests : IAsyncDisposable
         _ = persisted.RetryCount.Should().Be(3);
     }
 
+    [Fact]
+    public async Task ClaimNextJobAsync_WorkerDisabledAfterAuthentication_DoesNotClaimUntilReenabled()
+    {
+        string connectionString = $"Data Source={_databasePath};Cache=Shared;Default Timeout=10";
+        DateTime timestamp = DateTime.UtcNow;
+        var worker = new Worker
+        {
+            Id = Guid.NewGuid(),
+            ServiceId = Guid.NewGuid().ToString(),
+            Name = "Fenced worker",
+            EndpointUrl = "http://worker.invalid",
+            CapabilitiesJson = "[\"orcaslicer\"]",
+            Status = WorkerStatus.Online,
+            TotalSlots = 1,
+            RegisteredAt = timestamp,
+            CreatedAt = timestamp,
+            UpdatedAt = timestamp,
+        };
+        await using SlicerDbContext context = CreateContext(connectionString);
+        _ = await context.Database.EnsureCreatedAsync();
+        _ = context.Workers.Add(worker);
+        _ = context.SliceJobs.Add(CreateQueuedJob());
+        _ = await context.SaveChangesAsync();
+        var repository = new EfSliceJobRepository(context);
+        WorkerClaimIdentity authenticated = WorkerClaimIdentity.CreateUnattested(worker.Id, ["orcaslicer"]);
+
+        // The claim request authenticated while enabled; an administrator disables the worker
+        // before the claim reaches the repository.
+        _ = await context.Workers
+            .Where(w => w.Id == worker.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(w => w.IsDisabled, true));
+        SliceJob? fenced = await repository.ClaimNextJobAsync(authenticated, 30, 3);
+
+        _ = fenced.Should().BeNull();
+        await using (SlicerDbContext verification = CreateContext(connectionString))
+        {
+            SliceJob untouched = await verification.SliceJobs.AsNoTracking().SingleAsync();
+            _ = untouched.Status.Should().Be(SliceJobStatus.Queued);
+            _ = untouched.WorkerId.Should().BeNull();
+        }
+
+        _ = await context.Workers
+            .Where(w => w.Id == worker.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(w => w.IsDisabled, false));
+        SliceJob? claimed = await repository.ClaimNextJobAsync(authenticated, 30, 3);
+
+        _ = claimed.Should().NotBeNull();
+        _ = claimed!.WorkerId.Should().Be(worker.Id);
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(0)]

@@ -171,15 +171,22 @@ When you upload a file with "Start print after upload" enabled:
 
 OrcaSlicer sends the `print` intent in multipart form data and does not send a
 PrintFarmer printer ID. PrintFarmer matches the G-code's extracted printer model
-to available printers; it does not infer a target from Orca's upload `path`.
-An optional `printerId` query parameter can explicitly target a printer for
-clients that know its PrintFarmer ID.
+to in-service printers of that model; it does not infer a target from Orca's
+upload `path`. A matching printer that is busy, not currently available, or
+already has queued jobs still receives the job; readiness and queue depth only
+decide which matching printer is preferred, and the job waits in that printer's
+queue until dispatch finds the printer ready. Only printer access and the
+sliced-for nozzle diameter can exclude a matching printer; supported materials
+and estimated filament are advisory. Printers marked Out of Service are not
+eligible. An optional `printerId` query parameter can explicitly target a
+printer for clients that know its PrintFarmer ID.
 
 If queue admission is rejected, the file remains in the library and no print job
 was created. A failure from automatic printer matching always returns the same
 HTTP 409 response (`status: "UploadedOnly"`,
-`reasonCode: "queue_admission_failed"`), whether no compatible printer exists or
-the caller cannot submit to the matched printer. The response includes only the
+`reasonCode: "queue_admission_failed"`), whether no in-service printer of the
+sliced model and nozzle exists or the caller cannot submit to the matched
+printer. The response includes only the
 uploaded file's `id` and `fileName`; it does not identify a printer or disclose
 the internal rejection reason. When a client explicitly supplies `printerId`, an
 authorization denial remains HTTP 403, with the same generic response body.
