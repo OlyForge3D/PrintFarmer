@@ -121,8 +121,10 @@ It uses the recorded complete Compose file/env set, verifies ownership, tears
 down only this run and removes its exact runtime. It retains run provenance,
 sanitized logs/results and private browser evidence. Just before teardown it saves
 the API service log, redacted and private, as `api-logs.log` (`apiLogs` in
-`summary.json`); read it through `read` when a failure depends on a server-side
-refusal reason. Do not delete other runs,
+`summary.json` records its path and capture exit code; nonzero means partial or
+missing output); read it through `read` when a failure depends on a server-side
+refusal reason. Quote only short inspected excerpts publicly, never the whole
+file. Do not delete other runs,
 global leftovers, shared images or caches. Report actual `cleanup.status`;
 failure is a blocker, not a successful teardown. Preserve evidence for issues.
 

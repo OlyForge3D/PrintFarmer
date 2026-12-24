@@ -868,11 +868,15 @@ class Run:
             if self.state.get("resources"):
                 for path, expected in self.state["fileHashes"].items():
                     require(digest(path) == expected, "Cleanup config changed; refusing unsafe teardown")
-                if containers:
+                previous_logs = self.state.get("apiLogs") or {}
+                if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
-                    # private, with this run's evidence before teardown discards it.
-                    self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120, check=False)
-                    self.state["apiLogs"] = str(self.directory / "api-logs.log")
+                    # private, with this run's evidence before teardown discards it. A retry after partial
+                    # teardown never replaces an earlier successful capture.
+                    code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
+                                        check=False)[0]
+                    self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
+                                             "exitCode": code, "capturedAt": now()}
                     self.save()
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")
