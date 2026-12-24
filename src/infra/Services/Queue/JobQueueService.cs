@@ -825,7 +825,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         JobQueuePrintJobDto dto = MapToJobQueuePrintJobDto(
             job,
             gcode.Name,
-            (await _dataService.GetAvailablePrintersAsync(ct)).Find(p => p.Id == assignedPrinterId)?.Name ?? "Unknown");
+            await ResolveAssignedPrinterNameAsync(assignedPrinterId, ct));
         await ApplyAuthoritativeDispatchProjectionAsync(dto, job, ct);
 
         return QueueJobAddResult.Queued(dto);
@@ -1497,7 +1497,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         List<Printer> printers;
         if (string.IsNullOrWhiteSpace(request.RequiredPrinterModel))
         {
-            printers = await _dataService.GetAvailablePrintersAsync(ct);
+            printers = (await _dataService.GetAvailablePrintersAsync(ct)).Where(printer => printer.IsEnabled).ToList();
         }
         else
         {
@@ -1573,6 +1573,24 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
             ? QueueJobAddFailureReason.PrinterAccessDenied
             : QueueJobAddFailureReason.NozzleMismatch;
         return new(null, reason);
+    }
+
+    // Jobs may be assigned to printers that are not currently available, so the name lookup
+    // must not filter on availability (issue #3668).
+    private async Task<string> ResolveAssignedPrinterNameAsync(Guid? printerId, CancellationToken ct)
+    {
+        if (printerId is null)
+        {
+            return "Unknown";
+        }
+
+        string? name = _db is not null
+            ? await _db.Printers.AsNoTracking()
+                .Where(p => p.Id == printerId.Value)
+                .Select(p => p.Name)
+                .FirstOrDefaultAsync(ct)
+            : (await _dataService.GetAvailablePrintersAsync(ct)).Find(p => p.Id == printerId)?.Name;
+        return name ?? "Unknown";
     }
 
     private static int CompareAssignmentRank(

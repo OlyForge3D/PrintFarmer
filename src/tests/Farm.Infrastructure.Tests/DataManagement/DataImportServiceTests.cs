@@ -299,6 +299,34 @@ public class DataImportServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportFullBackupAsync_ImportedPrinter_IsAvailableForQueueAndDispatch()
+    {
+        // Issue #3668: import used to force IsAvailable=false with no way to reset it, so imported
+        // printers could never receive auto-matched jobs or be dispatched.
+        var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Import Maker" };
+        var model = new PrinterModel { Id = Guid.NewGuid(), Name = "Import Model", ManufacturerId = manufacturer.Id };
+        _ = _context.Manufacturers.Add(manufacturer);
+        _ = _context.PrinterModels.Add(model);
+        await _context.SaveChangesAsync();
+
+        var backup = new FullBackupExportDto
+        {
+            Printers =
+            [
+                new PrinterExportDto { Name = "Imported Micron", ServerUrl = "http://imported-micron", ModelName = model.Name },
+            ],
+        };
+
+        ImportResponseDto result = await _importService.ImportFullBackupAsync(backup, ImportMode.Merge);
+
+        result.Errors.Should().BeEmpty();
+        Printer imported = await _context.Printers.SingleAsync(printer => printer.Name == "Imported Micron");
+        imported.IsAvailable.Should().BeTrue();
+        imported.IsEnabled.Should().BeTrue();
+        imported.AutoDispatchEnabled.Should().BeFalse("imported printers still require operator opt-in before auto-dispatch");
+    }
+
+    [Fact]
     public async Task ImportFullBackupAsync_MergeMode_WhenCatalogHasErrors_ContinuesImportingLocationsAndPrinters()
     {
         var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Existing Manufacturer" };

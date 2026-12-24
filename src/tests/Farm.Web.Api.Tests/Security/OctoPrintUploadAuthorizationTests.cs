@@ -236,6 +236,7 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
             $"Orca's multipart print=true request must queue for the matching printer even while it is unavailable. Body: {responseText}");
         using JsonDocument queuedResponse = JsonDocument.Parse(responseText);
         queuedResponse.RootElement.GetProperty("status").GetString().Should().Be("Queued");
+        queuedResponse.RootElement.GetProperty("assignedPrinter").GetString().Should().Be(fixture.PrinterName);
         queuedResponse.RootElement.GetProperty("file").GetProperty("extractedNozzleDiameter").GetDouble().Should().Be(0.4);
         queuedResponse.RootElement.GetProperty("file").GetProperty("extractedMaterial").GetString().Should().Be("PLA");
 
@@ -623,7 +624,7 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
 
         await db.SaveChangesAsync();
 
-        return new RestrictedPrinterFixture(restrictedPrinter.Id, rawKey, callerUser.Id, orcaModelName);
+        return new RestrictedPrinterFixture(restrictedPrinter.Id, rawKey, callerUser.Id, orcaModelName, restrictedPrinter.Name);
     }
 
     private static async Task<Resource> GetOrCreateResourceAsync(AppDbContext db, string name)
@@ -673,5 +674,5 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
     private static string ComputeSha256Hash(string rawData) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawData)));
 
-    private sealed record RestrictedPrinterFixture(Guid RestrictedPrinterId, string RawApiKey, Guid UserId, string ModelName);
+    private sealed record RestrictedPrinterFixture(Guid RestrictedPrinterId, string RawApiKey, Guid UserId, string ModelName, string PrinterName);
 }
