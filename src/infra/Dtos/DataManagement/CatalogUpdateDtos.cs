@@ -1,7 +1,8 @@
 ﻿namespace Farm.Infrastructure.Dtos.DataManagement;
 
 /// <summary>
-/// Represents the catalog-manifest.yaml structure used for update detection.
+/// Represents the catalog manifest structure (catalog-manifest.v2.yaml, or the legacy
+/// catalog-manifest.yaml read by older app versions) used for update detection.
 /// </summary>
 public class CatalogManifest
 {
