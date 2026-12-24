@@ -781,15 +781,17 @@ public class UserTaskServiceTests
 
         // Hold the created broadcast, not the insert: getting to the gate needs no queued continuation.
         state.AllowFirstInsert();
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
         using CancellationTokenSource operationCancellation = new();
         Task<UserTaskDto> firstOperation = firstService.CreateOrUpdateProfileImportTaskAsync(
             CreateProfileImportDto(printerModelId, firstPrinterId), operationCancellation.Token);
+        Task<UserTaskDto>? secondOperation = null;
         try
         {
             await WaitForProfileImportSignalAsync(
-                firstCreatedBroadcastEntered.Task, firstOperation, "first created broadcast entered", state.DescribeProgress, TimeSpan.FromSeconds(5));
+                firstCreatedBroadcastEntered.Task, firstOperation, "first created broadcast entered", state.DescribeProgress, timeout);
 
-            Task<UserTaskDto> secondOperation = secondService.CreateOrUpdateProfileImportTaskAsync(
+            secondOperation = secondService.CreateOrUpdateProfileImportTaskAsync(
                 CreateProfileImportDto(printerModelId, secondPrinterId), operationCancellation.Token);
             repository.Verify(r => r.GetByEntityAsync(
                 UserTaskType.ProfileImport, "PrinterModel", printerModelId, It.IsAny<CancellationToken>()), Times.Once);
@@ -797,7 +799,19 @@ public class UserTaskServiceTests
 
             _ = allowFirstCreatedBroadcast.TrySetResult(true);
 
-            UserTaskDto[] results = await Task.WhenAll(firstOperation, secondOperation);
+            Task<UserTaskDto[]> operations = Task.WhenAll(firstOperation, secondOperation);
+            UserTaskDto[] results;
+            try
+            {
+                results = await operations.WaitAsync(timeout);
+            }
+            catch (TimeoutException ex) when (!operations.IsCompleted)
+            {
+                throw new TimeoutException(
+                    $"Profile import operations did not finish after releasing the created broadcast: " +
+                    $"first={firstOperation.Status}; second={secondOperation.Status}; {state.DescribeProgress()}", ex);
+            }
+
             UserTask finalTask = state.GetOpenTask(printerModelId);
             List<Guid> relatedPrinterIds = JsonSerializer.Deserialize<List<Guid>>(finalTask.RelatedEntityIdsJson!)!;
 
@@ -812,10 +826,26 @@ public class UserTaskServiceTests
             Assert.Contains(firstPrinterId, relatedPrinterIds);
             Assert.Contains(secondPrinterId, relatedPrinterIds);
         }
-        finally
+        catch (Exception failure)
         {
-            await operationCancellation.CancelAsync();
+            Task cancellation = operationCancellation.CancelAsync();
             _ = allowFirstCreatedBroadcast.TrySetResult(true);
+            Task cleanup = Task.WhenAll(cancellation, firstOperation, secondOperation ?? Task.CompletedTask);
+            if (!cleanup.IsCompleted && await Task.WhenAny(cleanup, Task.Delay(timeout)) != cleanup)
+            {
+                throw new AggregateException(failure, new TimeoutException(
+                    $"Profile import operations did not drain after cancellation: " +
+                    $"first={firstOperation.Status}; second={secondOperation?.Status}; cancellation={cancellation.Status}"));
+            }
+
+            Exception[] cleanupFailures = cleanup.Exception?.InnerExceptions
+                .Where(exception => !ReferenceEquals(exception, failure)).ToArray() ?? [];
+            if (cleanupFailures.Length > 0)
+            {
+                throw new AggregateException(cleanupFailures.Prepend(failure));
+            }
+
+            throw;
         }
     }
 
