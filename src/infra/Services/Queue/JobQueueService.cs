@@ -825,7 +825,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         JobQueuePrintJobDto dto = MapToJobQueuePrintJobDto(
             job,
             gcode.Name,
-            (await _dataService.GetAvailablePrintersAsync(ct)).Find(p => p.Id == assignedPrinterId)?.Name ?? "Unknown");
+            await ResolveAssignedPrinterNameAsync(assignedPrinterId, ct));
         await ApplyAuthoritativeDispatchProjectionAsync(dto, job, ct);
 
         return QueueJobAddResult.Queued(dto);
@@ -1492,26 +1492,32 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         Guid? userId,
         CancellationToken ct)
     {
-        // Filter by model if specified (same logic as manual printer selection)
-        List<Printer> printers = string.IsNullOrWhiteSpace(request.RequiredPrinterModel)
-            ? await _dataService.GetAvailablePrintersAsync(ct)
-            : await _dataService.GetCompatiblePrintersAsync(request.RequiredPrinterModel, ct);
+        // G-code sliced for a specific model may queue on any in-service printer of that model,
+        // even while it is busy or not yet available (issue #3668). Dispatch still gates readiness.
+        List<Printer> printers;
+        if (string.IsNullOrWhiteSpace(request.RequiredPrinterModel))
+        {
+            printers = (await _dataService.GetAvailablePrintersAsync(ct)).Where(printer => printer.IsEnabled).ToList();
+        }
+        else
+        {
+            List<Printer> modelPrinters = await _dataService.GetPrintersMatchingModelAsync(request.RequiredPrinterModel, ct);
+            if (modelPrinters.Count == 0)
+            {
+                return new(null, QueueJobAddFailureReason.PrinterModelMismatch);
+            }
+
+            printers = modelPrinters.Where(printer => printer.IsEnabled).ToList();
+        }
 
         if (printers.Count == 0)
         {
-            QueueJobAddFailureReason noCandidateReason = QueueJobAddFailureReason.NoAvailablePrinter;
-            if (!string.IsNullOrWhiteSpace(request.RequiredPrinterModel) &&
-                (await _dataService.GetPrintersMatchingModelAsync(request.RequiredPrinterModel, ct)).Count == 0)
-            {
-                noCandidateReason = QueueJobAddFailureReason.PrinterModelMismatch;
-            }
-
-            return new(null, noCandidateReason);
+            return new(null, QueueJobAddFailureReason.NoAvailablePrinter);
         }
 
         bool hasAuthorizedPrinter = false;
-        bool hasNozzleCompatiblePrinter = false;
-        Guid? materialMismatchFallback = null;
+        Printer? bestPrinter = null;
+        (bool IsReady, bool HasCapacity, bool SupportsMaterial) bestRank = default;
         foreach (Printer printer in printers)
         {
             if (userId.HasValue &&
@@ -1538,37 +1544,66 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 }
             }
 
-            hasNozzleCompatiblePrinter = true;
-
-            int queueCount = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct);
-            if (queueCount >= 5)
-            {
-                continue;
-            }
-
-            // Supported materials only prefer a printer; they never exclude one (issue #3947).
+            // Readiness, queue depth and supported materials only rank printers; only access and
+            // the sliced-for nozzle exclude one (issues #3668, #3947).
+            bool isReady = printer.IsEnabled && printer.IsAvailable && !printer.InMaintenance;
+            bool hasCapacity = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct) < 5;
             bool supportsMaterial = string.IsNullOrEmpty(request.RequiredMaterialType) ||
                 (printer.Toolheads?.Any(t =>
                     t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false);
-            if (supportsMaterial)
+            (bool IsReady, bool HasCapacity, bool SupportsMaterial) rank = (isReady, hasCapacity, supportsMaterial);
+            if (rank == (true, true, true))
             {
                 return new(printer.Id, null);
             }
 
-            materialMismatchFallback ??= printer.Id;
+            if (bestPrinter is null || CompareAssignmentRank(rank, bestRank) > 0)
+            {
+                bestPrinter = printer;
+                bestRank = rank;
+            }
         }
 
-        if (materialMismatchFallback.HasValue)
+        if (bestPrinter is not null)
         {
-            return new(materialMismatchFallback, null);
+            return new(bestPrinter.Id, null);
         }
 
         QueueJobAddFailureReason reason = !hasAuthorizedPrinter
             ? QueueJobAddFailureReason.PrinterAccessDenied
-            : !hasNozzleCompatiblePrinter
-                ? QueueJobAddFailureReason.NozzleMismatch
-                : QueueJobAddFailureReason.QueueCapacity;
+            : QueueJobAddFailureReason.NozzleMismatch;
         return new(null, reason);
+    }
+
+    // Jobs may be assigned to printers that are not currently available, so the name lookup
+    // must not filter on availability (issue #3668).
+    private async Task<string> ResolveAssignedPrinterNameAsync(Guid? printerId, CancellationToken ct)
+    {
+        if (printerId is null)
+        {
+            return "Unknown";
+        }
+
+        string? name = _db is not null
+            ? await _db.Printers.AsNoTracking()
+                .Where(p => p.Id == printerId.Value)
+                .Select(p => p.Name)
+                .FirstOrDefaultAsync(ct)
+            : (await _dataService.GetAvailablePrintersAsync(ct)).Find(p => p.Id == printerId)?.Name;
+        return name ?? "Unknown";
+    }
+
+    private static int CompareAssignmentRank(
+        (bool IsReady, bool HasCapacity, bool SupportsMaterial) left,
+        (bool IsReady, bool HasCapacity, bool SupportsMaterial) right)
+    {
+        int comparison = left.IsReady.CompareTo(right.IsReady);
+        if (comparison == 0)
+        {
+            comparison = left.HasCapacity.CompareTo(right.HasCapacity);
+        }
+
+        return comparison != 0 ? comparison : left.SupportsMaterial.CompareTo(right.SupportsMaterial);
     }
 
     private sealed record PrinterAssignmentResult(Guid? PrinterId, QueueJobAddFailureReason? FailureReason);

@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Settings;
@@ -189,8 +190,10 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
     }
 
     [Fact]
-    public async Task Upload_OrcaUploadAndPrintWithoutPrinterId_ReusesFileAndQueuesAfterAdmissionFailureRetry()
+    public async Task Upload_OrcaUploadAndPrintWithoutPrinterId_QueuesForMatchingPrinterThatIsNotAvailable()
     {
+        // Issue #3668: an imported or busy printer (IsAvailable=false) of the sliced model must still
+        // receive the job; dispatch, not queue admission, waits for the printer to become ready.
         await SetApiKeyRequirementAsync(false);
         RestrictedPrinterFixture fixture = await SeedRestrictedPrinterFixtureAsync(printerAvailable: false);
         string gcode = OrcaGcodeContent(fixture.ModelName, nozzleDiameter: 0.4, material: "PLA");
@@ -225,52 +228,87 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
         listener.Start();
 
         using HttpClient client = _factory.CreateClient();
-        using (MultipartFormDataContent unavailableForm = CreateOrcaUploadForm(gcode))
-        using (HttpResponseMessage unavailableResponse = await client.PostAsync("/api/files/local", unavailableForm))
-        {
-            string body = await unavailableResponse.Content.ReadAsStringAsync();
-            unavailableResponse.StatusCode.Should().Be(
-                HttpStatusCode.Conflict,
-                $"Orca treats a successful HTTP response as upload success, so failed queue admission must be non-2xx. Body: {body}");
-            using JsonDocument responseBody = JsonDocument.Parse(body);
-            responseBody.RootElement.GetProperty("status").GetString().Should().Be("UploadedOnly");
-            responseBody.RootElement.GetProperty("reasonCode").GetString().Should().Be("queue_admission_failed");
-            responseBody.RootElement.GetProperty("message").GetString().Should().Contain("No print job was created");
-            responseBody.RootElement.GetProperty("file").EnumerateObject()
-                .Select(property => property.Name).Should().BeEquivalentTo(["id", "fileName"]);
-        }
+        using MultipartFormDataContent form = CreateOrcaUploadForm(gcode);
+        using HttpResponseMessage response = await client.PostAsync("/api/files/local", form);
+        string responseText = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(
+            HttpStatusCode.Accepted,
+            $"Orca's multipart print=true request must queue for the matching printer even while it is unavailable. Body: {responseText}");
+        using JsonDocument queuedResponse = JsonDocument.Parse(responseText);
+        queuedResponse.RootElement.GetProperty("status").GetString().Should().Be("Queued");
+        queuedResponse.RootElement.GetProperty("assignedPrinter").GetString().Should().Be(fixture.PrinterName);
+        queuedResponse.RootElement.GetProperty("file").GetProperty("extractedNozzleDiameter").GetDouble().Should().Be(0.4);
+        queuedResponse.RootElement.GetProperty("file").GetProperty("extractedMaterial").GetString().Should().Be("PLA");
 
         await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
         AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Guid fileId = await db.GcodeFiles.Select(file => file.Id).SingleAsync();
-        (await db.GcodeFiles.SingleAsync(file => file.Id == fileId)).FileHash.Should().Be(expectedHash);
-        (await db.PrintJobs.CountAsync()).Should().Be(0);
-
-        Printer printer = await db.Printers.SingleAsync(candidate => candidate.Id == fixture.RestrictedPrinterId);
-        printer.IsAvailable = true;
-        await db.SaveChangesAsync();
-
-        using MultipartFormDataContent retryForm = CreateOrcaUploadForm(gcode);
-        using HttpResponseMessage retryResponse = await client.PostAsync("/api/files/local", retryForm);
-        string retryBody = await retryResponse.Content.ReadAsStringAsync();
-        retryResponse.StatusCode.Should().Be(
-            HttpStatusCode.Accepted,
-            $"Orca's multipart print=true request should queue after a compatible printer becomes available. Body: {retryBody}");
-        using JsonDocument queuedResponse = JsonDocument.Parse(retryBody);
-        queuedResponse.RootElement.GetProperty("status").GetString().Should().Be("Queued");
-        queuedResponse.RootElement.GetProperty("file").GetProperty("id").GetString().Should().Be(fileId.ToString());
-        queuedResponse.RootElement.GetProperty("file").GetProperty("extractedNozzleDiameter").GetDouble().Should().Be(0.4);
-        queuedResponse.RootElement.GetProperty("file").GetProperty("extractedMaterial").GetString().Should().Be("PLA");
+        GcodeFile file = await db.GcodeFiles.SingleAsync();
+        file.FileHash.Should().Be(expectedHash);
+        queuedResponse.RootElement.GetProperty("file").GetProperty("id").GetString().Should().Be(file.Id.ToString());
 
         Guid jobId = queuedResponse.RootElement.GetProperty("jobId").GetGuid();
         PrintJob job = await db.PrintJobs.SingleAsync();
         job.Id.Should().Be(jobId);
-        job.GcodeFileId.Should().Be(fileId);
+        job.GcodeFileId.Should().Be(file.Id);
         job.AssignedPrinterId.Should().Be(fixture.RestrictedPrinterId);
+        job.Status.Should().Be(PrintJobStatus.Queued);
         job.EstimatedFilamentUsage.Should().Be(50000, "estimated filament quantity is advisory, not a queue-admission veto");
-        (await db.GcodeFiles.CountAsync()).Should().Be(1, "retrying identical G-code reuses the stored file");
-        measurements.Should().Contain("rejected");
-        measurements.Should().Contain("queued");
+        (await db.Printers.SingleAsync(candidate => candidate.Id == fixture.RestrictedPrinterId))
+            .IsAvailable.Should().BeFalse("queue admission must not change printer availability");
+        measurements.Should().Equal("queued");
+    }
+
+    [Fact]
+    public async Task Upload_OrcaUploadAndPrintWithoutPrinterId_QueuesBeyondFiveQueuedJobs()
+    {
+        // Issue #3668: queue depth ranks printers but never blocks admission.
+        await SetApiKeyRequirementAsync(false);
+        RestrictedPrinterFixture fixture = await SeedRestrictedPrinterFixtureAsync();
+        using HttpClient client = _factory.CreateClient();
+
+        for (int attempt = 1; attempt <= 6; attempt++)
+        {
+            string gcode = OrcaGcodeContent(fixture.ModelName, nozzleDiameter: 0.4, material: "PLA") + $"; plate {attempt}\n";
+            using MultipartFormDataContent form = CreateOrcaUploadForm(gcode);
+            using HttpResponseMessage response = await client.PostAsync("/api/files/local", form);
+            string body = await response.Content.ReadAsStringAsync();
+            response.StatusCode.Should().Be(HttpStatusCode.Accepted, $"upload {attempt} must queue. Body: {body}");
+        }
+
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.PrintJobs.CountAsync(job =>
+                job.AssignedPrinterId == fixture.RestrictedPrinterId && job.Status == PrintJobStatus.Queued))
+            .Should().Be(6);
+    }
+
+    [Fact]
+    public async Task Upload_OrcaUploadAndPrintWithoutPrinterId_RejectsOutOfServicePrinter()
+    {
+        await SetApiKeyRequirementAsync(false);
+        RestrictedPrinterFixture fixture = await SeedRestrictedPrinterFixtureAsync();
+        await using (AsyncServiceScope setupScope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext setupDb = setupScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Printer printer = await setupDb.Printers.SingleAsync(candidate => candidate.Id == fixture.RestrictedPrinterId);
+            printer.IsEnabled = false;
+            await setupDb.SaveChangesAsync();
+        }
+
+        using HttpClient client = _factory.CreateClient();
+        using MultipartFormDataContent form = CreateOrcaUploadForm(
+            OrcaGcodeContent(fixture.ModelName, nozzleDiameter: 0.4, material: "PLA"));
+        using HttpResponseMessage response = await client.PostAsync("/api/files/local", form);
+
+        string body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict, body);
+        using JsonDocument responseBody = JsonDocument.Parse(body);
+        AssertGenericQueueAdmissionFailure(responseBody.RootElement);
+
+        await using AsyncServiceScope scope = _factory.Services.CreateAsyncScope();
+        AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.GcodeFiles.CountAsync()).Should().Be(1);
+        (await db.PrintJobs.CountAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -586,7 +624,7 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
 
         await db.SaveChangesAsync();
 
-        return new RestrictedPrinterFixture(restrictedPrinter.Id, rawKey, callerUser.Id, orcaModelName);
+        return new RestrictedPrinterFixture(restrictedPrinter.Id, rawKey, callerUser.Id, orcaModelName, restrictedPrinter.Name);
     }
 
     private static async Task<Resource> GetOrCreateResourceAsync(AppDbContext db, string name)
@@ -636,5 +674,5 @@ public sealed class OctoPrintUploadAuthorizationTests : IClassFixture<CustomWebA
     private static string ComputeSha256Hash(string rawData) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawData)));
 
-    private sealed record RestrictedPrinterFixture(Guid RestrictedPrinterId, string RawApiKey, Guid UserId, string ModelName);
+    private sealed record RestrictedPrinterFixture(Guid RestrictedPrinterId, string RawApiKey, Guid UserId, string ModelName, string PrinterName);
 }
