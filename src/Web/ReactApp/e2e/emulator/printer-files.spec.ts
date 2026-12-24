@@ -41,9 +41,29 @@ function delay(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
-/** Resolves to `fallback` if `work` has not settled within `ms`; never rejects. */
-function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return Promise.race([work.catch(() => fallback), delay(ms).then(() => fallback)]);
+const TIMED_OUT = Symbol('timed out');
+
+/**
+ * Settles with `work`'s outcome (including its rejection), or with TIMED_OUT after `ms`. The
+ * timer is always cleared. Timed-out work is abandoned, not cancelled: it may still log or
+ * attach after the race, and its later rejection stays handled by the race.
+ */
+async function raceTimeout<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<typeof TIMED_OUT>(resolve => {
+    timer = setTimeout(() => resolve(TIMED_OUT), ms);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Resolves to `fallback` if `work` rejects or has not settled within `ms`; never rejects. */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  const result = await raceTimeout(work.catch(() => fallback), ms);
+  return result === TIMED_OUT ? fallback : result;
 }
 
 /**
@@ -57,12 +77,11 @@ async function recordDiagnostic(testInfo: TestInfo, name: string, capture: Recor
   try {
     console.warn(`[${name}] ${JSON.stringify(capture)}`);
     const file = testInfo.outputPath(`${name}.json`);
-    const attached = await within((async () => {
+    const attached = await raceTimeout((async () => {
       await writeFile(file, JSON.stringify(capture, undefined, 2), 'utf8');
       await testInfo.attach(name, { path: file, contentType: 'application/json' });
-      return true;
-    })(), PROBE_TIMEOUT_MS, false);
-    if (!attached) {
+    })(), PROBE_TIMEOUT_MS);
+    if (attached === TIMED_OUT) {
       console.warn(`[${name}] attachment did not complete within ${PROBE_TIMEOUT_MS} ms`);
     }
   } catch (error) {
@@ -80,8 +99,8 @@ async function captureSafely(testInfo: TestInfo, name: string, capture: () => Pr
     if (testInfo.timeout > 0) {
       testInfo.setTimeout(testInfo.timeout + CAPTURE_BUDGET_MS);
     }
-    const finished = await within(capture().then(() => true), CAPTURE_LIMIT_MS, false);
-    if (!finished) {
+    const finished = await raceTimeout(capture(), CAPTURE_LIMIT_MS);
+    if (finished === TIMED_OUT) {
       console.warn(`[${name}] capture did not finish within ${CAPTURE_LIMIT_MS} ms`);
     }
   } catch (error) {
