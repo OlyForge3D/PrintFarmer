@@ -28,6 +28,8 @@ public sealed class PrinterFileDeleteService(
     IPrinterStatusClientFactory statuses,
     IPrinterPhysicalActuationService physical) : IPrinterFileDeleteService
 {
+    internal static readonly TimeSpan ConfirmLeaseWait = TimeSpan.FromSeconds(5);
+
     public async Task<PrinterFileDeleteOperation> CreateAsync(
         Guid actorId, string idempotencyKey, PrinterFileDeleteCommand command, CancellationToken ct = default)
     {
@@ -150,7 +152,10 @@ public sealed class PrinterFileDeleteService(
             return View(operation);
         }
 
-        await using IPrinterFileLease? lease = await leases.TryAcquireAsync(operation.SourcePrinterId, true, ct);
+        // A background enrichment pass may hold the source lease briefly; wait for it rather than refusing the
+        // operator's confirmation. Nothing is sent to the printer before the lease is held.
+        await using IPrinterFileLease? lease = await leases.TryAcquireInteractiveAsync(
+            operation.SourcePrinterId, ConfirmLeaseWait, ct);
         if (lease is null)
         {
             throw new PrinterFileCommandException("source_busy");

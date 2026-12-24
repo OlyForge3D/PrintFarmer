@@ -106,6 +106,17 @@ public interface IPrinterFileLeaseCoordinator
 
     /// <summary>Bypasses discovery scheduling but requires confirmed idle throughout ownership.</summary>
     Task<IPrinterFileLease?> TryAcquireForRefreshAsync(Guid printerId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Interactive acquisition that waits up to <paramref name="capacityWait"/> while other printer-file work
+    /// (typically a short background enrichment pass) holds the printer's lease or every I/O slot.
+    /// Other refusals, such as a missing or disabled printer, return immediately. The bound is checked between
+    /// polls, so one in-flight acquisition (including its serialization retries) may finish shortly after it.
+    /// </summary>
+    Task<IPrinterFileLease?> TryAcquireInteractiveAsync(
+        Guid printerId,
+        TimeSpan capacityWait,
+        CancellationToken ct = default);
 }
 
 /// <summary>
