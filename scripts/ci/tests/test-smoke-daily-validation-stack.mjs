@@ -16,6 +16,37 @@ test('daily validation API inherits the bootstrap secret from the generated base
   assert.doesNotMatch(dailyApi, /PFARM__Setup__BootstrapSecret|environment:\s*!(?:reset|override)/);
 });
 
+test('smoke script generates and exports a per-run setup bootstrap proof before generating the stack', () => {
+  const defaultIndex = script.indexOf(': "${PFARM__Setup__BootstrapSecret:=$(openssl rand -hex 32)}"');
+  const guardIndex = script.indexOf('if [[ ! "$PFARM__Setup__BootstrapSecret" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then');
+  const exportMatch = /export POSTGRES_PASSWORD [^\n]*\\\n\s*PFARM__Setup__BootstrapSecret /.exec(script);
+  const generatorIndex = script.indexOf('compose-generator.sh');
+  assert.ok(defaultIndex >= 0, 'expected a generated per-run bootstrap proof default');
+  assert.ok(guardIndex > defaultIndex, 'expected the bootstrap proof to be validated after defaulting');
+  assert.ok(exportMatch && exportMatch.index > guardIndex, 'expected the bootstrap proof to be exported');
+  assert.ok(exportMatch.index < generatorIndex, 'expected the bootstrap proof to be exported before Compose generation');
+});
+
+test('initial-admin payload carries the exported bootstrap proof without exposing it as an argument', () => {
+  const start = script.indexOf('setup_payload="$(jq -n');
+  const end = script.indexOf("}')\"", start);
+  assert.ok(start >= 0 && end > start, 'expected the initial-admin jq payload');
+  const payloadCommand = script.slice(start, end + "}')\"".length);
+  assert.match(payloadCommand, /bootstrapSecret: \$ENV\.PFARM__Setup__BootstrapSecret/);
+  assert.doesNotMatch(payloadCommand, /--arg[^\n]*BootstrapSecret/);
+
+  const proof = 'a'.repeat(64);
+  const result = spawnSync(
+    'bash',
+    ['-c', `set -euo pipefail\nsmoke_admin_username=admin\nsmoke_admin_password=pw\n${payloadCommand}\nprintf '%s' "$setup_payload"`],
+    { encoding: 'utf8', env: { ...process.env, PFARM__Setup__BootstrapSecret: proof } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.bootstrapSecret, proof);
+  assert.equal(payload.username, 'admin');
+});
+
 function extractBashFunction(name) {
   const start = script.indexOf(`${name}() {`);
   assert.notEqual(start, -1, `expected ${name} function to exist`);

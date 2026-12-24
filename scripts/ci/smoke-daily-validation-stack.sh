@@ -192,6 +192,12 @@ ensure_postgres_connection_string_password() {
 : "${Jwt__Key:=$(openssl rand -base64 48)}"
 : "${WORKER_SHARED_API_KEY:=$(openssl rand -hex 32)}"
 : "${DISCOVERY_SHARED_API_KEY:=$(openssl rand -hex 32)}"
+# One-time proof the API requires before it accepts the initial administrator.
+: "${PFARM__Setup__BootstrapSecret:=$(openssl rand -hex 32)}"
+if [[ ! "$PFARM__Setup__BootstrapSecret" =~ ^[A-Za-z0-9_-]{32,}$ ]]; then
+  log "FAIL: PFARM__Setup__BootstrapSecret must contain at least 32 URL-safe characters"
+  exit 1
+fi
 : "${ConnectionStrings__Default:=Host=database;Port=5432;Database=printfarmer;Username=printfarmer;Password=$POSTGRES_PASSWORD}"
 ensure_postgres_connection_string_password
 : "${API_PORT:=5245}"
@@ -204,7 +210,7 @@ ensure_postgres_connection_string_password
 : "${MOONRAKER_EMULATOR_PAUSED_PORT:=17127}"
 : "${MOONRAKER_EMULATOR_SHUTDOWN_PORT:=17128}"
 export POSTGRES_PASSWORD POSTGRES_USER Jwt__Key WORKER_SHARED_API_KEY DISCOVERY_SHARED_API_KEY \
-  ConnectionStrings__Default API_PORT SLICER_HOST_PORT HTTP_PORT HTTPS_PORT POSTGRES_PORT \
+  PFARM__Setup__BootstrapSecret ConnectionStrings__Default API_PORT SLICER_HOST_PORT HTTP_PORT HTTPS_PORT POSTGRES_PORT \
   MOONRAKER_EMULATOR_PORT MOONRAKER_EMULATOR_PRINTING_PORT MOONRAKER_EMULATOR_PAUSED_PORT \
   MOONRAKER_EMULATOR_SHUTDOWN_PORT
 export DB_PROVIDER=Postgres
@@ -305,6 +311,7 @@ if [[ "$(printf '%s' "$setup_status" | jq -r '.needsSetup')" == "true" ]]; then
     '{
       username: $username,
       password: $password,
+      bootstrapSecret: $ENV.PFARM__Setup__BootstrapSecret,
       email: "daily-smoke-admin@printfarmer.local",
       firstName: "Daily",
       lastName: "Validation"
