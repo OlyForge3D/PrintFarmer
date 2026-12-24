@@ -822,6 +822,11 @@ public class ProfilesController(
     /// </summary>
     /// <param name="httpClient">HTTP client for worker communication.</param>
     /// <param name="scope">Either <c>catalog</c> to keep catalog manufacturers or <c>all</c>.</param>
+    /// <param name="view">
+    /// Omitted or <c>full</c> returns <see cref="AllProfilesResponseDto"/>; <c>machine-summary</c>
+    /// returns <see cref="MachineSummaryHierarchyDto"/> with only machine display fields (issue #4334).
+    /// Any other value, including an explicitly blank one, returns 400.
+    /// </param>
     /// <param name="ct">Cancellation token.</param>
     [HttpGet("library-hierarchy")]
     [ProducesResponseType(typeof(AllProfilesResponseDto), StatusCodes.Status200OK)]
@@ -830,6 +835,7 @@ public class ProfilesController(
     public async Task<IActionResult> GetLibraryProfilesHierarchyAsync(
         [FromServices] HttpClient httpClient,
         [FromQuery] string scope = "catalog",
+        [FromQuery] string? view = null,
         CancellationToken ct = default)
     {
         if (scope is not ("all" or "catalog"))
@@ -837,8 +843,23 @@ public class ProfilesController(
             return BadRequest("scope must be 'all' or 'catalog'");
         }
 
+        // Model binding turns "?view=" into null, so a present-but-blank parameter is detected from the query.
+        bool viewSupplied = view is not null || (HttpContext?.Request.Query.ContainsKey("view") ?? false);
+        string effectiveView = viewSupplied ? view ?? string.Empty : ProfileHierarchyViews.Full;
+        if (effectiveView is not (ProfileHierarchyViews.Full or ProfileHierarchyViews.MachineSummary))
+        {
+            return BadRequest($"view must be '{ProfileHierarchyViews.Full}' or '{ProfileHierarchyViews.MachineSummary}'");
+        }
+
         try
         {
+            if (effectiveView == ProfileHierarchyViews.MachineSummary)
+            {
+                MachineSummaryHierarchyDto? summary =
+                    await _profilesService.GetCatalogAttributedMachineSummaryAsync(httpClient, scope, ct);
+                return Ok(summary ?? new MachineSummaryHierarchyDto());
+            }
+
             AllProfilesResponseDto? profiles =
                 await _profilesService.GetCatalogAttributedWorkerHierarchyAsync(httpClient, scope, ct);
             return Ok(profiles ?? new AllProfilesResponseDto());

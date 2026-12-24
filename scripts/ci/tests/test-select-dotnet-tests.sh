@@ -441,6 +441,25 @@ case_api_change() {
   assert_not_contains "no orca for api-only" "$matrix" "Farm.OrcaSlicer.Worker.Tests" || return 1
 }
 
+# Issue #4044: Farm.Infrastructure.Tests validates the linked seed files and
+# catalog manifest hashes, so a seed-only PR must select it before merge.
+case_api_seed_change_selects_infrastructure_tests() {
+  local out="$1" path matrix
+  for path in \
+      "src/api/Data/seed/components/nozzles.yaml" \
+      "src/api/Data/seed/catalog-manifest.yaml"; do
+    CHANGED_FILES="$path"
+    EVENT_NAME="pull_request" BASE_REF="development" FORCE_FULL_SAFE="" \
+      CHANGED_FILES_FROM_Z="" CHANGED_FILES="$CHANGED_FILES" \
+      select_run >/dev/null 2>&1
+    assert_eq "want_dotnet_test ($path)" "$(get_output "$out" want_dotnet_test)" "true" || return 1
+    assert_eq "full_matrix ($path)" "$(get_output "$out" full_matrix)" "false" || return 1
+    matrix="$(get_output "$out" matrix)"
+    assert_contains "matrix infra ($path)" "$matrix" "Farm.Infrastructure.Tests" || return 1
+    : > "$out"
+  done
+}
+
 case_infra_serialization_source_adds_api_contract_tests() {
   local out="$1" path matrix reason
   for path in \
@@ -4068,6 +4087,7 @@ TESTS=(
   case_api_wire_contract_fixture_change_selects_producer_tests
   case_api_wire_contract_lookalikes_remain_inert
   case_api_change
+  case_api_seed_change_selects_infrastructure_tests
   case_infra_serialization_source_adds_api_contract_tests
   case_api_serialization_startup_marks_wire_contract_selection
   case_auth_forwarded_headers_change_selects_integration

@@ -86,6 +86,18 @@ public interface IProfilesService
         string scope,
         CancellationToken ct);
 
+    /// <summary>
+    /// Fetches the worker's machine-only hierarchy summary and applies the same catalog
+    /// attribution as <see cref="GetCatalogAttributedWorkerHierarchyAsync"/> (issue #4334).
+    /// </summary>
+    /// <param name="httpClient">HTTP client for worker communication.</param>
+    /// <param name="scope">Either <c>catalog</c> to keep catalog manufacturers or <c>all</c>.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<MachineSummaryHierarchyDto?> GetCatalogAttributedMachineSummaryAsync(
+        HttpClient httpClient,
+        string scope,
+        CancellationToken ct);
+
     /// <summary>Fetches machine profiles for a specific manufacturer and model from the worker.</summary>
     /// <param name="httpClient">HTTP client for worker communication.</param>
     /// <param name="manufacturer">Manufacturer name.</param>

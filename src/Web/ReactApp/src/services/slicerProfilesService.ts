@@ -174,6 +174,23 @@ export interface WorkerHierarchyResponse {
   processProfiles?: Record<string, OrcaProcessProfile[]>;
 }
 
+/** Machine display fields from GET /slicer/profiles/library-hierarchy?view=machine-summary (issue #4334). */
+export interface MachineProfileSummary {
+  name: string;
+  manufacturer: string;
+  nozzleDiameter?: number | null;
+}
+
+export interface PrinterModelMachineSummary {
+  name: string;
+  modelId: string;
+  machineProfiles: MachineProfileSummary[];
+}
+
+export interface MachineSummaryHierarchyResponse {
+  byHierarchy: Record<string, { name: string; models: Record<string, PrinterModelMachineSummary> }>;
+}
+
 export interface OrcaMachineModelProfile {
   name: string;
   manufacturer: string;
@@ -699,9 +716,13 @@ export const slicerProfilesService = {
     return res.data;
   },
 
-  async getLibraryHierarchy(scope: 'all' | 'catalog'): Promise<WorkerHierarchyResponse> {
-    const res = await apiClient.get<WorkerHierarchyResponse>(
-      `/slicer/profiles/library-hierarchy?scope=${scope}`,
+  /**
+   * Fetch the catalog-attributed machine hierarchy with only machine display fields.
+   * The full library hierarchy is hundreds of megabytes on a stock worker (issue #4334).
+   */
+  async getLibraryMachineSummary(scope: 'all' | 'catalog'): Promise<MachineSummaryHierarchyResponse> {
+    const res = await apiClient.get<MachineSummaryHierarchyResponse>(
+      `/slicer/profiles/library-hierarchy?scope=${scope}&view=machine-summary`,
     );
     return res.data;
   },
