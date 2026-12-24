@@ -57,7 +57,7 @@ public class CatalogManifestIntegrityTests
     }
 
     [Fact]
-    public void HeldHashes_ReferToManifestEntries()
+    public void HeldHashes_ReferToManifestEntriesAndAreStillNeeded()
     {
         ReadManifest().Files.Keys.Should().Contain(HeldHashes.Keys);
         HeldHashes.Should().AllSatisfy(hold => hold.Value.CurrentContent.Should().NotBe(hold.Value.Published, $"'{hold.Key}' content matches its published hash, so remove the obsolete hold"));
