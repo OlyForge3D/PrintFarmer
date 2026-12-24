@@ -248,12 +248,17 @@ test.describe('Slicer profile management', () => {
       await page.getByRole('button', { name: 'Next', exact: true }).click();
 
       await expect(page.getByRole('heading', { name: 'Review & Import' })).toBeVisible();
-      const importRequest = page.waitForRequest((request) =>
-        request.method() === 'POST'
-        && new URL(request.url()).pathname.endsWith(`/api/slicer/profiles/import-selected-for-model/${modelId}`)
+      const importResponsePromise = page.waitForResponse((response) =>
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname.endsWith(`/api/slicer/profiles/import-selected-for-model/${modelId}`)
       );
       await page.getByRole('button', { name: 'Import', exact: true }).click();
-      const request = await importRequest;
+      const importResponse = await importResponsePromise;
+      expect(importResponse.ok(), `Profile import returned HTTP ${importResponse.status()}`).toBeTruthy();
+      const request = importResponse.request();
+      const importBody = await importResponse.json() as {
+        outcomes: Array<{ profileType: string; profileName: string; outcome: string; imported: boolean }>;
+      };
       const payload = JSON.parse(request.postData() ?? '{}') as {
         selectedMachineProfiles?: unknown;
         selectedFilamentProfiles?: unknown;
@@ -271,6 +276,32 @@ test.describe('Slicer profile management', () => {
         throw new Error(`Unexpected import summary for "${machineProfileName}": ${importResult}`);
       }
       const importedMachineCount = Number(importSummaryMatch[1]);
+      expect(
+        importBody.outcomes.filter((entry) => entry.outcome === 'PersistenceFailed'),
+        'No selected profile may fail to persist',
+      ).toEqual([]);
+      // A worker name can appear in several model groups; only the alias/compatibility-matched
+      // occurrence is evaluated against the database.
+      const decisiveOutcomes = (profileType: string, profileName: string) => importBody.outcomes
+        .filter((entry) => entry.profileType === profileType && entry.profileName === profileName)
+        .filter((entry) => !['NotAliasMatched', 'IncompatibleWithModel', 'DuplicateInRequest'].includes(entry.outcome))
+        .map((entry) => entry.outcome);
+      // Universal library filaments carry no compatible_printers, so the selective importer reports
+      // them as IncompatibleWithModel; either way an already-imported filament is an expected skip.
+      const filamentOutcomes = importBody.outcomes
+        .filter((entry) => entry.profileType === 'filament' && entry.profileName === filamentProfileName);
+      expect(filamentOutcomes.length, `Filament "${filamentProfileName}" must report an outcome`).toBeGreaterThan(0);
+      for (const entry of filamentOutcomes) {
+        expect(['AlreadyImported', 'IncompatibleWithModel', 'DuplicateInRequest'], `Filament "${filamentProfileName}" outcome`)
+          .toContain(entry.outcome);
+      }
+      const expectedMachineOutcome = machineAlreadyImported
+        ? 'AlreadyImported'
+        : !managedProfileExists
+          ? 'Created'
+          : existingOwnerModelId === null ? 'LinkedToModel' : 'OwnedByOtherModel';
+      expect(decisiveOutcomes('machine', machineProfileName), `Machine "${machineProfileName}" import outcome`)
+        .toEqual([expectedMachineOutcome]);
       if (machineAlreadyImported) {
         expect(importedMachineCount, `Already-linked profile "${machineProfileName}" must be skipped`)
           .toBe(0);
@@ -285,7 +316,6 @@ test.describe('Slicer profile management', () => {
           existingOwnerModelId.toLowerCase(),
           `Profile "${machineProfileName}" must be linked to a different model`,
         ).not.toBe(modelId.toLowerCase());
-        // The import API currently reports aggregate skips; #3839 tracks per-profile outcomes.
         expect(importedMachineCount, `Profile "${machineProfileName}" linked elsewhere must be skipped`)
           .toBe(0);
       }
