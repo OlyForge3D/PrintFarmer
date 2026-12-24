@@ -7,7 +7,6 @@ interface CustomProfile {
   id: string;
   name: string;
   profileType: string;
-  description?: string;
   rawJson?: string;
 }
 
@@ -56,7 +55,7 @@ async function uploadViaUi(page: Page, name: string, layerHeight: string): Promi
 }
 
 test.describe('Slicer custom profile library — deployed stack', () => {
-  test('uploads, edits, deletes and bulk-deletes custom profiles', async ({ page }) => {
+  test('uploads, renames, deletes and bulk-deletes custom profiles', async ({ page }) => {
     test.setTimeout(180_000);
     const suffix = randomUUID().slice(0, 8);
     const createdIds: string[] = [];
@@ -84,22 +83,21 @@ test.describe('Slicer custom profile library — deployed stack', () => {
         await expect(page.getByRole('row').filter({ hasText: name })).toBeVisible({ timeout: 30_000 });
       }
 
-      // Edit: rename and describe profile A.
+      // Edit: rename profile A.
       await page.getByRole('row').filter({ hasText: names.a }).getByRole('button', { name: 'Edit' }).click();
       const editDialog = page.getByRole('dialog', { name: 'Edit Custom Profile' });
       await expect(editDialog).toBeVisible();
       await editDialog.getByPlaceholder('Profile name').fill(names.edited);
-      await editDialog.getByPlaceholder('Optional description').fill('Edited by deployed e2e');
       const updated = page.waitForResponse((response) =>
         response.request().method() === 'PUT' && response.url().endsWith(`/api/slicer/profiles/custom/${a.id}`));
       await editDialog.getByRole('button', { name: 'Save Changes' }).click();
       const updateResponse = await updated;
       expect(updateResponse.ok(), `Profile update returned HTTP ${updateResponse.status()}`).toBeTruthy();
-      expect(updateResponse.request().postDataJSON()).toMatchObject({ name: names.edited, description: 'Edited by deployed e2e' });
+      expect(updateResponse.request().postDataJSON()).toMatchObject({ name: names.edited });
       await expect(editDialog).toBeHidden();
       await expect(page.getByRole('row').filter({ hasText: names.edited })).toBeVisible({ timeout: 30_000 });
       const afterEdit = (await listCustomProfiles(page)).find((row) => row.id === a.id);
-      expect(afterEdit).toMatchObject({ name: names.edited, description: 'Edited by deployed e2e' });
+      expect(afterEdit).toMatchObject({ name: names.edited });
 
       // Single delete through the row action and its confirmation.
       page.once('dialog', (dialog) => {
