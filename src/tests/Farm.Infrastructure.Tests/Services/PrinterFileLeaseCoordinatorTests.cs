@@ -167,17 +167,25 @@ public sealed class PrinterFileLeaseCoordinatorTests
         // #3911: a single-shot interactive acquisition is refused while enrichment holds the lease.
         Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, true));
 
+        // The first poll records demand once; take the baseline only after that write has committed.
+        DateTime started = DateTime.UtcNow;
         Task<IPrinterFileLease?> waiting =
             fixture.Coordinator.TryAcquireInteractiveAsync(fixture.First, TimeSpan.FromSeconds(20));
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
-        long revision = await fixture.ScanStateRevisionAsync(fixture.First);
+        (long revision, DateTime? requested) = await fixture.ScanStateDemandAsync(fixture.First);
+        for (int poll = 0; poll < 100 && !(requested >= started); poll++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+            (revision, requested) = await fixture.ScanStateDemandAsync(fixture.First);
+        }
+
+        Assert.True(requested >= started);
         await Task.Delay(TimeSpan.FromSeconds(1));
         Assert.False(waiting.IsCompleted);
 
         // Repeated polls must not rewrite the scan state: each write advances the revision the holder's renewal
         // compares against, and a concurrent advance would cancel the holder's lease.
-        Assert.Equal(revision, await fixture.ScanStateRevisionAsync(fixture.First));
-        Assert.True(await background.IsCurrentAsync());
+        Assert.Equal(revision, (await fixture.ScanStateDemandAsync(fixture.First)).Revision);
+        Assert.False(background.Token.IsCancellationRequested);
         await background.DisposeAsync();
 
         await using IPrinterFileLease? acquired = await waiting.WaitAsync(TimeSpan.FromSeconds(20));
@@ -616,11 +624,12 @@ public sealed class PrinterFileLeaseCoordinatorTests
             await db.SaveChangesAsync();
         }
 
-        public async Task<long> ScanStateRevisionAsync(Guid printerId)
+        public async Task<(long Revision, DateTime? InteractiveRequestedAtUtc)> ScanStateDemandAsync(Guid printerId)
         {
             await using AppDbContext db = Factory.CreateDbContext();
-            return await db.PrinterFileScanStates.AsNoTracking()
-                .Where(x => x.SourcePrinterId == printerId).Select(x => x.Revision).SingleAsync();
+            PrinterFileScanState state = await db.PrinterFileScanStates.AsNoTracking()
+                .SingleAsync(x => x.SourcePrinterId == printerId);
+            return (state.Revision, state.InteractiveRequestedAtUtc);
         }
 
         public async Task PostponeScanAsync()
