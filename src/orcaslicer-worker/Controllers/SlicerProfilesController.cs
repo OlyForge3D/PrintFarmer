@@ -27,10 +27,23 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         [FromQuery] string model,
         CancellationToken ct)
     {
-        IList<MachineModelProfileDto> profiles = await _profileService.ListAvailableMachineModelProfilesAsync(ct);
-        return Ok(profiles.Where(profile =>
-            string.Equals(profile.Manufacturer, manufacturer, StringComparison.Ordinal) &&
-            string.Equals(profile.Name, model, StringComparison.Ordinal)).ToList());
+        try
+        {
+            IList<MachineModelProfileDto> profiles = await _profileService.ListAvailableMachineModelProfilesAsync(ct);
+            return Ok(profiles.Where(profile =>
+                string.Equals(profile.Manufacturer, manufacturer, StringComparison.Ordinal) &&
+                string.Equals(profile.Name, model, StringComparison.Ordinal)).ToList());
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Client disconnects are not server faults; let the host treat them as aborted requests.
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("Error fetching machine models: {Message}", LogSanitizer.Sanitize(ex.Message));
+            return StatusCode(500, new { error = "Failed to fetch machine models" });
+        }
     }
 
     /// <summary>
@@ -181,7 +194,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching profiles: {Message}", ex.Message);
+            _logger.LogError("Error fetching profiles: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch profiles" });
         }
     }
@@ -222,7 +235,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching machine profile summary: {Message}", ex.Message);
+            _logger.LogError("Error fetching machine profile summary: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch profiles" });
         }
     }
@@ -252,7 +265,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching machine profiles: {Message}", ex.Message);
+            _logger.LogError("Error fetching machine profiles: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch machine profiles" });
         }
     }
@@ -282,7 +295,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching filament profiles: {Message}", ex.Message);
+            _logger.LogError("Error fetching filament profiles: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch filament profiles" });
         }
     }
@@ -308,7 +321,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching process profiles: {Message}", ex.Message);
+            _logger.LogError("Error fetching process profiles: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch process profiles" });
         }
     }
@@ -752,7 +765,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching manufacturers: {Message}", ex.Message);
+            _logger.LogError("Error fetching manufacturers: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch manufacturers" });
         }
     }
@@ -801,7 +814,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching process profiles for machines: {Message}", ex.Message);
+            _logger.LogError("Error fetching process profiles for machines: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch process profiles" });
         }
     }
@@ -853,7 +866,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching filament profiles for machines: {Message}", ex.Message);
+            _logger.LogError("Error fetching filament profiles for machines: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch filament profiles" });
         }
     }
@@ -889,7 +902,7 @@ public class ProfilesController(ISlicerProfilesService profileService, ILogger<P
         }
         catch (Exception ex)
         {
-            _logger.LogError("Error fetching filament templates: {Message}", ex.Message);
+            _logger.LogError("Error fetching filament templates: {Message}", LogSanitizer.Sanitize(ex.Message));
             return StatusCode(500, new { error = "Failed to fetch filament templates" });
         }
     }

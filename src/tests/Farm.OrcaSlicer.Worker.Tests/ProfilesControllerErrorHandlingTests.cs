@@ -1,27 +1,31 @@
 ﻿using System.Text.Json;
 using Farm.OrcaSlicer.Worker.Controllers;
+using Farm.OrcaSlicer.Worker.Services;
 using Farm.Slicer.Module.Dtos;
 using Farm.Slicer.Worker.Core;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Farm.OrcaSlicer.Worker.Tests;
 
 /// <summary>
-/// Issue #4357: every guarded profile endpoint must let a cancelled request abort instead of
-/// reporting a 500, and must not echo exception text (paths, internals) in its 500 body.
+/// Issue #4357: every profile endpoint must let a cancelled request abort instead of reporting a
+/// 500, must not echo exception text (paths, internals) in its 500 body, and must log exception
+/// text sanitized.
 /// </summary>
 public sealed class ProfilesControllerErrorHandlingTests
 {
-    private const string SecretDetail = "/srv/orca/resources/profiles/secret.json is unreadable";
+    private const string SecretDetail = "/srv/orca/resources/profiles/secret.json is unreadable\r\nFORGED log line";
 
     private static readonly MachineNamesRequest MachineRequest = new() { MachineNames = ["Voron 2.4 0.4 nozzle"] };
 
     private static readonly Dictionary<string, Func<ProfilesController, CancellationToken, Task<IConvertToActionResult>>> Endpoints = new()
     {
+        ["GetMachineModels"] = async (c, ct) => await c.GetMachineModelsAsync("Voron", "Voron 2.4", ct),
         ["GetAllProfiles"] = async (c, ct) => await c.GetAllProfilesAsync(null, ct),
         ["GetMachineSummary"] = async (c, ct) => await c.GetMachineSummaryAsync(null, ct),
         ["GetMachineProfiles"] = async (c, ct) => await c.GetMachineProfilesAsync(ct),
@@ -40,7 +44,20 @@ public sealed class ProfilesControllerErrorHandlingTests
         ["GetFilamentTemplates"] = async (c, ct) => await c.GetFilamentTemplatesAsync(ct),
     };
 
+    // Endpoints that read through CachedOrcaProfilesService's indexed queries when it is the registered service.
+    private static readonly string[] CachedServiceEndpoints =
+    [
+        "GetPrinterModels",
+        "GetMachineProfilesByPrinterModel",
+        "GetProcessProfilesByPrinterModel",
+        "GetFilamentProfilesByPrinterModel",
+        "GetAllProfilesForModel",
+        "GetManufacturers",
+    ];
+
     public static TheoryData<string> EndpointNames => [.. Endpoints.Keys];
+
+    public static TheoryData<string> CachedServiceEndpointNames => [.. CachedServiceEndpoints];
 
     [Theory]
     [MemberData(nameof(EndpointNames))]
@@ -48,22 +65,51 @@ public sealed class ProfilesControllerErrorHandlingTests
     {
         using var requestAborted = new CancellationTokenSource();
         await requestAborted.CancelAsync();
-        var controller = CreateController(new OperationCanceledException(requestAborted.Token));
+        var service = new ThrowingProfilesService(new OperationCanceledException(requestAborted.Token));
+        var controller = new ProfilesController(service, NullLogger<ProfilesController>.Instance);
 
         Func<Task> act = async () => await Endpoints[endpoint](controller, requestAborted.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
+        service.ReceivedTokens.Should().NotBeEmpty().And.OnlyContain(token => token == requestAborted.Token);
+    }
+
+    [Theory]
+    [MemberData(nameof(CachedServiceEndpointNames))]
+    public async Task CancelledRequest_CachedService_PropagatesCancellationAsync(string endpoint)
+    {
+        // Pre-cancelled, so initialization stops before touching these paths; a dropped token would
+        // instead initialize an empty cache and answer 200.
+        string root = Path.Join(AppContext.BaseDirectory, "test-artifacts", $"profiles-cancel-{Guid.NewGuid():N}");
+        await using var service = new CachedOrcaProfilesService(
+            NullLogger<CachedOrcaProfilesService>.Instance,
+            Path.Join(root, "profiles"),
+            Path.Join(root, "cache", "profiles.db"),
+            Path.Join(root, "custom"));
+        var controller = new ProfilesController(service, NullLogger<ProfilesController>.Instance);
+        using var requestAborted = new CancellationTokenSource();
+        await requestAborted.CancelAsync();
+
+        Func<Task> act = async () => await Endpoints[endpoint](controller, requestAborted.Token);
+
+        (await act.Should().ThrowAsync<OperationCanceledException>())
+            .Which.CancellationToken.Should().Be(requestAborted.Token);
+        service.IsCacheReady.Should().BeFalse();
     }
 
     [Theory]
     [MemberData(nameof(EndpointNames))]
     public async Task ServiceFailure_Returns500WithoutExceptionDetailAsync(string endpoint)
     {
-        var controller = CreateController(new InvalidOperationException(SecretDetail));
+        var logger = new RecordingLogger();
+        var controller = new ProfilesController(
+            new ThrowingProfilesService(new InvalidOperationException(SecretDetail)),
+            logger);
 
         IConvertToActionResult response = await Endpoints[endpoint](controller, CancellationToken.None);
 
         AssertGeneric500(response);
+        AssertSanitizedErrorLog(logger);
     }
 
     [Theory]
@@ -73,12 +119,16 @@ public sealed class ProfilesControllerErrorHandlingTests
         // An internal timeout must not be mistaken for a client disconnect.
         using var internalTimeout = new CancellationTokenSource();
         await internalTimeout.CancelAsync();
-        var controller = CreateController(new OperationCanceledException(SecretDetail, internalTimeout.Token));
+        var logger = new RecordingLogger();
+        var controller = new ProfilesController(
+            new ThrowingProfilesService(new OperationCanceledException(SecretDetail, internalTimeout.Token)),
+            logger);
         using var liveRequest = new CancellationTokenSource();
 
         IConvertToActionResult response = await Endpoints[endpoint](controller, liveRequest.Token);
 
         AssertGeneric500(response);
+        AssertSanitizedErrorLog(logger);
     }
 
     private static void AssertGeneric500(IConvertToActionResult response)
@@ -92,21 +142,56 @@ public sealed class ProfilesControllerErrorHandlingTests
         body.RootElement.GetRawText().Should().NotContain("secret.json");
     }
 
-    private static ProfilesController CreateController(Exception failure) =>
-        new(new ThrowingProfilesService(failure), NullLogger<ProfilesController>.Instance);
+    private static void AssertSanitizedErrorLog(RecordingLogger logger)
+    {
+        string error = logger.Errors.Should().ContainSingle().Subject;
+        error.Should().Contain("secret.json is unreadable\\r\\nFORGED log line");
+        error.Should().NotContain("\r").And.NotContain("\n");
+    }
 
     private sealed class ThrowingProfilesService(Exception failure) : ISlicerProfilesService
     {
+        public List<CancellationToken> ReceivedTokens { get; } = [];
+
         public Task<IList<MachineModelProfileDto>> ListAvailableMachineModelProfilesAsync(CancellationToken ct = default) =>
-            Task.FromException<IList<MachineModelProfileDto>>(failure);
+            FailAsync<MachineModelProfileDto>(ct);
 
         public Task<IList<MachineProfileDto>> ListAvailableMachineProfilesAsync(CancellationToken ct = default) =>
-            Task.FromException<IList<MachineProfileDto>>(failure);
+            FailAsync<MachineProfileDto>(ct);
 
         public Task<IList<FilamentProfileDto>> ListAvailableFilamentProfilesAsync(CancellationToken ct = default) =>
-            Task.FromException<IList<FilamentProfileDto>>(failure);
+            FailAsync<FilamentProfileDto>(ct);
 
         public Task<IList<ProcessProfileDto>> ListAvailableProcessProfilesAsync(CancellationToken ct = default) =>
-            Task.FromException<IList<ProcessProfileDto>>(failure);
+            FailAsync<ProcessProfileDto>(ct);
+
+        private Task<IList<T>> FailAsync<T>(CancellationToken ct)
+        {
+            ReceivedTokens.Add(ct);
+            return Task.FromException<IList<T>>(failure);
+        }
+    }
+
+    private sealed class RecordingLogger : ILogger<ProfilesController>
+    {
+        public List<string> Errors { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Error)
+            {
+                Errors.Add(formatter(state, exception));
+            }
+        }
     }
 }
