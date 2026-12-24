@@ -43,7 +43,20 @@ test.describe('Slicer workspace tools — deployed stack', () => {
       const { body, jobId } = await submitSlice(page, page.getByRole('button', { name: 'Slice Plate 2 (2 models)', exact: true }));
       expect((body.modelFileUrls ?? []).map(modelIdFromUrl).sort(), 'Only the active plate models may be sent to OrcaSlicer')
         .toEqual([second.id, third.id].sort());
-      expect(body.modelFileTransforms).toHaveLength(2);
+      const transforms = (body.modelFileTransforms ?? []).map((transform) =>
+        JSON.parse(transform ?? 'null') as { position?: unknown; rotation?: unknown; scale?: unknown } | null);
+      expect(transforms, 'Each submitted model URL needs its own transform').toHaveLength(body.modelFileUrls?.length ?? 0);
+      for (const transform of transforms) {
+        expect(transform, 'Each transform must carry the model placement').toEqual(expect.objectContaining({
+          position: expect.anything(),
+          rotation: expect.anything(),
+          scale: expect.anything(),
+        }));
+      }
+      expect(
+        JSON.stringify(transforms[0]?.position),
+        'Two models on one plate must be submitted at distinct positions',
+      ).not.toBe(JSON.stringify(transforms[1]?.position));
       expect(modelIdFromUrl(body.modelFileUrl ?? ''), 'The primary model must belong to the active plate').not.toBe(first.id);
       expect(body.printerId).toBe(printer.id);
       await waitForSliceJobStatus(page, jobId, ['Completed']);
