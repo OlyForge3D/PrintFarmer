@@ -54,7 +54,8 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     {
         WriteLocal("printer-models.yaml", CustomPrinterModels);
         WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
-        WriteLocal("components/hotends.yaml", CustomHotends);
+        // A representation-only edit (BOM + CRLF) is still a local edit and must survive byte for byte.
+        WriteLocalBytes("components/hotends.yaml", [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(CustomHotends.Replace("\n", "\r\n", StringComparison.Ordinal))]);
         WriteLocal("extras/v1-only.yaml", CustomExtras);
         WriteLocal("components/extra/toolheads.yaml", CustomToolheads);
         string legacyManifest = Manifest(
@@ -80,6 +81,12 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
             [BaseUrl + "components/extra/toolheads.yaml"] = PublishedToolheads,
         });
         CatalogUpdateService service = CreateService(handler);
+        Dictionary<string, byte[]> preserved = SnapshotBytes(
+            "printer-models.yaml",
+            "components/hotends.yaml",
+            "extras/v1-only.yaml",
+            "components/extra/toolheads.yaml",
+            LegacyManifestName);
 
         CatalogUpdateCheckResult check = await service.CheckForUpdatesAsync();
         CatalogUpdateApplyResult apply = await service.ApplyUpdatesAsync();
@@ -91,12 +98,8 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         apply.Error.Should().BeNull();
         apply.Success.Should().BeTrue();
         ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
-        ReadLocal("printer-models.yaml").Should().Be(CustomPrinterModels, "its published content did not change");
-        ReadLocal("components/hotends.yaml").Should().Be(CustomHotends, "it was edited locally");
-        ReadLocal("extras/v1-only.yaml").Should().Be(CustomExtras, "v2 no longer lists it");
-        ReadLocal("components/extra/toolheads.yaml").Should().Be(CustomToolheads, "the legacy baseline does not vouch for it");
+        AssertBytesUnchanged(preserved);
         ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
-        ReadLocal(LegacyManifestName).Should().Be(legacyManifest);
         handler.RequestedUrls.Should().NotContain(BaseUrl + "printer-models.yaml");
         handler.RequestedUrls.Should().NotContain(url => url.EndsWith(LegacyManifestName, StringComparison.Ordinal));
     }
@@ -112,14 +115,79 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         {
             [BaseUrl + CurrentManifestName] = remoteManifest,
         });
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml", LegacyManifestName);
 
         CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
 
         apply.Error.Should().BeNull();
         apply.Success.Should().BeTrue();
-        ReadLocal("printer-models.yaml").Should().Be(CustomPrinterModels);
+        AssertBytesUnchanged(preserved);
         ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
-        ReadLocal(LegacyManifestName).Should().Be(legacyManifest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyUpdatesAsync_LegacyBaselinePointingAtFrozenCopy_VouchesForLiveFileOnlyWhenUnedited(bool editedLocally)
+    {
+        // An old client that synced the legacy manifest after #4361 records nozzles at its frozen legacy/v1/ path.
+        string liveNozzles = editedLocally ? PublishedNozzlesOld + "- name: My Nozzle\n" : PublishedNozzlesOld;
+        WriteLocal("components/nozzles.yaml", liveNozzles);
+        WriteLocal("legacy/v1/components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(LegacyManifestName, Manifest("1", ("nozzles", "legacy/v1/components/nozzles.yaml", PublishedNozzlesOld)));
+        string remoteManifest = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+        Dictionary<string, byte[]> before = SnapshotBytes("components/nozzles.yaml");
+
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        if (editedLocally)
+        {
+            AssertBytesUnchanged(before);
+        }
+        else
+        {
+            ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        }
+
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_WithNoLocalManifest_DownloadsOnlyAbsentOrEquivalentFiles()
+    {
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        // Same content as published, CRLF line endings: LF-normalized hashing treats it as equivalent.
+        WriteLocal("components/hotends.yaml", PublishedHotendsNew.Replace("\n", "\r\n", StringComparison.Ordinal));
+        string remoteManifest = Manifest(
+            "2",
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "printer-models.yaml"] = PublishedPrinterModels,
+            [BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml");
+
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        AssertBytesUnchanged(preserved);
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+        handler.RequestedUrls.Should().NotContain(BaseUrl + "printer-models.yaml");
     }
 
     private CatalogUpdateService CreateService(RecordingHandler handler)
@@ -163,7 +231,25 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         File.WriteAllText(path, content);
     }
 
+    private void WriteLocalBytes(string relativePath, byte[] content)
+    {
+        string path = Path.Join(_seedDirectory, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, content);
+    }
+
     private string ReadLocal(string relativePath) => File.ReadAllText(Path.Join(_seedDirectory, relativePath));
+
+    private Dictionary<string, byte[]> SnapshotBytes(params string[] relativePaths) =>
+        relativePaths.ToDictionary(path => path, path => File.ReadAllBytes(Path.Join(_seedDirectory, path)), StringComparer.Ordinal);
+
+    private void AssertBytesUnchanged(Dictionary<string, byte[]> snapshot)
+    {
+        foreach ((string path, byte[] bytes) in snapshot)
+        {
+            File.ReadAllBytes(Path.Join(_seedDirectory, path)).Should().Equal(bytes, $"{path} must be preserved byte for byte");
+        }
+    }
 
     private sealed class RecordingHandler(IReadOnlyDictionary<string, string> responses) : HttpMessageHandler
     {

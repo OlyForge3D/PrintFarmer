@@ -23,6 +23,9 @@ public class CatalogUpdateService : ICatalogUpdateService
     // best description of the local files, so it is the comparison baseline until v2 is applied (issue #4363).
     private const string LegacyManifestFileName = "catalog-manifest.yaml";
 
+    // Legacy manifest entries may point at frozen copies of earlier published content under this folder.
+    private const string FrozenLegacyDirectory = "legacy/v1/";
+
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
         ["manufacturers"] = "Manufacturers",
@@ -194,6 +197,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             else
             {
                 // Download changed YAML files and overwrite local copies
+                List<string> keptFiles = [];
                 foreach (CatalogFileChange change in changes)
                 {
                     if (change.ChangeType == "Removed")
@@ -211,13 +215,22 @@ public class CatalogUpdateService : ICatalogUpdateService
                     if (!local.IsCurrentChannel && !await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
                     {
                         _logger.LogWarning(
-                            "[CatalogUpdate] Keeping locally modified {File}; it does not match the local catalog baseline",
+                            "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
                             entry.Path);
+                        keptFiles.Add(entry.Path);
                         continue;
                     }
 
                     await DownloadAndSaveFileAsync(entry.Path, ct);
                     result.UpdatedCategories.Add(change.Category);
+                }
+
+                if (keptFiles.Count > 0)
+                {
+                    _logger.LogWarning(
+                        "[CatalogUpdate] Kept {Count} local seed file(s) unchanged on the first v2 update: {Files}",
+                        keptFiles.Count,
+                        string.Join(", ", keptFiles));
                 }
 
                 // Download the updated manifest itself
@@ -322,7 +335,9 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     /// <summary>
     /// A local file may be replaced when it is absent, already matches the remote content, or still matches
-    /// the hash the local baseline manifest recorded for it at the same path. Anything else is a local edit.
+    /// the hash the local baseline manifest recorded for it. The baseline entry must describe the same path,
+    /// or a frozen legacy copy of it: frozen copies are byte-identical to content once published at the live
+    /// path. Anything else is treated as a local edit.
     /// </summary>
     private async Task<bool> IsSafeToOverwriteAsync(string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline)
     {
@@ -340,7 +355,8 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         return baseline != null
             && baseline.Files.TryGetValue(key, out CatalogFileEntry? baselineEntry)
-            && string.Equals(baselineEntry.Path, remoteEntry.Path, StringComparison.Ordinal)
+            && (string.Equals(baselineEntry.Path, remoteEntry.Path, StringComparison.Ordinal)
+                || string.Equals(baselineEntry.Path, FrozenLegacyDirectory + remoteEntry.Path, StringComparison.Ordinal))
             && string.Equals(baselineEntry.Sha256, localHash, StringComparison.OrdinalIgnoreCase);
     }
 
