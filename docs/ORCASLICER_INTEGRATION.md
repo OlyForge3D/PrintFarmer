@@ -1383,7 +1383,15 @@ docker exec printfarmer-orcaslicer-worker curl http://localhost:8080/api/profile
 
 # Check compatible_printers resolution
 docker exec printfarmer-orcaslicer-worker curl http://localhost:8080/api/profiles | jq '.filamentProfiles."Unknown"[0].compatiblePrinters'
+
+# Machine-only summary (name, manufacturer, nozzle diameter); same keys, ~127 KB instead of ~500 MB
+docker exec printfarmer-orcaslicer-worker curl 'http://localhost:8080/api/profiles?view=machine-summary' | jq '.byHierarchy | keys'
 ```
+
+`GET /api/profiles` accepts `view=full` (default) or `view=machine-summary`; any other value returns
+400. The API's `GET /api/slicer/profiles/library-hierarchy` accepts the same `view` values and applies
+identical catalog attribution to both. The Slicer Profiles page requests `machine-summary`, because it
+only renders machine rows; filament and process tabs load per-machine profiles separately.
 
 ### Test Bundle Preview
 
