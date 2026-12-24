@@ -139,6 +139,10 @@ records its count, stopping immediately when the same card is reachable, within
 the original 16-swipe bound. A visible initial card can no longer bypass the
 scroll gesture.
 
+Later, #4340 removed the inherited `farm.root` identifier. Both device families
+now expose the printer list as `farm.printerList` and the filter row as
+`farm.filters`, so Farm scroll queries no longer need a fallback.
+
 ### First Filament render pipeline compile (#4105)
 
 `FilamentCoverageUITests.testMultiToolheadFilamentPageOmitsCoverageDetailsAndKeepsStableActionIDs`

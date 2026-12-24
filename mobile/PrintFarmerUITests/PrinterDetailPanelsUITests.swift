@@ -117,14 +117,8 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             XCTAssertTrue(farm.waitForExistence(timeout: 8))
             farm.tap()
             let printerCard = app.buttons["farm-card-\(printerID)"]
-            // SwiftUI surfaces the Farm scroll view as farm.printerList on iPhone
-            // and as farm.root inside the iPad split view.
-            let farmScrolls = app.scrollViews
-                .matching(NSPredicate(format: "identifier IN %@", ["farm.printerList", "farm.root"]))
-            XCTAssertTrue(farmScrolls.firstMatch.waitForExistence(timeout: 8))
-            // On iPad the inherited farm.root ID also labels the horizontal filter
-            // scroll, so measure against the scroll view that holds the card (#3624).
-            let farmScroll = farmScrolls.containing(.button, identifier: "farm-card-\(printerID)").firstMatch
+            let farmScroll = app.scrollViews["farm.printerList"]
+            XCTAssertTrue(farmScroll.waitForExistence(timeout: 8))
             // At accessibility sizes a card can be taller than the space above the
             // Scan dock and keyboard, so tap near its top edge rather than its centre.
             func tapPoint() -> CGPoint? {
@@ -1127,9 +1121,7 @@ final class Issue3259MockupNormalUITests: PrinterDetailPanelsUITests.Issue3259Mo
         XCTAssertTrue(farm.waitForExistence(timeout: 8))
         farm.tap()
 
-        let farmScroll = app.scrollViews
-            .matching(NSPredicate(format: "identifier IN %@", ["farm.printerList", "farm.root"]))
-            .firstMatch
+        let farmScroll = app.scrollViews["farm.printerList"]
         XCTAssertTrue(farmScroll.waitForExistence(timeout: 8))
         let scanButton = app.buttons["navigation.scan"]
         XCTAssertTrue(scanButton.waitForExistence(timeout: 8))
@@ -1305,9 +1297,7 @@ final class FarmScrollControlUITests: PrintFarmerUITestCase {
         XCTAssertTrue(farm.waitForExistence(timeout: 8))
         farm.tap()
         let cardIdentifier = "farm-card-10000000-0001-0000-0000-000000000001"
-        // On iPad the inherited farm.root ID also labels the horizontal filter scroll.
-        let farmScroll = app.scrollViews
-            .matching(NSPredicate(format: "identifier IN %@", ["farm.printerList", "farm.root"]))
+        let farmScroll = app.scrollViews.matching(identifier: "farm.printerList")
             .containing(.button, identifier: cardIdentifier)
             .firstMatch
         XCTAssertTrue(farmScroll.waitForExistence(timeout: 8))
