@@ -355,6 +355,49 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((self.run.directory / "phase-a.log").read_text(), "current")
         self.assertEqual(self.run.state["cleanup"]["status"], "complete")
 
+    def test_cleanup_keeps_api_logs_before_teardown(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        calls = []
+
+        def compose(args, name, *unused, **kwargs):
+            calls.append((name, args, kwargs.get("check", True)))
+            return 0, ""
+
+        owned = iter([["running-api"], []])
+        with patch.object(self.run, "owned_resources", side_effect=lambda: next(owned)), \
+                patch.object(self.run, "compose", side_effect=compose), \
+                patch.object(self.run, "command", return_value=(0, "")):
+            self.run.cleanup()
+        self.assertEqual([name for name, *_ in calls], ["api-logs", "down"])
+        self.assertEqual(calls[0][1], ["logs", "--no-color", "--timestamps", "api"])
+        self.assertFalse(calls[0][2], "A log capture failure must not block teardown")
+        self.assertEqual(self.run.state["apiLogs"]["path"], str(self.run.directory / "api-logs.log"))
+        self.assertEqual(self.run.state["apiLogs"]["exitCode"], 0)
+        self.assertEqual(self.run.state["cleanup"]["status"], "complete")
+
+    def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        codes = iter([124, 0])
+        names = []
+
+        def compose(args, name, *unused, **kwargs):
+            names.append(name)
+            if name == "api-logs":
+                return next(codes), ""
+            raise daily.Blocked("partial teardown")
+
+        with patch.object(self.run, "owned_resources", return_value=["running-api"]), \
+                patch.object(self.run, "compose", side_effect=compose):
+            for expected in (124, 0):
+                with self.assertRaisesRegex(daily.Blocked, "partial teardown"):
+                    self.run.cleanup()
+                self.assertEqual(self.run.state["apiLogs"]["exitCode"], expected)
+            self.run.state["cleanup"]["attempts"] = 0
+            with self.assertRaisesRegex(daily.Blocked, "partial teardown"):
+                self.run.cleanup()
+        self.assertEqual(names, ["api-logs", "down", "api-logs", "down", "down"])
+        self.assertEqual(self.run.state["apiLogs"]["exitCode"], 0)
+
     def test_run_lock_prevents_foreign_command(self):
         with daily.lock(self.run.directory / "command.lock"):
             with self.assertRaisesRegex(daily.Blocked, "Another command"):

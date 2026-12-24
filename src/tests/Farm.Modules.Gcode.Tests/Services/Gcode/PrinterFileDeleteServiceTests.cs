@@ -244,6 +244,7 @@ public sealed class PrinterFileDeleteServiceTests
         Assert.NotNull(copying);
         await Assert.ThrowsAsync<PrinterFileCommandException>(() =>
             service.ConfirmAsync(test.Actor, intent.Id, Consent(intent)));
+        Assert.Equal(PrinterFileDeleteService.ConfirmLeaseWait, test.Leases.LastCapacityWait);
         test.Physical.Verify(x => x.AcquireDirectAsync(It.IsAny<Guid>(), It.IsAny<string>(),
             It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Equal(0, test.Backend.Sends);
@@ -619,6 +620,15 @@ public sealed class PrinterFileDeleteServiceTests
 
         public Task<IPrinterFileLease?> TryAcquireForRefreshAsync(Guid printerId, CancellationToken ct = default) =>
             TryAcquireAsync(printerId, true, ct);
+
+        public TimeSpan? LastCapacityWait { get; private set; }
+
+        public Task<IPrinterFileLease?> TryAcquireInteractiveAsync(
+            Guid printerId, TimeSpan capacityWait, CancellationToken ct = default)
+        {
+            LastCapacityWait = capacityWait;
+            return TryAcquireAsync(printerId, true, ct);
+        }
 
         public async Task<IPrinterFileLease?> TryAcquireAsync(Guid printerId, bool interactive, CancellationToken ct = default)
         {
