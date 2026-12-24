@@ -720,9 +720,10 @@ App
      `"backend_control_partially_applied"`), and closes the actuation attempt as failed, so no
      reconciliation is needed. The web controls show a refusal as final ("Nothing was applied")
      instead of the uncertain-outcome guidance used for 503.
-     Unknown still answers 503 and requires checking the printer. A refused bed update is
-     reported as partially applied only when the earlier nozzle submission was accepted
-     without a pending flag. If the nozzle was still pending, the combined outcome is Unknown.
+     Unknown still answers 503 and requires checking the printer. A refused bed update after
+     an accepted nozzle submission is reported as Unknown, not as partially applied: the nozzle
+     G-code settles on firmware acceptance before it runs, and the bed command is held only until
+     it finishes or a deadline passes, so whether the nozzle target applied is not established.
      Backends that cannot prove a refusal keep returning `false` (503, outcome unknown).
      Physical completion is not verified and nothing is
      polled. Range checks are left to the server (out-of-range values are Rejected before they
@@ -740,7 +741,10 @@ App
      (CORE One 55 °C, CORE One L 60 °C); a missing, failed or stale descriptor leaves the target
      read-only and nothing is sent. PCL reports no homed-axes state, so an Accepted `core.command.home`
      sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
-     only, and published as `homedAxes` on live SignalR updates and replay so the jog controls
+     only. Acceptance arrives while G28 is still running, so the axes stay pending until telemetry
+     shows the printer busy and then idle, ready, finished or stopped; a home that completes between
+     two telemetry samples is never confirmed and leaves jogging disabled until the next home. Confirmed
+     axes are published as `homedAxes` on live SignalR updates and replay so the jog controls
      enable. Replay checks the evidence generation and expiry at read time, without adding axes to
      cached safety telemetry. Empty `homedAxes` explicitly clears the controls, including when
      offline. A delayed Home response cannot restore invalidated evidence, and a Home the server

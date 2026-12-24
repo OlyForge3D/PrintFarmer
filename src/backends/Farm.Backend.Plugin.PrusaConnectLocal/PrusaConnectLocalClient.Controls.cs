@@ -317,7 +317,7 @@ public sealed partial class PrusaConnectLocalClient
         switch (verb)
         {
             case PrusaConnectLocalControlVerb.Home when accepted && !pending && homeGeneration is not null:
-                HomingEvidence.RecordHomed(
+                HomingEvidence.RecordHomeAccepted(
                     origin,
                     deviceId,
                     args is not null && args.TryGetValue("axis", out string? axis) ? axis : "xyz",
@@ -421,7 +421,6 @@ public sealed partial class PrusaConnectLocalClient
             return await NotSentAsync("Prusa Connect Local accepts whole-degree nozzle and bed targets only.").ConfigureAwait(false);
         }
 
-        bool nozzlePending = false;
         if (hotendTemp is { } hotend)
         {
             PrusaConnectLocalCommandSubmission nozzle = await SendControlCommandAsync(
@@ -434,8 +433,6 @@ public sealed partial class PrusaConnectLocalClient
             {
                 return false;
             }
-
-            nozzlePending = nozzle.Pending;
         }
 
         if (bedTemp is not { } bed)
@@ -452,19 +449,11 @@ public sealed partial class PrusaConnectLocalClient
                 credential,
                 ct).ConfigureAwait(false);
         }
-        catch (PrinterBackendRejectedException refused) when (hotendTemp is not null)
+        catch (PrinterBackendRejectedException) when (hotendTemp is not null)
         {
-            if (nozzlePending)
-            {
-                return false;
-            }
-
-            throw new PrinterBackendRejectedException(
-                refused.Code,
-                $"The nozzle target was applied, but the bed target was not. {refused.Message}")
-            {
-                PartiallyApplied = true,
-            };
+            // The nozzle G-code settles on acceptance, before it runs, and the bed command is held
+            // only until it finishes or a deadline passes, so whether the nozzle target applied is unknown.
+            return false;
         }
     }
 

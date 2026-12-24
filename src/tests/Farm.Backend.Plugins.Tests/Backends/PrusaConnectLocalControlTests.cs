@@ -741,8 +741,12 @@ public sealed class PrusaConnectLocalControlTests
         Guid device = Guid.Parse(DeviceId);
 
         (await client.HomeZAsync(DeviceUrl)).Should().BeTrue();
+        evidence.GetHomedAxes(origin, device).Should().BeNull("acceptance arrives while G28 is still running");
+        CompleteHome(evidence, origin, device);
         evidence.GetHomedAxes(origin, device).Should().Be("z");
         (await client.HomeXYAsync(DeviceUrl)).Should().BeTrue();
+        evidence.GetHomedAxes(origin, device).Should().Be("z");
+        CompleteHome(evidence, origin, device);
         evidence.GetHomedAxes(origin, device).Should().Be("xyz");
         evidence.GetHomedAxes(origin, Guid.NewGuid()).Should().BeNull("evidence is scoped to the homed device");
         evidence.GetHomedAxes(new Uri("http://192.0.2.11:8080/"), device).Should().BeNull("evidence is scoped to the server origin");
@@ -966,6 +970,7 @@ public sealed class PrusaConnectLocalControlTests
         response.SetResult("""{"ok":true}""");
 
         (await home).Should().BeTrue();
+        CompleteHome(evidence, origin, device);
         evidence.GetHomedAxes(origin, device).Should().Be("xyz", "the busy state was the home PrintFarmer had in flight");
     }
 
@@ -1030,8 +1035,17 @@ public sealed class PrusaConnectLocalControlTests
         evidence.GetHomedAxes(origin, device).Should().BeNull("a pending home is still moving the axes");
     }
 
-    private static void SeedHomed(PrusaConnectLocalHomingEvidence evidence, Uri origin, Guid device, string axes = "xyz") =>
-        evidence.RecordHomed(origin, device, axes, evidence.CaptureGeneration(origin, device));
+    private static void SeedHomed(PrusaConnectLocalHomingEvidence evidence, Uri origin, Guid device, string axes = "xyz")
+    {
+        evidence.RecordHomeAccepted(origin, device, axes, evidence.CaptureGeneration(origin, device));
+        CompleteHome(evidence, origin, device);
+    }
+
+    private static void CompleteHome(PrusaConnectLocalHomingEvidence evidence, Uri origin, Guid device)
+    {
+        evidence.ObserveState(origin, device, "busy");
+        evidence.ObserveState(origin, device, "idle");
+    }
 
     private static Dictionary<string, JsonElement> ChamberState(double temperature, double target) => new(StringComparer.Ordinal)
     {
@@ -1073,7 +1087,7 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
-    public async Task SetTemperatures_RefusedBed_AfterAcceptedNozzle_ReportsThePartialChange()
+    public async Task SetTemperatures_RefusedBed_AfterAcceptedNozzle_IsUnknownNotPartiallyApplied()
     {
         int call = 0;
         using var handler = new RecordingHandler(_ => Json(call++ == 0
@@ -1081,14 +1095,31 @@ public sealed class PrusaConnectLocalControlTests
             : """{"ok":false,"fault_code":"core.printer/COMMAND_REFUSED","machine_reason":"Bed fault"}"""));
         using var client = CreateClient(handler);
 
-        Func<Task> act = async () => await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60);
-
-        (await act.Should().ThrowAsync<PrinterBackendRejectedException>())
-            .Which.Should().Match<PrinterBackendRejectedException>(e =>
-                e.PartiallyApplied &&
-                e.Message.StartsWith("The nozzle target was applied, but the bed target was not.", StringComparison.Ordinal) &&
-                e.Message.Contains("Bed fault", StringComparison.Ordinal));
+        (await client.SetTemperaturesAsync(DeviceUrl, hotendTemp: 215, bedTemp: 60))
+            .Should().BeFalse("the nozzle G-code settles on acceptance, so whether it applied is unknown");
         handler.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void AcceptedHome_IsConfirmedOnlyByBusyThenQuiescentTelemetry_AndAFailureDropsIt()
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+
+        evidence.RecordHomeAccepted(origin, device, "xyz", evidence.CaptureGeneration(origin, device));
+        evidence.ObserveState(origin, device, "idle");
+        evidence.GetHomedAxes(origin, device).Should().BeNull("idle before any busy sample may predate G28");
+        evidence.ObserveState(origin, device, "busy");
+        evidence.GetHomedAxes(origin, device).Should().BeNull("G28 is still running");
+        evidence.ObserveState(origin, device, "finished");
+        evidence.GetHomedAxes(origin, device).Should().Be("xyz");
+
+        evidence.RecordHomeAccepted(origin, device, "z", evidence.CaptureGeneration(origin, device));
+        evidence.GetHomedAxes(origin, device).Should().Be("xy", "the re-homed axis is unconfirmed until its home completes");
+        evidence.ObserveState(origin, device, "busy");
+        evidence.ObserveState(origin, device, "error");
+        evidence.GetHomedAxes(origin, device).Should().BeNull("a home that fails drops all evidence");
     }
 
     [Fact]

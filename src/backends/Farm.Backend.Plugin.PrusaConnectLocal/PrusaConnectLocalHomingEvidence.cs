@@ -6,8 +6,11 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// In-memory homing evidence for Prusa Connect Local devices, which publish no homed-axes state.
 /// </summary>
 /// <remarks>
-/// An Accepted <c>core.command.home</c> sent by PrintFarmer is the only evidence: it records the
-/// axes it homed, for that device only, for at most <see cref="Lifetime"/>. Evidence is dropped
+/// An Accepted <c>core.command.home</c> sent by PrintFarmer is the only evidence. Acceptance arrives
+/// while G28 is still running, so the axes stay pending until telemetry shows the printer busy and then
+/// quiescent again; only then are they homed, for that device only, for at most <see cref="Lifetime"/>.
+/// A home that finishes between two telemetry samples is never confirmed and leaves jogging disabled.
+/// Evidence is dropped
 /// when the device disconnects or reconnects (any capability-epoch change, or no epoch at all), enters
 /// any state other than idle, ready, finished or stopped (a busy state is tolerated only while a motion
 /// command PrintFarmer sent is in flight or within <see cref="CommandGrace"/> of one), when a home is
@@ -44,8 +47,11 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
     public object? GetGeneration(Uri origin, Guid deviceId) =>
         _entries.TryGetValue(new DeviceKey(origin, deviceId), out Entry? entry) ? entry.Generation : null;
 
-    /// <summary>Records accepted axes only if no invalidation superseded the Home submission.</summary>
-    public void RecordHomed(Uri origin, Guid deviceId, string axes, object generation)
+    /// <summary>
+    /// Records the axes of an accepted Home as pending completion, only if no invalidation superseded
+    /// the submission. Re-homed axes lose any earlier evidence until the new home completes.
+    /// </summary>
+    public void RecordHomeAccepted(Uri origin, Guid deviceId, string axes, object generation)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
         var key = new DeviceKey(origin, deviceId);
@@ -110,18 +116,28 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
     {
         var key = new DeviceKey(origin, deviceId);
 
-        // A concurrent motion update can replace the entry between the read and the conditional
-        // removal, so re-decide against the current entry until it is kept or removed.
+        // A concurrent update can replace the entry between the read and the conditional write,
+        // so re-decide against the current entry until the write succeeds or nothing changes.
         while (_entries.TryGetValue(key, out Entry? entry))
         {
-            bool keep = mappedState switch
+            bool quiescent = mappedState is "idle" or "ready" or "finished" or "stopped";
+            bool explainedBusy = mappedState == "busy" && (entry.InFlightMotions > 0 ||
+                (entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace));
+            if (!quiescent && !explainedBusy)
             {
-                "idle" or "ready" or "finished" or "stopped" => true,
-                "busy" => entry.InFlightMotions > 0 ||
-                    (entry.LastMotionUtc is { } motion && timeProvider.GetUtcNow() - motion <= CommandGrace),
-                _ => false,
-            };
-            if (keep || _entries.TryRemove(new KeyValuePair<DeviceKey, Entry>(key, entry)))
+                if (_entries.TryRemove(new KeyValuePair<DeviceKey, Entry>(key, entry)))
+                {
+                    return;
+                }
+
+                continue;
+            }
+
+            Entry next = entry.PendingAxes is null ? entry
+                : explainedBusy ? entry with { PendingSawBusy = true }
+                : entry.PendingSawBusy ? entry.CompleteHome(timeProvider.GetUtcNow())
+                : entry;
+            if (next.Equals(entry) || _entries.TryUpdate(key, next, entry))
             {
                 return;
             }
@@ -147,22 +163,38 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
 
     private sealed record Entry(
         object Generation,
-        IReadOnlyDictionary<char, DateTimeOffset> HomedUtc,
+        Dictionary<char, DateTimeOffset> HomedUtc,
         DateTimeOffset? LastMotionUtc,
-        int InFlightMotions = 0)
+        int InFlightMotions = 0,
+        string? PendingAxes = null,
+        bool PendingSawBusy = false)
     {
         public static Entry Create() => new(new object(), new Dictionary<char, DateTimeOffset>(), null);
 
         public Entry Home(string axes, DateTimeOffset now)
         {
+            string accepted = string.Concat(axes.ToLowerInvariant().Where(Axes.Contains).Distinct());
             var homed = new Dictionary<char, DateTimeOffset>(HomedUtc);
-            foreach (char axis in axes.ToLowerInvariant().Where(Axes.Contains))
+            foreach (char axis in accepted)
+            {
+                homed.Remove(axis);
+            }
+
+            string pending = string.Concat(Axes.Where(axis => accepted.Contains(axis) || PendingAxes?.Contains(axis) == true));
+
+            // Homing moves the toolhead, so the busy state it causes is attributed to it.
+            return this with { HomedUtc = homed, LastMotionUtc = now, PendingAxes = pending, PendingSawBusy = false };
+        }
+
+        public Entry CompleteHome(DateTimeOffset now)
+        {
+            var homed = new Dictionary<char, DateTimeOffset>(HomedUtc);
+            foreach (char axis in PendingAxes ?? string.Empty)
             {
                 homed[axis] = now;
             }
 
-            // Homing moves the toolhead, so the busy state it causes is attributed to it.
-            return new Entry(Generation, homed, now, InFlightMotions);
+            return this with { HomedUtc = homed, PendingAxes = null, PendingSawBusy = false };
         }
     }
 }

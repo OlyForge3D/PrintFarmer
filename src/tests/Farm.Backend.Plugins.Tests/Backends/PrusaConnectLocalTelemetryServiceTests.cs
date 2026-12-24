@@ -439,7 +439,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
         PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
 
-        _homing.RecordHomed(origin!, device, "xyz", _homing.CaptureGeneration(origin!, device));
+        SeedHomed(origin!, device, "xyz");
 
         await WaitUntilAsync(() => _homing.GetHomedAxes(origin!, device) == null);
         _broadcasts.Should().OnlyContain(u => u.HomedAxes == string.Empty);
@@ -484,7 +484,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         cached.ForClientReplay().HomedAxes.Should().BeEmpty("the same cached observation may be replayed before another telemetry tick");
 
         _homing.Invalidate(origin, device);
-        _homing.RecordHomed(origin, device, "xyz", _homing.CaptureGeneration(origin, device));
+        SeedHomed(origin, device, "xyz");
         cached.ForClientReplay().HomedAxes.Should().BeEmpty("an old cached observation cannot attribute evidence from a new generation");
     }
 
@@ -496,9 +496,16 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         await StartAsync(FastTimings);
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.IsOnline));
         PrusaConnectLocalDeviceUrl.TryParse(printer.BackendUrl, out Uri? origin, out Guid device).Should().BeTrue();
-        _homing.RecordHomed(origin!, device, "XY", _homing.CaptureGeneration(origin!, device));
+        SeedHomed(origin!, device, "XY");
         await WaitUntilAsync(() => _broadcasts.Any(u => u.Id == printer.Id && u.HomedAxes == "xy"));
         return (printer, origin!, device);
+    }
+
+    private void SeedHomed(Uri origin, Guid device, string axes)
+    {
+        _homing.RecordHomeAccepted(origin, device, axes, _homing.CaptureGeneration(origin, device));
+        _homing.ObserveState(origin, device, "busy");
+        _homing.ObserveState(origin, device, "idle");
     }
 
     private PrinterStatusUpdate LastBroadcast(Printer printer) => _broadcasts.Last(u => u.Id == printer.Id);
