@@ -158,7 +158,8 @@
         "src/migrations/Farm.Slicer.Migrations.Sqlite/",
         "src/migrations/Farm.Slicer.Migrations.PostgreSQL/",
         "src/migrations/Farm.Slicer.Migrations.SqlServer/",
-        "src/tests/Farm.Testing.Shared/"
+        "src/tests/Farm.Testing.Shared/",
+        "src/api/Data/seed/"
       ],
       "defaultFilter": "Category!=DbHeavy&Category!=Docker",
       "shards": [
