@@ -28,6 +28,7 @@ files:
     path: "components/nozzles.yaml"
     # Held at the pre-#1834 hash (issue #4044). The current file uses nozzleType Diamond, which
     # older app code silently seeds as Brass, so it must not be offered to older deployments.
+    # Lift only once a version gate older clients respect exists (issue #4349).
     sha256: "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558"
   maintenance-tasks:
     path: "maintenance-tasks.yaml"

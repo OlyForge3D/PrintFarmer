@@ -1109,7 +1109,10 @@ main() {
     # integration tests (RouteTableSnapshotTests,
     # InternalDiscoveryEventsControllerTests, PrinterGroupsControllerTests,
     # CatalogUpdateControllerTests, etc.) stayed there.
-    test_names+=("Farm.Web.Api.Tests" "Farm.Slicer.Module.Tests" "Farm.Web.IntegrationTests" "Farm.Modules.Identity.Tests" "Farm.Modules.Inventory.Tests" "Farm.Modules.Administration.Tests")
+    # Farm.Infrastructure.Tests links src/api/Data/seed/** into its output and
+    # validates it (YamlSeedDataTests, CatalogManifestIntegrityTests; issue
+    # #4044), so a seed-only change must run it before merge.
+    test_names+=("Farm.Web.Api.Tests" "Farm.Slicer.Module.Tests" "Farm.Web.IntegrationTests" "Farm.Infrastructure.Tests" "Farm.Modules.Identity.Tests" "Farm.Modules.Inventory.Tests" "Farm.Modules.Administration.Tests")
     net_test_bucket_hit=1
   fi
   if (( has_infra )); then

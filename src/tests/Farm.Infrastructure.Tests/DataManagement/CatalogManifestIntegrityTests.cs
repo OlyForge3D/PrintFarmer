@@ -14,14 +14,18 @@ public class CatalogManifestIntegrityTests
     private const string SeedDirectory = "Data/seed";
 
     /// <summary>
-    /// Entries deliberately published at an older content hash. Each hold must name the hash it pins and
-    /// why releasing the current content is unsafe; remove the hold once that reason no longer applies.
+    /// Entries deliberately published at an older content hash. Each hold pins both the published hash and
+    /// the current content hash, so any edit to a held file fails until someone re-reviews the hold.
     /// </summary>
-    private static readonly Dictionary<string, string> HeldHashes = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, HeldEntry> HeldHashes = new(StringComparer.Ordinal)
     {
         // #4044: the current nozzles.yaml (from #1834) uses nozzleType Diamond. Pre-#1834 app code falls back
         // to Brass for unknown types, so offering it remotely would misclassify those nozzles as not hardened.
-        ["nozzles"] = "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558",
+        // Old clients ignore unknown manifest fields, so only lift this hold once #4349 provides a gate they
+        // respect, or support for pre-#1834 deployments is deliberately ended.
+        ["nozzles"] = new(
+            Published: "4e108150d612de27df0d5ee13a79d0fd2a9920c37224395624014d350e621558",
+            CurrentContent: "f6c76e69506e780dff4c311fa681934c59860df429ef4690530665728c3bc1b1"),
     };
 
     public static TheoryData<string> ManifestEntryKeys()
@@ -42,10 +46,10 @@ public class CatalogManifestIntegrityTests
         CatalogFileEntry entry = ReadManifest().Files[key];
         string actual = ComputeLfNormalizedSha256(Path.Join(SeedDirectory, entry.Path));
 
-        if (HeldHashes.TryGetValue(key, out string? heldHash))
+        if (HeldHashes.TryGetValue(key, out HeldEntry? held))
         {
-            entry.Sha256.Should().Be(heldHash, $"'{key}' is held; change its manifest hash only together with the hold");
-            actual.Should().NotBe(heldHash, $"'{key}' now matches its held hash, so remove the obsolete hold");
+            entry.Sha256.Should().Be(held.Published, $"'{key}' is held; change its manifest hash only together with the hold");
+            actual.Should().Be(held.CurrentContent, $"'{key}' ({entry.Path}) changed while held; re-review the hold before updating its pinned content hash");
             return;
         }
 
@@ -56,7 +60,10 @@ public class CatalogManifestIntegrityTests
     public void HeldHashes_ReferToManifestEntries()
     {
         ReadManifest().Files.Keys.Should().Contain(HeldHashes.Keys);
+        HeldHashes.Should().AllSatisfy(hold => hold.Value.CurrentContent.Should().NotBe(hold.Value.Published, $"'{hold.Key}' content matches its published hash, so remove the obsolete hold"));
     }
+
+    private sealed record HeldEntry(string Published, string CurrentContent);
 
     private static CatalogManifest ReadManifest()
     {
