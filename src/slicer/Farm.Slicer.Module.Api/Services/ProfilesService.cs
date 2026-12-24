@@ -1,4 +1,6 @@
 ﻿using System.Globalization;
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2718,25 +2720,15 @@ public class ProfilesService(
             throw new HttpRequestException("OrcaSlicer worker not found in registry");
         }
 
-        using HttpResponseMessage response = await httpClient.GetAsync(
-            $"{workerUrl}/api/profiles?view={ProfileHierarchyViews.MachineSummary}",
-            HttpCompletionOption.ResponseHeadersRead,
-            ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            string error = await response.Content.ReadAsStringAsync(ct);
-            throw new HttpRequestException($"Worker returned {(int)response.StatusCode}: {error}", null, response.StatusCode);
-        }
-
-        // Streams rather than buffering; a worker without view support returns the full
-        // hierarchy, which still deserializes into the summary shape (extra members ignored).
         MachineSummaryHierarchyDto? workerSummary;
-        await using (Stream body = await response.Content.ReadAsStreamAsync(ct))
+        try
         {
-            workerSummary = await JsonSerializer.DeserializeAsync<MachineSummaryHierarchyDto>(
-                body,
-                CaseInsensitiveJsonOptions,
-                ct);
+            workerSummary = await FetchWorkerMachineSummaryAsync(httpClient, workerUrl, ct);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient.Timeout elapsed while the worker was sending headers or body.
+            throw new HttpRequestException("OrcaSlicer worker timed out returning machine profiles", ex);
         }
 
         if (workerSummary is null)
@@ -2799,6 +2791,39 @@ public class ProfilesService(
         }
 
         return summary;
+    }
+
+    private static async Task<MachineSummaryHierarchyDto?> FetchWorkerMachineSummaryAsync(
+        HttpClient httpClient,
+        string workerUrl,
+        CancellationToken ct)
+    {
+        // Both responses are small and fully buffered, so HttpClient.Timeout bounds headers and body.
+        using HttpResponseMessage response = await httpClient.GetAsync($"{workerUrl}/api/profiles/machine-summary", ct);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+        {
+            await EnsureWorkerSuccessAsync(response, ct);
+            return await response.Content.ReadFromJsonAsync<MachineSummaryHierarchyDto>(CaseInsensitiveJsonOptions, ct);
+        }
+
+        // Workers predating issue #4334 lack the summary route; their flat machine list is grouped
+        // identically to their hierarchy and avoids transferring filament and process profiles.
+        using HttpResponseMessage legacy = await httpClient.GetAsync($"{workerUrl}/api/profiles/machine", ct);
+        await EnsureWorkerSuccessAsync(legacy, ct);
+        Dictionary<string, List<MachineProfileDto>>? machinesByManufacturer =
+            await legacy.Content.ReadFromJsonAsync<Dictionary<string, List<MachineProfileDto>>>(CaseInsensitiveJsonOptions, ct);
+        return machinesByManufacturer is null
+            ? null
+            : MachineSummaryHierarchyDto.FromMachines(machinesByManufacturer.Values.SelectMany(machines => machines));
+    }
+
+    private static async Task EnsureWorkerSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            string error = await response.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException($"Worker returned {(int)response.StatusCode}: {error}", null, response.StatusCode);
+        }
     }
 
     private async Task<(Dictionary<string, string> ManufacturerByAlias, HashSet<string> CatalogManufacturerNames)>

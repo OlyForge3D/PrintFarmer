@@ -1,4 +1,5 @@
 ﻿using Farm.Slicer.Module.Api.Controllers.Slicing;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -142,7 +143,7 @@ public class ProfilesControllerHierarchyCancellationTests
     [Theory]
     [InlineData("summary")]
     [InlineData("Machine-Summary")]
-    [InlineData("")]
+    [InlineData("FULL")]
     public async Task GetLibraryProfilesHierarchyAsync_UnknownView_ReturnsBadRequest(string view)
     {
         Mock<IProfilesService> profilesService = new(MockBehavior.Strict);
@@ -153,6 +154,49 @@ public class ProfilesControllerHierarchyCancellationTests
             .GetLibraryProfilesHierarchyAsync(httpClient, "all", view, CancellationToken.None);
 
         _ = Assert.IsType<BadRequestObjectResult>(result);
+    }
+
+    [Theory]
+    [InlineData("?scope=all&view=")]
+    [InlineData("?scope=all&view=%20%20")]
+    public async Task GetLibraryProfilesHierarchyAsync_BlankViewInQuery_ReturnsBadRequest(string query)
+    {
+        // MVC binds blank and whitespace-only query values to null, which must not read as omission.
+        Mock<IProfilesService> profilesService = new(MockBehavior.Strict);
+        Mock<ICatalogServiceAdapter> catalogService = new(MockBehavior.Strict);
+        using HttpClient httpClient = new();
+        ProfilesController controller = CreateController(profilesService, catalogService);
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { Request = { QueryString = new QueryString(query) } }
+        };
+
+        IActionResult result =
+            await controller.GetLibraryProfilesHierarchyAsync(httpClient, "all", null, CancellationToken.None);
+
+        _ = Assert.IsType<BadRequestObjectResult>(result);
+    }
+
+    [Fact]
+    public async Task GetLibraryProfilesHierarchyAsync_ViewOmitted_ReturnsFullHierarchy()
+    {
+        Mock<IProfilesService> profilesService = new(MockBehavior.Strict);
+        Mock<ICatalogServiceAdapter> catalogService = new(MockBehavior.Strict);
+        AllProfilesResponseDto hierarchy = new();
+        using HttpClient httpClient = new();
+        _ = profilesService
+            .Setup(s => s.GetCatalogAttributedWorkerHierarchyAsync(httpClient, "all", CancellationToken.None))
+            .ReturnsAsync(hierarchy);
+        ProfilesController controller = CreateController(profilesService, catalogService);
+        controller.ControllerContext = new ControllerContext
+        {
+            HttpContext = new DefaultHttpContext { Request = { QueryString = new QueryString("?scope=all") } }
+        };
+
+        IActionResult result =
+            await controller.GetLibraryProfilesHierarchyAsync(httpClient, "all", null, CancellationToken.None);
+
+        Assert.Same(hierarchy, Assert.IsType<OkObjectResult>(result).Value);
     }
 
     [Fact]

@@ -10,7 +10,8 @@ namespace Farm.OrcaSlicer.Worker.Tests;
 
 /// <summary>
 /// Issue #4334: the machine-summary view must mirror the full hierarchy's machine rows
-/// without loading filament, process, or machine-model profiles.
+/// without loading filament, process, or machine-model profiles. It is a separate route so older
+/// workers answer 404 rather than the full hierarchy.
 /// </summary>
 public sealed class ProfilesControllerMachineSummaryTests
 {
@@ -69,21 +70,6 @@ public sealed class ProfilesControllerMachineSummaryTests
         summary.ByHierarchy["Voron"].Models.Keys.Should().Equal("Voron 2.4", "Voron Trident");
     }
 
-    [Theory]
-    [InlineData("Machine-Summary")]
-    [InlineData("summary")]
-    public async Task UnknownView_ReturnsBadRequest_WithoutLoadingProfiles(string view)
-    {
-        var service = new RecordingProfilesService(Machines, allowNonMachineLoads: false);
-        var controller = new ProfilesController(service, NullLogger<ProfilesController>.Instance);
-
-        ActionResult<AllProfilesResponseDto> response =
-            await controller.GetAllProfilesAsync(null, view, CancellationToken.None);
-
-        response.Result.Should().BeOfType<BadRequestObjectResult>();
-        service.MachineLoads.Should().Be(0);
-    }
-
     private static async Task<AllProfilesResponseDto> GetFullAsync(string? manufacturer)
     {
         var controller = new ProfilesController(
@@ -91,7 +77,7 @@ public sealed class ProfilesControllerMachineSummaryTests
             NullLogger<ProfilesController>.Instance);
 
         ActionResult<AllProfilesResponseDto> response =
-            await controller.GetAllProfilesAsync(manufacturer, ProfileHierarchyViews.Full, CancellationToken.None);
+            await controller.GetAllProfilesAsync(manufacturer, CancellationToken.None);
 
         return response.Result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeOfType<AllProfilesResponseDto>().Subject;
@@ -103,10 +89,9 @@ public sealed class ProfilesControllerMachineSummaryTests
     {
         var controller = new ProfilesController(service, NullLogger<ProfilesController>.Instance);
 
-        ActionResult<AllProfilesResponseDto> response = await controller.GetAllProfilesAsync(
-            manufacturer,
-            ProfileHierarchyViews.MachineSummary,
-            CancellationToken.None);
+        ActionResult<MachineSummaryHierarchyDto> response =
+            await controller.GetMachineSummaryAsync(manufacturer, CancellationToken.None);
+
 
         return response.Result.Should().BeOfType<OkObjectResult>().Subject.Value
             .Should().BeOfType<MachineSummaryHierarchyDto>().Subject;
@@ -116,8 +101,6 @@ public sealed class ProfilesControllerMachineSummaryTests
         IList<MachineProfileDto> machines,
         bool allowNonMachineLoads) : ISlicerProfilesService
     {
-        public int MachineLoads { get; private set; }
-
         public int NonMachineLoads { get; private set; }
 
         public Task<IList<MachineModelProfileDto>> ListAvailableMachineModelProfilesAsync(
@@ -126,10 +109,7 @@ public sealed class ProfilesControllerMachineSummaryTests
 
         public Task<IList<MachineProfileDto>> ListAvailableMachineProfilesAsync(
             CancellationToken ct = default)
-        {
-            MachineLoads++;
-            return Task.FromResult<IList<MachineProfileDto>>(machines.ToList());
-        }
+            => Task.FromResult<IList<MachineProfileDto>>(machines.ToList());
 
         public Task<IList<FilamentProfileDto>> ListAvailableFilamentProfilesAsync(
             CancellationToken ct = default) =>
