@@ -332,6 +332,25 @@ public sealed class DatabaseMigrationTests
             new Printer { Id = importedId, Name = "Imported", ServerUrl = "http://imported.invalid", IsEnabled = true, IsAvailable = false, Manufacturer = manufacturer, Model = model },
             new Printer { Id = outOfServiceId, Name = "Out of service", ServerUrl = "http://oos.invalid", IsEnabled = false, IsAvailable = false, Manufacturer = manufacturer, Model = model },
             new Printer { Id = availableId, Name = "Available", ServerUrl = "http://available.invalid", IsEnabled = true, IsAvailable = true, Manufacturer = manufacturer, Model = model });
+        DateTime acknowledgedAt = DateTime.UtcNow;
+        context.PrinterDispatchStates.AddRange(
+            new PrinterDispatchState
+            {
+                PrinterId = importedId,
+                AutoDispatchState = AutoDispatchState.Ready,
+                BedPreConfirmed = true,
+                AcknowledgedJobId = Guid.NewGuid(),
+                AcknowledgedAtUtc = acknowledgedAt,
+                AcknowledgedPrinterConfigRevision = 1,
+            },
+            new PrinterDispatchState
+            {
+                PrinterId = availableId,
+                AutoDispatchState = AutoDispatchState.Ready,
+                BedPreConfirmed = true,
+                AcknowledgedJobId = Guid.NewGuid(),
+                AcknowledgedAtUtc = acknowledgedAt,
+            });
         _ = await context.SaveChangesAsync();
 
         await migrator.MigrateAsync();
@@ -346,6 +365,22 @@ public sealed class DatabaseMigrationTests
         printers[outOfServiceId].Revision.Should().Be(1);
         printers[availableId].IsAvailable.Should().BeTrue();
         printers[availableId].Revision.Should().Be(1);
+
+        // Confirmations recorded while the printer could not dispatch must not start a print after repair.
+        PrinterDispatchState repairedState = await context.PrinterDispatchStates.AsNoTracking()
+            .SingleAsync(state => state.PrinterId == importedId);
+        repairedState.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        repairedState.BedPreConfirmed.Should().BeFalse();
+        repairedState.AcknowledgedJobId.Should().BeNull();
+        repairedState.AcknowledgedAtUtc.Should().BeNull();
+        repairedState.AcknowledgedPrinterConfigRevision.Should().BeNull();
+        repairedState.Revision.Should().Be(2);
+        PrinterDispatchState untouchedState = await context.PrinterDispatchStates.AsNoTracking()
+            .SingleAsync(state => state.PrinterId == availableId);
+        untouchedState.AutoDispatchState.Should().Be(AutoDispatchState.Ready);
+        untouchedState.BedPreConfirmed.Should().BeTrue();
+        untouchedState.AcknowledgedJobId.Should().NotBeNull();
+        untouchedState.Revision.Should().Be(1);
     }
 
     [Fact]
