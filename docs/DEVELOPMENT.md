@@ -442,6 +442,12 @@ cd ./src/Web/ReactApp
 npm test
 ```
 
+The Vite dev and preview servers listen on loopback (`localhost`) only. To
+reach them from another device, opt in explicitly with
+`PRINTFARMER_DEV_HOST=0.0.0.0 npm run dev` (or `npm run dev -- --host`).
+`scripts/start-all-local.sh` sets this opt-in because it serves the LAN.
+Only widen the bind on a trusted network.
+
 ### With Hot Reload
 
 ```bash
