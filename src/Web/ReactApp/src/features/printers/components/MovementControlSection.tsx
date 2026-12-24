@@ -1,7 +1,8 @@
 import { PrinterCoordinateRow } from '@/features/printers/components/PrinterCoordinateRow';
 import { PrinterMotionHelp, PrinterMotionHelpTip } from '@/features/printers/components/PrinterControlsMode';
 import { MotionControlButton } from '@/features/printers/components/MotionControlButton';
-import { ControlPadButton, MoveDistanceSlider } from '@/common/components/ui';
+import { useId, type ComponentProps } from 'react';
+import { ControlPadButton, MoveDistanceSlider, Tooltip } from '@/common/components/ui';
 import type { MoveRequest, PrinterBackend, PrinterMovementSupportStatus } from '@/types/api';
 import {
   HomeIcon,
@@ -40,6 +41,8 @@ interface MovementControlSectionProps {
   movementUnavailable?: boolean;
   movementSupportStatus?: PrinterMovementSupportStatus;
   backend?: PrinterBackend;
+  /** Jog is gated on a confirmed Home (Prusa Connect Local); explain an unhomed, otherwise jog-ready pad. */
+  homingConfirmationRequired?: boolean;
   canMove: boolean;
   relativeAxes?: readonly string[];
   canHomeAll?: boolean;
@@ -67,6 +70,31 @@ interface MovementControlSectionProps {
   rightContent?: React.ReactNode;
 }
 
+const HOME_TO_JOG_HINT = 'Home again to enable jog';
+
+interface JogButtonProps extends ComponentProps<typeof MotionControlButton> {
+  /** Wrap in the homing tooltip slot so the tree stays stable as homing is confirmed. */
+  homingConfirmationRequired: boolean;
+  awaitingHome: boolean;
+}
+
+function JogButton({ homingConfirmationRequired, awaitingHome, className, ...props }: JogButtonProps) {
+  const descriptionId = useId();
+  if (!homingConfirmationRequired) return <MotionControlButton className={className} {...props} />;
+  return (
+    <Tooltip content={awaitingHome ? HOME_TO_JOG_HINT : null} ariaMode="hidden" touchTarget delay={400}>
+      <MotionControlButton
+        {...props}
+        // Natively disabled buttons get no focus or hover, so keep this one reachable to explain itself.
+        explainedDisabled={awaitingHome}
+        aria-describedby={awaitingHome ? descriptionId : undefined}
+        className={`${className ?? ''} data-[pf-disabled-explained]:hover:bg-pf-bg-2! data-[pf-disabled-explained]:hover:border-pf-border-light!`}
+      />
+      {awaitingHome && <span id={descriptionId} className="sr-only">{HOME_TO_JOG_HINT}</span>}
+    </Tooltip>
+  );
+}
+
 export function MovementControlSection({
   layout = 'card',
   moveX,
@@ -83,6 +111,7 @@ export function MovementControlSection({
   movementUnavailable,
   movementSupportStatus,
   backend,
+  homingConfirmationRequired = false,
   canMove,
   relativeAxes,
   canHomeAll = canMove,
@@ -116,6 +145,16 @@ export function MovementControlSection({
   const canJogX = isXHomed && (relativeAxes?.includes('x') ?? true);
   const canJogY = isYHomed && (relativeAxes?.includes('y') ?? true);
   const canJogZ = isZHomed && (relativeAxes?.includes('z') ?? true);
+  // Only the missing Home blocks this axis: every other gate is open and Home can be sent.
+  const awaitsHome = (axis: 'x' | 'y' | 'z', homed: boolean, homeAvailable: boolean) =>
+    homingConfirmationRequired && !movementActionPending && canMove
+      && (relativeAxes?.includes(axis) ?? true) && !homed && homeAvailable;
+  const jogHint = {
+    homingConfirmationRequired,
+    x: awaitsHome('x', isXHomed, canHomeAll || canHomeXY),
+    y: awaitsHome('y', isYHomed, canHomeAll || canHomeXY),
+    z: awaitsHome('z', isZHomed, canHomeAll || canHomeZ),
+  };
 
   return (
     <div className={layout === 'sidebar' ? undefined : 'mb-2'}>
@@ -141,14 +180,16 @@ export function MovementControlSection({
               >
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.y}
                 disabled={movementActionPending || !canMove || !canJogY}
                 onClick={() => onMove('Y', step)}
                 aria-label="Jog Y positive"
                 padSize="small"
               >
                 {layout === 'sidebar' ? <ArrowUpIcon className="h-4 w-4" /> : '▲'}
-              </MotionControlButton>
+              </JogButton>
               <ControlPadButton
                 disabled={!canDisableMotors}
                 onClick={onDisableMotors}
@@ -159,14 +200,16 @@ export function MovementControlSection({
               </ControlPadButton>
 
               {/* Middle row */}
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.x}
                 disabled={movementActionPending || !canMove || !canJogX}
                 onClick={() => onMove('X', -step)}
                 aria-label="Jog X negative"
                 padSize="small"
               >
                 {layout === 'sidebar' ? <ArrowLeftIcon className="h-4 w-4" /> : '◀'}
-              </MotionControlButton>
+              </JogButton>
               <MotionControlButton
                 disabled={movementActionPending || !canHomeXY}
                 onClick={() => onHome('xy')}
@@ -177,38 +220,44 @@ export function MovementControlSection({
               >
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.x}
                 disabled={movementActionPending || !canMove || !canJogX}
                 onClick={() => onMove('X', step)}
                 aria-label="Jog X positive"
                 padSize="small"
               >
                 {layout === 'sidebar' ? <ArrowRightIcon className="h-4 w-4" /> : '▶'}
-              </MotionControlButton>
+              </JogButton>
 
               {/* Bottom row */}
               <div></div>
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.y}
                 disabled={movementActionPending || !canMove || !canJogY}
                 onClick={() => onMove('Y', -step)}
                 aria-label="Jog Y negative"
                 padSize="small"
               >
                 {layout === 'sidebar' ? <ArrowDownIcon className="h-4 w-4" /> : '▼'}
-              </MotionControlButton>
+              </JogButton>
               <div></div>
             </div>
 
             {/* Z Pad */}
             <div className="flex flex-col gap-1 w-fit">
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.z}
                 disabled={movementActionPending || !canMove || !canJogZ}
                 onClick={() => onMove('Z', step)}
                 aria-label="Jog Z positive"
                 padSize="small"
               >
                 Z+
-              </MotionControlButton>
+              </JogButton>
               <MotionControlButton
                 disabled={movementActionPending || !canHomeZ}
                 onClick={() => onHome('z')}
@@ -219,14 +268,16 @@ export function MovementControlSection({
               >
                 <HomeIcon className="h-4 w-4" />
               </MotionControlButton>
-              <MotionControlButton
+              <JogButton
+                homingConfirmationRequired={jogHint.homingConfirmationRequired}
+                awaitingHome={jogHint.z}
                 disabled={movementActionPending || !canMove || !canJogZ}
                 onClick={() => onMove('Z', -step)}
                 aria-label="Jog Z negative"
                 padSize="small"
               >
                 Z-
-              </MotionControlButton>
+              </JogButton>
             </div>
 
             {/* Extrude Pad */}

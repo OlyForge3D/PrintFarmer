@@ -94,8 +94,9 @@ export function usePrinterControls(
   const canDisableMotorsNow = !motion.blocked && backendCapabilities?.supportsDisableMotors !== false && canDisableMotors(eligibility);
   const canExtrudeNow = isOnline && isEnabled && !isPrinting && !isShutdown && backendCapabilities?.supportsExtrusion === true;
 
+  const isPrusaConnectLocal = (printer?.backend as string | undefined) === PRUSA_CONNECT_LOCAL_BACKEND;
   // PCL heater verbs are discovered per device, so they stay disabled while capabilities load or fail.
-  const heatersRequireDiscovery = (printer?.backend as string | undefined) === PRUSA_CONNECT_LOCAL_BACKEND;
+  const heatersRequireDiscovery = isPrusaConnectLocal;
   const heaterSupported = (flag?: boolean) => heatersRequireDiscovery ? flag === true : flag !== false;
   const supportsHotendTemperature = heaterSupported(backendCapabilities?.supportsHotendTemperature);
   const supportsBedTemperature = heaterSupported(backendCapabilities?.supportsBedTemperature);
@@ -275,6 +276,8 @@ export function usePrinterControls(
       movementUnavailable: backendCapabilities?.supportsRelativeMovement === false && !supportsHome,
       movementSupportStatus: supportsHome ? 'Supported' as const : backendCapabilities?.movementSupportStatus,
       backend: backendCapabilities?.backend,
+      // PCL publishes no homed-axes telemetry; jog waits for a Home that PrintFarmer saw complete.
+      homingConfirmationRequired: isPrusaConnectLocal,
       canMove: canMoveNow,
       relativeAxes,
       canHomeAll, canHomeXY, canHomeZ,
