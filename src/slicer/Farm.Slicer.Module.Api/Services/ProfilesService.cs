@@ -923,9 +923,9 @@ public class ProfilesService(
     }
 
     /// <summary>
-    /// Persists a machine profile to the database. Returns true if imported, false if skipped (duplicate).
+    /// Persists a machine profile to the database and reports whether it was created, linked, or skipped.
     /// </summary>
-    private async Task<bool> PersistMachineProfileAsync(
+    private async Task<SelectiveProfileImportOutcome> PersistMachineProfileAsync(
         MachineProfileDto machineProfile,
         string manufacturerName,
         string modelDisplayName,
@@ -941,6 +941,16 @@ public class ProfilesService(
         if (checkDuplicates)
         {
             MachineProfile? existingProfile = await _machineProfileRepo.GetByHashAsync(profileHash, ct);
+            if (existingProfile is null || !existingProfile.IsSystem || existingProfile.SlicerType != SlicerType.OrcaSlicer)
+            {
+                // System machine names are unique too, and the same worker profile can be stored
+                // with a different hash (e.g. seeded from another serialization). Treat that row as
+                // the duplicate instead of letting the insert violate the unowned name index (#3839).
+                existingProfile = string.IsNullOrEmpty(machineProfile.Name)
+                    ? null
+                    : await _machineProfileRepo.GetUnownedByNameAsync(machineProfile.Name, SlicerType.OrcaSlicer, ct);
+            }
+
             if (existingProfile != null && existingProfile.IsSystem && existingProfile.SlicerType == SlicerType.OrcaSlicer)
             {
                 // If the existing profile doesn't have a PrinterModelId but we have one, update it
@@ -951,10 +961,12 @@ public class ProfilesService(
                     existingProfile.UpdatedAt = DateTime.UtcNow;
                     await _machineProfileRepo.UpdateAsync(existingProfile, ct);
                     _logger.LogDebug("Updated existing machine profile '{ExistingProfileName}' with PrinterModelId {PrinterModelId}", existingProfile.Name, printerModelId);
-                    return true; // Treated as imported since we updated the link
+                    return SelectiveProfileImportOutcome.LinkedToModel;
                 }
 
-                return false; // Skipped - already linked or no model to link
+                return printerModelId.HasValue && existingProfile.PrinterModelId != printerModelId
+                    ? SelectiveProfileImportOutcome.OwnedByOtherModel
+                    : SelectiveProfileImportOutcome.AlreadyImported;
             }
         }
 
@@ -979,13 +991,13 @@ public class ProfilesService(
         };
 
         await _machineProfileRepo.AddAsync(systemProfile, ct);
-        return true; // Imported
+        return SelectiveProfileImportOutcome.Created;
     }
 
     /// <summary>
-    /// Persists a filament profile to the database. Returns true if imported, false if skipped (duplicate).
+    /// Persists a filament profile to the database and reports whether it was created or skipped.
     /// </summary>
-    private async Task<bool> PersistFilamentProfileAsync(
+    private async Task<SelectiveProfileImportOutcome> PersistFilamentProfileAsync(
         FilamentProfileDto filamentProfile,
         string manufacturerName,
         string modelDisplayName,
@@ -1001,7 +1013,7 @@ public class ProfilesService(
             FilamentProfile? existingProfile = await _filamentProfileRepo.GetByHashAsync(profileHash, ct);
             if (existingProfile != null && existingProfile.IsSystem && existingProfile.SlicerType == SlicerType.OrcaSlicer)
             {
-                return false; // Skipped
+                return SelectiveProfileImportOutcome.AlreadyImported;
             }
         }
 
@@ -1034,13 +1046,13 @@ public class ProfilesService(
         };
 
         await _filamentProfileRepo.AddAsync(systemProfile, ct);
-        return true; // Imported
+        return SelectiveProfileImportOutcome.Created;
     }
 
     /// <summary>
-    /// Persists a process profile to the database. Returns true if imported, false if skipped (duplicate).
+    /// Persists a process profile to the database and reports whether it was created or skipped.
     /// </summary>
-    private async Task<bool> PersistProcessProfileAsync(
+    private async Task<SelectiveProfileImportOutcome> PersistProcessProfileAsync(
         ProcessProfileDto processProfile,
         string modelDisplayName,
         Guid? printerModelId,
@@ -1056,7 +1068,9 @@ public class ProfilesService(
             ProcessProfile? existingProfile = await _processProfileRepo.GetByHashAsync(profileHash, ct);
             if (existingProfile != null && existingProfile.IsSystem && existingProfile.SlicerType == SlicerType.OrcaSlicer)
             {
-                return false; // Skipped
+                return printerModelId.HasValue && existingProfile.PrinterModelId.HasValue && existingProfile.PrinterModelId != printerModelId
+                    ? SelectiveProfileImportOutcome.OwnedByOtherModel
+                    : SelectiveProfileImportOutcome.AlreadyImported;
             }
         }
 
@@ -1089,7 +1103,7 @@ public class ProfilesService(
         };
 
         await _processProfileRepo.AddAsync(systemProfile, ct);
-        return true; // Imported
+        return SelectiveProfileImportOutcome.Created;
     }
 
     /// <summary>
@@ -1366,6 +1380,33 @@ public class ProfilesService(
                 return compatiblePrinters.Any(aliasMatchedMachineNames.Contains);
             }
 
+            void Record(string profileType, string? profileName, SelectiveProfileImportOutcome outcome)
+            {
+                SelectiveProfileImportOutcomeDto entry = new()
+                {
+                    ProfileType = profileType,
+                    ProfileName = profileName ?? string.Empty,
+                    Outcome = outcome,
+                };
+                result.Outcomes.Add(entry);
+                if (!entry.Imported)
+                {
+                    result.Skipped++;
+                }
+                else if (profileType == "machine")
+                {
+                    result.MachineProfilesImported++;
+                }
+                else if (profileType == "process")
+                {
+                    result.ProcessProfilesImported++;
+                }
+                else
+                {
+                    result.FilamentProfilesImported++;
+                }
+            }
+
             // Sort model groups too: worker dictionary enumeration order must not decide which
             // conflicting profile wins inside a manufacturer bucket.
             foreach ((string bucketKey, PrinterModelProfilesDto? modelProfiles) in manufacturerBuckets
@@ -1399,7 +1440,7 @@ public class ProfilesService(
                         if (!aliasMatchedMachineNames.Contains(machineProfile.Name ?? string.Empty))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping selected machine profile '{MachineProfileName}' because it does not match a configured OrcaSlicer alias", machineProfile.Name);
-                            result.Skipped++;
+                            Record("machine", machineProfile.Name, SelectiveProfileImportOutcome.NotAliasMatched);
 
                             continue;
                         }
@@ -1408,31 +1449,24 @@ public class ProfilesService(
                         if (importedMachineNames.Contains(machineIdentity))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping duplicate machine profile '{MachineProfileName}' from bucket '{BucketKey}' and model '{ModelDisplayName}'", machineProfile.Name, bucketKey, modelDisplayName);
-                            result.Skipped++;
+                            Record("machine", machineProfile.Name, SelectiveProfileImportOutcome.DuplicateInRequest);
                             continue;
                         }
 
                         try
                         {
-                            bool imported = await PersistMachineProfileAsync(
+                            SelectiveProfileImportOutcome outcome = await PersistMachineProfileAsync(
                                 machineProfile, request.ManufacturerName, modelDisplayName,
                                 printerModelId, orcaVersion, checkDuplicates: true, ct,
                                 attributeToCatalogManufacturer);
 
                             importedMachineNames.Add(machineIdentity);
-                            if (imported)
-                            {
-                                result.MachineProfilesImported++;
-                            }
-                            else
-                            {
-                                result.Skipped++;
-                            }
+                            Record("machine", machineProfile.Name, outcome);
                         }
                         catch (Exception ex)
                         {
                             _logger.LogWarning("[ImportSelectedProfilesForModel] Failed to import machine profile '{MachineProfileName}': {ExMessage}", machineProfile.Name, ex.Message);
-                            result.Skipped++;
+                            Record("machine", machineProfile.Name, SelectiveProfileImportOutcome.PersistenceFailed);
                         }
                     }
                 }
@@ -1450,7 +1484,7 @@ public class ProfilesService(
                         if (!IsCompatibleWithAliasMatchedMachine(filamentProfile.CompatiblePrinters, aliasMatchedMachineNames))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping selected filament profile '{FilamentProfileName}' because it is not compatible with an alias-matched machine", filamentProfile.Name);
-                            result.Skipped++;
+                            Record("filament", filamentProfile.Name, SelectiveProfileImportOutcome.IncompatibleWithModel);
 
                             continue;
                         }
@@ -1459,30 +1493,23 @@ public class ProfilesService(
                         if (importedFilamentIdentities.Contains(filamentIdentity))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping duplicate filament profile '{FilamentProfileName}' with material '{Material}' from bucket '{BucketKey}' and model '{ModelDisplayName}'", filamentProfile.Name, filamentProfile.Material, bucketKey, modelDisplayName);
-                            result.Skipped++;
+                            Record("filament", filamentProfile.Name, SelectiveProfileImportOutcome.DuplicateInRequest);
                             continue;
                         }
 
                         try
                         {
-                            bool imported = await PersistFilamentProfileAsync(
+                            SelectiveProfileImportOutcome outcome = await PersistFilamentProfileAsync(
                                 filamentProfile, request.ManufacturerName, modelDisplayName,
                                 orcaVersion, checkDuplicates: true, ct);
 
                             importedFilamentIdentities.Add(filamentIdentity);
-                            if (imported)
-                            {
-                                result.FilamentProfilesImported++;
-                            }
-                            else
-                            {
-                                result.Skipped++;
-                            }
+                            Record("filament", filamentProfile.Name, outcome);
                         }
                         catch (Exception ex)
                         {
                             _logger.LogWarning("[ImportSelectedProfilesForModel] Failed to import filament profile '{FilamentProfileName}': {ExMessage}", filamentProfile.Name, ex.Message);
-                            result.Skipped++;
+                            Record("filament", filamentProfile.Name, SelectiveProfileImportOutcome.PersistenceFailed);
                         }
                     }
                 }
@@ -1500,7 +1527,7 @@ public class ProfilesService(
                         if (!IsCompatibleWithAliasMatchedMachine(processProfile.CompatiblePrinters, aliasMatchedMachineNames))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping selected process profile '{ProcessProfileName}' because it is not compatible with an alias-matched machine", processProfile.Name);
-                            result.Skipped++;
+                            Record("process", processProfile.Name, SelectiveProfileImportOutcome.IncompatibleWithModel);
 
                             continue;
                         }
@@ -1509,32 +1536,29 @@ public class ProfilesService(
                         if (importedProcessIdentities.Contains(processIdentity))
                         {
                             _logger.LogDebug("[ImportSelectedProfilesForModel] Skipping duplicate process profile '{ProcessProfileName}' from bucket '{BucketKey}' and model '{ModelDisplayName}'", processProfile.Name, bucketKey, modelDisplayName);
-                            result.Skipped++;
+                            Record("process", processProfile.Name, SelectiveProfileImportOutcome.DuplicateInRequest);
                             continue;
                         }
 
                         try
                         {
-                            bool imported = await PersistProcessProfileAsync(
+                            SelectiveProfileImportOutcome outcome = await PersistProcessProfileAsync(
                                 processProfile, modelDisplayName, printerModelId,
                                 orcaVersion, checkDuplicates: true, ct);
 
-                            if (imported)
+                            if (outcome == SelectiveProfileImportOutcome.Created)
                             {
                                 // A matching hash can belong to another printer model; only claim
                                 // this model-scoped identity after this candidate is imported.
                                 importedProcessIdentities.Add(processIdentity);
-                                result.ProcessProfilesImported++;
                             }
-                            else
-                            {
-                                result.Skipped++;
-                            }
+
+                            Record("process", processProfile.Name, outcome);
                         }
                         catch (Exception ex)
                         {
                             _logger.LogWarning("[ImportSelectedProfilesForModel] Failed to import process profile '{ProcessProfileName}': {ExMessage}", processProfile.Name, ex.Message);
-                            result.Skipped++;
+                            Record("process", processProfile.Name, SelectiveProfileImportOutcome.PersistenceFailed);
                         }
                     }
                 }
