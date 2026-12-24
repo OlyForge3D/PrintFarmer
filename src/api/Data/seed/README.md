@@ -116,8 +116,7 @@ All YAML files use camelCase for property names and follow these conventions:
 ## Catalog Manifests
 
 Remote catalog updates (`CatalogUpdateService`) compare the remote manifest with the local one
-and download a seed file when its `sha256` changes. If the local manifest is missing or
-unreadable, every remote entry is downloaded. Each hash is the SHA-256 of the file after
+and download a seed file when its `sha256` changes. Each hash is the SHA-256 of the file after
 normalizing CRLF to LF:
 
 ```bash
@@ -148,8 +147,14 @@ legacy nozzles or printer-models files use enum values (`nozzleType`, `motionTyp
 read the manifests from `main`, so `catalog-manifest.v2.yaml` is only available once this
 change is released there; until then, update checks on newer builds report that the remote
 manifest could not be fetched. A custom `CatalogUpdate:GitHubBaseUrl` mirror must publish
-`catalog-manifest.v2.yaml` too. A persisted custom `SeedData:Path` without that file reports
-every file as new once after upgrading, and applying the update overwrites local edits there.
+`catalog-manifest.v2.yaml` too.
+
+A seed directory persisted from an older app version has only `catalog-manifest.yaml`. Until a
+v2 update is applied there, it serves as the local comparison baseline, and an update replaces a
+file only if the file is absent, already matches the published content, or still matches the hash
+that baseline recorded for it. Locally edited files and files the baseline does not list are kept,
+and applying the update saves `catalog-manifest.v2.yaml` as the new baseline (issue #4363). With
+no readable local manifest at all, the same rule applies, so only absent files are downloaded.
 
 ## Customization
 
