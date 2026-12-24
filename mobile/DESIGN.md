@@ -64,6 +64,11 @@ roles are not interchangeable: `pfErrorFill` and `pfWarningFill` are distinct
 from their adaptive foregrounds. Additional hardware, maintenance, assigned
 and temperature roles are defined in `ThemeColors.swift`.
 
+`pfActionTint` (#047857 light, #6ee7b7 dark) tints actions, picker values
+and their icons on list and form rows, where the #10b981 accent is too light
+for text on white. In light appearance it measures 5.48:1 on white rows.
+Remember Code uses it for its actions and pickers.
+
 Light, dark and system appearance are first-class. Check contrast in each
 relevant appearance; a named color does not prove a given pairing passes.
 Always pair status color with meaningful text or another non-color cue.

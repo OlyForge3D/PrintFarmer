@@ -42,8 +42,6 @@ struct UnknownBarcodeView: View {
     @State private var densityGPerCm3: Double = SpoolmanFilamentRequest.defaultDensityGramsPerCubicCentimeter
     @State private var diameterMm: Double = SpoolmanFilamentRequest.defaultDiameterMillimeters
 
-    private let selectionTint = Color.adaptive(light: "#047857", dark: "#6ee7b7")
-
     private var totalWeightMessage: String? { FilamentEntryRules.totalWeightMessage(for: totalWeightG) }
 
     private var spoolWeightMessage: String? { FilamentEntryRules.spoolWeightMessage(for: spoolWeightG) }
@@ -111,7 +109,7 @@ struct UnknownBarcodeView: View {
                             isLoading = true
                             Task { await loadReferenceData() }
                         }
-                        .tint(selectionTint)
+                        .tint(Color.pfActionTint)
                         .disabled(isLoading || isSaving)
                         .accessibilityIdentifier("mapBarcode.retryLoad")
                     }
@@ -125,7 +123,7 @@ struct UnknownBarcodeView: View {
                             .accessibilityIdentifier("mapBarcode.error")
                         if outcomeUncertain {
                             Button("Done") { dismiss() }
-                                .tint(selectionTint)
+                                .tint(Color.pfActionTint)
                                 .accessibilityIdentifier("mapBarcode.uncertainDone")
                         } else if let failedSelection, !showCreateForm {
                             Button {
@@ -133,8 +131,8 @@ struct UnknownBarcodeView: View {
                             } label: {
                                 Label("Retry", systemImage: "arrow.clockwise")
                             }
-                            .tint(selectionTint)
-                            .listItemTint(selectionTint)
+                            .tint(Color.pfActionTint)
+                            .listItemTint(Color.pfActionTint)
                             .disabled(isSaving)
                             .accessibilityLabel("Retry adding spool")
                             .accessibilityIdentifier("mapBarcode.retry")
@@ -164,8 +162,8 @@ struct UnknownBarcodeView: View {
                                 Label("Create New Filament", systemImage: "plus.circle")
                             }
                         }
-                        .tint(selectionTint)
-                        .listItemTint(selectionTint)
+                        .tint(Color.pfActionTint)
+                        .listItemTint(Color.pfActionTint)
                         .accessibilityLabel("Create new filament for barcode")
                         .accessibilityIdentifier("mapBarcode.showCreate")
                     }
@@ -185,7 +183,7 @@ struct UnknownBarcodeView: View {
                             } label: {
                                 DynamicTypeText(text: "Material")
                             }
-                            .tint(selectionTint)
+                            .tint(Color.pfActionTint)
                             .accessibilityLabel("Material")
                             .accessibilityValue(selection.material?.label ?? "Select…")
                             .accessibilityIdentifier("mapBarcode.selectMaterial")
@@ -197,7 +195,7 @@ struct UnknownBarcodeView: View {
                             } label: {
                                 DynamicTypeText(text: "Vendor")
                             }
-                            .tint(selectionTint)
+                            .tint(Color.pfActionTint)
                             .accessibilityLabel("Vendor")
                             .accessibilityValue(selection.vendor?.label ?? "Select…")
                             .disabled(selection.material == nil)
@@ -210,7 +208,7 @@ struct UnknownBarcodeView: View {
                             } label: {
                                 DynamicTypeText(text: "Filament name")
                             }
-                            .tint(selectionTint)
+                            .tint(Color.pfActionTint)
                             .accessibilityLabel("Filament name")
                             .accessibilityValue(selection.selectedFilament.map(filamentChoiceTitle) ?? "Select…")
                             .disabled(selection.vendor == nil)
@@ -221,8 +219,8 @@ struct UnknownBarcodeView: View {
                                 } label: {
                                     Label("Add Spool", systemImage: "plus.circle")
                                 }
-                                .tint(selectionTint)
-                                .listItemTint(selectionTint)
+                                .tint(Color.pfActionTint)
+                                .listItemTint(Color.pfActionTint)
                                 .disabled(isSaving)
                                 .accessibilityLabel("\(remembersCode ? "Add spool of" : "Import spool of") \(filament.name ?? "filament #\(filament.id)")")
                                 .accessibilityIdentifier("mapBarcode.addSpool")
@@ -298,7 +296,7 @@ struct UnknownBarcodeView: View {
                         Text(material.name).tag(material.name)
                     }
                 }
-                .tint(selectionTint)
+                .tint(Color.pfActionTint)
                 .onChange(of: selectedMaterial) { _, newMaterial in
                     applyMaterialDensity(for: newMaterial)
                 }
@@ -318,7 +316,7 @@ struct UnknownBarcodeView: View {
                         Text(vendor.name).tag(Optional(vendor.id))
                     }
                 }
-                .tint(selectionTint)
+                .tint(Color.pfActionTint)
                 .disabled(isNewFilamentLocked)
             }
 
@@ -393,8 +391,8 @@ struct UnknownBarcodeView: View {
                     Label(createButtonTitle, systemImage: "checkmark.circle")
                 }
             }
-            .tint(selectionTint)
-            .listItemTint(selectionTint)
+            .tint(Color.pfActionTint)
+            .listItemTint(Color.pfActionTint)
             .disabled(!canCreateFilament || isSaving)
             .accessibilityLabel(createButtonAccessibilityLabel)
             .accessibilityIdentifier("mapBarcode.create")
@@ -402,7 +400,7 @@ struct UnknownBarcodeView: View {
             Button("Choose Existing Instead") {
                 showCreateForm = false
             }
-            .tint(selectionTint)
+            .tint(Color.pfActionTint)
             .disabled(isSaving)
         } header: {
             sectionHeader("New Filament")
