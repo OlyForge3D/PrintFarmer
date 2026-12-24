@@ -529,10 +529,10 @@ DEPLOYMENT_TYPE=monolithic
 EOF
 log_success "React .env file regenerated"
 if [[ $FOREGROUND -eq 1 ]]; then
-  VITE_LOCALHOST=false VITE_API_BASE_URL="$VITE_API_BASE_URL" npm run dev > "$REACT_LOG" 2>&1 &
+  PRINTFARMER_DEV_HOST=0.0.0.0 VITE_LOCALHOST=false VITE_API_BASE_URL="$VITE_API_BASE_URL" npm run dev > "$REACT_LOG" 2>&1 &
   REACT_PID=$!
 else
-  VITE_LOCALHOST=false VITE_API_BASE_URL="$VITE_API_BASE_URL" npm run dev > "$REACT_LOG" 2>&1 &
+  PRINTFARMER_DEV_HOST=0.0.0.0 VITE_LOCALHOST=false VITE_API_BASE_URL="$VITE_API_BASE_URL" npm run dev > "$REACT_LOG" 2>&1 &
   REACT_PID=$!
 fi
 
