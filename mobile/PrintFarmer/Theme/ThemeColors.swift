@@ -84,6 +84,9 @@ extension Color {
     static let pfButtonPrimaryText = Color.white
     /// Selected compact tab label and icon — readable green on either bar background
     static let pfTabSelected = adaptive(light: "#047857", dark: "#10b981")
+    /// Actions and selected values on list and form rows. Deep green in light,
+    /// where the accent is too light for text on white rows; mint in dark
+    static let pfActionTint = adaptive(light: "#047857", dark: "#6ee7b7")
 
     // MARK: Hardware Status (identical in both themes)
 
