@@ -361,6 +361,8 @@ class LifecycleTests(unittest.TestCase):
 
         def compose(args, name, *unused, **kwargs):
             calls.append((name, args, kwargs.get("check", True)))
+            if name == "api-logs":
+                (self.run.directory / "api-logs.log").write_text("api log")
             return 0, ""
 
         owned = iter([["running-api"], []])
@@ -374,6 +376,9 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.run.state["apiLogs"]["path"], str(self.run.directory / "api-logs.log"))
         self.assertEqual(self.run.state["apiLogs"]["exitCode"], 0)
         self.assertEqual(self.run.state["cleanup"]["status"], "complete")
+        self.assertFalse(Path(self.run.state["workspace"]).exists())
+        self.assertEqual(Path(self.run.state["apiLogs"]["path"]).read_text(), "api log",
+                         "The API log is a retained run artifact; teardown must not remove it")
 
     def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
         self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
