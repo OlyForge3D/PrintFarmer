@@ -859,23 +859,24 @@ struct PreheatSubgroup: View {
                 customMenuItem
                 Divider()
             }
-            Section {
-                ForEach(PreheatPreset.menuMaterials, id: \.self) { preset in
-                    Button {
-                        handleTap(preset: preset, canControl: canControl)
-                    } label: {
-                        let temperatures = Self.menuItemTemperatureText(preset, hasBed: viewModel.supports(.bed))
-                        // One line per item keeps more of the menu on screen.
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Text(Self.menuItemSingleLineText(preset.displayLabel, temperatures: temperatures))
-                        } else {
-                            Text(preset.displayLabel)
-                            Text(temperatures)
-                        }
+            // Unsectioned: iOS 27.2 drops the identifiers of buttons inside a menu
+            // Section, as in the Filament More menu (#4277), so each material stays
+            // directly addressable. The Divider still sets Custom… apart.
+            ForEach(PreheatPreset.menuMaterials, id: \.self) { preset in
+                Button {
+                    handleTap(preset: preset, canControl: canControl)
+                } label: {
+                    let temperatures = Self.menuItemTemperatureText(preset, hasBed: viewModel.supports(.bed))
+                    // One line per item keeps more of the menu on screen.
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Text(Self.menuItemSingleLineText(preset.displayLabel, temperatures: temperatures))
+                    } else {
+                        Text(preset.displayLabel)
+                        Text(temperatures)
                     }
-                    .disabled(viewModel.preheatBlockedReason(preset) != nil)
-                    .accessibilityIdentifier("printer.controls.preheat.\(preset.rawValue)")
                 }
+                .disabled(viewModel.preheatBlockedReason(preset) != nil)
+                .accessibilityIdentifier("printer.controls.preheat.\(preset.rawValue)")
             }
             if !customFirst {
                 Divider()
