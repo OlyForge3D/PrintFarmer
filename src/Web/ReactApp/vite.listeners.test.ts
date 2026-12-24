@@ -84,6 +84,7 @@ describe('dev server listener binding', () => {
 
     expect(config.server.ws && config.server.ws.host).toBeUndefined();
     expect(config.server.ws && config.server.ws.port).toBe(config.server.port);
+    expect(config.server.strictPort).toBe(true);
   });
 
   it.each([

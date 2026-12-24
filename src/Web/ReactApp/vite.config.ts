@@ -231,8 +231,9 @@ function bindHmrToServerHost(): Plugin {
       const hmrHost = resolveHmrHost(host);
       if (hmrHost && isIPv6(hmrHost) && port) {
         // Browsers need a bracketed IPv6 literal but listen() does not, so one
-        // value cannot serve both; carry HMR on the HTTP listener instead.
-        return { server: { ws: { port } } };
+        // value cannot serve both; carry HMR on the HTTP listener instead. A
+        // strict port keeps the advertised HMR port equal to the bound one.
+        return { server: { ws: { port }, strictPort: true } };
       }
       return hmrHost ? { server: { ws: { host: hmrHost } } } : undefined;
     },
