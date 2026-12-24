@@ -743,7 +743,11 @@ App
      sent by PrintFarmer is kept as in-memory homing evidence for that device and the homed axes
      only. Acceptance arrives while G28 is still running, so the axes stay pending until telemetry
      shows the printer busy and then idle, ready, finished or stopped; a home that completes between
-     two telemetry samples is never confirmed and leaves jogging disabled until the next home. Confirmed
+     two telemetry samples is never confirmed and leaves jogging disabled until the next home. Sending
+     any other motion abandons an unconfirmed home, so a later command's busy cycle cannot confirm it.
+     Residual: a busy state re-published from cached device state, or a late quiescent delta read
+     before G28 started, can confirm a home early; the firmware queues or refuses a jog sent meanwhile,
+     and a failed home drops all evidence. Confirmed
      axes are published as `homedAxes` on live SignalR updates and replay so the jog controls
      enable. Replay checks the evidence generation and expiry at read time, without adding axes to
      cached safety telemetry. Empty `homedAxes` explicitly clears the controls, including when

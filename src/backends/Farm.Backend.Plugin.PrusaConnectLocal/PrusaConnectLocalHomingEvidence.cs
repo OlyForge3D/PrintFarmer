@@ -9,7 +9,10 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// An Accepted <c>core.command.home</c> sent by PrintFarmer is the only evidence. Acceptance arrives
 /// while G28 is still running, so the axes stay pending until telemetry shows the printer busy and then
 /// quiescent again; only then are they homed, for that device only, for at most <see cref="Lifetime"/>.
-/// A home that finishes between two telemetry samples is never confirmed and leaves jogging disabled.
+/// A home that finishes between two telemetry samples is never confirmed and leaves jogging disabled,
+/// and starting any other motion abandons an unconfirmed home. A busy state re-published from the
+/// cached device state, or a late quiescent delta read before G28 started, can still confirm a home
+/// early; the firmware queues or refuses a jog sent meanwhile, and a failed home drops all evidence.
 /// Evidence is dropped
 /// when the device disconnects or reconnects (any capability-epoch change, or no epoch at all), enters
 /// any state other than idle, ready, finished or stopped (a busy state is tolerated only while a motion
@@ -76,13 +79,19 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
 
     /// <summary>
     /// Starts attributing a busy state to a motion command about to be sent, keeping the current
-    /// generation, and returns that generation. Pair with <see cref="EndMotion"/>.
+    /// generation, and returns that generation. Pair with <see cref="EndMotion"/>. Any unconfirmed
+    /// Home is abandoned, because the busy cycle that follows may belong to this command instead.
     /// </summary>
     public object BeginMotion(Uri origin, Guid deviceId) =>
         _entries.AddOrUpdate(
             new DeviceKey(origin, deviceId),
             static _ => Entry.Create() with { InFlightMotions = 1 },
-            static (_, existing) => existing with { InFlightMotions = existing.InFlightMotions + 1 }).Generation;
+            static (_, existing) => existing with
+            {
+                InFlightMotions = existing.InFlightMotions + 1,
+                PendingAxes = null,
+                PendingSawBusy = false,
+            }).Generation;
 
     /// <summary>
     /// Ends the attribution started by <see cref="BeginMotion"/>; a no-op when the evidence was
@@ -180,7 +189,8 @@ internal sealed class PrusaConnectLocalHomingEvidence(TimeProvider timeProvider)
                 homed.Remove(axis);
             }
 
-            string pending = string.Concat(Axes.Where(axis => accepted.Contains(axis) || PendingAxes?.Contains(axis) == true));
+            // Only this Home's own busy cycle may confirm its axes; earlier unconfirmed axes stay unhomed.
+            string pending = string.Concat(Axes.Where(accepted.Contains));
 
             // Homing moves the toolhead, so the busy state it causes is attributed to it.
             return this with { HomedUtc = homed, LastMotionUtc = now, PendingAxes = pending, PendingSawBusy = false };

@@ -1122,6 +1122,32 @@ public sealed class PrusaConnectLocalControlTests
         evidence.GetHomedAxes(origin, device).Should().BeNull("a home that fails drops all evidence");
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("xy", "xy")]
+    public void UnconfirmedHome_IsNotConfirmedByALaterMotionsBusyCycle(string? laterHome, string? expected)
+    {
+        var evidence = new PrusaConnectLocalHomingEvidence(new ManualTimeProvider());
+        Uri origin = new(Origin);
+        Guid device = Guid.Parse(DeviceId);
+        evidence.RecordHomeAccepted(origin, device, "z", evidence.CaptureGeneration(origin, device));
+
+        object generation = evidence.BeginMotion(origin, device);
+        if (laterHome is null)
+        {
+            evidence.RecordMotion(origin, device);
+        }
+        else
+        {
+            evidence.RecordHomeAccepted(origin, device, laterHome, generation);
+        }
+
+        evidence.EndMotion(origin, device, generation);
+        CompleteHome(evidence, origin, device);
+
+        evidence.GetHomedAxes(origin, device).Should().Be(expected, "Z never had its own confirmed busy cycle");
+    }
+
     [Fact]
     public async Task SetTemperatures_RefusedBed_AfterPendingNozzle_IsUnknownNotRejected()
     {
