@@ -17,7 +17,8 @@ public class CatalogVersion
     public string Version { get; set; } = string.Empty;
 
     /// <summary>
-    /// SHA256 hash of the entire catalog-manifest.yaml file at the time of application.
+    /// SHA256 hash of the entire catalog manifest file (catalog-manifest.v2.yaml; catalog-manifest.yaml
+    /// for versions recorded by older app versions) at the time of application.
     /// </summary>
     public string? ManifestHash { get; set; }
 

@@ -14,7 +14,10 @@ namespace Farm.Infrastructure.Services.DataManagement;
 public class CatalogUpdateService : ICatalogUpdateService
 {
     private const string DefaultGitHubBaseUrl = "https://raw.githubusercontent.com/OlyForge3D/PrintFarmer/main/src/api/Data/seed/";
-    private const string ManifestFileName = "catalog-manifest.yaml";
+
+    // Older app versions hard-code catalog-manifest.yaml, so content they cannot seed correctly is only
+    // published through this newer manifest (issue #4044).
+    private const string ManifestFileName = "catalog-manifest.v2.yaml";
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
