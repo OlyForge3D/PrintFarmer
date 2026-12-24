@@ -7,9 +7,9 @@ import {
   slicerProfilesService,
   type OrcaProcessProfile,
   type OrcaFilamentProfile,
-  type OrcaMachineProfile,
-  type WorkerPrinterModelProfilesDto,
-  type WorkerHierarchyResponse,
+  type MachineProfileSummary,
+  type PrinterModelMachineSummary,
+  type MachineSummaryHierarchyResponse,
   ImportSlicerProfileRequest,
   SlicerProfileExtended,
   BulkDeleteResultDto,
@@ -39,7 +39,7 @@ import { TableHeaderCell } from '@/common/components/ui/Table';
 import { useTableSort } from '@/common/hooks/useTableSort';
 
 type LibraryProfile =
-  | (OrcaMachineProfile & { profileType: 'machine' })
+  | (MachineProfileSummary & { profileType: 'machine' })
   | (OrcaFilamentProfile & { profileType: 'filament' })
   | (OrcaProcessProfile & { profileType: 'process' });
 
@@ -155,9 +155,9 @@ export const SlicerProfilesPage: React.FC<EmbeddablePageProps> = ({ embedded = f
     data: profilesData,
     isLoading,
     error: libraryHierarchyError,
-  } = useQuery<WorkerHierarchyResponse, Error>({
-    queryKey: ['slicerProfilesLibraryHierarchy', 'all'],
-    queryFn: () => slicerProfilesService.getLibraryHierarchy('all'),
+  } = useQuery<MachineSummaryHierarchyResponse, Error>({
+    queryKey: ['slicerProfilesLibraryHierarchy', 'all', 'machine-summary'],
+    queryFn: () => slicerProfilesService.getLibraryMachineSummary('all'),
     staleTime: 30_000,
   });
 
@@ -172,7 +172,7 @@ export const SlicerProfilesPage: React.FC<EmbeddablePageProps> = ({ embedded = f
     manufacturer: string;
     modelId: string;
     modelName: string;
-    modelData: WorkerPrinterModelProfilesDto;
+    modelData: PrinterModelMachineSummary;
   };
 
   const machineContextByName = useMemo<Map<string, MachineProfileContext>>(() => {
@@ -431,7 +431,7 @@ export const SlicerProfilesPage: React.FC<EmbeddablePageProps> = ({ embedded = f
         const profile = context.modelData.machineProfiles?.find((item) => item.name === name);
         return profile ? { ...profile, profileType: 'machine' as const } : null;
       })
-      .filter((profile): profile is OrcaMachineProfile & { profileType: 'machine' } => profile !== null),
+      .filter((profile): profile is MachineProfileSummary & { profileType: 'machine' } => profile !== null),
     [machineContextByName],
   );
 
