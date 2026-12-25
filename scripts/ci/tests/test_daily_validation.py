@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import uuid
 
 spec = importlib.util.spec_from_file_location("daily", Path(__file__).parents[1] / "daily-validation.py")
 daily = importlib.util.module_from_spec(spec)
@@ -380,6 +381,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(Path(self.run.state["apiLogs"]["path"]).read_text(), "api log",
                          "The API log is a retained run artifact; teardown must not remove it")
 
+    def test_cleanup_api_log_capture_exception_still_tears_down(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        self.run.env["E2E_ADMIN_PASSWORD"] = "capture-secret-value"
+        names = []
+
+        def compose(args, name, *unused, **kwargs):
+            names.append(name)
+            if name == "api-logs":
+                raise PermissionError("cannot write evidence capture-secret-value")
+            return 0, ""
+
+        owned = iter([["running-api"], []])
+        with patch.object(self.run, "owned_resources", side_effect=lambda: next(owned)), \
+                patch.object(self.run, "compose", side_effect=compose), \
+                patch.object(self.run, "command", return_value=(0, "")):
+            self.run.cleanup()
+        self.assertEqual(names, ["api-logs", "down"], "A capture exception must not skip owned teardown")
+        self.assertEqual(self.run.state["cleanup"]["status"], "complete")
+        self.assertIsNone(self.run.state["apiLogs"]["exitCode"])
+        self.assertIn("cannot write evidence", self.run.state["apiLogs"]["error"])
+        self.assertNotIn("capture-secret-value", self.run.state["apiLogs"]["error"])
+
     def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
         self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
         codes = iter([124, 0])
@@ -439,6 +462,13 @@ class LifecycleTests(unittest.TestCase):
             self.run.cleanup()
         self.assertEqual(self.run.state["cleanup"]["status"], "complete")
 
+    def test_failed_log_write_still_finishes_process_record(self):
+        unwritable = Path(self.temp.name) / "missing-directory" / "capture.log"
+        with self.assertRaises(FileNotFoundError):
+            daily.execute(["true"], self.temp.name, {}, log=unwritable, owner=self.run.directory)
+        records = [daily.read_json(path) for path in (self.run.directory / "processes").glob("*.json")]
+        self.assertEqual([record["status"] for record in records], ["complete"])
+
     def test_prepared_status_can_resume_before_deployment_without_claiming_health(self):
         self.run.state["steps"]["prepare"] = {"status": "complete"}
         with patch.object(daily, "Run", return_value=self.run), \
@@ -486,6 +516,118 @@ class LifecycleTests(unittest.TestCase):
                 daily.finish_process_record(path, allow_pending=True)
             foreign.terminate()
             foreign.wait(timeout=5)
+
+    def session_member(self, token, code="import time;time.sleep(60)", ready=lambda stat, fields: True):
+        member = subprocess.Popen([sys.executable, "-c", code],
+                                  env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
+        self.addCleanup(member.wait, timeout=5)
+        self.addCleanup(member.kill)
+        stat = Path(f"/proc/{member.pid}/stat")
+        deadline = time.monotonic() + 10
+        while not ready(stat, stat.read_bytes().rsplit(b")", 1)[1].split()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        prefix, fields = stat.read_bytes().rsplit(b")", 1)
+        fields = fields.split()
+        self.assertTrue(ready(stat, fields), "Session member did not reach the expected state")
+        return member, stat, prefix, fields
+
+    def test_exiting_session_member_waits_but_live_uninspectable_member_blocks(self):
+        token = uuid.uuid4().hex
+        # comm holds ')', spaces and invalid UTF-8 so stat parsing must split on the last ')' as bytes.
+        comm = b"pf) R 1 \xff"
+        code = f"import pathlib,time;pathlib.Path('/proc/self/comm').write_bytes({comm!r});time.sleep(60)"
+        member, stat, prefix, fields = self.session_member(
+            token, code, lambda stat, fields: stat.with_name("comm").read_bytes() == comm + b"\n")
+        record = {"token": token, "pid": member.pid, "startTicks": fields[19].decode()}
+        pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+        exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
+                                                  fields[7:]) + b"\n"
+        read_bytes = Path.read_bytes
+        leader_task = stat.parent / "task" / str(member.pid)
+
+        def proc(environ, dying):
+            # The single-threaded leader is visible as /proc/<pid> and /proc/<pid>/task/<pid>.
+            def data(path):
+                if dying and path in (stat, leader_task / "stat"):
+                    return exiting_stat
+                if path not in (stat.with_name("environ"), leader_task / "environ"):
+                    return read_bytes(path)
+                if environ is None:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return environ
+            return patch.object(Path, "read_bytes", data)
+
+        # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
+        marker = f"PF_DAILY_PROCESS_TOKEN={token}".encode()
+        for environ in (None, b""):
+            with proc(environ, dying=True):
+                self.assertEqual(daily.group_ownership(stat.parent, marker), "exiting")
+                self.assertIn(member.pid, daily.owned_processes(record))
+        with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
+            daily.owned_processes(record)
+        with proc(b"", dying=False), self.assertRaisesRegex(daily.Blocked, "lost its ownership token"):
+            daily.owned_processes(record)
+        self.assertEqual(daily.owned_processes(record), [member.pid])
+        self.assertFalse(daily.exiting(stat.parent))
+        self.assertTrue(daily.exiting(Path(self.temp.name) / "vanished"), "A vanished task has exited")
+
+    def test_zombie_leader_group_stays_owned_until_every_thread_exits(self):
+        token = uuid.uuid4().hex
+        # The leader thread exits while two workers keep running: /proc/<pid> reports Z, num_threads 3.
+        code = ("import ctypes,threading,time;"
+                "[threading.Thread(target=time.sleep,args=(60,)).start() for _ in range(2)];"
+                "ctypes.CDLL(None).pthread_exit(None)")
+        member, stat, _, fields = self.session_member(
+            token, code, lambda stat, fields: fields[0] == b"Z" and fields[17] == b"3")
+        workers = [int(task.name) for task in (stat.parent / "task").iterdir() if int(task.name) != member.pid]
+        self.assertEqual(len(workers), 2)
+        processes = self.run.directory / "processes"
+        processes.mkdir(exist_ok=True)
+        path = processes / f"{token}.json"
+        daily.write_json(path, {"validationId": self.run.directory.name, "token": token, "status": "running",
+                                "bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                                "pid": member.pid, "startTicks": fields[19].decode()})
+        record = daily.read_json(path)
+        read_bytes = Path.read_bytes
+
+        def vanishing(tids):
+            def data(task_path):
+                if task_path.name == "environ" and task_path.parent.parent.name == "task" and \
+                        int(task_path.parent.name) in tids:
+                    raise ProcessLookupError(3, "No such process", str(task_path))
+                return read_bytes(task_path)
+            return patch.object(Path, "read_bytes", data)
+
+        # A worker exiting mid-inspection must not hide the group: inspect another, else keep it owned.
+        for tids in ({workers[0]}, {workers[1]}, set(workers)):
+            with vanishing(tids):
+                self.assertEqual(daily.owned_processes(record), [member.pid])
+        self.assertEqual(daily.owned_processes(record), [member.pid])
+        daily.finish_process_record(path)
+        self.assertEqual(member.wait(timeout=5), -15, "Cleanup must terminate the live thread group")
+        self.assertEqual(daily.read_json(path)["status"], "complete")
+
+    def test_marked_non_member_with_exiting_leader_is_found_through_live_thread(self):
+        token = uuid.uuid4().hex
+        code = "import threading,time;threading.Thread(target=time.sleep,args=(60,)).start();time.sleep(60)"
+        member, stat, prefix, fields = self.session_member(token, code, lambda stat, fields: fields[17] == b"2")
+        leader_task = stat.parent / "task" / str(member.pid)
+        pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+        exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
+                                                  fields[7:]) + b"\n"
+        read_bytes = Path.read_bytes
+
+        def data(path):
+            # Past exit_mm() the leader still reports R, but its environ is root-owned.
+            if path in (stat, leader_task / "stat"):
+                return exiting_stat
+            if path in (stat.with_name("environ"), leader_task / "environ"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_bytes(path)
+
+        # Without a session pid the process is not a member; only its marker can make it owned.
+        with patch.object(Path, "read_bytes", data):
+            self.assertEqual(daily.owned_processes({"token": token}), [member.pid])
 
     def test_resume_exhausted_or_interrupted_step_does_not_run(self):
         calls = []

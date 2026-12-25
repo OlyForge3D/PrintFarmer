@@ -179,7 +179,9 @@ queue until dispatch finds the printer ready. Only printer access and the
 sliced-for nozzle diameter can exclude a matching printer; supported materials
 and estimated filament are advisory. Printers marked Out of Service are not
 eligible. An optional `printerId` query parameter can explicitly target a
-printer for clients that know its PrintFarmer ID.
+printer for clients that know its PrintFarmer ID. G-code that names no printer
+model keeps the generic rules: it only queues on an available printer that has
+fewer than five queued jobs.
 
 If queue admission is rejected, the file remains in the library and no print job
 was created. A failure from automatic printer matching always returns the same

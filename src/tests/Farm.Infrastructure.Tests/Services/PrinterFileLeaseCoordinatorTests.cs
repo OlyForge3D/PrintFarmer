@@ -164,34 +164,129 @@ public sealed class PrinterFileLeaseCoordinatorTests
 
         IPrinterFileLease? background = await fixture.Coordinator.TryAcquireAsync(fixture.First, false);
         Assert.NotNull(background);
-        // #3911: a single-shot interactive acquisition is refused while enrichment holds the lease.
-        Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, true));
-
-        // The first poll records demand once; take the baseline only after that write has committed.
-        DateTime started = DateTime.UtcNow;
-        Task<IPrinterFileLease?> waiting =
-            fixture.Coordinator.TryAcquireInteractiveAsync(fixture.First, TimeSpan.FromSeconds(20));
-        (long revision, DateTime? requested) = await fixture.ScanStateDemandAsync(fixture.First);
-        for (int poll = 0; poll < 100 && !(requested >= started); poll++)
+        using var waiterCancellation = new CancellationTokenSource();
+        Task<IPrinterFileLease?>? waiting = null;
+        bool completed = false;
+        try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(100));
-            (revision, requested) = await fixture.ScanStateDemandAsync(fixture.First);
+            // #3911: a single-shot interactive acquisition is refused while enrichment holds the lease.
+            Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, true));
+
+            // The first poll records demand once; take the baseline only after that write has committed.
+            DateTime started = DateTime.UtcNow;
+            waiting = fixture.Coordinator.TryAcquireInteractiveAsync(
+                fixture.First, TimeSpan.FromSeconds(20), waiterCancellation.Token);
+            (long revision, DateTime? requested) = await fixture.ScanStateDemandAsync(fixture.First);
+            for (int poll = 0; poll < 100 && !(requested >= started); poll++)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100));
+                (revision, requested) = await fixture.ScanStateDemandAsync(fixture.First);
+            }
+
+            Assert.True(requested >= started);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            Assert.False(waiting.IsCompleted);
+
+            // Repeated polls must not rewrite the scan state: each write advances the revision the holder's renewal
+            // compares against, and a concurrent advance would cancel the holder's lease.
+            Assert.Equal(revision, (await fixture.ScanStateDemandAsync(fixture.First)).Revision);
+            Assert.False(background.Token.IsCancellationRequested);
+            await background.DisposeAsync();
+
+            await using IPrinterFileLease? acquired = await waiting.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.NotNull(acquired);
+            Assert.NotEqual(background.OwnerId, acquired.OwnerId);
+            completed = true;
+        }
+        finally
+        {
+            // A failed assertion must not leave the waiter polling or a lease renewing past the SQLite teardown.
+            await CleanUpInteractiveWaitAsync(
+                waiterCancellation, waiting, background, TimeSpan.FromSeconds(20), surfaceErrors: completed);
+        }
+    }
+
+    /// <summary>
+    /// Cancels and joins the waiter, then disposes any lease it obtained and the background holder. Every step runs
+    /// even if an earlier one fails. Failures, including a waiter that does not stop within <paramref name="join"/>,
+    /// are thrown only when <paramref name="surfaceErrors"/> is set, so they never replace a test's own assertion.
+    /// </summary>
+    private static async Task CleanUpInteractiveWaitAsync(
+        CancellationTokenSource waiterCancellation,
+        Task<IPrinterFileLease?>? waiting,
+        IPrinterFileLease background,
+        TimeSpan join,
+        bool surfaceErrors)
+    {
+        List<Exception> failures = [];
+        try
+        {
+            await waiterCancellation.CancelAsync();
+            if (waiting is not null && await waiting.WaitAsync(join) is { } late)
+            {
+                await late.DisposeAsync();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The waiter stopped because it was cancelled.
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
         }
 
-        Assert.True(requested >= started);
-        await Task.Delay(TimeSpan.FromSeconds(1));
-        Assert.False(waiting.IsCompleted);
+        try
+        {
+            await background.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
 
-        // Repeated polls must not rewrite the scan state: each write advances the revision the holder's renewal
-        // compares against, and a concurrent advance would cancel the holder's lease.
-        Assert.Equal(revision, (await fixture.ScanStateDemandAsync(fixture.First)).Revision);
-        Assert.False(background.Token.IsCancellationRequested);
-        await background.DisposeAsync();
-
-        await using IPrinterFileLease? acquired = await waiting.WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.NotNull(acquired);
-        Assert.NotEqual(background.OwnerId, acquired.OwnerId);
+        if (surfaceErrors && failures.Count > 0)
+        {
+            throw new AggregateException("Interactive-wait cleanup failed.", failures);
+        }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CleanUpInteractiveWait_FaultedOrStuckWaiter_StillDisposesHolder(bool faulted)
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+
+        foreach (bool surfaceErrors in new[] { false, true })
+        {
+            IPrinterFileLease? background = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+            Assert.NotNull(background);
+            using var cancellation = new CancellationTokenSource();
+            TimeSpan join = TimeSpan.FromMilliseconds(100);
+            if (surfaceErrors)
+            {
+                AggregateException failure = await Assert.ThrowsAsync<AggregateException>(async () =>
+                    await CleanUpInteractiveWaitAsync(
+                        cancellation, BrokenWaiterAsync(faulted), background, join, surfaceErrors: true));
+                Assert.IsType(faulted ? typeof(InvalidOperationException) : typeof(TimeoutException),
+                    Assert.Single(failure.InnerExceptions));
+            }
+            else
+            {
+                await CleanUpInteractiveWaitAsync(
+                    cancellation, BrokenWaiterAsync(faulted), background, join, surfaceErrors: false);
+            }
+
+            // The holder was released: the same printer's lease is free again.
+            await using IPrinterFileLease? next = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+            Assert.NotNull(next);
+        }
+    }
+
+    private static Task<IPrinterFileLease?> BrokenWaiterAsync(bool faulted) => faulted
+        ? Task.FromException<IPrinterFileLease?>(new InvalidOperationException("waiter faulted"))
+        : new TaskCompletionSource<IPrinterFileLease?>().Task;
 
     [Fact]
     public async Task AcquireInteractiveAsync_CapacityWaitIsBounded()
