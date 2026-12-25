@@ -1688,10 +1688,12 @@ public class ProfilesService(
                     or SelectiveProfileImportOutcome.AlreadyImported);
             if (conflictingMachineNames.Count > 0 && !machineProfileSecured)
             {
-                // Same MachineProfile coverage predicate ProfileTaskCheckService uses to decide whether
-                // the model still needs an import task. MachineModelProfile coverage is not consulted
-                // here, so a model covered only by one reports the conflict (fails closed).
-                HashSet<Guid> coveredModels = await _machineProfileRepo.GetPrinterModelIdsWithProfilesAsync([printerModelId], ct);
+                // Coverage counts only OrcaSlicer machine profiles: this import feeds the OrcaSlicer
+                // workflow, so a machine for another slicer engine cannot satisfy it (VSQ-4350-08).
+                // MachineModelProfile coverage is not consulted here, so a model covered only by one
+                // reports the conflict (fails closed).
+                HashSet<Guid> coveredModels = await _machineProfileRepo.GetPrinterModelIdsWithProfilesAsync(
+                    [printerModelId], SlicerType.OrcaSlicer, ct);
                 if (!coveredModels.Contains(printerModelId))
                 {
                     result.Error =
@@ -1929,11 +1931,13 @@ public class ProfilesService(
     }
 
     /// <summary>
-    /// Runs the selective machine import for <paramref name="profileName"/> and returns its error
-    /// only when the import proved a settings conflict. Any other outcome, including an unreachable
-    /// worker, returns null so resolution keeps its previous behaviour.
+    /// Runs the selective machine import for <paramref name="profileName"/> and reports the outcome
+    /// recorded for that exact profile. Outcome is null when the import could not evaluate it (for
+    /// example an unreachable worker or missing catalog data), so resolution keeps its previous
+    /// behaviour.
     /// </summary>
-    private async Task<string?> GetMachineConflictErrorAsync(HttpClient httpClient, Guid printerModelId, string profileName, CancellationToken ct)
+    private async Task<(SelectiveProfileImportOutcome? Outcome, string? ImportError, string? ModelName)> CheckUnscopedMachineAsync(
+        HttpClient httpClient, Guid printerModelId, string profileName, CancellationToken ct)
     {
         PrinterModelDto? catalogModel = await _catalogService.GetModelByIdAsync(printerModelId, ct);
         ManufacturerDto? manufacturer = catalogModel is null
@@ -1941,16 +1945,18 @@ public class ProfilesService(
             : await _catalogService.GetManufacturerByIdAsync(catalogModel.ManufacturerId, ct);
         if (manufacturer is null)
         {
-            return null;
+            return (null, null, catalogModel?.Name);
         }
 
         SelectiveProfileImportRequest importRequest = new() { ManufacturerName = manufacturer.Name };
         importRequest.SelectedMachineProfiles.Add(profileName);
         SelectiveProfileImportResultDto importResult = await ImportSelectedProfilesForModelAsync(httpClient, printerModelId, importRequest, ct);
 
-        bool conflicted = importResult.Outcomes.Any(o =>
-            o.ProfileType == "machine" && o.Outcome == SelectiveProfileImportOutcome.ConflictsWithExistingProfile);
-        return conflicted && !string.IsNullOrEmpty(importResult.Error) ? importResult.Error : null;
+        // Decide on the requested profile's own outcome, not the aggregate error: another machine
+        // covering the model suppresses that error even though this profile conflicts (VSQ-4350-09).
+        SelectiveProfileImportOutcomeDto? own = importResult.Outcomes.FirstOrDefault(o =>
+            o.ProfileType == "machine" && string.Equals(o.ProfileName, profileName, StringComparison.OrdinalIgnoreCase));
+        return (own?.Outcome, importResult.Error, catalogModel!.Name);
     }
 
     /// <inheritdoc />
@@ -1997,14 +2003,40 @@ public class ProfilesService(
                     // Side effects: this calls the worker on every such resolve until the row is
                     // linked, and an equivalent row is linked to this model exactly as the wizard
                     // import would. Rows already scoped to another model are not re-checked.
-                    string? conflictError = await GetMachineConflictErrorAsync(httpClient, printerModelId, profileName, ct);
-                    if (conflictError is not null)
+                    (SelectiveProfileImportOutcome? outcome, string? importError, string? modelName) =
+                        await CheckUnscopedMachineAsync(httpClient, printerModelId, profileName, ct);
+                    string notCompatible = $"Profile '{profileName}' was not found or is not compatible with printer model '{modelName}'";
+                    switch (outcome)
                     {
-                        result.Error = conflictError;
-                        return result;
-                    }
+                        case SelectiveProfileImportOutcome.ConflictsWithExistingProfile:
+                            // The aggregate error is only set when nothing else covers the model;
+                            // either way this specific row is proven unusable (VSQ-4350-09).
+                            result.Error = string.IsNullOrEmpty(importError) ? notCompatible : importError;
+                            return result;
 
-                    existingId = await FindExistingProfileIdByNameAsync(profileType, profileName, printerModelId, viewer, ct) ?? existingId;
+                        case SelectiveProfileImportOutcome.OwnedByOtherModel:
+                            // A competing import linked the row to a different model first.
+                            result.Error = notCompatible;
+                            return result;
+
+                        case SelectiveProfileImportOutcome.Created:
+                        case SelectiveProfileImportOutcome.LinkedToModel:
+                        case SelectiveProfileImportOutcome.AlreadyImported:
+                        {
+                            // Re-read and accept only a row this model may use; a competing link
+                            // can still move the row to another model after the outcome was taken.
+                            MachineProfile? committed = await FindExistingMachineByNameAsync(profileName, printerModelId, viewer, ct);
+                            if (committed is null ||
+                                (committed.PrinterModelId.HasValue && committed.PrinterModelId != printerModelId))
+                            {
+                                result.Error = notCompatible;
+                                return result;
+                            }
+
+                            existingId = committed.Id;
+                            break;
+                        }
+                    }
                 }
 
                 result.ProfileId = existingId;

@@ -10,6 +10,12 @@ public interface IMachineProfileRepository
     /// <summary>Returns requested model IDs having profiles, in sequential batches of at most 100 IDs.</summary>
     Task<HashSet<Guid>> GetPrinterModelIdsWithProfilesAsync(IEnumerable<Guid> printerModelIds, CancellationToken ct = default);
 
+    /// <summary>Returns the printer model ids that have at least one machine profile for <paramref name="engine"/>.</summary>
+    /// <param name="printerModelIds">The printer model ids to check.</param>
+    /// <param name="engine">The slicer engine the covering profile must belong to.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task<HashSet<Guid>> GetPrinterModelIdsWithProfilesAsync(IEnumerable<Guid> printerModelIds, SlicerType engine, CancellationToken ct = default);
+
     /// <summary>Gets a machine profile by its unique identifier.</summary>
     /// <param name="id">The profile identifier.</param>
     /// <param name="ct">Cancellation token.</param>
