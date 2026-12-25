@@ -1998,11 +1998,45 @@ public class ProfilesService(
         importRequest.SelectedMachineProfiles.Add(profileName);
         SelectiveProfileImportResultDto importResult = await ImportSelectedProfilesForModelAsync(httpClient, printerModelId, importRequest, ct);
 
-        // Decide on the requested profile's own outcome, not the aggregate error: another machine
+        // Decide on the requested profile's own outcomes, not the aggregate error: another machine
         // covering the model suppresses that error even though this profile conflicts (VSQ-4350-09).
-        SelectiveProfileImportOutcomeDto? own = importResult.Outcomes.FirstOrDefault(o =>
-            o.ProfileType == "machine" && string.Equals(o.ProfileName, profileName, StringComparison.OrdinalIgnoreCase));
-        return (own?.Outcome, importResult.Error, catalogModel!.Name);
+        List<SelectiveProfileImportOutcome> own = importResult.Outcomes
+            .Where(o => o.ProfileType == "machine" &&
+                        string.Equals(o.ProfileName, profileName, StringComparison.OrdinalIgnoreCase))
+            .Select(o => o.Outcome)
+            .ToList();
+        return (DecideUnscopedMachineOutcome(own), importResult.Error, catalogModel!.Name);
+    }
+
+    /// <summary>
+    /// Folds every outcome recorded for one machine name into a single decision. Several same-name
+    /// candidates can be recorded (one per model group), and a failed earlier candidate must not
+    /// hide a later one that proves a conflict or a link to another model (VSQ-4350-09).
+    /// </summary>
+    private static SelectiveProfileImportOutcome? DecideUnscopedMachineOutcome(
+        List<SelectiveProfileImportOutcome> outcomes)
+    {
+        if (outcomes.Contains(SelectiveProfileImportOutcome.ConflictsWithExistingProfile))
+        {
+            return SelectiveProfileImportOutcome.ConflictsWithExistingProfile;
+        }
+
+        if (outcomes.Contains(SelectiveProfileImportOutcome.OwnedByOtherModel))
+        {
+            return SelectiveProfileImportOutcome.OwnedByOtherModel;
+        }
+
+        foreach (SelectiveProfileImportOutcome outcome in outcomes)
+        {
+            if (outcome is SelectiveProfileImportOutcome.Created
+                or SelectiveProfileImportOutcome.LinkedToModel
+                or SelectiveProfileImportOutcome.AlreadyImported)
+            {
+                return outcome;
+            }
+        }
+
+        return outcomes.Count == 0 ? null : outcomes[0];
     }
 
     /// <inheritdoc />
