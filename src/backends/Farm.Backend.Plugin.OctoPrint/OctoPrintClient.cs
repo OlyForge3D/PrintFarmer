@@ -12,7 +12,11 @@ using Microsoft.Extensions.Logging;
 
 namespace Farm.Backend.Plugin.OctoPrint;
 
-public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintClient>? logger = null, BackendTimeoutSettings? timeouts = null) : IOctoPrintClient,
+public partial class OctoPrintClient(
+    HttpClient httpClient,
+    ILogger<OctoPrintClient>? logger = null,
+    BackendTimeoutSettings? timeouts = null,
+    TimeProvider? timeProvider = null) : IOctoPrintClient,
     ISupportsFileDownload,
     ISupportsSensorTelemetry,
     ISupportsFileList,
@@ -33,6 +37,9 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
     private readonly HttpClient _httpClient = httpClient;
     private readonly ILogger<OctoPrintClient>? _logger = logger;
     private readonly BackendTimeoutSettings _timeouts = timeouts ?? new BackendTimeoutSettings();
+
+    // Drives the per-request command deadlines.
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     // Configuration
     private int DefaultTimeoutSeconds => _timeouts.CommandTimeoutSeconds;
@@ -155,8 +162,8 @@ public partial class OctoPrintClient(HttpClient httpClient, ILogger<OctoPrintCli
                 bufferedContentHeaders);
         }
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds), _timeProvider);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
         int attemptNumber = 0;
         while (true)

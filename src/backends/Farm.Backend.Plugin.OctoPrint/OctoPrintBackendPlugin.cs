@@ -86,7 +86,7 @@ public class OctoPrintBackendPlugin : IExtendedBackendPlugin
             var timeouts = provider.GetRequiredService<IOptions<Farm.Infrastructure.Settings.BackendTimeoutSettings>>().Value;
             httpClient.Timeout = timeouts.HttpClientTimeoutCeiling;
             ILogger<OctoPrintClient>? logger = provider.GetService<Microsoft.Extensions.Logging.ILogger<OctoPrintClient>>();
-            return new OctoPrintClient(httpClient, logger, timeouts);
+            return new OctoPrintClient(httpClient, logger, timeouts, provider.GetService<TimeProvider>());
         });
 
         // NOTE: Status clients are NOT registered in DI container. They are instantiated
