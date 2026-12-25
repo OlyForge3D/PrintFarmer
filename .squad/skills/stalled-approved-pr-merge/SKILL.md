@@ -8,7 +8,9 @@
   `APPROVED` or `REVIEWED` from `scripts/ci/verify-squad-verdict.mjs`
   (`REVIEWED` is a self-attested squad record, not independent approval).
 - Required CI on the current head is green.
-- `gh` cannot submit the merge because the token is invalid, but git HTTPS credentials still exist in the keychain.
+- `gh` cannot submit the merge because the token is invalid, but git HTTPS
+  credentials still exist in the keychain, or the overlap check requires a
+  base sync that has stalled an otherwise approved PR.
 
 Being `BEHIND` the base is not drift by itself. A mergeable PR with no
 overlapping paths lands at its reviewed head; do not rebase or sync it.

@@ -52,9 +52,11 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
      sort -z "$tmp/base" > "$tmp/base.sorted"
      sort -z "$tmp/pr" > "$tmp/pr.sorted"
      comm -z -12 "$tmp/base.sorted" "$tmp/pr.sorted" > "$tmp/overlap"
+     MERGEABLE=$(gh pr view "$N" --json mergeable --jq .mergeable)
+     case "$MERGEABLE" in MERGEABLE|CONFLICTING|UNKNOWN) ;; *) exit 1 ;; esac
      echo "head=$HEAD_SHA"
      echo "overlap:"; tr '\0' '\n' < "$tmp/overlap"
-     echo "mergeable=$(gh pr view "$N" --json mergeable --jq .mergeable)"
+     echo "mergeable=$MERGEABLE"
      rm -rf "$tmp"
      echo "overlap check complete"
    )
