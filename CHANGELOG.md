@@ -2,6 +2,12 @@
 
 ### Fixed
 
+- Update the ASP.NET Core, Microsoft.Extensions and EF Core NuGet packages to
+  10.0.16, now set once per package family in `Directory.Build.props`, and
+  drop the legacy `Microsoft.AspNetCore.WebSockets` 2.3.x package that every
+  project referenced; WebSockets come from the ASP.NET Core shared framework
+  (#3864).
+
 - Show a **Take a tour** label on web page help and enlarge the touch targets
   for tour help and **Retry loading objects** (#4022, #4088).
 

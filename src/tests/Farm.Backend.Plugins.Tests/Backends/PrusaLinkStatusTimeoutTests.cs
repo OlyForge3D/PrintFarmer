@@ -179,11 +179,18 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         await using WebApplication app = CreateServer();
         var started = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var infoRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool infoRequestedDuringStall = false;
         int polls = 0;
+        int stalls = 0;
 
         async Task StallAsync(CancellationToken ct)
         {
-            using var registration = ct.Register(() => disconnected.TrySetResult());
+            using var registration = ct.Register(() =>
+            {
+                infoRequestedDuringStall = infoRequested.Task.IsCompleted;
+                disconnected.TrySetResult();
+            });
             await Task.Delay(TimeSpan.FromSeconds(8), ct);
         }
 
@@ -192,14 +199,23 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             if (context.Request.Path == "/api/v1/status" && Interlocked.Increment(ref polls) == 1)
             {
                 started.SetResult(Stopwatch.GetTimestamp());
-                if (stalledPath != "/api/v1/status")
+                // The spool lookup starts with the composite, so delaying status would only
+                // shrink the metadata headroom and make the spool case timing-dependent (#4370).
+                if (stalledPath is not "/api/v1/status" and not "spool")
                 {
                     // Leave less than a full budget for optional startup metadata.
                     await Task.Delay(TimeSpan.FromMilliseconds(1200), context.RequestAborted);
                 }
             }
 
-            if (Volatile.Read(ref polls) == 1 && context.Request.Path.Value == stalledPath)
+            if (context.Request.Path == "/api/v1/info")
+            {
+                infoRequested.TrySetResult();
+            }
+
+            // Metadata reads may reach the server before /status, so key the stall on the
+            // first request to the stalled path rather than on the /status count (#4371).
+            if (context.Request.Path.Value == stalledPath && Interlocked.Exchange(ref stalls, 1) == 0)
             {
                 await StallAsync(context.RequestAborted);
             }
@@ -252,7 +268,8 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
             if (stalledPath == "spool")
             {
-                printer.HasMmu.Should().BeTrue("a stalled spool lookup must not prevent startup metadata from completing");
+                // Ordering, not wall-clock headroom: metadata must not wait for the stalled lookup.
+                infoRequestedDuringStall.Should().BeTrue("a stalled spool lookup must not delay the startup metadata read");
             }
             else
             {
@@ -270,6 +287,58 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
 
             output.WriteLine("Startup {0}: fresh Complete with metadata after {1:F3}s",
                 stalledPath, (next.UpdatedAtUtc - first.UpdatedAtUtc).TotalSeconds);
+        }
+        finally
+        {
+            await poller.StopAsync(CancellationToken.None);
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task HostedPoller_SlowStatusRead_StillSyncsStartupMetadataOnFirstPoll()
+    {
+        await using WebApplication app = CreateServer();
+        var infoRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool infoRequestedBeforeStatusReturned = false;
+        app.MapGet("/api/v1/status", async context =>
+        {
+            // Ordering, not wall-clock headroom: metadata must be requested while status is
+            // still in flight, so slow status reads cannot starve it (#4371).
+            try
+            {
+                await infoRequested.Task.WaitAsync(TimeSpan.FromSeconds(PollSeconds + 1), context.RequestAborted);
+                infoRequestedBeforeStatusReturned = true;
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+
+            // Use most of the budget, as a slow printer would.
+            await Task.Delay(TimeSpan.FromMilliseconds(1200), context.RequestAborted);
+            await context.Response.WriteAsJsonAsync(new { printer = new { state = "FINISHED" } });
+        });
+        app.MapGet("/api/v1/job", () => Results.NoContent());
+        app.MapGet("/api/v1/info", () =>
+        {
+            infoRequested.TrySetResult();
+            return new { mmu = true };
+        });
+        app.MapGet("/api/version", () => new { version = "synthetic" });
+        await app.StartAsync();
+        var printer = CreatePrinter(app);
+        await using ServiceProvider provider = CreateServices(printer);
+        var poller = provider.GetServices<IHostedService>().OfType<PrusaLinkPollingService>().Single();
+        var cache = provider.GetRequiredService<PrinterStatusCache>();
+        try
+        {
+            await poller.StartAsync(CancellationToken.None);
+            var first = await WaitForOnlineAsync(cache, printer.Id);
+
+            infoRequestedBeforeStatusReturned.Should().BeTrue("metadata must be read concurrently with status");
+            first.Status.State.Should().Be("Complete");
+            printer.HasMmu.Should().BeTrue("the first online poll must sync startup metadata");
         }
         finally
         {

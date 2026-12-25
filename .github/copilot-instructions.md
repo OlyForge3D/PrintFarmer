@@ -495,10 +495,11 @@ The carry-forward is not permission to push an unapproved sync.
 session, Agent merge, GitHub's update-branch (the **Update branch** button,
 `gh pr update-branch`, or the REST `pulls/{number}/update-branch` endpoint), or any
 other automation follows the same rule. Do not use update-branch on an open PR:
-it creates an unreviewed commit directly on the remote. Sync locally instead and
-bring the merge commit through the loop. Do not use Agent merge or any other
-automation in a mode that can push fixes or syncs without unanimous approval
-of the exact local commit.
+it creates an unreviewed commit directly on the remote. When the
+[overlap-only landing check](skills/pr-landing/SKILL.md#procedure) requires a
+sync, do it locally and bring the merge commit through the loop. Do not use
+Agent merge or any other automation in a mode that can push fixes or syncs
+without unanimous approval of the exact local commit.
 
 **Evidence that exists only after a push.** Required CI, iOS captures and other
 workflow artifacts, and the verdict status exist only for pushed commits. Before

@@ -13,9 +13,9 @@ using Moq;
 namespace Farm.Backend.Plugins.Tests.Services.PrusaLink;
 
 /// <summary>
-/// Unit tests for <c>PrusaLinkPollingService.SyncPrinterInfoAsync</c>.
-/// The method is private and invoked via reflection. A mocked <see cref="IServiceScopeFactory"/>
-/// injects fake <see cref="IPrusaLinkClient"/> and <see cref="IUnitOfWork"/> instances.
+/// Unit tests for <c>PrusaLinkPollingService.ReadPrinterInfoAsync</c> and <c>SyncPrinterInfoAsync</c>.
+/// The methods are private and invoked via reflection. A mocked <see cref="IServiceScopeFactory"/>
+/// injects a fake <see cref="IUnitOfWork"/>; the fake <see cref="IPrusaLinkClient"/> is passed directly.
 /// </summary>
 public class PrusaLinkSyncPrinterInfoTests : IDisposable
 {
@@ -27,6 +27,7 @@ public class PrusaLinkSyncPrinterInfoTests : IDisposable
     private readonly Mock<IUnitOfWork> _unitOfWork;
     private readonly PrusaLinkPollingService _service;
     private readonly MethodInfo _syncPrinterInfoAsync;
+    private readonly MethodInfo _readPrinterInfoAsync;
 
     public PrusaLinkSyncPrinterInfoTests()
     {
@@ -57,12 +58,22 @@ public class PrusaLinkSyncPrinterInfoTests : IDisposable
 
         _syncPrinterInfoAsync = typeof(PrusaLinkPollingService)
             .GetMethod("SyncPrinterInfoAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        _readPrinterInfoAsync = typeof(PrusaLinkPollingService)
+            .GetMethod("ReadPrinterInfoAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
     }
 
     public void Dispose() => _service.Dispose();
 
-    private Task InvokeAsync(Printer printer) =>
-        (Task)_syncPrinterInfoAsync.Invoke(_service, [printer, CancellationToken.None, CancellationToken.None])!;
+    // The poller reads printer info, then syncs a non-null result.
+    private async Task InvokeAsync(Printer printer)
+    {
+        var (info, _) = await (Task<(PrinterInformation?, bool)>)_readPrinterInfoAsync.Invoke(
+            _service, [_prusaLinkClient.Object, printer, CancellationToken.None])!;
+        if (info is not null)
+        {
+            await (Task<Printer?>)_syncPrinterInfoAsync.Invoke(_service, [printer, info, CancellationToken.None])!;
+        }
+    }
 
     private static Printer MakePrinter(double? nozzleDiameter = 0.4, bool? hasMmu = false) => new()
     {
