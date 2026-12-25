@@ -15,23 +15,32 @@ public sealed class EfMachineProfileRepositoryLinkTests : IAsyncDisposable
 
     private string ConnectionString => $"Data Source={_databasePath};Cache=Shared;Default Timeout=10";
 
+    /// <summary>
+    /// Reproduces the interleaving from #4377 deterministically: both importers read the row as
+    /// unlinked before either writes, then both attempt the link from their stale snapshots.
+    /// </summary>
     [Fact]
-    public async Task TryLinkToPrinterModelAsync_TwoConcurrentModels_ExactlyOneLinks()
+    public async Task TryLinkToPrinterModelAsync_BothReadUnlinkedBeforeWriting_OnlyFirstLinkWins()
     {
         MachineProfile seeded = await SeedAsync(printerModelId: null);
         Guid firstModel = Guid.NewGuid();
         Guid secondModel = Guid.NewGuid();
         await using SlicerDbContext firstContext = CreateContext();
         await using SlicerDbContext secondContext = CreateContext();
+        EfMachineProfileRepository firstRepo = new(firstContext);
+        EfMachineProfileRepository secondRepo = new(secondContext);
 
-        bool[] results = await Task.WhenAll(
-            new EfMachineProfileRepository(firstContext).TryLinkToPrinterModelAsync(seeded.Id, seeded.Hash, firstModel, DateTime.UtcNow),
-            new EfMachineProfileRepository(secondContext).TryLinkToPrinterModelAsync(seeded.Id, seeded.Hash, secondModel, DateTime.UtcNow));
+        MachineProfile? firstSnapshot = await firstRepo.GetByIdAsync(seeded.Id);
+        MachineProfile? secondSnapshot = await secondRepo.GetByIdAsync(seeded.Id);
+        Assert.Null(firstSnapshot!.PrinterModelId);
+        Assert.Null(secondSnapshot!.PrinterModelId);
 
-        Assert.Equal(1, results.Count(linked => linked));
-        Guid winner = results[0] ? firstModel : secondModel;
-        MachineProfile persisted = await ReadAsync(seeded.Id);
-        Assert.Equal(winner, persisted.PrinterModelId);
+        bool firstLinked = await firstRepo.TryLinkToPrinterModelAsync(firstSnapshot.Id, firstSnapshot.Hash, firstModel, DateTime.UtcNow);
+        bool secondLinked = await secondRepo.TryLinkToPrinterModelAsync(secondSnapshot.Id, secondSnapshot.Hash, secondModel, DateTime.UtcNow);
+
+        Assert.True(firstLinked);
+        Assert.False(secondLinked);
+        Assert.Equal(firstModel, (await ReadAsync(seeded.Id)).PrinterModelId);
     }
 
     [Fact]
