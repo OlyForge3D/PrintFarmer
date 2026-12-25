@@ -152,6 +152,75 @@ public sealed class PrinterFileLeaseCoordinatorTests
     }
 
     [Fact]
+    public async Task AcquireInteractiveAsync_WaitsForBackgroundHolderWithoutInvalidatingItsFence()
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+        await fixture.PrepareFutureScanAsync();
+        await using (AppDbContext due = fixture.Factory.CreateDbContext())
+        {
+            await due.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
+        IPrinterFileLease? background = await fixture.Coordinator.TryAcquireAsync(fixture.First, false);
+        Assert.NotNull(background);
+        // #3911: a single-shot interactive acquisition is refused while enrichment holds the lease.
+        Assert.Null(await fixture.Coordinator.TryAcquireAsync(fixture.First, true));
+
+        // The first poll records demand once; take the baseline only after that write has committed.
+        DateTime started = DateTime.UtcNow;
+        Task<IPrinterFileLease?> waiting =
+            fixture.Coordinator.TryAcquireInteractiveAsync(fixture.First, TimeSpan.FromSeconds(20));
+        (long revision, DateTime? requested) = await fixture.ScanStateDemandAsync(fixture.First);
+        for (int poll = 0; poll < 100 && !(requested >= started); poll++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+            (revision, requested) = await fixture.ScanStateDemandAsync(fixture.First);
+        }
+
+        Assert.True(requested >= started);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Assert.False(waiting.IsCompleted);
+
+        // Repeated polls must not rewrite the scan state: each write advances the revision the holder's renewal
+        // compares against, and a concurrent advance would cancel the holder's lease.
+        Assert.Equal(revision, (await fixture.ScanStateDemandAsync(fixture.First)).Revision);
+        Assert.False(background.Token.IsCancellationRequested);
+        await background.DisposeAsync();
+
+        await using IPrinterFileLease? acquired = await waiting.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotNull(acquired);
+        Assert.NotEqual(background.OwnerId, acquired.OwnerId);
+    }
+
+    [Fact]
+    public async Task AcquireInteractiveAsync_CapacityWaitIsBounded()
+    {
+        await using var fixture = await Fixture.CreateAsync(1);
+        await using IPrinterFileLease? holder = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+        Assert.NotNull(holder);
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Null(await fixture.Coordinator.TryAcquireInteractiveAsync(fixture.Second, TimeSpan.FromMilliseconds(800)));
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task AcquireInteractiveAsync_DoesNotWaitOnNonCapacityRefusal()
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+        await using (AppDbContext db = fixture.Factory.CreateDbContext())
+        {
+            await db.Printers.Where(x => x.Id == fixture.First)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsEnabled, false));
+        }
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Null(await fixture.Coordinator.TryAcquireInteractiveAsync(fixture.First, TimeSpan.FromSeconds(30)));
+        Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task AcquireAsync_DiscoveryDisableDoesNotDisableExplicitCopy()
     {
         await using var fixture = await Fixture.CreateAsync(2, enabled: false);
@@ -553,6 +622,14 @@ public sealed class PrinterFileLeaseCoordinatorTests
                 NextScanAtUtc = DateTime.UtcNow.AddHours(1),
             });
             await db.SaveChangesAsync();
+        }
+
+        public async Task<(long Revision, DateTime? InteractiveRequestedAtUtc)> ScanStateDemandAsync(Guid printerId)
+        {
+            await using AppDbContext db = Factory.CreateDbContext();
+            PrinterFileScanState state = await db.PrinterFileScanStates.AsNoTracking()
+                .SingleAsync(x => x.SourcePrinterId == printerId);
+            return (state.Revision, state.InteractiveRequestedAtUtc);
         }
 
         public async Task PostponeScanAsync()

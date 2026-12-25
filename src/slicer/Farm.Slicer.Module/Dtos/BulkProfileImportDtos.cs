@@ -121,6 +121,70 @@ public class SelectiveProfileImportResultDto
     /// Optional error message if import partially failed.
     /// </summary>
     public string? Error { get; set; }
+
+    /// <summary>
+    /// Per-profile outcome for every selected profile the importer evaluated, so callers can
+    /// tell expected duplicates apart from persistence failures counted in <see cref="Skipped"/>.
+    /// </summary>
+    public List<SelectiveProfileImportOutcomeDto> Outcomes { get; set; } = [];
+}
+
+/// <summary>
+/// Why a selected profile was imported or skipped by a selective import.
+/// </summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+public enum SelectiveProfileImportOutcome
+{
+    /// <summary>A new profile row was created.</summary>
+    Created,
+
+    /// <summary>An existing unscoped machine profile was linked to the requested printer model.</summary>
+    LinkedToModel,
+
+    /// <summary>Skipped: an identical system profile already exists for this model (or is unscoped).</summary>
+    AlreadyImported,
+
+    /// <summary>Skipped: an identical system profile already exists and belongs to another printer model.</summary>
+    OwnedByOtherModel,
+
+    /// <summary>Skipped: the machine profile does not match a configured OrcaSlicer alias for the model.</summary>
+    NotAliasMatched,
+
+    /// <summary>Skipped: the process/filament profile is not compatible with an alias-matched machine.</summary>
+    IncompatibleWithModel,
+
+    /// <summary>Skipped: the same profile identity was already handled earlier in this request.</summary>
+    DuplicateInRequest,
+
+    /// <summary>Skipped: persisting the profile failed; see server logs.</summary>
+    PersistenceFailed,
+}
+
+/// <summary>
+/// Outcome of one selected profile in a selective import.
+/// </summary>
+public class SelectiveProfileImportOutcomeDto
+{
+    /// <summary>
+    /// Profile type: "machine", "process", or "filament".
+    /// </summary>
+    public string ProfileType { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Worker profile name.
+    /// </summary>
+    public string ProfileName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// What happened to the profile.
+    /// </summary>
+    public SelectiveProfileImportOutcome Outcome { get; set; }
+
+    /// <summary>
+    /// Whether the outcome counts as imported (<see cref="SelectiveProfileImportOutcome.Created"/> or
+    /// <see cref="SelectiveProfileImportOutcome.LinkedToModel"/>) rather than skipped.
+    /// </summary>
+    public bool Imported => Outcome is SelectiveProfileImportOutcome.Created or SelectiveProfileImportOutcome.LinkedToModel;
 }
 
 /// <summary>

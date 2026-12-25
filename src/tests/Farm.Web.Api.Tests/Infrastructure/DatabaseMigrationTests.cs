@@ -98,7 +98,8 @@ public sealed class DatabaseMigrationTests
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
             "20261220232255_AddPrusaConnectLocalDeviceResolution",
-            "20261221045656_WidenWebhookSecretForEncryption");
+            "20261221045656_WidenWebhookSecretForEncryption",
+            "20261224165432_RestoreImportedPrinterAvailability");
         second.LegacySchemaBaselined.Should().BeFalse();
         second.AppliedMigrations.Should().BeEquivalentTo(first.AppliedMigrations);
         (await context.Database.GetPendingMigrationsAsync()).Should().BeEmpty();
@@ -312,6 +313,74 @@ public sealed class DatabaseMigrationTests
         (await command.ExecuteScalarAsync()).Should().Be(0L);
         command.CommandText = "SELECT \"IsEnabled\" FROM \"Printers\" WHERE \"Name\" = 'Expected offline idle';";
         (await command.ExecuteScalarAsync()).Should().Be(0L);
+    }
+
+    [Fact]
+    public async Task CoreMigration_RestoresAvailabilityOnlyForInServicePrintersLeftUnavailableByImport()
+    {
+        await using SqliteConnection connection = await OpenConnectionAsync();
+        await using AppDbContext context = CreateCoreContext(connection);
+        IMigrator migrator = context.Database.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261221045656_WidenWebhookSecretForEncryption");
+
+        Manufacturer manufacturer = new() { Name = "Availability maker" };
+        PrinterModel model = new() { Name = "Availability model", Manufacturer = manufacturer };
+        Guid importedId = Guid.NewGuid();
+        Guid outOfServiceId = Guid.NewGuid();
+        Guid availableId = Guid.NewGuid();
+        context.Printers.AddRange(
+            new Printer { Id = importedId, Name = "Imported", ServerUrl = "http://imported.invalid", IsEnabled = true, IsAvailable = false, Manufacturer = manufacturer, Model = model },
+            new Printer { Id = outOfServiceId, Name = "Out of service", ServerUrl = "http://oos.invalid", IsEnabled = false, IsAvailable = false, Manufacturer = manufacturer, Model = model },
+            new Printer { Id = availableId, Name = "Available", ServerUrl = "http://available.invalid", IsEnabled = true, IsAvailable = true, Manufacturer = manufacturer, Model = model });
+        DateTime acknowledgedAt = DateTime.UtcNow;
+        context.PrinterDispatchStates.AddRange(
+            new PrinterDispatchState
+            {
+                PrinterId = importedId,
+                AutoDispatchState = AutoDispatchState.Ready,
+                BedPreConfirmed = true,
+                AcknowledgedJobId = Guid.NewGuid(),
+                AcknowledgedAtUtc = acknowledgedAt,
+                AcknowledgedPrinterConfigRevision = 1,
+            },
+            new PrinterDispatchState
+            {
+                PrinterId = availableId,
+                AutoDispatchState = AutoDispatchState.Ready,
+                BedPreConfirmed = true,
+                AcknowledgedJobId = Guid.NewGuid(),
+                AcknowledgedAtUtc = acknowledgedAt,
+            });
+        _ = await context.SaveChangesAsync();
+
+        await migrator.MigrateAsync();
+        context.ChangeTracker.Clear();
+        Dictionary<Guid, (bool IsAvailable, long Revision)> printers = await context.Printers
+            .AsNoTracking()
+            .ToDictionaryAsync(printer => printer.Id, printer => (printer.IsAvailable, printer.Revision));
+
+        printers[importedId].IsAvailable.Should().BeTrue();
+        printers[importedId].Revision.Should().Be(2);
+        printers[outOfServiceId].IsAvailable.Should().BeFalse("Out of Service stays the operator's control");
+        printers[outOfServiceId].Revision.Should().Be(1);
+        printers[availableId].IsAvailable.Should().BeTrue();
+        printers[availableId].Revision.Should().Be(1);
+
+        // Confirmations recorded while the printer could not dispatch must not start a print after repair.
+        PrinterDispatchState repairedState = await context.PrinterDispatchStates.AsNoTracking()
+            .SingleAsync(state => state.PrinterId == importedId);
+        repairedState.AutoDispatchState.Should().Be(AutoDispatchState.PendingReady);
+        repairedState.BedPreConfirmed.Should().BeFalse();
+        repairedState.AcknowledgedJobId.Should().BeNull();
+        repairedState.AcknowledgedAtUtc.Should().BeNull();
+        repairedState.AcknowledgedPrinterConfigRevision.Should().BeNull();
+        repairedState.Revision.Should().Be(2);
+        PrinterDispatchState untouchedState = await context.PrinterDispatchStates.AsNoTracking()
+            .SingleAsync(state => state.PrinterId == availableId);
+        untouchedState.AutoDispatchState.Should().Be(AutoDispatchState.Ready);
+        untouchedState.BedPreConfirmed.Should().BeTrue();
+        untouchedState.AcknowledgedJobId.Should().NotBeNull();
+        untouchedState.Revision.Should().Be(1);
     }
 
     [Fact]
@@ -1063,7 +1132,8 @@ public sealed class DatabaseMigrationTests
             "20261219201139_AddPrusaConnectLocalServers",
             "20261220155507_AddPrusaConnectLocalSyncLease",
             "20261220232255_AddPrusaConnectLocalDeviceResolution",
-            "20261221045656_WidenWebhookSecretForEncryption");
+            "20261221045656_WidenWebhookSecretForEncryption",
+            "20261224165432_RestoreImportedPrinterAvailability");
         startupStatus.IsDatabaseSchemaReady.Should().BeTrue();
         startupStatus.Phase.Should().Be(StartupPhase.Ready);
     }
@@ -1690,6 +1760,7 @@ public sealed class DatabaseMigrationTests
                 "20261220155452_AddPrusaConnectLocalSyncLease",
                 "20261220232238_AddPrusaConnectLocalDeviceResolution",
                 "20261221045600_WidenWebhookSecretForEncryption",
+                "20261224165327_RestoreImportedPrinterAvailability",
             ]
             :
             [
@@ -1755,6 +1826,7 @@ public sealed class DatabaseMigrationTests
                 "20261220155500_AddPrusaConnectLocalSyncLease",
                 "20261220232247_AddPrusaConnectLocalDeviceResolution",
                 "20261221045629_WidenWebhookSecretForEncryption",
+                "20261224165400_RestoreImportedPrinterAvailability",
             ];
         _ = coreMigrations.Should().Equal(expectedCoreMigrations,
             $"the {provider} core migration set must apply in the exact recorded order, including provider-specific schema guarantees");
