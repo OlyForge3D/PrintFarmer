@@ -293,26 +293,30 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
             write_json(record_path, record)
         raise
     try:
-        output, errors = process.communicate(timeout=timeout)
-        code = process.returncode
-    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        os.killpg(process.pid, signal.SIGTERM)
         try:
-            output, errors = process.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, errors = process.communicate()
-        code = 130 if isinstance(error, KeyboardInterrupt) else 124
-    text = output.decode("utf-8", errors="replace")
-    diagnostic = text + errors.decode("utf-8", errors="replace")
-    try:
+            output, errors = process.communicate(timeout=timeout)
+            code = process.returncode
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                output, errors = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                output, errors = process.communicate()
+            code = 130 if isinstance(error, KeyboardInterrupt) else 124
+        text = output.decode("utf-8", errors="replace")
+        diagnostic = text + errors.decode("utf-8", errors="replace")
         if log:
             Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
             os.chmod(log, 0o600)
     finally:
-        # The child has already been reaped; a failed log write must not leave its ownership record pending.
+        # A failed kill or log write must not leave its ownership record pending, and an I/O error while
+        # verifying ownership is never an ordinary command error: callers must not treat it as one.
         if record_path is not None:
-            finish_process_record(record_path, allow_pending=True)
+            try:
+                finish_process_record(record_path, allow_pending=True)
+            except OSError as error:
+                raise Blocked("Cannot verify run-owned process cleanup; runtime must not be deleted") from error
     if check and code:
         detail = redact(diagnostic, env)[-2500:]
         raise Blocked(f"{Path(arguments[0]).name} exited {code}: {detail}")
@@ -920,17 +924,21 @@ class Run:
                 if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
                     # private, with this run's evidence before teardown discards it. A retry after partial
-                    # teardown never replaces an earlier successful capture. Capture is best effort: any failure
+                    # teardown never replaces an earlier successful capture. Capture is best effort: a failure
                     # to run it or write the file is recorded and must never skip the owned teardown below.
+                    # Blocked (e.g. unverified process ownership) is not a capture error and must fail cleanup.
                     try:
                         code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
                                             check=False)[0]
                         self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
                                                  "exitCode": code, "capturedAt": now()}
-                    except Exception as error:
+                    except OSError as error:
                         self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
                                                  "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
+                    # execute() reports an operator interrupt as 130; honor it rather than tearing down.
+                    require(self.state["apiLogs"].get("exitCode") != 130,
+                            "API log capture interrupted; cleanup stopped and runtime kept")
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")
                 for kind, command in (("volumes", "volume"), ("networks", "network")):
