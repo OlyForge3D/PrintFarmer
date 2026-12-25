@@ -554,6 +554,81 @@ public class AutoDispatchConcurrencyTests : IDisposable
     [Fact]
     [Trait("Category", "Dispatch")]
     [Trait("Phase", "2")]
+    public async Task ServiceDisposedDuringDispatch_ClaimReleaseLogsNoDisposalError()
+    {
+        SeedSettings(enabled: true, mode: AutoDispatchMode.Auto, idleThresholdSeconds: 0, maxConcurrentDispatches: 5);
+        Guid printer = SeedPrinter("PD", 30);
+        Guid job = SeedQueuedJob("Job-D", priority: 0, queuePosition: 1);
+        Printer seeded = _db.Printers.Single(value => value.Id == printer);
+        seeded.AutoDispatchEnabled = true;
+        seeded.DispatchState = new PrinterDispatchState
+        {
+            PrinterId = printer,
+            AutoDispatchState = AutoDispatchState.Ready,
+        };
+        _db.SaveChanges();
+
+        DispatchScore score = new(printer, "PD", 80.0, new Dictionary<string, FactorScore>(), false, []);
+        var inDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var scorerMock = new Mock<IDispatchScorer>();
+        scorerMock
+            .Setup(s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(score);
+
+        var dispatchMock = new Mock<IJobDispatchService>();
+        dispatchMock
+            .Setup(d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                inDispatch.TrySetResult();
+#pragma warning disable VSTHRD003 // The test controls this gate.
+                await releaseDispatch.Task;
+#pragma warning restore VSTHRD003
+                return new QueuedPrintJobDto();
+            });
+
+        await using ServiceProvider provider = BuildServiceProvider(scorerMock, dispatchMock);
+        IServiceScopeFactory scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+        using CancellationTokenSource shutdown = new();
+        var loggerMock = new Mock<ILogger<AutoDispatchBackgroundService>>();
+        AutoDispatchBackgroundService svc = new(
+            _trigger,
+            scopeFactory,
+            _concurrencyCoordinator,
+            _hubMock.Object,
+            loggerMock.Object);
+
+        Task cycle = svc.ProcessPrinterIdleAsync(printer, skipIdleThreshold: true, shutdown.Token);
+        await inDispatch.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // Simulates the host disposing the service after its shutdown timeout while a worker runs.
+#pragma warning disable IDISP017 // Disposing mid-cycle is the scenario under test.
+        svc.Dispose();
+#pragma warning restore IDISP017
+        releaseDispatch.TrySetResult();
+
+        await cycle.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // The cycle logs unhandled exceptions; a disposed selection gate must not surface as one
+        // or replace the dispatch outcome's own error.
+        loggerMock.Verify(
+            l => l.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<ObjectDisposedException>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Never);
+        dispatchMock.Verify(
+            d => d.DispatchAutoJobAsync(job, printer, It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    [Trait("Phase", "2")]
     public async Task ExecuteAsync_MaxConcurrentTwo_OverlapsTwoBlocksThirdAndContinues()
     {
         SeedSettings(

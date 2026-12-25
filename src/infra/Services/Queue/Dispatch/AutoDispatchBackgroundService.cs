@@ -860,12 +860,25 @@ public sealed class AutoDispatchBackgroundService(
     /// Releases an in-process job claim under the selection gate. Selection reads its queued-job
     /// snapshot before checking claims, so a release between those two steps would let a
     /// selector pick a job another printer has just dispatched (#4398). Holding the gate means
-    /// a selector observes either the claim or the dispatch's committed job state.
+    /// a selector observes either the claim or the dispatch's committed job state. The release
+    /// queues behind selections already waiting; a job whose dispatch failed stays hidden from
+    /// those selections and is picked up by a later trigger or the durable scan.
     /// </summary>
     private async Task ReleaseJobClaimAsync(Guid jobId)
     {
-        // Not cancellable: a leaked claim would hide the job from every later selection.
-        await _selectionLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            // Not cancellable: a leaked claim would hide the job from every later selection.
+            await _selectionLock.WaitAsync(CancellationToken.None);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The host disposed the service after its shutdown timeout while this worker was
+            // still running. The claim set is discarded with the service, and throwing here
+            // would replace the worker's original exception.
+            return;
+        }
+
         try
         {
             lock (_claimSync)
