@@ -562,8 +562,9 @@ must cover both host families; none exists today. A toolchain change alone does 
 | `ci-tools`              | always                                                       | Runs `bash -n` + selector + hook tests + `node --test` compliance/squad-tooling suites + restore-free `validate-compliance.mjs --skip-nuget`; no .NET restore. |
 | `dependency-compliance` | `want_dependency_compliance`: any .NET input, npm manifest/lockfile, or `compliance` bucket changed OR full-safe | `dotnet restore` + `node scripts/compliance/validate-compliance.mjs` — NuGet and npm dependency-license/provenance inventory, including stale npm license-text fallbacks (`LICENSE_POLICY_STALE`). See #1395, #3150. |
 | `dotnet-format`         | any .NET input changed OR full-safe (same as `want_dotnet_build`) | Asserts SDK >= 10.0.200, restores, then runs `dotnet format ./farm-web.sln --verify-no-changes --no-restore`. Runs in parallel with `dotnet-build`. See #2978. |
+| `nuget-vulnerabilities` | any .NET input changed OR full-safe (same as `want_dotnet_build`) | Restores `farm-web.sln` and `Farm.Web.IntegrationTests`, then fails on any vulnerable direct or transitive NuGet package. Required through `summary`; does not block `dotnet-build`. See [NuGet vulnerability scan](#nuget-vulnerability-scan) and #4407. |
 | `frontend`              | React, `site/`, or `compliance` inputs changed OR full-safe   | `npm ci`, lint, build, `npm run test:coverage` in `src/Web/ReactApp/`; coverage first runs the zero-diagnostic test gate, application typecheck, and source-coverage guards through `pretest:coverage`. |
-| `dotnet-build`          | any .NET input changed OR full-safe                          | Restores, fails on any vulnerable direct or transitive NuGet package (`scripts/ci/check-nuget-vulnerabilities.mjs`, #4407), builds once, explicitly builds IntegrationTests when selected, and uploads one compressed tarball per selected project. |
+| `dotnet-build`          | any .NET input changed OR full-safe                          | Restores/builds once, explicitly builds IntegrationTests when selected, and uploads one compressed tarball per selected project. |
 | `migration-drift`       | App or Slicer schema-relevant inputs changed OR full-safe    | Restores runner-local project metadata, downloads its compiled project, then runs `has-pending-model-changes --no-build`. |
 | `dotnet-test`           | .NET test-relevant inputs changed OR full-safe               | **Matrix** — one leg per project/shard; downloads the archive keyed by `matrix.project`, then executes the test DLL directly. |
 | `dotnet-test-providers` | .NET test-relevant inputs changed OR full-safe               | Restores locally for EF metadata, downloads API-test and App-migration outputs, applies both providers, and executes the API test DLL. |
@@ -1026,6 +1027,52 @@ updates, including feature-band changes. Major/minor framework transitions remai
 manual. Approve SDK updates only after the ordinary CI/build/formatter checks;
 there is no separate SDK number to synchronize in a workflow or Dockerfile.
 See [SDK installation and Docker arguments](./DOTNET_SDK_INSTALLATION.md).
+
+## NuGet vulnerability scan
+
+The `nuget-vulnerabilities` job (#4407) restores `farm-web.sln` and
+`Farm.Web.IntegrationTests`, then runs
+`dotnet list package --vulnerable --include-transitive --format json` for both.
+`dotnet list` exits 0 even when it reports advisories, so
+`scripts/ci/check-nuget-vulnerabilities.mjs` reads the JSON.
+
+- **Any severity blocks.** A Low, Moderate, High or Critical advisory on any
+  direct or transitive package fails the job, and `CI summary` then fails.
+- **The scan fails closed.** A `problems` entry (for example an unreachable
+  vulnerability source), an unreadable report, an unexpected schema version or
+  an empty project list fails the job.
+- **Build and tests still report.** The scan is a separate job, so
+  `dotnet-build` and the test jobs still run and report when an advisory is
+  published.
+- **Local builds only warn.** The MSBuild audit warnings NU1901–NU1904 remain
+  non-fatal (#2094), so a new advisory never breaks local builds. It blocks
+  merging only.
+
+Because advisories come from an external database, the job can turn red on a
+PR that changes no packages. To clear it:
+
+1. Read the `::error::` annotation. It names the package, version, whether it
+   is direct or transitive, the project and the advisory URL.
+2. Upgrade the package, or the package that pulls it in, to a patched version.
+   Shared Microsoft package families are versioned once in the root
+   `Directory.Build.props`.
+3. If no patched version exists yet, open a tracking issue. Then add a
+   temporary entry to `scripts/ci/nuget-vulnerability-exceptions.json`:
+
+   ```json
+   {
+     "package": "Example.Package",
+     "advisory": "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx",
+     "expires": "2027-03-01",
+     "issue": "#1234",
+     "reason": "No patched version published yet"
+   }
+   ```
+
+   An entry waives only that advisory for that package. It may last at most
+   90 days, and it fails the scan once it expires. While it is active, the
+   finding still appears as a warning, and an entry that matches nothing also
+   warns so it gets removed.
 
 ## Pre-push format gate
 
