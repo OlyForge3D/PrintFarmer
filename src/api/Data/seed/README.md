@@ -162,7 +162,11 @@ the next update downloads any listed file that is missing locally, even if its p
 unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. If an
 update is interrupted before it saves the new manifest, the files it already wrote are recorded in
 `.catalog-update-writes.json` and are still replaced by a later update, while files edited
-afterwards are kept; the record is removed once the manifest is saved. With
+afterwards are kept; the record is removed once the manifest is saved. An update holds an
+exclusive lock on `.catalog-update.lock` in the seed directory for its whole run, so updaters in
+separate processes sharing one seed volume never interleave their writes. A second updater waits
+up to `CatalogUpdate:ApplyLockTimeoutSeconds` (default 30) and then fails without writing
+anything. The lock file is left in place; do not delete it while an update may be running. With
 no readable local manifest at all, only files that are absent or already match the published
 content are downloaded.
 

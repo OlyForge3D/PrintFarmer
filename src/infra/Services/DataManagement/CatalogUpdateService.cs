@@ -32,6 +32,14 @@ public class CatalogUpdateService : ICatalogUpdateService
     // the old manifest in place, so without this record its own writes would later look like local edits.
     private const string UpdaterWritesFileName = ".catalog-update-writes.json";
 
+    // Held exclusively for a whole apply, so updaters in separate processes sharing one seed volume never
+    // interleave their writes. The file is never deleted: unlinking a lock file lets two holders lock different
+    // files with the same name.
+    private const string ApplyLockFileName = ".catalog-update.lock";
+
+    private static readonly TimeSpan DefaultApplyLockTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ApplyLockPollInterval = TimeSpan.FromMilliseconds(100);
+
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ApplyGates = new(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
@@ -54,6 +62,7 @@ public class CatalogUpdateService : ICatalogUpdateService
     private readonly ILogger<CatalogUpdateService> _logger;
     private readonly string _seedDataPath;
     private readonly string _gitHubBaseUrl;
+    private readonly TimeSpan _applyLockTimeout;
     private readonly IDeserializer _yamlDeserializer;
 
     /// <summary>
@@ -77,6 +86,13 @@ public class CatalogUpdateService : ICatalogUpdateService
         _logger = logger;
         _seedDataPath = configuration["SeedData:Path"] ?? Path.Join(AppContext.BaseDirectory, "Data", "seed");
         _gitHubBaseUrl = configuration["CatalogUpdate:GitHubBaseUrl"] ?? DefaultGitHubBaseUrl;
+        _applyLockTimeout = double.TryParse(
+                configuration["CatalogUpdate:ApplyLockTimeoutSeconds"],
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double lockSeconds) && lockSeconds >= 0
+            ? TimeSpan.FromSeconds(lockSeconds)
+            : DefaultApplyLockTimeout;
         _yamlDeserializer = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
             .IgnoreUnmatchedProperties()
@@ -170,11 +186,71 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         try
         {
-            return await ApplyUpdatesCoreAsync(ct);
+            FileStream? applyLock;
+            try
+            {
+                applyLock = await AcquireApplyLockAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return new CatalogUpdateApplyResult { Error = "Catalog update was cancelled before it started." };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "[CatalogUpdate] Could not open the seed directory lock: {Message}", ex.Message);
+                return new CatalogUpdateApplyResult { Error = $"Error applying updates: {ex.Message}" };
+            }
+
+            if (applyLock == null)
+            {
+                return new CatalogUpdateApplyResult
+                {
+                    Error = "Another catalog update is applying to this seed directory. Try again later.",
+                };
+            }
+
+            await using (applyLock)
+            {
+                return await ApplyUpdatesCoreAsync(ct);
+            }
         }
         finally
         {
             gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Opens the seed directory's lock file exclusively, waiting up to the configured timeout for another
+    /// process's apply to finish. Returns <see langword="null"/> when the lock is still held after the wait.
+    /// </summary>
+    private async Task<FileStream?> AcquireApplyLockAsync(CancellationToken ct)
+    {
+        Directory.CreateDirectory(_seedDataPath);
+        string lockPath = Path.Join(_seedDataPath, ApplyLockFileName);
+        DateTime deadline = DateTime.UtcNow + _applyLockTimeout;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException and not PathTooLongException)
+            {
+                // A sharing violation (Windows) or held flock (Unix): another apply owns the directory.
+                if (DateTime.UtcNow >= deadline)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "[CatalogUpdate] Seed directory {Path} is locked by another catalog update; giving up after {Seconds}s",
+                        _seedDataPath,
+                        _applyLockTimeout.TotalSeconds);
+                    return null;
+                }
+            }
+
+            await Task.Delay(ApplyLockPollInterval, ct);
         }
     }
 
