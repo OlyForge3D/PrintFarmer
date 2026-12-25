@@ -415,8 +415,8 @@ class LifecycleTests(unittest.TestCase):
              "Run-owned child processes remain", None),
             ("io", OSError(24, "Too many open files"), 0, "Cannot verify run-owned process cleanup", None),
             ("interrupt", None, 130, "API log capture interrupted", None),
-            ("interrupt-write", None, 0, "docker interrupted; runtime must not be deleted", "write"),
-            ("interrupt-kill", None, 0, "docker interrupted; runtime must not be deleted", "kill"),
+            ("interrupt-write", None, 0, "docker interrupted; kill or log write failed", "write"),
+            ("interrupt-kill", None, 0, "docker interrupted; kill or log write failed", "kill"),
         )
         for label, failure, exit_code, message, interrupted in cases:
             with self.subTest(label):

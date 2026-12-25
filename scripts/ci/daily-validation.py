@@ -315,7 +315,7 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
         except OSError as error:
             # A kill or log-write failure must not turn an operator interrupt into an ordinary I/O error.
             if interrupted:
-                raise Blocked(f"{Path(arguments[0]).name} interrupted; runtime must not be deleted") from error
+                raise Blocked(f"{Path(arguments[0]).name} interrupted; kill or log write failed") from error
             raise
     finally:
         # A failed kill or log write must not leave its ownership record pending, and an I/O error while
