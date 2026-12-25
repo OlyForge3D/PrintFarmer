@@ -499,9 +499,13 @@ public class ProfilesServiceResolveOrImportTests
         _ = machineRepo
             .Setup(r => r.TryLinkToPrinterModelAsync(unlinked.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { unlinked });
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
 
+        Assert.Contains("conflicts with an existing profile", result.Error);
         SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
         Assert.Equal(SelectiveProfileImportOutcome.ConflictsWithExistingProfile, outcome.Outcome);
         Assert.False(outcome.Imported);
@@ -546,10 +550,14 @@ public class ProfilesServiceResolveOrImportTests
         _ = machineRepo
             .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stored);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { stored });
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
 
-        Assert.Null(result.Error);
+        Assert.Contains("conflicts with an existing profile", result.Error);
+        Assert.Contains(ModelName, result.Error);
         Assert.Equal(0, result.MachineProfilesImported);
         Assert.Equal(1, result.Skipped);
         SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
@@ -560,6 +568,50 @@ public class ProfilesServiceResolveOrImportTests
             r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
             Times.Never);
         machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// VSQ-4350-08: a machine conflict is not a failure when the model already has a usable
+    /// machine profile, so the import still succeeds.
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_ConflictWithMachineAlreadyAvailable_DoesNotReportError()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfileDto differentSettings = CreateWorkerMachineProfile();
+        differentSettings.NozzleDiameter = 0.6;
+        MachineProfile conflicting = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            RawJson = JsonSerializer.Serialize(differentSettings),
+        };
+        MachineProfile available = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName + " 0.6 nozzle",
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            PrinterModelId = modelId,
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(conflicting);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { conflicting, available });
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
+
+        Assert.Null(result.Error);
+        Assert.Equal(SelectiveProfileImportOutcome.ConflictsWithExistingProfile, Assert.Single(result.Outcomes).Outcome);
         machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 

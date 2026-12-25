@@ -1638,6 +1638,34 @@ public class ProfilesService(
                 }
             }
 
+            // A conflicting machine profile is neither linked nor overwritten. When that leaves the
+            // model without any usable machine profile, the import did not achieve its purpose even if
+            // secondary process/filament rows were stored, so report it as a failure (VSQ-4350-08).
+            List<string> conflictingMachineNames = result.Outcomes
+                .Where(o => o.ProfileType == "machine" && o.Outcome == SelectiveProfileImportOutcome.ConflictsWithExistingProfile)
+                .Select(o => o.ProfileName)
+                .ToList();
+            bool machineProfileSecured = result.Outcomes.Any(o =>
+                o.ProfileType == "machine" &&
+                o.Outcome is SelectiveProfileImportOutcome.Created
+                    or SelectiveProfileImportOutcome.LinkedToModel
+                    or SelectiveProfileImportOutcome.AlreadyImported);
+            if (conflictingMachineNames.Count > 0 && !machineProfileSecured)
+            {
+                IReadOnlyList<MachineProfile> storedMachines = await _machineProfileRepo.GetByEngineAsync(
+                    SlicerType.OrcaSlicer, includeSystem: true, userId: null, ct);
+                if (!storedMachines.Any(p => p.IsSystem && p.PrinterModelId == printerModelId))
+                {
+                    result.Error =
+                        $"Machine profile '{string.Join("', '", conflictingMachineNames)}' conflicts with an existing profile " +
+                        $"that has different settings; no machine profile is available for model '{catalogModel.Name}'";
+                    _logger.LogWarning(
+                        "[ImportSelectedProfilesForModel] No usable machine profile for model {PrinterModelId}: conflicting machine profiles {ConflictingMachineProfiles}",
+                        printerModelId,
+                        conflictingMachineNames);
+                }
+            }
+
             _logger.LogInformation("[ImportSelectedProfilesForModel] Completed: imported {ResultTotalImported} profiles ({ResultMachineProfilesImported} machine, {ResultProcessProfilesImported} process, {ResultFilamentProfilesImported} filament), skipped {ResultSkipped}", result.TotalImported, result.MachineProfilesImported, result.ProcessProfilesImported, result.FilamentProfilesImported, result.Skipped);
 
             return result;
