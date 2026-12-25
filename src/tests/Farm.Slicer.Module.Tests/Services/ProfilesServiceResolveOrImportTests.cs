@@ -959,11 +959,121 @@ public class ProfilesServiceResolveOrImportTests
         Assert.Contains("not found or is not compatible", result.Error);
     }
 
-    private static async Task<ResolveProfileForModelResultDto> ResolveUnscopedMachineAsync(Guid modelId, Mock<IMachineProfileRepository> machineRepo)
+    /// <summary>
+    /// VSQ-4350-09: the first same-name candidate fails to persist and the second proves a conflict;
+    /// the earlier failure must not hide that conflict and return the pre-check id.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_PersistenceFailureThenConflict_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile conflicting = CreateConflictingStoredMachine();
+        Mock<IMachineProfileRepository> machineRepo = CreateConflictingMachineRepo(conflicting);
+        _ = machineRepo
+            .SetupSequence(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("transient"))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { conflicting });
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo, modelGroupCount: 2);
+
+        Assert.Null(result.ProfileId);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+        machineRepo.Verify(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09, reverse order: the first same-name candidate proves the conflict and the later
+    /// one is only a duplicate; the conflict still decides and no id is returned.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_ConflictThenLaterSameNameCandidate_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile conflicting = CreateConflictingStoredMachine();
+        Mock<IMachineProfileRepository> machineRepo = CreateConflictingMachineRepo(conflicting);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { conflicting });
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo, modelGroupCount: 2);
+
+        Assert.Null(result.ProfileId);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+        machineRepo.Verify(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09: the first same-name candidate fails to persist and the second finds the row
+    /// already linked to another model; the pre-check id must not be returned.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_PersistenceFailureThenOwnedByOtherModel_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        Guid profileId = Guid.NewGuid();
+        MachineProfile unscoped = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        MachineProfile linkedElsewhere = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h", PrinterModelId = Guid.NewGuid() };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { unscoped });
+        _ = machineRepo
+            .SetupSequence(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("transient"))
+            .ReturnsAsync(linkedElsewhere);
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo, modelGroupCount: 2);
+
+        Assert.Null(result.ProfileId);
+        Assert.Contains("not found or is not compatible", result.Error);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09: an earlier persistence failure does not block a later candidate that links the
+    /// equivalent row to this model; resolution still returns that row.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_PersistenceFailureThenEquivalentLink_ReturnsLinkedId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile equivalent = new() { Id = Guid.NewGuid(), Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { equivalent });
+        _ = machineRepo
+            .SetupSequence(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("transient"))
+            .ReturnsAsync(equivalent);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(equivalent.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo, modelGroupCount: 2);
+
+        Assert.Null(result.Error);
+        Assert.Equal(equivalent.Id, result.ProfileId);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(equivalent.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    private static async Task<ResolveProfileForModelResultDto> ResolveUnscopedMachineAsync(
+        Guid modelId, Mock<IMachineProfileRepository> machineRepo, int modelGroupCount = 1)
     {
         ProfilesService svc = CreateUnscopedMachineResolveService(modelId, machineRepo);
         using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
-            ManufacturerName, ModelName, new List<MachineProfileDto> { CreateWorkerMachineProfile() }));
+            ManufacturerName, ModelName, new List<MachineProfileDto> { CreateWorkerMachineProfile() },
+            modelGroupCount: modelGroupCount));
         return await svc.ResolveOrImportProfileForModelAsync(
             httpClient, modelId, ProfileResolutionType.Machine, ModelName, ProfileViewer.Administrator, CancellationToken.None);
     }
@@ -2117,16 +2227,21 @@ public class ProfilesServiceResolveOrImportTests
         string manufacturerName,
         string modelGroupName,
         IReadOnlyList<MachineProfileDto> machineProfiles,
-        IReadOnlyList<ProcessProfileDto>? processProfiles = null)
+        IReadOnlyList<ProcessProfileDto>? processProfiles = null,
+        int modelGroupCount = 1)
     {
-        PrinterModelProfilesDto modelProfiles = new()
-        {
-            Name = modelGroupName,
-            ModelId = "model1",
-            MachineProfiles = [.. machineProfiles],
-            FilamentProfiles = [],
-            ProcessProfiles = [.. processProfiles ?? []]
-        };
+        // Extra groups repeat the same profiles, so one name yields one import candidate per group.
+        Dictionary<string, PrinterModelProfilesDto> models = Enumerable.Range(1, modelGroupCount)
+            .ToDictionary(
+                index => $"model{index}",
+                index => new PrinterModelProfilesDto
+                {
+                    Name = modelGroupName,
+                    ModelId = $"model{index}",
+                    MachineProfiles = [.. machineProfiles],
+                    FilamentProfiles = [],
+                    ProcessProfiles = [.. processProfiles ?? []]
+                });
 
         AllProfilesResponseDto response = new()
         {
@@ -2135,7 +2250,7 @@ public class ProfilesServiceResolveOrImportTests
                 [manufacturerName] = new ManufacturerProfilesDto
                 {
                     Name = manufacturerName,
-                    Models = new Dictionary<string, PrinterModelProfilesDto> { ["model1"] = modelProfiles }
+                    Models = models
                 }
             }
         };
