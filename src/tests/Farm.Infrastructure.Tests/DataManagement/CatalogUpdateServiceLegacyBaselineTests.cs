@@ -996,6 +996,32 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task CheckForUpdatesAsync_CommittedManifestWithStaleVersionRow_RecordsVersionWithoutReseeding()
+    {
+        string v2Manifest = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld));
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(CurrentManifestName, v2Manifest);
+        _context.CatalogVersions.Add(new Farm.Infrastructure.Domain.CatalogVersion { Id = Guid.NewGuid(), Version = "1", ManifestHash = "x", AppliedAt = DateTime.UtcNow.AddDays(-1), Source = "github" });
+        await _context.SaveChangesAsync();
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = v2Manifest,
+        });
+        CatalogUpdateService service = CreateService(handler);
+
+        CatalogUpdateCheckResult before = await service.CheckForUpdatesAsync();
+        CatalogUpdateApplyResult applied = await service.ApplyUpdatesAsync();
+        CatalogUpdateCheckResult after = await service.CheckForUpdatesAsync();
+
+        before.UpdateAvailable.Should().BeTrue();
+        before.ChangedFiles.Should().BeEmpty();
+        applied.Error.Should().BeNull();
+        _context.CatalogVersions.OrderBy(version => version.AppliedAt).Select(version => version.Version).Should().Equal("1", "2");
+        _seedService.Verify(seed => seed.SeedAllAsync(), Times.Never);
+        after.UpdateAvailable.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task CheckForUpdatesAsync_PendingCommitOnly_MatchesWhatApplyDoes()
     {
         string v1Manifest = Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld));
