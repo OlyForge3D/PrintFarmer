@@ -940,7 +940,10 @@ public class ProfilesService(
         string profileJson = JsonSerializer.Serialize(machineProfile, CaseInsensitiveCompactJsonOptions);
         (string sanitizedRaw, string settingsJson, string profileHash) = _parsingService.ParseAndPrepare(profileJson);
 
-        if (checkDuplicates)
+        // A lost conditional link means another writer changed the row after we read it; re-read
+        // and reclassify once so the outcome reflects the committed state (#4377).
+        const int maxDuplicateCheckAttempts = 2;
+        for (int attempt = 1; checkDuplicates && attempt <= maxDuplicateCheckAttempts; attempt++)
         {
             MachineProfile? existingProfile = await _machineProfileRepo.GetByHashAsync(profileHash, ct);
             if (existingProfile is null || !existingProfile.IsSystem || existingProfile.SlicerType != SlicerType.OrcaSlicer)
@@ -972,17 +975,41 @@ public class ProfilesService(
                 // This links the profile to the printer model the user is importing for
                 if (printerModelId.HasValue && !existingProfile.PrinterModelId.HasValue)
                 {
-                    existingProfile.PrinterModelId = printerModelId;
-                    existingProfile.UpdatedAt = DateTime.UtcNow;
-                    await _machineProfileRepo.UpdateAsync(existingProfile, ct);
-                    _logger.LogDebug("Updated existing machine profile '{ExistingProfileName}' with PrinterModelId {PrinterModelId}", existingProfile.Name, printerModelId);
-                    return SelectiveProfileImportOutcome.LinkedToModel;
+                    bool linked = await _machineProfileRepo.TryLinkToPrinterModelAsync(
+                        existingProfile.Id,
+                        existingProfile.Hash,
+                        printerModelId.Value,
+                        DateTime.UtcNow,
+                        ct);
+                    if (linked)
+                    {
+                        _logger.LogDebug("Updated existing machine profile '{ExistingProfileName}' with PrinterModelId {PrinterModelId}", existingProfile.Name, printerModelId);
+                        return SelectiveProfileImportOutcome.LinkedToModel;
+                    }
+
+                    if (attempt == maxDuplicateCheckAttempts)
+                    {
+                        _logger.LogWarning(
+                            "Not importing machine profile '{MachineProfileName}': stored profile {ExistingProfileId} kept changing while linking it to PrinterModelId {PrinterModelId}",
+                            machineProfile.Name,
+                            existingProfile.Id,
+                            printerModelId);
+                        return SelectiveProfileImportOutcome.ConflictsWithExistingProfile;
+                    }
+
+                    _logger.LogInformation(
+                        "Machine profile {ExistingProfileId} changed while linking it to PrinterModelId {PrinterModelId}; re-reading",
+                        existingProfile.Id,
+                        printerModelId);
+                    continue;
                 }
 
                 return printerModelId.HasValue && existingProfile.PrinterModelId != printerModelId
                     ? SelectiveProfileImportOutcome.OwnedByOtherModel
                     : SelectiveProfileImportOutcome.AlreadyImported;
             }
+
+            break;
         }
 
         MachineProfile systemProfile = new MachineProfile

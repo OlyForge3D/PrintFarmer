@@ -84,6 +84,20 @@ public interface IMachineProfileRepository
     /// <param name="ct">Cancellation token.</param>
     Task UpdateAsync(MachineProfile profile, CancellationToken ct = default);
 
+    /// <summary>
+    /// Atomically links an unlinked machine profile to a printer model. The update applies only
+    /// while the row still has no <see cref="MachineProfile.PrinterModelId"/> and its
+    /// <see cref="MachineProfile.Hash"/> still equals <paramref name="expectedHash"/>, so a
+    /// concurrent link or settings change is never overwritten (#4377). No other column changes.
+    /// </summary>
+    /// <param name="id">The profile identifier.</param>
+    /// <param name="expectedHash">The hash the caller observed; <c>null</c> matches a null hash.</param>
+    /// <param name="printerModelId">The printer model to link.</param>
+    /// <param name="updatedAt">The timestamp written to <see cref="MachineProfile.UpdatedAt"/>.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><c>true</c> when this call linked the row; <c>false</c> when the guard did not match.</returns>
+    Task<bool> TryLinkToPrinterModelAsync(Guid id, string? expectedHash, Guid printerModelId, DateTime updatedAt, CancellationToken ct = default);
+
     /// <summary>Deletes a machine profile.</summary>
     /// <param name="profile">The profile to delete.</param>
     /// <param name="ct">Cancellation token.</param>
