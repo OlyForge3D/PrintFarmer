@@ -6,6 +6,7 @@ namespace Farm.Backend.Plugin.OctoPrint;
 
 public partial class OctoPrintClient : ISupportsFileInventory
 {
+    // Drives file-inventory scan budgets only; command deadlines use _timeProvider.
     private readonly TimeProvider _inventoryTimeProvider = TimeProvider.System;
 
     internal OctoPrintClient(HttpClient httpClient, TimeProvider inventoryTimeProvider)
