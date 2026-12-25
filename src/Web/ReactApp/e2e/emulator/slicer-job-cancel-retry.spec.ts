@@ -105,6 +105,9 @@ test.describe('Slice job cancel and retry — deployed stack', () => {
 
   test('retries a failed job, cancels the held retry, and requeues it from the jobs table', async ({ page }) => {
     test.setTimeout(420_000);
+    // Disabling workers is stack-wide state. Run in one project only, so parallel browser
+    // projects never overlap this test's disable window (R4352-V04).
+    test.skip(test.info().project.name !== 'chromium', 'Worker-disable window is shared stack state; runs in the chromium project only');
     await getOnlinePrinters(page);
     const cleanups: Array<() => Promise<void>> = [];
 

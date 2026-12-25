@@ -158,6 +158,12 @@ public enum SelectiveProfileImportOutcome
 
     /// <summary>Skipped: persisting the profile failed; see server logs.</summary>
     PersistenceFailed,
+
+    /// <summary>
+    /// Skipped: a stored system profile has the same name but different settings, so it was
+    /// neither linked nor overwritten.
+    /// </summary>
+    ConflictsWithExistingProfile,
 }
 
 /// <summary>
