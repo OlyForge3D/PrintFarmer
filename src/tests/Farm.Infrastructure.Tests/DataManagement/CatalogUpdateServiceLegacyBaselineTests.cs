@@ -1,0 +1,268 @@
+﻿using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Dtos.DataManagement;
+using Farm.Infrastructure.Services.DataManagement;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace Farm.Infrastructure.Tests.DataManagement;
+
+/// <summary>
+/// A seed directory persisted from an older app version only has the legacy catalog-manifest.yaml. The first
+/// v2 update must compare against it instead of replacing every file, and must keep local edits (issue #4363).
+/// </summary>
+public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
+{
+    private const string BaseUrl = "https://catalog.test/seed/";
+    private const string LegacyManifestName = "catalog-manifest.yaml";
+    private const string CurrentManifestName = "catalog-manifest.v2.yaml";
+
+    private const string PublishedPrinterModels = "- name: Published Printer\n";
+    private const string CustomPrinterModels = "- name: Published Printer\n- name: My Custom Printer\n";
+    private const string PublishedNozzlesOld = "- name: Old Nozzle\n  nozzleType: Brass\n";
+    private const string PublishedNozzlesNew = "- name: Diamondback\n  nozzleType: Diamond\n";
+    private const string PublishedHotendsOld = "- name: Old Hotend\n";
+    private const string PublishedHotendsNew = "- name: New Hotend\n";
+    private const string CustomHotends = "- name: Old Hotend\n- name: My Hotend\n";
+    private const string CustomExtras = "- name: My v1-only extra\n";
+    private const string CustomToolheads = "- name: My Toolhead\n";
+    private const string PublishedToolheads = "- name: Published Toolhead\n";
+
+    private readonly string _seedDirectory = Path.Join(Path.GetTempPath(), $"catalog-legacy-{Guid.NewGuid():N}");
+    private readonly AppDbContext _context;
+
+    public CatalogUpdateServiceLegacyBaselineTests()
+    {
+        Directory.CreateDirectory(_seedDirectory);
+        _context = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase($"CatalogLegacy_{Guid.NewGuid()}")
+            .Options);
+    }
+
+    public void Dispose()
+    {
+        _context.Dispose();
+        Directory.Delete(_seedDirectory, recursive: true);
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_FromLegacyOnlyDirectory_UpdatesOnlyUnmodifiedChangedFiles()
+    {
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        // A representation-only edit (BOM + CRLF) is still a local edit and must survive byte for byte.
+        WriteLocalBytes("components/hotends.yaml", [.. Encoding.UTF8.GetPreamble(), .. Encoding.UTF8.GetBytes(CustomHotends.Replace("\n", "\r\n", StringComparison.Ordinal))]);
+        WriteLocal("extras/v1-only.yaml", CustomExtras);
+        WriteLocal("components/extra/toolheads.yaml", CustomToolheads);
+        string legacyManifest = Manifest(
+            "1",
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels),
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("extras", "extras/v1-only.yaml", "- name: Published extra\n"));
+        WriteLocal(LegacyManifestName, legacyManifest);
+
+        string remoteManifest = Manifest(
+            "2",
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels),
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+            ("toolheads", "components/extra/toolheads.yaml", PublishedToolheads));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "printer-models.yaml"] = PublishedPrinterModels,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+            [BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew,
+            [BaseUrl + "components/extra/toolheads.yaml"] = PublishedToolheads,
+        });
+        CatalogUpdateService service = CreateService(handler);
+        Dictionary<string, byte[]> preserved = SnapshotBytes(
+            "printer-models.yaml",
+            "components/hotends.yaml",
+            "extras/v1-only.yaml",
+            "components/extra/toolheads.yaml",
+            LegacyManifestName);
+
+        CatalogUpdateCheckResult check = await service.CheckForUpdatesAsync();
+        CatalogUpdateApplyResult apply = await service.ApplyUpdatesAsync();
+
+        check.Error.Should().BeNull();
+        check.ChangedFiles.Select(change => (change.FileName, change.ChangeType)).Should().BeEquivalentTo(
+            [("nozzles", "Modified"), ("hotends", "Modified"), ("toolheads", "New"), ("extras", "Removed")]);
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        AssertBytesUnchanged(preserved);
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+        handler.RequestedUrls.Should().NotContain(BaseUrl + "printer-models.yaml");
+        handler.RequestedUrls.Should().NotContain(url => url.EndsWith(LegacyManifestName, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_FromLegacyOnlyDirectoryWithNoChanges_AdoptsV2ManifestWithoutTouchingFiles()
+    {
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        string legacyManifest = Manifest("1", ("printer-models", "printer-models.yaml", PublishedPrinterModels));
+        WriteLocal(LegacyManifestName, legacyManifest);
+        string remoteManifest = Manifest("2", ("printer-models", "printer-models.yaml", PublishedPrinterModels));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+        });
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml", LegacyManifestName);
+
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        AssertBytesUnchanged(preserved);
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyUpdatesAsync_LegacyBaselinePointingAtFrozenCopy_VouchesForLiveFileOnlyWhenUnedited(bool editedLocally)
+    {
+        // An old client that synced the legacy manifest after #4361 records nozzles at its frozen legacy/v1/ path.
+        string liveNozzles = editedLocally ? PublishedNozzlesOld + "- name: My Nozzle\n" : PublishedNozzlesOld;
+        WriteLocal("components/nozzles.yaml", liveNozzles);
+        WriteLocal("legacy/v1/components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(LegacyManifestName, Manifest("1", ("nozzles", "legacy/v1/components/nozzles.yaml", PublishedNozzlesOld)));
+        string remoteManifest = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+        Dictionary<string, byte[]> before = SnapshotBytes("components/nozzles.yaml");
+
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        if (editedLocally)
+        {
+            AssertBytesUnchanged(before);
+        }
+        else
+        {
+            ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        }
+
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_WithNoLocalManifest_DownloadsOnlyAbsentOrEquivalentFiles()
+    {
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        // Same content as published, CRLF line endings: LF-normalized hashing treats it as equivalent.
+        WriteLocal("components/hotends.yaml", PublishedHotendsNew.Replace("\n", "\r\n", StringComparison.Ordinal));
+        string remoteManifest = Manifest(
+            "2",
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "printer-models.yaml"] = PublishedPrinterModels,
+            [BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml");
+
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        AssertBytesUnchanged(preserved);
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+        handler.RequestedUrls.Should().NotContain(BaseUrl + "printer-models.yaml");
+    }
+
+    private CatalogUpdateService CreateService(RecordingHandler handler)
+    {
+        Mock<IHttpClientFactory> httpClientFactory = new();
+        httpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
+
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SeedData:Path"] = _seedDirectory,
+                ["CatalogUpdate:GitHubBaseUrl"] = BaseUrl,
+            })
+            .Build();
+
+        return new CatalogUpdateService(
+            _context,
+            Mock.Of<IDataSeedService>(),
+            httpClientFactory.Object,
+            NullLogger<CatalogUpdateService>.Instance,
+            configuration);
+    }
+
+    private static string Manifest(string version, params (string Key, string Path, string Content)[] entries)
+    {
+        StringBuilder yaml = new($"version: \"{version}\"\nfiles:\n");
+        foreach ((string key, string path, string content) in entries)
+        {
+            yaml.Append($"  {key}:\n    path: \"{path}\"\n    sha256: \"{Sha256(content)}\"\n");
+        }
+
+        return yaml.ToString();
+    }
+
+    private static string Sha256(string content) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+
+    private void WriteLocal(string relativePath, string content)
+    {
+        string path = Path.Join(_seedDirectory, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    private void WriteLocalBytes(string relativePath, byte[] content)
+    {
+        string path = Path.Join(_seedDirectory, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, content);
+    }
+
+    private string ReadLocal(string relativePath) => File.ReadAllText(Path.Join(_seedDirectory, relativePath));
+
+    private Dictionary<string, byte[]> SnapshotBytes(params string[] relativePaths) =>
+        relativePaths.ToDictionary(path => path, path => File.ReadAllBytes(Path.Join(_seedDirectory, path)), StringComparer.Ordinal);
+
+    private void AssertBytesUnchanged(Dictionary<string, byte[]> snapshot)
+    {
+        foreach ((string path, byte[] bytes) in snapshot)
+        {
+            File.ReadAllBytes(Path.Join(_seedDirectory, path)).Should().Equal(bytes, $"{path} must be preserved byte for byte");
+        }
+    }
+
+    private sealed class RecordingHandler(IReadOnlyDictionary<string, string> responses) : HttpMessageHandler
+    {
+        public List<string> RequestedUrls { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string url = request.RequestUri!.AbsoluteUri;
+            RequestedUrls.Add(url);
+
+            return Task.FromResult(responses.TryGetValue(url, out string? body)
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) }
+                : new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }
+}
