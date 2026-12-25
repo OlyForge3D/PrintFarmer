@@ -238,7 +238,9 @@ or rejection from a PR that never had squad evidence.
   sync only if incoming `development` changes touch a PR-changed path or
   GitHub reports a conflict. A mergeable, non-overlapping PR may land at its
   reviewed head even when behind. Required PR checks still apply; integration
-  coverage comes from post-merge CI on `development`.
+  coverage comes from post-merge CI on `development`. A required sync is a
+  local merge under Open-PR Push Hold; it moves the head, so restart verdict,
+  thread and CI evidence at the new head.
 - Only after the thread preflight and overlap check pass, merge an approved PR
   with `gh pr merge <number> --squash --match-head-commit <reviewedHeadSha>`. Never
   leave a force-push window between evidence verification and merge. GitHub

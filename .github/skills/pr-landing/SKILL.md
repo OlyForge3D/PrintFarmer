@@ -31,25 +31,44 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    closing references before readiness; do not merge without them.
 4. Sync `development` into the PR only when incoming changes overlap the PR
    or GitHub reports a merge conflict. A `BEHIND` status alone is not a reason
-   to sync. Fetch `origin/development` and compare both sides from the same
-   merge base, using the live PR head as `HEAD_SHA`:
+   to sync. Fetch the base and the live PR head, then compare both sides from
+   the same merge base. Run this in bash with GNU `comm`/`sort` (`-z`
+   support); it stops on any failed read:
 
    ```bash
-   git fetch origin development
-   MERGE_BASE=$(git merge-base "$HEAD_SHA" origin/development)
-   comm -z -12 \
-     <(git diff --name-only --no-renames -z "$MERGE_BASE"..origin/development | sort -z) \
-     <(git diff --name-only --no-renames -z "$MERGE_BASE".."$HEAD_SHA" | sort -z) \
-     | tr '\0' '\n'
-   gh pr view <N> --json mergeable --jq .mergeable
+   (
+     set -euo pipefail
+     N=<N>
+     HEAD_SHA=$(gh pr view "$N" --json headRefOid --jq .headRefOid)
+     git fetch origin development
+     git fetch origin "pull/$N/head"
+     test "$(git rev-parse FETCH_HEAD^{commit})" = "$HEAD_SHA"
+     MERGE_BASE=$(git merge-base "$HEAD_SHA" origin/development)
+     test -n "$MERGE_BASE"
+     tmp=$(mktemp -d)
+     git diff --name-only --no-renames -z "$MERGE_BASE" origin/development \
+       > "$tmp/base"
+     git diff --name-only --no-renames -z "$MERGE_BASE" "$HEAD_SHA" > "$tmp/pr"
+     sort -z "$tmp/base" > "$tmp/base.sorted"
+     sort -z "$tmp/pr" > "$tmp/pr.sorted"
+     comm -z -12 "$tmp/base.sorted" "$tmp/pr.sorted" > "$tmp/overlap"
+     echo "head=$HEAD_SHA"
+     echo "overlap:"; tr '\0' '\n' < "$tmp/overlap"
+     echo "mergeable=$(gh pr view "$N" --json mergeable --jq .mergeable)"
+     rm -rf "$tmp"
+     echo "overlap check complete"
+   )
    ```
 
-   Overlap means `comm` prints at least one path: an exact file path appears
-   in both lists. Compare the NUL-delimited paths as-is; counting both sides of a rename (delete and add)
-   prevents missing overlap on its old path. Check GitHub's `mergeable` field:
-   `CONFLICTING` requires a sync even with no shared paths. If any read fails
-   or mergeability is `UNKNOWN`, obtain fresh evidence before proceeding.
-   With no overlap and `MERGEABLE`, keep the existing head and verify its own
+   Trust the result only when the output ends with `overlap check complete`.
+   Any error, a non-zero exit, or a missing completion line means the check is
+   unverified, never "no overlap"; fix the read and rerun it. Overlap means at
+   least one path is listed: an exact file path appears in both lists.
+   `--no-renames` counts both sides of a rename (delete and add), so an
+   incoming edit to a path the PR renamed away still overlaps. `CONFLICTING`
+   mergeability requires a sync even with no shared paths. `UNKNOWN` needs a
+   fresh read before proceeding. With no overlap and `MERGEABLE`, keep the
+   existing head and verify its own
    required CI, review verdict and threads. Integration coverage comes from
    post-merge CI on `development`.
 
@@ -145,6 +164,7 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
 ## Existing guidance
 
 - [Stalled approved PR fallback](../../../.squad/skills/stalled-approved-pr-merge/SKILL.md)
-  covers the narrow rebase-drift or broken-`gh`-auth recovery path.
+  covers the narrow broken-`gh`-auth recovery path. It applies the step 4
+  overlap check and does not rebase a non-overlapping reviewed head.
 - [CI documentation](../../../docs/CI.md) explains the workflow-specific checks
   and artifacts.

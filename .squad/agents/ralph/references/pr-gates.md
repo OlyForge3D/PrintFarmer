@@ -10,8 +10,9 @@ Where the sync planner is installed, run
 `npm run plan:behind-sync-order` from the repository. It surveys every open PR
 for one global (not per-base) oldest-first sync order. If it reports an
 active sync lease, stand down: do not dispatch or start another sync. Otherwise,
-dispatch only its single next PR after verifying that it needs a sync under
-the overlap check; the owning author claims the lease with
+skip every PR in that order that fails the overlap check (no shared paths and
+not `CONFLICTING`); it needs no sync and takes no lease. Dispatch only the first
+remaining PR; the owning author claims the lease with
 `npm run plan:behind-sync-order -- --claim` when it starts the local sync merge,
 not at push time, and holds it through rereview and the approved push. A base
 sync is a change to an open PR: the author commits the merge locally and pushes
