@@ -947,10 +947,23 @@ public class ProfilesService(
             {
                 // System machine names are unique too, and the same worker profile can be stored
                 // with a different hash (e.g. seeded from another serialization). Treat that row as
-                // the duplicate instead of letting the insert violate the unowned name index (#3839).
+                // the duplicate instead of letting the insert violate the unowned name index (#3839),
+                // but only when its settings are equivalent; a same-named row with different settings
+                // is a conflict and is left untouched.
                 existingProfile = string.IsNullOrEmpty(machineProfile.Name)
                     ? null
                     : await _machineProfileRepo.GetUnownedByNameAsync(machineProfile.Name, SlicerType.OrcaSlicer, ct);
+                if (existingProfile != null &&
+                    existingProfile.IsSystem &&
+                    existingProfile.SlicerType == SlicerType.OrcaSlicer &&
+                    !IsEquivalentMachineProfile(existingProfile, profileHash))
+                {
+                    _logger.LogWarning(
+                        "Not importing machine profile '{MachineProfileName}': stored profile {ExistingProfileId} has the same name but different settings",
+                        machineProfile.Name,
+                        existingProfile.Id);
+                    return SelectiveProfileImportOutcome.ConflictsWithExistingProfile;
+                }
             }
 
             if (existingProfile != null && existingProfile.IsSystem && existingProfile.SlicerType == SlicerType.OrcaSlicer)
@@ -994,6 +1007,38 @@ public class ProfilesService(
 
         await _machineProfileRepo.AddAsync(systemProfile, ct);
         return SelectiveProfileImportOutcome.Created;
+    }
+
+    /// <summary>
+    /// True when a stored machine profile carries the same settings as an incoming worker profile.
+    /// The stored raw JSON is re-serialized through <see cref="MachineProfileDto"/> and the import
+    /// canonicalization, so rows seeded with another serialization of the same profile still match.
+    /// Unreadable or missing raw JSON is never treated as equivalent.
+    /// </summary>
+    private bool IsEquivalentMachineProfile(MachineProfile storedProfile, string incomingHash)
+    {
+        if (string.IsNullOrWhiteSpace(storedProfile.RawJson))
+        {
+            return false;
+        }
+
+        MachineProfileDto? storedDto;
+        try
+        {
+            storedDto = JsonSerializer.Deserialize<MachineProfileDto>(storedProfile.RawJson, CaseInsensitiveCompactJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (storedDto is null)
+        {
+            return false;
+        }
+
+        string canonicalJson = JsonSerializer.Serialize(storedDto, CaseInsensitiveCompactJsonOptions);
+        return string.Equals(_parsingService.ParseAndPrepare(canonicalJson).Hash, incomingHash, StringComparison.Ordinal);
     }
 
     /// <summary>

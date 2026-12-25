@@ -398,16 +398,104 @@ public class ProfilesServiceResolveOrImportTests
                 IsSystem = true,
                 SlicerType = SlicerType.OrcaSlicer,
                 PrinterModelId = Guid.NewGuid(),
+                RawJson = JsonSerializer.Serialize(CreateWorkerMachineProfile()),
             });
 
-        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
 
         Assert.Equal(1, result.Skipped);
         Assert.Equal(SelectiveProfileImportOutcome.OwnedByOtherModel, Assert.Single(result.Outcomes).Outcome);
         machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    private static async Task<SelectiveProfileImportResultDto> ImportSingleMachineAsync(Guid modelId, Mock<IMachineProfileRepository> machineRepo)
+    /// <summary>
+    /// An unlinked same-named system machine stored by the legacy seeder (default serializer
+    /// options, so a different hash) holds the same settings and is linked to the model.
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_UnlinkedSameNameEquivalentSerialization_LinksToModel()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile stored = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            RawJson = JsonSerializer.Serialize(CreateWorkerMachineProfile()),
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
+
+        Assert.Equal(1, result.MachineProfilesImported);
+        Assert.Equal(SelectiveProfileImportOutcome.LinkedToModel, Assert.Single(result.Outcomes).Outcome);
+        Assert.Equal(modelId, stored.PrinterModelId);
+        machineRepo.Verify(r => r.UpdateAsync(stored, It.IsAny<CancellationToken>()), Times.Once);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// VSQ-4350-05: an unlinked same-named system machine with different settings must not be
+    /// linked to the model in place of the selected worker profile; it is reported as a conflict
+    /// and left untouched.
+    /// </summary>
+    [Theory]
+    [InlineData("different-settings")]
+    [InlineData("missing-raw-json")]
+    [InlineData("unreadable-raw-json")]
+    public async Task ImportSelectedProfilesForModelAsync_UnlinkedSameNameDifferentSettings_ReportsConflictWithoutWriting(string storedShape)
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfileDto differentSettings = CreateWorkerMachineProfile();
+        differentSettings.NozzleDiameter = 0.6;
+        MachineProfile stored = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            RawJson = storedShape switch
+            {
+                "different-settings" => JsonSerializer.Serialize(differentSettings),
+                "unreadable-raw-json" => "{not json",
+                _ => null,
+            },
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
+
+        Assert.Null(result.Error);
+        Assert.Equal(0, result.MachineProfilesImported);
+        Assert.Equal(1, result.Skipped);
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(SelectiveProfileImportOutcome.ConflictsWithExistingProfile, outcome.Outcome);
+        Assert.False(outcome.Imported);
+        Assert.Null(stored.PrinterModelId);
+        machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static MachineProfileDto CreateWorkerMachineProfile() =>
+        new() { Name = ModelName, Manufacturer = ManufacturerName, PrinterModel = ModelName };
+
+    private static async Task<SelectiveProfileImportResultDto> ImportSingleMachineAsync(
+        Guid modelId,
+        Mock<IMachineProfileRepository> machineRepo,
+        IProfileParsingService? parsingServiceOverride = null)
     {
         Mock<ICatalogService> catalogService = new(MockBehavior.Loose);
         _ = catalogService
@@ -443,12 +531,12 @@ public class ProfilesServiceResolveOrImportTests
             machineRepoOverride: machineRepo.Object,
             catalogServiceOverride: catalogService.Object,
             slicersServiceOverride: slicersService.Object,
-            parsingServiceOverride: parsingService.Object);
+            parsingServiceOverride: parsingServiceOverride ?? parsingService.Object);
 
         using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
             ManufacturerName,
             ModelName,
-            new List<MachineProfileDto> { new() { Name = ModelName, Manufacturer = ManufacturerName, PrinterModel = ModelName } }));
+            new List<MachineProfileDto> { CreateWorkerMachineProfile() }));
 
         return await svc.ImportSelectedProfilesForModelAsync(
             httpClient,
