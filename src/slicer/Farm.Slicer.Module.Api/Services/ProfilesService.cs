@@ -1043,11 +1043,15 @@ public class ProfilesService(
     /// canonicalization, then both sides are compared with object keys sorted recursively (array
     /// order preserved), so rows seeded with another serialization of the same profile, including
     /// reordered nested settings, still match (VSQ-4350-05).
-    /// Unreadable or missing raw JSON is never treated as equivalent.
+    /// Unreadable or missing raw JSON is never treated as equivalent, and neither is JSON that
+    /// repeats a property name: deserializing it keeps only one of the repeated values, so the
+    /// comparison would not see the settings that were actually stored.
     /// </summary>
     private bool IsEquivalentMachineProfile(MachineProfile storedProfile, string incomingSanitizedJson)
     {
-        if (string.IsNullOrWhiteSpace(storedProfile.RawJson))
+        if (string.IsNullOrWhiteSpace(storedProfile.RawJson) ||
+            HasDuplicatePropertyNames(storedProfile.RawJson) ||
+            HasDuplicatePropertyNames(incomingSanitizedJson))
         {
             return false;
         }
@@ -1073,6 +1077,48 @@ public class ProfilesService(
         string? incomingCanonical = ToKeySortedJson(incomingSanitizedJson);
         return storedCanonical is not null &&
             string.Equals(storedCanonical, incomingCanonical, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// True when any object in <paramref name="json"/> repeats a property name, or when the JSON
+    /// can't be read. Root names are compared case-insensitively because
+    /// <see cref="MachineProfileDto"/> binds them that way; nested names, including settings
+    /// keys, are compared ordinally.
+    /// </summary>
+    private static bool HasDuplicatePropertyNames(string json)
+    {
+        Utf8JsonReader reader = new(Encoding.UTF8.GetBytes(json));
+        Stack<HashSet<string>> openObjects = new();
+        try
+        {
+            while (reader.Read())
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.StartObject:
+                        openObjects.Push(new HashSet<string>(
+                            reader.CurrentDepth == 0 ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal));
+                        break;
+                    case JsonTokenType.EndObject:
+                        openObjects.Pop();
+                        break;
+                    case JsonTokenType.PropertyName:
+                        if (!openObjects.Peek().Add(reader.GetString()!))
+                        {
+                            return true;
+                        }
+
+                        break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // GetString throws InvalidOperationException for names with invalid UTF-16 escapes.
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
