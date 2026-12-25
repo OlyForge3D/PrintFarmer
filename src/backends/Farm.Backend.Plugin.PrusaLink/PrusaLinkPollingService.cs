@@ -891,7 +891,7 @@ public sealed class PrusaLinkPollingService(
     }
 
     /// <summary>
-    /// Reads PrusaLink printer info and never throws. Info is null on failure or cancellation;
+    /// Reads PrusaLink printer info; only fatal exceptions propagate. Info is null on failure or cancellation;
     /// Cancelled reports whether the read token ended it.
     /// </summary>
     private async Task<(PrinterInformation? Info, bool Cancelled)> ReadPrinterInfoAsync(
