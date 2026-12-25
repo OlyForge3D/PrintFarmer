@@ -148,6 +148,22 @@ public class EfMachineProfileRepository(SlicerDbContext db) : IMachineProfileRep
     }
 
     /// <inheritdoc/>
+    public async Task<bool> TryLinkToPrinterModelAsync(Guid id, string? expectedHash, Guid printerModelId, DateTime updatedAt, CancellationToken ct = default)
+    {
+        IQueryable<MachineProfile> candidate = _db.MachineProfiles.Where(p => p.Id == id && p.PrinterModelId == null);
+        candidate = expectedHash is null
+            ? candidate.Where(p => p.Hash == null)
+            : candidate.Where(p => p.Hash == expectedHash);
+
+        int affected = await candidate.ExecuteUpdateAsync(
+            setters => setters
+                .SetProperty(p => p.PrinterModelId, (Guid?)printerModelId)
+                .SetProperty(p => p.UpdatedAt, updatedAt),
+            ct);
+        return affected == 1;
+    }
+
+    /// <inheritdoc/>
     public async Task DeleteAsync(MachineProfile profile, CancellationToken ct = default)
     {
         _ = _db.MachineProfiles.Remove(profile);
