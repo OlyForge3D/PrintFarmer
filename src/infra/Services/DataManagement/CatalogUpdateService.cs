@@ -1,4 +1,5 @@
-﻿using System.Security.Cryptography;
+﻿using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -30,6 +31,8 @@ public class CatalogUpdateService : ICatalogUpdateService
     // Hashes of files this updater wrote since the local manifest was last saved. An interrupted apply leaves
     // the old manifest in place, so without this record its own writes would later look like local edits.
     private const string UpdaterWritesFileName = ".catalog-update-writes.json";
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ApplyGates = new(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -153,6 +156,21 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     /// <inheritdoc/>
     public async Task<CatalogUpdateApplyResult> ApplyUpdatesAsync(CancellationToken ct = default)
+    {
+        // Concurrent applies to one seed directory would overwrite each other's update record.
+        SemaphoreSlim gate = ApplyGates.GetOrAdd(Path.GetFullPath(_seedDataPath), static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await ApplyUpdatesCoreAsync(ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<CatalogUpdateApplyResult> ApplyUpdatesCoreAsync(CancellationToken ct)
     {
         _logger.LogInformation("[CatalogUpdate] Applying catalog updates...");
 
@@ -465,7 +483,8 @@ public class CatalogUpdateService : ICatalogUpdateService
     private async Task WriteUpdaterWritesAsync(Dictionary<string, string> writes, CancellationToken ct)
     {
         Directory.CreateDirectory(_seedDataPath);
-        await File.WriteAllTextAsync(Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.Serialize(writes), ct);
+        await WriteAtomicallyAsync(
+            Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.SerializeToUtf8Bytes(writes), ct);
     }
 
     private async Task<byte[]> DownloadFileAsync(string relativePath, CancellationToken ct)
@@ -501,8 +520,50 @@ public class CatalogUpdateService : ICatalogUpdateService
             Directory.CreateDirectory(directory);
         }
 
-        await File.WriteAllBytesAsync(localPath, content, ct);
+        await WriteAtomicallyAsync(localPath, content, ct);
         _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", relativePath, localPath);
+    }
+
+    /// <summary>
+    /// Writes to a temporary file in the same directory, then replaces the target, so an interrupted write
+    /// leaves the previous complete file in place instead of a partial one.
+    /// </summary>
+    private async Task WriteAtomicallyAsync(string path, byte[] content, CancellationToken ct)
+    {
+        string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            FileStreamOptions options = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough,
+            };
+            await using (FileStream stream = new(tempPath, options))
+            {
+                await stream.WriteAsync(content, ct);
+                await stream.FlushAsync(ct);
+            }
+
+            await ReplaceFileAsync(tempPath, path);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Atomically replaces <paramref name="destinationPath"/> with a completed temporary file.
+    /// </summary>
+    protected virtual Task ReplaceFileAsync(string tempPath, string destinationPath)
+    {
+        File.Move(tempPath, destinationPath, overwrite: true);
+        return Task.CompletedTask;
     }
 
     private async Task<string> ComputeLocalManifestHashAsync()
