@@ -149,13 +149,17 @@ change is released there; until then, update checks on newer builds report that 
 manifest could not be fetched. A custom `CatalogUpdate:GitHubBaseUrl` mirror must publish
 `catalog-manifest.v2.yaml` too.
 
-A seed directory persisted from an older app version has only `catalog-manifest.yaml`. Until a
-v2 update is applied there, it serves as the local comparison baseline, and an update replaces a
-file only if the file is absent, already matches the published content, or still matches the hash
-that baseline recorded for it, either at the same path or at its frozen `legacy/v1/<path>` copy.
-Locally edited files and files the baseline does not list are kept, and applying the update saves
-`catalog-manifest.v2.yaml` as the new baseline (issue #4363). With no readable local manifest at
-all, only files that are absent or already match the published content are downloaded.
+A catalog update replaces a local seed file only if the file is absent, already matches the
+published content, or still matches the hash the local baseline manifest recorded for it, either
+at the same path or at its frozen `legacy/v1/<path>` copy. The baseline is the local
+`catalog-manifest.v2.yaml`. A seed directory persisted from an older app version has only
+`catalog-manifest.yaml`, so that legacy manifest is the baseline until a v2 update is applied
+there. Locally edited files and files the baseline does not list are kept, and each update saves
+the published `catalog-manifest.v2.yaml` as the new baseline. It records the published hash, not
+a kept file's local bytes, so a kept edit stays protected on every later update (issues #4363,
+#4373). To take the published version of a kept file, delete it or restore the published content
+before the next update. With no readable local manifest at all, only files that are absent or
+already match the published content are downloaded.
 
 ## Customization
 

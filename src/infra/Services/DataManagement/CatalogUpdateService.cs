@@ -210,9 +210,10 @@ public class CatalogUpdateService : ICatalogUpdateService
                         continue;
                     }
 
-                    // Until a v2 manifest has been applied, only the legacy manifest (or nothing) describes the
-                    // local files, so never overwrite a file that baseline does not vouch for (issue #4363).
-                    if (!local.IsCurrentChannel && !await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
+                    // Never overwrite a file the local baseline manifest (v2, or legacy before v2 is applied)
+                    // does not vouch for. The saved v2 manifest records the published hash, not a kept
+                    // file's local bytes, so a kept edit stays protected on every later update (#4363, #4373).
+                    if (!await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
                     {
                         _logger.LogWarning(
                             "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
@@ -228,7 +229,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 if (keptFiles.Count > 0)
                 {
                     _logger.LogWarning(
-                        "[CatalogUpdate] Kept {Count} local seed file(s) unchanged on the first v2 update: {Files}",
+                        "[CatalogUpdate] Kept {Count} locally modified seed file(s) unchanged: {Files}",
                         keptFiles.Count,
                         string.Join(", ", keptFiles));
                 }
