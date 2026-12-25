@@ -38,7 +38,7 @@ public partial class OctoPrintClient(
     private readonly ILogger<OctoPrintClient>? _logger = logger;
     private readonly BackendTimeoutSettings _timeouts = timeouts ?? new BackendTimeoutSettings();
 
-    // Drives the per-request command deadlines.
+    // Drives the per-request command deadlines; file-inventory scan budgets use _inventoryTimeProvider.
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     // Configuration
