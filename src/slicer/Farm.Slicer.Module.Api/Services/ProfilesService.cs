@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
@@ -940,17 +941,33 @@ public class ProfilesService(
         string profileJson = JsonSerializer.Serialize(machineProfile, CaseInsensitiveCompactJsonOptions);
         (string sanitizedRaw, string settingsJson, string profileHash) = _parsingService.ParseAndPrepare(profileJson);
 
-        if (checkDuplicates)
+        // A lost conditional link means another writer changed the row after we read it; re-read
+        // and reclassify once so the outcome reflects the committed state (#4377).
+        const int maxDuplicateCheckAttempts = 2;
+        for (int attempt = 1; checkDuplicates && attempt <= maxDuplicateCheckAttempts; attempt++)
         {
             MachineProfile? existingProfile = await _machineProfileRepo.GetByHashAsync(profileHash, ct);
             if (existingProfile is null || !existingProfile.IsSystem || existingProfile.SlicerType != SlicerType.OrcaSlicer)
             {
                 // System machine names are unique too, and the same worker profile can be stored
                 // with a different hash (e.g. seeded from another serialization). Treat that row as
-                // the duplicate instead of letting the insert violate the unowned name index (#3839).
+                // the duplicate instead of letting the insert violate the unowned name index (#3839),
+                // but only when its settings are equivalent; a same-named row with different settings
+                // is a conflict and is left untouched.
                 existingProfile = string.IsNullOrEmpty(machineProfile.Name)
                     ? null
                     : await _machineProfileRepo.GetUnownedByNameAsync(machineProfile.Name, SlicerType.OrcaSlicer, ct);
+                if (existingProfile != null &&
+                    existingProfile.IsSystem &&
+                    existingProfile.SlicerType == SlicerType.OrcaSlicer &&
+                    !IsEquivalentMachineProfile(existingProfile, sanitizedRaw))
+                {
+                    _logger.LogWarning(
+                        "Not importing machine profile '{MachineProfileName}': stored profile {ExistingProfileId} has the same name but different settings",
+                        machineProfile.Name,
+                        existingProfile.Id);
+                    return SelectiveProfileImportOutcome.ConflictsWithExistingProfile;
+                }
             }
 
             if (existingProfile != null && existingProfile.IsSystem && existingProfile.SlicerType == SlicerType.OrcaSlicer)
@@ -959,17 +976,41 @@ public class ProfilesService(
                 // This links the profile to the printer model the user is importing for
                 if (printerModelId.HasValue && !existingProfile.PrinterModelId.HasValue)
                 {
-                    existingProfile.PrinterModelId = printerModelId;
-                    existingProfile.UpdatedAt = DateTime.UtcNow;
-                    await _machineProfileRepo.UpdateAsync(existingProfile, ct);
-                    _logger.LogDebug("Updated existing machine profile '{ExistingProfileName}' with PrinterModelId {PrinterModelId}", existingProfile.Name, printerModelId);
-                    return SelectiveProfileImportOutcome.LinkedToModel;
+                    bool linked = await _machineProfileRepo.TryLinkToPrinterModelAsync(
+                        existingProfile.Id,
+                        existingProfile.Hash,
+                        printerModelId.Value,
+                        DateTime.UtcNow,
+                        ct);
+                    if (linked)
+                    {
+                        _logger.LogDebug("Updated existing machine profile '{ExistingProfileName}' with PrinterModelId {PrinterModelId}", existingProfile.Name, printerModelId);
+                        return SelectiveProfileImportOutcome.LinkedToModel;
+                    }
+
+                    if (attempt == maxDuplicateCheckAttempts)
+                    {
+                        _logger.LogWarning(
+                            "Not importing machine profile '{MachineProfileName}': stored profile {ExistingProfileId} kept changing while linking it to PrinterModelId {PrinterModelId}",
+                            machineProfile.Name,
+                            existingProfile.Id,
+                            printerModelId);
+                        return SelectiveProfileImportOutcome.ConflictsWithExistingProfile;
+                    }
+
+                    _logger.LogInformation(
+                        "Machine profile {ExistingProfileId} changed while linking it to PrinterModelId {PrinterModelId}; re-reading",
+                        existingProfile.Id,
+                        printerModelId);
+                    continue;
                 }
 
                 return printerModelId.HasValue && existingProfile.PrinterModelId != printerModelId
                     ? SelectiveProfileImportOutcome.OwnedByOtherModel
                     : SelectiveProfileImportOutcome.AlreadyImported;
             }
+
+            break;
         }
 
         MachineProfile systemProfile = new MachineProfile
@@ -995,6 +1036,73 @@ public class ProfilesService(
         await _machineProfileRepo.AddAsync(systemProfile, ct);
         return SelectiveProfileImportOutcome.Created;
     }
+
+    /// <summary>
+    /// True when a stored machine profile carries the same settings as an incoming worker profile.
+    /// The stored raw JSON is re-serialized through <see cref="MachineProfileDto"/> and the import
+    /// canonicalization, then both sides are compared with object keys sorted recursively (array
+    /// order preserved), so rows seeded with another serialization of the same profile, including
+    /// reordered nested settings, still match (VSQ-4350-05).
+    /// Unreadable or missing raw JSON is never treated as equivalent.
+    /// </summary>
+    private bool IsEquivalentMachineProfile(MachineProfile storedProfile, string incomingSanitizedJson)
+    {
+        if (string.IsNullOrWhiteSpace(storedProfile.RawJson))
+        {
+            return false;
+        }
+
+        MachineProfileDto? storedDto;
+        try
+        {
+            storedDto = JsonSerializer.Deserialize<MachineProfileDto>(storedProfile.RawJson, CaseInsensitiveCompactJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (storedDto is null)
+        {
+            return false;
+        }
+
+        string storedSanitizedJson = _parsingService.ParseAndPrepare(
+            JsonSerializer.Serialize(storedDto, CaseInsensitiveCompactJsonOptions)).SanitizedRawJson;
+        string? storedCanonical = ToKeySortedJson(storedSanitizedJson);
+        string? incomingCanonical = ToKeySortedJson(incomingSanitizedJson);
+        return storedCanonical is not null &&
+            string.Equals(storedCanonical, incomingCanonical, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Re-serializes JSON with every object's keys sorted ordinally at all depths; array element
+    /// order is significant and kept. Returns <c>null</c> for unparseable input.
+    /// </summary>
+    private static string? ToKeySortedJson(string json)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return SortObjectKeys(root)?.ToJsonString() ?? "null";
+    }
+
+    private static JsonNode? SortObjectKeys(JsonNode? node) => node switch
+    {
+        JsonObject obj => new JsonObject(obj
+            .OrderBy(kvp => kvp.Key, StringComparer.Ordinal)
+            .Select(kvp => new KeyValuePair<string, JsonNode?>(kvp.Key, SortObjectKeys(kvp.Value)))),
+        JsonArray arr => new JsonArray(arr.Select(SortObjectKeys).ToArray()),
+        null => null,
+        _ => node.DeepClone(),
+    };
 
     /// <summary>
     /// Persists a filament profile to the database and reports whether it was created or skipped.

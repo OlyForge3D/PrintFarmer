@@ -74,7 +74,8 @@ export interface SelectiveProfileImportOutcome {
     | 'NotAliasMatched'
     | 'IncompatibleWithModel'
     | 'DuplicateInRequest'
-    | 'PersistenceFailed';
+    | 'PersistenceFailed'
+    | 'ConflictsWithExistingProfile';
   imported: boolean;
 }
 

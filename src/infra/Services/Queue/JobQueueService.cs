@@ -1494,6 +1494,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
     {
         // G-code sliced for a specific model may queue on any in-service printer of that model,
         // even while it is busy or not yet available (issue #3668). Dispatch still gates readiness.
+        bool isModelMatched = !string.IsNullOrWhiteSpace(request.RequiredPrinterModel);
         List<Printer> printers;
         if (string.IsNullOrWhiteSpace(request.RequiredPrinterModel))
         {
@@ -1516,6 +1517,7 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
         }
 
         bool hasAuthorizedPrinter = false;
+        bool hasNozzleCompatiblePrinter = false;
         Printer? bestPrinter = null;
         (bool IsReady, bool HasCapacity, bool SupportsMaterial) bestRank = default;
         foreach (Printer printer in printers)
@@ -1544,10 +1546,17 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
                 }
             }
 
-            // Readiness, queue depth and supported materials only rank printers; only access and
-            // the sliced-for nozzle exclude one (issues #3668, #3947).
+            hasNozzleCompatiblePrinter = true;
+
+            // Readiness and supported materials only rank printers (issues #3668, #3947). Queue
+            // depth only ranks model-matched printers; every other job keeps the generic cap.
             bool isReady = printer.IsEnabled && printer.IsAvailable && !printer.InMaintenance;
             bool hasCapacity = await _dataService.CountQueuedJobsForPrinterAsync(printer.Id, ct) < 5;
+            if (!hasCapacity && !isModelMatched)
+            {
+                continue;
+            }
+
             bool supportsMaterial = string.IsNullOrEmpty(request.RequiredMaterialType) ||
                 (printer.Toolheads?.Any(t =>
                     t.SupportedMaterials?.Any(m => string.Equals(m, request.RequiredMaterialType, StringComparison.OrdinalIgnoreCase)) ?? false) ?? false);
@@ -1571,7 +1580,9 @@ public partial class JobQueueService : IJobQueueService, IPrinterFileQueueAdmiss
 
         QueueJobAddFailureReason reason = !hasAuthorizedPrinter
             ? QueueJobAddFailureReason.PrinterAccessDenied
-            : QueueJobAddFailureReason.NozzleMismatch;
+            : !hasNozzleCompatiblePrinter
+                ? QueueJobAddFailureReason.NozzleMismatch
+                : QueueJobAddFailureReason.QueueCapacity;
         return new(null, reason);
     }
 
