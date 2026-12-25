@@ -380,6 +380,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(Path(self.run.state["apiLogs"]["path"]).read_text(), "api log",
                          "The API log is a retained run artifact; teardown must not remove it")
 
+    def test_cleanup_api_log_capture_exception_still_tears_down(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        self.run.env["E2E_ADMIN_PASSWORD"] = "capture-secret-value"
+        names = []
+
+        def compose(args, name, *unused, **kwargs):
+            names.append(name)
+            if name == "api-logs":
+                raise PermissionError("cannot write evidence capture-secret-value")
+            return 0, ""
+
+        owned = iter([["running-api"], []])
+        with patch.object(self.run, "owned_resources", side_effect=lambda: next(owned)), \
+                patch.object(self.run, "compose", side_effect=compose), \
+                patch.object(self.run, "command", return_value=(0, "")):
+            self.run.cleanup()
+        self.assertEqual(names, ["api-logs", "down"], "A capture exception must not skip owned teardown")
+        self.assertEqual(self.run.state["cleanup"]["status"], "complete")
+        self.assertIsNone(self.run.state["apiLogs"]["exitCode"])
+        self.assertIn("cannot write evidence", self.run.state["apiLogs"]["error"])
+        self.assertNotIn("capture-secret-value", self.run.state["apiLogs"]["error"])
+
     def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
         self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
         codes = iter([124, 0])

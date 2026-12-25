@@ -872,11 +872,16 @@ class Run:
                 if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
                     # private, with this run's evidence before teardown discards it. A retry after partial
-                    # teardown never replaces an earlier successful capture.
-                    code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
-                                        check=False)[0]
-                    self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
-                                             "exitCode": code, "capturedAt": now()}
+                    # teardown never replaces an earlier successful capture. Capture is best effort: any failure
+                    # to run it or write the file is recorded and must never skip the owned teardown below.
+                    try:
+                        code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
+                                            check=False)[0]
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
+                                                 "exitCode": code, "capturedAt": now()}
+                    except Exception as error:
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
+                                                 "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")
