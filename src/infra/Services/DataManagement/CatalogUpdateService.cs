@@ -157,7 +157,11 @@ public class CatalogUpdateService : ICatalogUpdateService
 
             if (local.Manifest != null)
             {
-                foreach (string removedKey in local.Manifest.Files.Keys.Where(key => !snapshot.Manifest.Files.ContainsKey(key)))
+                // A path the snapshot still lists, under any key, is not removed.
+                Dictionary<string, string> remoteByPath = RemoteHashesByPath(snapshot.Manifest);
+                foreach (string removedKey in local.Manifest.Files
+                    .Where(entry => !remoteByPath.ContainsKey(LivePath(entry.Value.Path)))
+                    .Select(entry => entry.Key))
                 {
                     result.ChangedFiles.Add(new CatalogFileChange
                     {
@@ -480,7 +484,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             string? localHash = await ReadLocalHashAsync(entry.Path);
             PlanAction action = localHash == null ? PlanAction.Candidate
                 : HashEquals(localHash, entry.Sha256) ? PlanAction.Converged
-                : IsTrusted(key, entry, localHash, baseline, journal) ? PlanAction.Candidate
+                : IsTrusted(entry, localHash, baseline, journal) ? PlanAction.Candidate
                 : PlanAction.Kept;
             plan.Add(new PlannedFile(key, entry, action, Exists: localHash != null));
         }
@@ -497,20 +501,29 @@ public class CatalogUpdateService : ICatalogUpdateService
         || !string.Equals(current?.Version, snapshot.Manifest.Version, StringComparison.Ordinal);
 
     private static string DescribeCandidate(PlannedFile file, CatalogManifest? baseline) =>
-        file.Exists
-            || (baseline != null
-                && baseline.Files.TryGetValue(file.Key, out CatalogFileEntry? baselineEntry)
-                && !HashEquals(baselineEntry.Sha256, file.Entry.Sha256))
+        file.Exists || BaselineEntriesFor(baseline, file.Entry.Path).Any(entry => !HashEquals(entry.Sha256, file.Entry.Sha256))
             ? "Modified"
             : "New";
 
     /// <summary>
-    /// Bytes the updater may overwrite at a listed path: the snapshot's own content, the hash the local baseline
-    /// recorded for it (at the same path, or at its frozen legacy copy, which is byte-identical to content once
-    /// published at the live path), or bytes the journal says this updater wrote there.
+    /// Baseline entries that vouch for a live path: entries at that path, or at its frozen legacy copy, which is
+    /// byte-identical to content once published at the live path. Matching is by path, never by manifest key, so a
+    /// renamed key does not strand a file the baseline still vouches for (HCK-4350-01).
     /// </summary>
-    private static bool IsTrusted(
-        string key, CatalogFileEntry remoteEntry, string localHash, CatalogManifest? baseline, UpdateJournal journal)
+    private static IEnumerable<CatalogFileEntry> BaselineEntriesFor(CatalogManifest? baseline, string livePath) =>
+        baseline?.Files.Values.Where(entry => string.Equals(LivePath(entry.Path), livePath, StringComparison.Ordinal))
+            ?? Enumerable.Empty<CatalogFileEntry>();
+
+    private static string LivePath(string manifestPath) =>
+        manifestPath.StartsWith(FrozenLegacyDirectory, StringComparison.Ordinal)
+            ? manifestPath[FrozenLegacyDirectory.Length..]
+            : manifestPath;
+
+    /// <summary>
+    /// Bytes the updater may overwrite at a listed path: the snapshot's own content, a hash the local baseline
+    /// recorded for that path, or bytes the journal says this updater wrote there.
+    /// </summary>
+    private static bool IsTrusted(CatalogFileEntry remoteEntry, string localHash, CatalogManifest? baseline, UpdateJournal journal)
     {
         if (HashEquals(localHash, remoteEntry.Sha256))
         {
@@ -522,11 +535,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             return true;
         }
 
-        return baseline != null
-            && baseline.Files.TryGetValue(key, out CatalogFileEntry? baselineEntry)
-            && (string.Equals(baselineEntry.Path, remoteEntry.Path, StringComparison.Ordinal)
-                || string.Equals(baselineEntry.Path, FrozenLegacyDirectory + remoteEntry.Path, StringComparison.Ordinal))
-            && HashEquals(baselineEntry.Sha256, localHash);
+        return BaselineEntriesFor(baseline, remoteEntry.Path).Any(entry => HashEquals(entry.Sha256, localHash));
     }
 
     /// <summary>
@@ -546,7 +555,7 @@ public class CatalogUpdateService : ICatalogUpdateService
         bool replaced = await WriteAtomicallyAsync(localPath, content, ct, async () =>
         {
             string? currentHash = await ReadLocalHashAsync(file.Entry.Path);
-            return currentHash == null || IsTrusted(file.Key, file.Entry, currentHash, baseline, journal);
+            return currentHash == null || IsTrusted(file.Entry, currentHash, baseline, journal);
         });
 
         if (replaced)
@@ -678,9 +687,7 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         foreach (CatalogFileEntry baselineEntry in baseline?.Files.Values ?? Enumerable.Empty<CatalogFileEntry>())
         {
-            string livePath = baselineEntry.Path.StartsWith(FrozenLegacyDirectory, StringComparison.Ordinal)
-                ? baselineEntry.Path[FrozenLegacyDirectory.Length..]
-                : baselineEntry.Path;
+            string livePath = LivePath(baselineEntry.Path);
             if (remoteByPath.ContainsKey(livePath))
             {
                 continue;
@@ -768,11 +775,11 @@ public class CatalogUpdateService : ICatalogUpdateService
             journal.PendingCommit = true;
             return journal;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException
-            or FormatException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
-            // An unreadable journal grants no trust, so interrupted-apply files are kept, but it may record writes
-            // that were never seeded, so the next apply must reseed and commit.
+            // A corrupt journal grants no trust, so interrupted-apply files are kept, but it may record writes that
+            // were never seeded, so the next apply must reseed and commit. I/O and access errors are not caught: they
+            // may be transient, and treating them as corruption would discard the journal for good (VSQ-4350-16).
             _logger.LogWarning(ex, "[CatalogUpdate] Ignoring unreadable update journal {Path}", journalPath);
             return new UpdateJournal { PendingCommit = true };
         }

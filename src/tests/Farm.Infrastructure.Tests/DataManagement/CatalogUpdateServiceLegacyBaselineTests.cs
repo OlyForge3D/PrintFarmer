@@ -969,6 +969,71 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUpdatesAsync_ManifestKeyRenamedForSamePath_StillUpdatesBaselineBytes()
+    {
+        // HCK-4350-01: baseline trust follows the path, not the manifest key.
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(CurrentManifestName, Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld)));
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest("2", ("nozzle-catalog", "components/nozzles.yaml", PublishedNozzlesNew)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+
+        CatalogUpdateCheckResult check = await CreateService(handler).CheckForUpdatesAsync();
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        check.ChangedFiles.Select(change => (change.FileName, change.ChangeType)).Should().Equal([("nozzle-catalog", "Modified")]);
+        apply.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+
+        const string nozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        responses[BaseUrl + CurrentManifestName] = Manifest("3", ("nozzle-catalog", "components/nozzles.yaml", nozzlesV3));
+        responses[BaseUrl + "components/nozzles.yaml"] = nozzlesV3;
+
+        (await CreateService(handler).ApplyUpdatesAsync()).Error.Should().BeNull();
+
+        ReadLocal("components/nozzles.yaml").Should().Be(nozzlesV3);
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_JournalTemporarilyUnreadable_FailsWithoutDiscardingItThenConverges()
+    {
+        // VSQ-4350-16: an I/O error reading the journal is not corruption, so the journal must survive for a retry.
+        const string interruptedNozzles = "- name: Diamondback interim\n  nozzleType: Diamond\n";
+        WriteLocal("components/nozzles.yaml", interruptedNozzles);
+        WriteLocal(CurrentManifestName, Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld)));
+        WriteLocal(
+            UpdaterWritesName,
+            $"{{\"formatVersion\":2,\"pendingCommit\":true,\"writes\":{{\"components/nozzles.yaml\":[\"{Sha256(interruptedNozzles)}\"]}}}}");
+        Dictionary<string, byte[]> preserved = SnapshotBytes(UpdaterWritesName, CurrentManifestName, "components/nozzles.yaml");
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+
+        CatalogUpdateApplyResult blocked;
+        using (new FileStream(Path.Join(_seedDirectory, UpdaterWritesName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            blocked = await CreateService(handler).ApplyUpdatesAsync();
+        }
+
+        blocked.Success.Should().BeFalse();
+        blocked.Error.Should().NotBeNull();
+        AssertBytesUnchanged(preserved);
+        _seedService.Verify(seed => seed.SeedAllAsync(), Times.Never);
+
+        CatalogUpdateApplyResult retry = await CreateService(handler).ApplyUpdatesAsync();
+
+        retry.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        _seedService.Verify(seed => seed.SeedAllAsync(), Times.Once);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task CheckForUpdatesAsync_VersionOnlyChange_MatchesWhatApplyDoes()
     {
         WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);

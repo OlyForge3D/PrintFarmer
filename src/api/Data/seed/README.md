@@ -156,8 +156,8 @@ A catalog update keeps these rules:
   doesn't match the snapshot (the catalog moved during the update) fails the update before
   anything is committed; try again later.
 - **What may be overwritten.** A listed seed file is replaced only if it is absent, or holds bytes
-  that match the snapshot, the local baseline manifest's hash for it (at the same path or at its
-  frozen `legacy/v1/<path>` copy), or bytes the update journal records the updater wrote. The file
+  that match the snapshot, a hash the local baseline manifest records for that path (under any key,
+  at the same path or at its frozen `legacy/v1/<path>` copy), or bytes the update journal records the updater wrote. The file
   is re-read after the download, immediately before the atomic replace, so an edit saved during
   the update is kept. Everything else is a local edit and is kept on every later update (issues
   #4363, #4373). Downloads are saved byte for byte. To take the published version of a kept file,
@@ -167,7 +167,9 @@ A catalog update keeps these rules:
   entry is reduced to the hash now on disk, or dropped if the file was edited, so older hashes
   never vouch for an operator's bytes. A file the snapshot no longer lists keeps its current hash
   there if it still holds baseline or updater bytes, so a later manifest that lists it again still
-  updates it. An unreadable journal grants no trust.
+  updates it. A corrupt journal grants no trust and makes the next update reseed and commit. A
+  journal that can't be opened (for example, held by a backup tool) fails the update before
+  anything is written, so it is kept for a retry.
 - **When the manifest is saved.** The baseline is replaced with exactly the snapshot's bytes only
   after every listed file matches it or is a kept edit, and after the database reseed succeeds
   whenever files were written or a commit was pending. The catalog version is then recorded, and
@@ -182,7 +184,8 @@ A catalog update keeps these rules:
 
 A seed directory persisted from an older app version has only `catalog-manifest.yaml`, so that
 legacy manifest is the baseline until a v2 update is applied there. With no readable local
-manifest at all, only absent files and files already matching the snapshot are treated as safe.
+manifest at all, only absent files, files already matching the snapshot, and bytes the update
+journal records are treated as safe.
 
 ## Customization
 
