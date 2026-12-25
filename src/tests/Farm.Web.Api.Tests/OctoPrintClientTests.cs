@@ -83,9 +83,9 @@ public class OctoPrintClientTests
     }
 
     // Issue #4161: the first cancellation source decides breaker accounting at either status GET, through the real
-    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it. The breaker deadline runs on a
-    // manual clock advanced only once the stalled request is held, and OctoPrint's real 1 s command deadline applies
-    // only to that held request, so no passing read races a wall-clock deadline. One prior failure is recorded while
+    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it. The breaker deadline and
+    // OctoPrint's 1 s command deadline for the held request both run on a manual clock advanced only once the stalled
+    // request is held, so no read races a wall-clock deadline. One prior failure is recorded while
     // the stalled request is held (after any earlier stage's successful reset), so a reset (0), a neutral outcome (1)
     // and a counted timeout (2) are distinguishable.
     [Theory]
@@ -129,7 +129,7 @@ public class OctoPrintClientTests
         using var http = new HttpClient(handler);
         var normal = new OctoPrintClient(http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings());
         var shortDeadline = new OctoPrintClient(
-            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 1 });
+            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 1 }, clock);
         IOctoPrintClient For(string path) => clientDeadline && !handler.Healthy && path == stalledPath ? shortDeadline : normal;
         var client = new Mock<IOctoPrintClient>(MockBehavior.Strict);
         client.Setup(c => c.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
@@ -172,7 +172,14 @@ public class OctoPrintClientTests
             {
                 caller.Cancel();
             }
-            else if (!clientDeadline)
+            else if (clientDeadline)
+            {
+                // Both of the held read's deadlines run on the manual clock, so only advancing it can fire them.
+                clock.ActiveTimerCount.Should().Be(2, "the 1 s client deadline and the 1 min breaker deadline are pending");
+                // Fires only the held read's 1 s client deadline; its 1 min breaker deadline stays pending.
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+            else
             {
                 // Fires the held read's breaker deadline; only that read's deadline timer is active.
                 clock.Advance(TimeSpan.FromMinutes(1));
@@ -276,6 +283,37 @@ public class OctoPrintClientTests
     }
 
     private static readonly TimeSpan StatusTestWait = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task EmergencyStopAsync_CommandDeadline_FollowsInjectedTimeProvider()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        using var handler = new UntilCancelledHandler();
+        using var http = new HttpClient(handler);
+        var client = new OctoPrintClient(
+            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 5 }, clock);
+
+        Task<bool> stop = client.EmergencyStopAsync("http://octo", null);
+        await handler.Entered.Task.WaitAsync(StatusTestWait);
+
+        clock.ActiveTimerCount.Should().Be(1, "the command deadline is scheduled on the injected clock");
+        clock.Advance(TimeSpan.FromSeconds(4));
+        stop.IsCompleted.Should().BeFalse("the 5 s deadline has not elapsed on the injected clock");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await stop.Invoking(s => s.WaitAsync(StatusTestWait)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private sealed class UntilCancelledHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
 
     private static T WithoutSynchronizationContext<T>(Func<T> action)
     {
