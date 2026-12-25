@@ -183,7 +183,9 @@ A catalog update keeps these rules:
   versions.
 
 A seed directory persisted from an older app version has only `catalog-manifest.yaml`, so that
-legacy manifest is the baseline until a v2 update is applied there. With no readable local
+legacy manifest is the baseline until a v2 update is applied there. A local manifest that can't be
+parsed is ignored in favor of the next one, but one that can't be opened or read (for example,
+held by a backup tool) fails the update before anything is written. With no readable local
 manifest at all, only absent files, files already matching the snapshot, and bytes the update
 journal records are treated as safe.
 

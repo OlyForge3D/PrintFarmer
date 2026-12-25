@@ -447,8 +447,16 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     private async Task<(CatalogManifest? Manifest, byte[]? Bytes)> ReadLocalManifestFileAsync(string fileName)
     {
+        // Read directly: File.Exists reports false for paths it cannot access. Only absence means "no baseline";
+        // an I/O or access error propagates, because planning without the baseline would strand files it vouches
+        // for (VSQ-4350-18).
         string manifestPath = Path.Join(_seedDataPath, fileName);
-        if (!File.Exists(manifestPath))
+        byte[] bytes;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(manifestPath);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             _logger.LogWarning("[CatalogUpdate] Local manifest not found at {Path}", manifestPath);
             return (null, null);
@@ -456,12 +464,12 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         try
         {
-            byte[] bytes = await File.ReadAllBytesAsync(manifestPath);
             return (ParseManifest(bytes), bytes);
         }
-        catch (Exception ex)
+        catch (YamlDotNet.Core.YamlException ex)
         {
-            _logger.LogError(ex, "[CatalogUpdate] Error reading local manifest: {Message}", ex.Message);
+            // A corrupt manifest is treated as absent, so the next baseline (legacy, then none) is used.
+            _logger.LogError(ex, "[CatalogUpdate] Ignoring unparseable local manifest {Path}: {Message}", manifestPath, ex.Message);
             return (null, null);
         }
     }

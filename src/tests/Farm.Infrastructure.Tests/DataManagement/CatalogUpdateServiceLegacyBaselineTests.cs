@@ -1059,6 +1059,42 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task CheckAndApply_LocalManifestTemporarilyUnreadable_FailWithoutDroppingTheBaselineThenConverge()
+    {
+        // VSQ-4350-18: an I/O error reading the baseline is not absence; planning without it would strand its files.
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(CurrentManifestName, Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld)));
+        Dictionary<string, byte[]> preserved = SnapshotBytes(CurrentManifestName, "components/nozzles.yaml");
+        string remoteManifest = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+
+        CatalogUpdateCheckResult check;
+        CatalogUpdateApplyResult blocked;
+        using (new FileStream(Path.Join(_seedDirectory, CurrentManifestName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            check = await CreateService(handler).CheckForUpdatesAsync();
+            blocked = await CreateService(handler).ApplyUpdatesAsync();
+        }
+
+        check.Error.Should().NotBeNull();
+        blocked.Success.Should().BeFalse();
+        blocked.Error.Should().NotBeNull();
+        AssertBytesUnchanged(preserved);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+        _seedService.Verify(seed => seed.SeedAllAsync(), Times.Never);
+
+        CatalogUpdateApplyResult retry = await CreateService(handler).ApplyUpdatesAsync();
+
+        retry.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        ReadLocal(CurrentManifestName).Should().Be(remoteManifest);
+    }
+
+    [Fact]
     public async Task CheckForUpdatesAsync_VersionOnlyChange_MatchesWhatApplyDoes()
     {
         WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
