@@ -733,6 +733,102 @@ public class ProfilesServiceResolveOrImportTests
             Times.Never);
     }
 
+    /// <summary>
+    /// VSQ-4350-08d: an equivalent model-agnostic system machine is linked to the requested model
+    /// during resolution (the same write the wizard import makes) and its id is returned.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_UnscopedEquivalentSystemMachine_LinksAndReturnsId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile equivalent = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            IsPublic = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            Hash = "h",
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { equivalent });
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(equivalent);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(equivalent.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        ProfilesService svc = CreateUnscopedMachineResolveService(modelId, machineRepo);
+        using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
+            ManufacturerName, ModelName, new List<MachineProfileDto> { CreateWorkerMachineProfile() }));
+
+        ResolveProfileForModelResultDto result = await svc.ResolveOrImportProfileForModelAsync(
+            httpClient, modelId, ProfileResolutionType.Machine, ModelName, ProfileViewer.Administrator, CancellationToken.None);
+
+        Assert.Null(result.Error);
+        Assert.Equal(equivalent.Id, result.ProfileId);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(equivalent.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// VSQ-4350-08e: when the worker is unreachable the conflict check cannot prove anything, so
+    /// resolution falls back to the existing model-agnostic row as it did before.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_UnscopedSystemMachineWorkerFails_ReturnsExistingId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile unscoped = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            IsPublic = true,
+            SlicerType = SlicerType.OrcaSlicer,
+        };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { unscoped });
+
+        ProfilesService svc = CreateUnscopedMachineResolveService(modelId, machineRepo);
+        using HttpClient httpClient = new(new StubHttpMessageHandler(_ => throw new HttpRequestException("worker down")));
+
+        ResolveProfileForModelResultDto result = await svc.ResolveOrImportProfileForModelAsync(
+            httpClient, modelId, ProfileResolutionType.Machine, ModelName, ProfileViewer.Administrator, CancellationToken.None);
+
+        Assert.Null(result.Error);
+        Assert.False(result.Imported);
+        Assert.Equal(unscoped.Id, result.ProfileId);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static ProfilesService CreateUnscopedMachineResolveService(Guid modelId, Mock<IMachineProfileRepository> machineRepo)
+    {
+        Guid manufacturerId = Guid.NewGuid();
+        Mock<ICatalogService> catalogService = new(MockBehavior.Loose);
+        _ = catalogService
+            .Setup(c => c.GetModelByIdAsync(modelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PrinterModelDto(modelId, ModelName, manufacturerId));
+        _ = catalogService
+            .Setup(c => c.GetManufacturerByIdAsync(manufacturerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ManufacturerDto(manufacturerId, ManufacturerName));
+        _ = catalogService
+            .Setup(c => c.GetModelAliasesAsync(modelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<SlicerModelAliasDto> { new(Guid.NewGuid(), modelId, ModelName, "OrcaSlicer") });
+
+        return CreateService(
+            machineRepoOverride: machineRepo.Object,
+            catalogServiceOverride: catalogService.Object,
+            slicersServiceOverride: CreateOnlineWorkerSlicersService().Object,
+            parsingServiceOverride: new ProfileParsingService());
+    }
+
     private static MachineProfile CreateConflictingStoredMachine()
     {
         MachineProfileDto differentSettings = CreateWorkerMachineProfile();

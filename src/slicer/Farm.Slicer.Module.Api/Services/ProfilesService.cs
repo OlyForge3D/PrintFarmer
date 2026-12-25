@@ -1978,8 +1978,9 @@ public class ProfilesService(
 
         try
         {
-            // Already-imported case: no worker call, no admin action needed — this is the common
-            // path once a model has been used at least once (#2004).
+            // Already-imported case: no admin action needed — this is the common path once a model
+            // has been used at least once (#2004). Model-scoped and user-owned rows resolve without a
+            // worker call; only a model-agnostic system machine takes the worker check below.
             MachineProfile? existingMachine = profileType == ProfileResolutionType.Machine
                 ? await FindExistingMachineByNameAsync(profileName, printerModelId, viewer, ct)
                 : null;
@@ -1993,6 +1994,9 @@ public class ProfilesService(
                     // A model-agnostic system machine with this name may carry different settings
                     // than the worker profile the model expects; run the conflict-aware import so a
                     // proven conflict is surfaced instead of silently resolving it (VSQ-4350-08).
+                    // Side effects: this calls the worker on every such resolve until the row is
+                    // linked, and an equivalent row is linked to this model exactly as the wizard
+                    // import would. Rows already scoped to another model are not re-checked.
                     string? conflictError = await GetMachineConflictErrorAsync(httpClient, printerModelId, profileName, ct);
                     if (conflictError is not null)
                     {
