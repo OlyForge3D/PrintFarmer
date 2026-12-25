@@ -1680,6 +1680,17 @@ case_compute_change_set_script_change_full_safe() {
   assert_eq "full_matrix" "$(get_output "$out" full_matrix)" "true" || return 1
 }
 
+case_nuget_vulnerability_exception_change_runs_scan() {
+  # An exceptions-only PR must run the nuget-vulnerabilities job (gated on
+  # want_dotnet_build) so a waiver is checked against the live report (#4407).
+  local out="$1"
+  CHANGED_FILES="scripts/ci/nuget-vulnerability-exceptions.json"
+  EVENT_NAME="pull_request" BASE_REF="development" FORCE_FULL_SAFE="" \
+    CHANGED_FILES_FROM_Z="" CHANGED_FILES="$CHANGED_FILES" \
+    select_run >/dev/null 2>&1
+  assert_eq "want_dotnet_build" "$(get_output "$out" want_dotnet_build)" "true" || return 1
+}
+
 case_pr1562_file_set_narrowed_no_dotnet() {
   # Regression (#1562): this exact three-file change set must no longer
   # force the full .NET matrix.
@@ -4165,6 +4176,7 @@ TESTS=(
   case_ci_other_workflow_change_no_dotnet
   case_ci_other_ci_script_change_no_dotnet
   case_compute_change_set_script_change_full_safe
+  case_nuget_vulnerability_exception_change_runs_scan
   case_pr1562_file_set_narrowed_no_dotnet
   case_ci_other_mixed_with_api_still_selects_api
   case_tools_only_build_no_tests

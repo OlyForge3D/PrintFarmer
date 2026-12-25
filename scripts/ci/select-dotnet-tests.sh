@@ -586,6 +586,11 @@ classify_path() {
       printf 'ci_selector' ; return ;;
     scripts/ci/select-dotnet-tests.sh|scripts/ci/compute-change-set.sh)
       printf 'ci_selector' ; return ;;
+    # The NuGet vulnerability gate's checker and exceptions only take effect in
+    # the nuget-vulnerabilities job, so a waiver-only PR must run that job
+    # against the live advisory report (#4407).
+    scripts/ci/check-nuget-vulnerabilities.mjs|scripts/ci/nuget-vulnerability-exceptions.json)
+      printf 'ci_selector' ; return ;;
     .githooks/*)
       printf 'ci_selector' ; return ;;
 

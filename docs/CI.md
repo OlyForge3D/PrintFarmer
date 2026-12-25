@@ -1072,7 +1072,8 @@ PR that changes no packages. To clear it:
    An entry waives only that advisory for that package. It may last at most
    90 days, and it fails the scan once it expires. While it is active, the
    finding still appears as a warning, and an entry that matches nothing also
-   warns so it gets removed.
+   warns so it gets removed. A change to the exceptions file or the checker
+   selects the full .NET graph, so the PR runs the scan against the live report.
 
 ## Pre-push format gate
 
