@@ -148,6 +148,18 @@ def redact(text, env):
     return text
 
 
+PF_EXITING = 0x4
+
+
+def exiting(path):
+    """True once a task is in do_exit(); after exit_mm() its /proc files turn root-owned or empty."""
+    try:
+        fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
+
+
 def owned_processes(record):
     marker = f'PF_DAILY_PROCESS_TOKEN={record["token"]}'.encode()
     found = []
@@ -166,7 +178,17 @@ def owned_processes(record):
             require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
             if path.stat().st_uid != os.getuid():
                 continue
-            marked = marker in (path / "environ").read_bytes().split(b"\0")
+            try:
+                environment = (path / "environ").read_bytes()
+            except PermissionError:
+                environment = None
+            marked = environment is not None and marker in environment.split(b"\0")
+            if member and not marked and exiting(path):
+                # Still owned until it becomes a zombie or is reaped: keep cleanup waiting, not failing.
+                found.append(int(path.name))
+                continue
+            require(not member or environment is not None,
+                    "Cannot inspect run-owned process; cleanup cannot be proven")
             require(not member or marked, "Run session lost its ownership token; cleanup cannot be proven")
             if marked:
                 found.append(int(path.name))
@@ -260,11 +282,14 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
         code = 130 if isinstance(error, KeyboardInterrupt) else 124
     text = output.decode("utf-8", errors="replace")
     diagnostic = text + errors.decode("utf-8", errors="replace")
-    if log:
-        Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
-        os.chmod(log, 0o600)
-    if record_path is not None:
-        finish_process_record(record_path, allow_pending=True)
+    try:
+        if log:
+            Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
+            os.chmod(log, 0o600)
+    finally:
+        # The child has already been reaped; a failed log write must not leave its ownership record pending.
+        if record_path is not None:
+            finish_process_record(record_path, allow_pending=True)
     if check and code:
         detail = redact(diagnostic, env)[-2500:]
         raise Blocked(f"{Path(arguments[0]).name} exited {code}: {detail}")
@@ -872,11 +897,16 @@ class Run:
                 if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
                     # private, with this run's evidence before teardown discards it. A retry after partial
-                    # teardown never replaces an earlier successful capture.
-                    code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
-                                        check=False)[0]
-                    self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
-                                             "exitCode": code, "capturedAt": now()}
+                    # teardown never replaces an earlier successful capture. Capture is best effort: any failure
+                    # to run it or write the file is recorded and must never skip the owned teardown below.
+                    try:
+                        code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
+                                            check=False)[0]
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
+                                                 "exitCode": code, "capturedAt": now()}
+                    except Exception as error:
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
+                                                 "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")

@@ -380,6 +380,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(Path(self.run.state["apiLogs"]["path"]).read_text(), "api log",
                          "The API log is a retained run artifact; teardown must not remove it")
 
+    def test_cleanup_api_log_capture_exception_still_tears_down(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        self.run.env["E2E_ADMIN_PASSWORD"] = "capture-secret-value"
+        names = []
+
+        def compose(args, name, *unused, **kwargs):
+            names.append(name)
+            if name == "api-logs":
+                raise PermissionError("cannot write evidence capture-secret-value")
+            return 0, ""
+
+        owned = iter([["running-api"], []])
+        with patch.object(self.run, "owned_resources", side_effect=lambda: next(owned)), \
+                patch.object(self.run, "compose", side_effect=compose), \
+                patch.object(self.run, "command", return_value=(0, "")):
+            self.run.cleanup()
+        self.assertEqual(names, ["api-logs", "down"], "A capture exception must not skip owned teardown")
+        self.assertEqual(self.run.state["cleanup"]["status"], "complete")
+        self.assertIsNone(self.run.state["apiLogs"]["exitCode"])
+        self.assertIn("cannot write evidence", self.run.state["apiLogs"]["error"])
+        self.assertNotIn("capture-secret-value", self.run.state["apiLogs"]["error"])
+
     def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
         self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
         codes = iter([124, 0])
@@ -439,6 +461,13 @@ class LifecycleTests(unittest.TestCase):
             self.run.cleanup()
         self.assertEqual(self.run.state["cleanup"]["status"], "complete")
 
+    def test_failed_log_write_still_finishes_process_record(self):
+        unwritable = Path(self.temp.name) / "missing-directory" / "capture.log"
+        with self.assertRaises(FileNotFoundError):
+            daily.execute(["true"], self.temp.name, {}, log=unwritable, owner=self.run.directory)
+        records = [daily.read_json(path) for path in (self.run.directory / "processes").glob("*.json")]
+        self.assertEqual([record["status"] for record in records], ["complete"])
+
     def test_prepared_status_can_resume_before_deployment_without_claiming_health(self):
         self.run.state["steps"]["prepare"] = {"status": "complete"}
         with patch.object(daily, "Run", return_value=self.run), \
@@ -486,6 +515,44 @@ class LifecycleTests(unittest.TestCase):
                 daily.finish_process_record(path, allow_pending=True)
             foreign.terminate()
             foreign.wait(timeout=5)
+
+    def test_exiting_session_member_waits_but_live_uninspectable_member_blocks(self):
+        token = "exiting-member-token"
+        member = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"],
+                                  env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
+        try:
+            stat = Path(f"/proc/{member.pid}/stat")
+            prefix, fields = stat.read_text().rsplit(")", 1)
+            fields = fields.split()
+            record = {"token": token, "pid": member.pid, "startTicks": fields[19]}
+            pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+            exiting_stat = f"{prefix}) {' '.join(fields[:6] + [str(int(fields[6]) | pf_exiting)] + fields[7:])}\n"
+            read_text, read_bytes = Path.read_text, Path.read_bytes
+
+            def proc(environ, dying):
+                def text(path, *args, **kwargs):
+                    return exiting_stat if dying and path == stat else read_text(path, *args, **kwargs)
+
+                def data(path):
+                    if path != stat.with_name("environ"):
+                        return read_bytes(path)
+                    if environ is None:
+                        raise PermissionError(13, "Permission denied", str(path))
+                    return environ
+                return patch.multiple(Path, read_text=text, read_bytes=data)
+
+            # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
+            for environ in (None, b""):
+                with proc(environ, dying=True):
+                    self.assertIn(member.pid, daily.owned_processes(record))
+            with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
+                daily.owned_processes(record)
+            with proc(b"", dying=False), self.assertRaisesRegex(daily.Blocked, "lost its ownership token"):
+                daily.owned_processes(record)
+            self.assertEqual(daily.owned_processes(record), [member.pid])
+        finally:
+            member.kill()
+            member.wait(timeout=5)
 
     def test_resume_exhausted_or_interrupted_step_does_not_run(self):
         calls = []
