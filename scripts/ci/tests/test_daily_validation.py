@@ -543,12 +543,14 @@ class LifecycleTests(unittest.TestCase):
         exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
                                                   fields[7:]) + b"\n"
         read_bytes = Path.read_bytes
+        leader_task = stat.parent / "task" / str(member.pid)
 
         def proc(environ, dying):
+            # The single-threaded leader is visible as /proc/<pid> and /proc/<pid>/task/<pid>.
             def data(path):
-                if dying and path == stat:
+                if dying and path in (stat, leader_task / "stat"):
                     return exiting_stat
-                if path != stat.with_name("environ"):
+                if path not in (stat.with_name("environ"), leader_task / "environ"):
                     return read_bytes(path)
                 if environ is None:
                     raise PermissionError(13, "Permission denied", str(path))
@@ -556,8 +558,10 @@ class LifecycleTests(unittest.TestCase):
             return patch.object(Path, "read_bytes", data)
 
         # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
+        marker = f"PF_DAILY_PROCESS_TOKEN={token}".encode()
         for environ in (None, b""):
             with proc(environ, dying=True):
+                self.assertEqual(daily.group_ownership(stat.parent, marker), "exiting")
                 self.assertIn(member.pid, daily.owned_processes(record))
         with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
             daily.owned_processes(record)
