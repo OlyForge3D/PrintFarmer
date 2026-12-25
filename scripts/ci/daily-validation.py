@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -151,13 +152,39 @@ def redact(text, env):
 PF_EXITING = 0x4
 
 
+def stat_fields(path):
+    """Fields after the command name; comm may hold any bytes, including ')' and invalid UTF-8."""
+    return (path / "stat").read_bytes().rsplit(b")", 1)[1].decode("ascii").split()
+
+
 def exiting(path):
     """True once a task is in do_exit(); after exit_mm() its /proc files turn root-owned or empty."""
     try:
-        fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+        fields = stat_fields(path)
     except (FileNotFoundError, ProcessLookupError):
         return True
     return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
+
+
+def group_ownership(path, marker):
+    """Return "marked", "unmarked", "unreadable" or "exiting" for a thread group that still has live threads.
+
+    The leader decides unless it is exiting or vanished: a leader thread that exited while other threads
+    run reports Z and its environ is unreadable, so the group is then inspected through its threads.
+    A thread exiting mid-inspection never proves the group gone.
+    """
+    for task in itertools.chain([path], (path / "task").glob("[0-9]*")):
+        try:
+            environment = (task / "environ").read_bytes()
+        except PermissionError:
+            environment = None
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if environment is not None and marker in environment.split(b"\0"):
+            return "marked"
+        if not exiting(task):
+            return "unreadable" if environment is None else "unmarked"
+    return "exiting"
 
 
 def owned_processes(record):
@@ -166,32 +193,28 @@ def owned_processes(record):
     session_owned = "pid" in record
     if session_owned:
         try:
-            leader = (Path("/proc") / str(record["pid"]) / "stat").read_text().rsplit(")", 1)[1].split()
+            leader = stat_fields(Path("/proc") / str(record["pid"]))
             session_owned = leader[19] == record["startTicks"]
         except (FileNotFoundError, ProcessLookupError):
             pass
     for path in Path("/proc").glob("[0-9]*"):
         member = False
         try:
-            details = (path / "stat").read_text().rsplit(")", 1)[1].split()
-            member = session_owned and int(details[3]) == record["pid"] and details[0] != "Z"
+            details = stat_fields(path)
+            if details[0] in ("Z", "X") and int(details[17]) <= 1:
+                continue  # Every thread has exited; num_threads counts a zombie leader plus live threads.
+            member = session_owned and int(details[3]) == record["pid"]
             require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
             if path.stat().st_uid != os.getuid():
                 continue
-            try:
-                environment = (path / "environ").read_bytes()
-            except PermissionError:
-                environment = None
-            marked = environment is not None and marker in environment.split(b"\0")
-            if member and not marked and exiting(path):
-                # Still owned until it becomes a zombie or is reaped: keep cleanup waiting, not failing.
+            ownership = group_ownership(path, marker)
+            if ownership == "marked" or (member and ownership == "exiting"):
+                # An exiting member stays owned until it becomes a zombie or is reaped: keep cleanup waiting.
                 found.append(int(path.name))
                 continue
-            require(not member or environment is not None,
+            require(not member or ownership == "unmarked",
                     "Cannot inspect run-owned process; cleanup cannot be proven")
-            require(not member or marked, "Run session lost its ownership token; cleanup cannot be proven")
-            if marked:
-                found.append(int(path.name))
+            require(not member, "Run session lost its ownership token; cleanup cannot be proven")
         except (FileNotFoundError, ProcessLookupError):
             continue
         except PermissionError:
@@ -241,7 +264,7 @@ def owned_child():
     path = Path(sys.argv[2])
     record = read_json(path)
     require(os.environ.get("PF_DAILY_PROCESS_TOKEN") == record["token"], "Child ownership token mismatch")
-    fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+    fields = stat_fields(Path("/proc/self"))
     record.update(status="running", pid=os.getpid(), startTicks=fields[19], startedAt=now())
     write_json(path, record)
     os.execvpe(sys.argv[3], sys.argv[3:], os.environ)
