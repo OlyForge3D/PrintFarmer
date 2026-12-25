@@ -295,10 +295,10 @@ test.describe('Slicer profile management', () => {
         expect(['AlreadyImported', 'IncompatibleWithModel', 'DuplicateInRequest'], `Filament "${filamentProfileName}" outcome`)
           .toContain(entry.outcome);
       }
-      // An unscoped same-name row is linked only when its settings match the worker profile;
-      // otherwise the importer reports a conflict and leaves the row untouched.
+      // A same-name row is linked only when its settings match the worker profile (a row stored by
+      // an earlier Orca version may not); otherwise the importer reports a conflict and leaves it untouched.
       const expectedMachineOutcomes = machineAlreadyImported
-        ? ['AlreadyImported']
+        ? ['AlreadyImported', 'ConflictsWithExistingProfile']
         : !managedProfileExists
           ? ['Created']
           : existingOwnerModelId === null
