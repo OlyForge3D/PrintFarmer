@@ -516,6 +516,44 @@ class LifecycleTests(unittest.TestCase):
             foreign.terminate()
             foreign.wait(timeout=5)
 
+    def test_exiting_session_member_waits_but_live_uninspectable_member_blocks(self):
+        token = "exiting-member-token"
+        member = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"],
+                                  env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
+        try:
+            stat = Path(f"/proc/{member.pid}/stat")
+            prefix, fields = stat.read_text().rsplit(")", 1)
+            fields = fields.split()
+            record = {"token": token, "pid": member.pid, "startTicks": fields[19]}
+            pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+            exiting_stat = f"{prefix}) {' '.join(fields[:6] + [str(int(fields[6]) | pf_exiting)] + fields[7:])}\n"
+            read_text, read_bytes = Path.read_text, Path.read_bytes
+
+            def proc(environ, dying):
+                def text(path, *args, **kwargs):
+                    return exiting_stat if dying and path == stat else read_text(path, *args, **kwargs)
+
+                def data(path):
+                    if path != stat.with_name("environ"):
+                        return read_bytes(path)
+                    if environ is None:
+                        raise PermissionError(13, "Permission denied", str(path))
+                    return environ
+                return patch.multiple(Path, read_text=text, read_bytes=data)
+
+            # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
+            for environ in (None, b""):
+                with proc(environ, dying=True):
+                    self.assertIn(member.pid, daily.owned_processes(record))
+            with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
+                daily.owned_processes(record)
+            with proc(b"", dying=False), self.assertRaisesRegex(daily.Blocked, "lost its ownership token"):
+                daily.owned_processes(record)
+            self.assertEqual(daily.owned_processes(record), [member.pid])
+        finally:
+            member.kill()
+            member.wait(timeout=5)
+
     def test_resume_exhausted_or_interrupted_step_does_not_run(self):
         calls = []
         self.run.step("prepare", lambda: calls.append(1))
