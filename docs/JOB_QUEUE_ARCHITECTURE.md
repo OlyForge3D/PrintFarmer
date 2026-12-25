@@ -1132,6 +1132,13 @@ cannot distinguish the credited copy from another run of the same file.
 This can increase completed-job statistics but never adds copy credit
 or restores a writable link to the completed job.
 
+Initial and incremental seeding do not create a new native link from a
+Moonraker, OctoPrint, or PrusaLink terminal report with a different start
+second, even when the filename identifies a single candidate in the
+comparison window. This does not change active tracking or refreshes of
+existing links. An exact second remains a legacy matching guard, not a
+provider-issued occurrence ID.
+
 Duplicate repair cannot reassign an already linked
 job within a page. A later print can reuse its ID.
 A positive provider start before the

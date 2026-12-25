@@ -699,6 +699,7 @@ public class PrintJobManagementServiceHistorySeedingTests
             Name = "linked-job",
             AssignedPrinterId = printerId,
             Status = PrintJobStatus.Printing,
+            ActualStartTime = startUtc,
             CreatedAt = DateTime.UtcNow.AddHours(-1),
             UpdatedAt = DateTime.UtcNow.AddHours(-1),
             QueuedAt = DateTime.UtcNow.AddHours(-1)
