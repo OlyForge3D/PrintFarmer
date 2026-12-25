@@ -39,8 +39,8 @@ public partial class OctoPrintClient : ISupportsPrinterControlCapabilities, ISup
     private async Task<bool> SendControlCommandAsync(string baseUrl, string command, PrinterCredential? credential, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(_timeouts.CommandTimeout);
+        using var deadline = new CancellationTokenSource(_timeouts.CommandTimeout, _timeProvider);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{NormalizeBaseUrl(baseUrl)}/api/printer/command");
         if (credential?.HasApiKey == true)
         {

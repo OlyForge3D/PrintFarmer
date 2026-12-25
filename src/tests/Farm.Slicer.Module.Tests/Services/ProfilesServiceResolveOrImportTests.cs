@@ -517,6 +517,67 @@ public class ProfilesServiceResolveOrImportTests
     }
 
     /// <summary>
+    /// VSQ-4350-05: equivalence compares canonical JSON with object keys sorted at every depth, so a
+    /// stored row whose nested settings were serialized in another key order (a genuine hash miss)
+    /// is linked exactly once. Changed nested values and reordered arrays remain real differences:
+    /// they are reported as conflicts and nothing is written.
+    /// </summary>
+    [Theory]
+    [InlineData("reordered-nested-keys", true)]
+    [InlineData("changed-nested-value", false)]
+    [InlineData("reordered-array", false)]
+    public async Task ImportSelectedProfilesForModelAsync_UnlinkedSameNameNestedSettings_ComparesKeyOrderInsensitively(string storedShape, bool equivalent)
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfileDto worker = CreateWorkerMachineProfile();
+        worker.Settings["extruder"] = JsonDocument.Parse("""{"nozzle":{"diameter":0.4,"type":"brass"},"offsets":[{"x":0,"y":0},{"x":1,"y":2}]}""").RootElement.Clone();
+        worker.Settings["bed_mesh"] = JsonDocument.Parse("""[3,1,2]""").RootElement.Clone();
+        string storedSettings = storedShape switch
+        {
+            "reordered-nested-keys" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
+            "changed-nested-value" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"steel","diameter":0.4}}}""",
+            _ => """{"bed_mesh":[1,2,3],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
+        };
+        MachineProfile stored = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = ModelName,
+            IsSystem = true,
+            SlicerType = SlicerType.OrcaSlicer,
+            Hash = "stored-hash",
+            RawJson = $$"""{"settings":{{storedSettings}},"printer_model":"{{ModelName}}","manufacturer":"{{ManufacturerName}}","name":"{{ModelName}}"}""",
+        };
+        ProfileParsingService parsing = new();
+        string workerJson = JsonSerializer.Serialize(worker);
+        string storedReserialized = JsonSerializer.Serialize(JsonSerializer.Deserialize<MachineProfileDto>(stored.RawJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+        Assert.NotEqual(parsing.ParseAndPrepare(workerJson).Hash, parsing.ParseAndPrepare(storedReserialized).Hash);
+
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((MachineProfile?)null);
+        _ = machineRepo
+            .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(stored.Id, stored.Hash, modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, parsing, worker);
+
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(
+            equivalent ? SelectiveProfileImportOutcome.LinkedToModel : SelectiveProfileImportOutcome.ConflictsWithExistingProfile,
+            outcome.Outcome);
+        Assert.Equal(equivalent, outcome.Imported);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            equivalent ? Times.Once() : Times.Never());
+        machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
     /// VSQ-4350-05: an unlinked same-named system machine with different settings must not be
     /// linked to the model in place of the selected worker profile; it is reported as a conflict
     /// and left untouched.
@@ -621,7 +682,8 @@ public class ProfilesServiceResolveOrImportTests
     private static async Task<SelectiveProfileImportResultDto> ImportSingleMachineAsync(
         Guid modelId,
         Mock<IMachineProfileRepository> machineRepo,
-        IProfileParsingService? parsingServiceOverride = null)
+        IProfileParsingService? parsingServiceOverride = null,
+        MachineProfileDto? workerProfile = null)
     {
         Mock<ICatalogService> catalogService = new(MockBehavior.Loose);
         _ = catalogService
@@ -662,7 +724,7 @@ public class ProfilesServiceResolveOrImportTests
         using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
             ManufacturerName,
             ModelName,
-            new List<MachineProfileDto> { CreateWorkerMachineProfile() }));
+            new List<MachineProfileDto> { workerProfile ?? CreateWorkerMachineProfile() }));
 
         return await svc.ImportSelectedProfilesForModelAsync(
             httpClient,

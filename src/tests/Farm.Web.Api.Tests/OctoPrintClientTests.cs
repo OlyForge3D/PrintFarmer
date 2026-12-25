@@ -83,9 +83,9 @@ public class OctoPrintClientTests
     }
 
     // Issue #4161: the first cancellation source decides breaker accounting at either status GET, through the real
-    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it. The breaker deadline runs on a
-    // manual clock advanced only once the stalled request is held, and OctoPrint's real 1 s command deadline applies
-    // only to that held request, so no passing read races a wall-clock deadline. One prior failure is recorded while
+    // adapter, OctoPrintClient and HttpClient. Gates fix the order; no sleeps infer it. The breaker deadline and
+    // OctoPrint's 1 s command deadline for the held request both run on a manual clock advanced only once the stalled
+    // request is held, so no read races a wall-clock deadline. One prior failure is recorded while
     // the stalled request is held (after any earlier stage's successful reset), so a reset (0), a neutral outcome (1)
     // and a counted timeout (2) are distinguishable.
     [Theory]
@@ -129,7 +129,7 @@ public class OctoPrintClientTests
         using var http = new HttpClient(handler);
         var normal = new OctoPrintClient(http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings());
         var shortDeadline = new OctoPrintClient(
-            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 1 });
+            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 1 }, clock);
         IOctoPrintClient For(string path) => clientDeadline && !handler.Healthy && path == stalledPath ? shortDeadline : normal;
         var client = new Mock<IOctoPrintClient>(MockBehavior.Strict);
         client.Setup(c => c.GetPrinterStateAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
@@ -152,22 +152,34 @@ public class OctoPrintClientTests
             breaker.FailureCount.Should().Be(1);
         }
 
+        // The caller is cancelled synchronously throughout: CancelAsync runs the in-flight read's linked-token callbacks
+        // on the thread pool, so under CI load the test could stall past StatusTestWait waiting for a pool thread.
         if (stall == StatusStall.CallerBeforeCall)
         {
             await SeedPriorFailureAsync();
-            await caller.CancelAsync();
+            caller.Cancel();
         }
 
-        Task<PrinterStatusDto> read = Task.Run(async () => await status.GetPrinterStatusAsync(printer, caller.Token));
+        // Started inline, rather than through Task.Run, and without the test's SynchronizationContext: xUnit's context
+        // posts every continuation to the thread pool, so the read would wait for a pool thread at each await. Without it
+        // the read runs here until the gated handler holds the stalled request.
+        Task<PrinterStatusDto> read = WithoutSynchronizationContext(() => status.GetPrinterStatusAsync(printer, caller.Token));
         if (stall != StatusStall.CallerBeforeCall)
         {
             await handler.Entered.Task.WaitAsync(StatusTestWait);
             await SeedPriorFailureAsync();
             if (stall == StatusStall.CallerFirst)
             {
-                await caller.CancelAsync();
+                caller.Cancel();
             }
-            else if (!clientDeadline)
+            else if (clientDeadline)
+            {
+                // Both of the held read's deadlines run on the manual clock, so only advancing it can fire them.
+                clock.ActiveTimerCount.Should().Be(2, "the 1 s client deadline and the 1 min breaker deadline are pending");
+                // Fires only the held read's 1 s client deadline; its 1 min breaker deadline stays pending.
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
+            else
             {
                 // Fires the held read's breaker deadline; only that read's deadline timer is active.
                 clock.Advance(TimeSpan.FromMinutes(1));
@@ -178,10 +190,12 @@ public class OctoPrintClientTests
             if (stall is StatusStall.BreakerThenCaller or StatusStall.ClientDeadlineThenCaller)
             {
                 // The caller gives up after the first source fired but before anything handles the exception.
-                await caller.CancelAsync();
+                caller.Cancel();
             }
 
-            handler.Release.TrySetResult();
+            // Also without the context, which would otherwise stop the held read's continuations running inline: the
+            // release finishes the read on this thread before the wait below.
+            WithoutSynchronizationContext(handler.Release.TrySetResult).Should().BeTrue();
         }
 
         PrinterStatusDto result = await read.WaitAsync(StatusTestWait);
@@ -234,7 +248,10 @@ public class OctoPrintClientTests
         async Task<T> TimeoutAsync<T>()
         {
             calls++;
-            await caller.CancelAsync();
+            // Synchronous on purpose: CancelAsync runs the breaker's linked-token callbacks on the thread pool, so
+            // under CI load the read could stall past StatusTestWait. Inline callbacks keep the read pool-independent.
+            caller.Cancel();
+            await Task.CompletedTask;
             var timeout = new TimeoutException("OctoPrint request timed out");
             throw wrapped ? new TaskCanceledException("timed out", timeout) : timeout;
         }
@@ -267,6 +284,51 @@ public class OctoPrintClientTests
 
     private static readonly TimeSpan StatusTestWait = TimeSpan.FromSeconds(10);
 
+    [Fact]
+    public async Task EmergencyStopAsync_CommandDeadline_FollowsInjectedTimeProvider()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UnixEpoch);
+        using var handler = new UntilCancelledHandler();
+        using var http = new HttpClient(handler);
+        var client = new OctoPrintClient(
+            http, null, new Farm.Infrastructure.Settings.BackendTimeoutSettings { CommandTimeoutSeconds = 5 }, clock);
+
+        Task<bool> stop = client.EmergencyStopAsync("http://octo", null);
+        await handler.Entered.Task.WaitAsync(StatusTestWait);
+
+        clock.ActiveTimerCount.Should().Be(1, "the command deadline is scheduled on the injected clock");
+        clock.Advance(TimeSpan.FromSeconds(4));
+        stop.IsCompleted.Should().BeFalse("the 5 s deadline has not elapsed on the injected clock");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await stop.Invoking(s => s.WaitAsync(StatusTestWait)).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private sealed class UntilCancelledHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
+    private static T WithoutSynchronizationContext<T>(Func<T> action)
+    {
+        SynchronizationContext? context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+    }
+
     private sealed class GatedOctoPrintHandler(string stalledPath, Func<bool> callerCancelled) : HttpMessageHandler
     {
         private readonly List<string> _requests = [];
@@ -275,7 +337,8 @@ public class OctoPrintClientTests
 
         public TaskCompletionSource<bool> Fired { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Continuations run synchronously: releasing the held request finishes the read on the releasing thread.
+        public TaskCompletionSource Release { get; } = new();
 
         public bool Healthy { get; set; }
 
@@ -298,25 +361,33 @@ public class OctoPrintClientTests
             if (!Healthy && path == stalledPath)
             {
                 Entered.TrySetResult();
-                var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                using (cancellationToken.Register(() =>
+                // Sampled when the first source cancels the request, before the test may cancel the caller.
+                using (cancellationToken.Register(() => Fired.TrySetResult(callerCancelled())))
                 {
-                    // Sampled when the first source cancels the request, before the test may cancel the caller.
-                    Fired.TrySetResult(callerCancelled());
-                    fired.TrySetResult();
-                }))
-                {
-                    await fired.Task.WaitAsync(StatusTestWait);
+                    // Hold the original unmarked cancellation until the test, having seen it fire, releases it. Awaited
+                    // directly (the test bounds the read) so the release resumes this handler inline, not on the pool.
+#pragma warning disable VSTHRD003 // Release is a TaskCompletionSource this test controls to hold the request open; not a foreign/UI-thread task.
+                    await Release.Task;
+#pragma warning restore VSTHRD003
                 }
 
-                // Hold the original unmarked cancellation until the test releases it.
-                await Release.Task.WaitAsync(StatusTestWait);
                 throw new TaskCanceledException("unmarked request cancellation", null, cancellationToken);
             }
 
             return path == "/api/printer"
                 ? Json(new { state = new { text = "Operational", flags = new { operational = true, printing = false } } })
                 : Json(new { job = new { file = new { name = Healthy ? "healthy.gcode" : "stalled-before.gcode" } }, progress = new { completion = 10.0 } });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // A test that fails before releasing the held request still ends it instead of leaving the read pending.
+            if (disposing)
+            {
+                Release.TrySetCanceled();
+            }
+
+            base.Dispose(disposing);
         }
     }
 

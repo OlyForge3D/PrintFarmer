@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos;
@@ -959,7 +960,7 @@ public class ProfilesService(
                 if (existingProfile != null &&
                     existingProfile.IsSystem &&
                     existingProfile.SlicerType == SlicerType.OrcaSlicer &&
-                    !IsEquivalentMachineProfile(existingProfile, profileHash))
+                    !IsEquivalentMachineProfile(existingProfile, sanitizedRaw))
                 {
                     _logger.LogWarning(
                         "Not importing machine profile '{MachineProfileName}': stored profile {ExistingProfileId} has the same name but different settings",
@@ -1039,10 +1040,12 @@ public class ProfilesService(
     /// <summary>
     /// True when a stored machine profile carries the same settings as an incoming worker profile.
     /// The stored raw JSON is re-serialized through <see cref="MachineProfileDto"/> and the import
-    /// canonicalization, so rows seeded with another serialization of the same profile still match.
+    /// canonicalization, then both sides are compared with object keys sorted recursively (array
+    /// order preserved), so rows seeded with another serialization of the same profile, including
+    /// reordered nested settings, still match (VSQ-4350-05).
     /// Unreadable or missing raw JSON is never treated as equivalent.
     /// </summary>
-    private bool IsEquivalentMachineProfile(MachineProfile storedProfile, string incomingHash)
+    private bool IsEquivalentMachineProfile(MachineProfile storedProfile, string incomingSanitizedJson)
     {
         if (string.IsNullOrWhiteSpace(storedProfile.RawJson))
         {
@@ -1064,9 +1067,42 @@ public class ProfilesService(
             return false;
         }
 
-        string canonicalJson = JsonSerializer.Serialize(storedDto, CaseInsensitiveCompactJsonOptions);
-        return string.Equals(_parsingService.ParseAndPrepare(canonicalJson).Hash, incomingHash, StringComparison.Ordinal);
+        string storedSanitizedJson = _parsingService.ParseAndPrepare(
+            JsonSerializer.Serialize(storedDto, CaseInsensitiveCompactJsonOptions)).SanitizedRawJson;
+        string? storedCanonical = ToKeySortedJson(storedSanitizedJson);
+        string? incomingCanonical = ToKeySortedJson(incomingSanitizedJson);
+        return storedCanonical is not null &&
+            string.Equals(storedCanonical, incomingCanonical, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Re-serializes JSON with every object's keys sorted ordinally at all depths; array element
+    /// order is significant and kept. Returns <c>null</c> for unparseable input.
+    /// </summary>
+    private static string? ToKeySortedJson(string json)
+    {
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        return SortObjectKeys(root)?.ToJsonString() ?? "null";
+    }
+
+    private static JsonNode? SortObjectKeys(JsonNode? node) => node switch
+    {
+        JsonObject obj => new JsonObject(obj
+            .OrderBy(kvp => kvp.Key, StringComparer.Ordinal)
+            .Select(kvp => new KeyValuePair<string, JsonNode?>(kvp.Key, SortObjectKeys(kvp.Value)))),
+        JsonArray arr => new JsonArray(arr.Select(SortObjectKeys).ToArray()),
+        null => null,
+        _ => node.DeepClone(),
+    };
 
     /// <summary>
     /// Persists a filament profile to the database and reports whether it was created or skipped.
