@@ -67,8 +67,8 @@ public class PrusaLinkSyncPrinterInfoTests : IDisposable
     // The poller reads printer info, then syncs a non-null result.
     private async Task InvokeAsync(Printer printer)
     {
-        var info = await (Task<PrinterInformation?>)_readPrinterInfoAsync.Invoke(
-            _service, [_prusaLinkClient.Object, printer, CancellationToken.None, CancellationToken.None, CancellationToken.None])!;
+        var (info, _) = await (Task<(PrinterInformation?, bool)>)_readPrinterInfoAsync.Invoke(
+            _service, [_prusaLinkClient.Object, printer, CancellationToken.None])!;
         if (info is not null)
         {
             await (Task<Printer?>)_syncPrinterInfoAsync.Invoke(_service, [printer, info, CancellationToken.None])!;

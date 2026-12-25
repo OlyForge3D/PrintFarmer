@@ -441,15 +441,16 @@ public sealed class PrusaLinkPollingService(
 
                     // Fetch startup metadata alongside the composite so slow status and job reads
                     // cannot consume its share of the budget (#4371). Apply it only once the
-                    // composite confirms the printer is online.
+                    // composite confirms the printer is online. Until the first sync, an offline
+                    // printer also gets these reads each poll; they stay within the same budget.
                     bool infoAlreadySynced = state.LastPollSource == source && state.HasSyncedPrinterInfo;
                     using var infoReads = CancellationTokenSource.CreateLinkedTokenSource(optionalReads.Token);
 
                     async Task<(PrusaCompositeStatus Status, Printer? Synced)> ReadStatusAndSyncInfoAsync()
                     {
-                        Task<PrinterInformation?> infoTask = infoAlreadySynced
-                            ? Task.FromResult<PrinterInformation?>(null)
-                            : ReadPrinterInfoAsync(prusaLinkClient, printer, infoReads.Token, optionalReads.Token, ct);
+                        Task<(PrinterInformation? Info, bool Cancelled)> infoTask = infoAlreadySynced
+                            ? Task.FromResult<(PrinterInformation?, bool)>((null, false))
+                            : ReadPrinterInfoAsync(prusaLinkClient, printer, infoReads.Token);
                         PrusaCompositeStatus current;
                         try
                         {
@@ -475,7 +476,13 @@ public sealed class PrusaLinkPollingService(
                             return (current, null);
                         }
 
-                        PrinterInformation? info = await infoTask;
+                        (PrinterInformation? info, bool cancelled) = await infoTask;
+                        if (cancelled && !ct.IsCancellationRequested)
+                        {
+                            // Only the budget can cancel a read we kept for an online poll.
+                            _logger.LogWarning("PrusaLink printer info exceeded the poll budget for {PrinterId}; retrying on the next poll", printer.Id);
+                        }
+
                         return (current, info is null ? null : await SyncPrinterInfoAsync(printer, info, ct));
                     }
 
@@ -884,35 +891,27 @@ public sealed class PrusaLinkPollingService(
     }
 
     /// <summary>
-    /// Reads PrusaLink printer info within the poll budget. Returns null on failure, timeout or discard.
+    /// Reads PrusaLink printer info and never throws. Info is null on failure or cancellation;
+    /// Cancelled reports whether the read token ended it.
     /// </summary>
-    private async Task<PrinterInformation?> ReadPrinterInfoAsync(
-        IPrusaLinkClient prusaLinkClient, Printer printer, CancellationToken readToken, CancellationToken budget, CancellationToken ct)
+    private async Task<(PrinterInformation? Info, bool Cancelled)> ReadPrinterInfoAsync(
+        IPrusaLinkClient prusaLinkClient, Printer printer, CancellationToken readToken)
     {
         try
         {
             PrinterInformation? info = await prusaLinkClient.GetPrinterInformationAsync(printer.BackendUrl, printer.Credential, readToken);
-            if (!readToken.IsCancellationRequested)
+            return readToken.IsCancellationRequested ? (null, true) : (info, false);
+        }
+        catch (Exception ex)
+        {
+            if (readToken.IsCancellationRequested)
             {
-                return info;
+                return (null, true);
             }
-        }
-        catch (Exception ex) when (!readToken.IsCancellationRequested)
-        {
+
             _logger.LogWarning(ex, "[PrusaLinkPollingService] Failed to read printer info for {PrinterId}", printer.Id);
-            return null;
+            return (null, false);
         }
-        catch (OperationCanceledException)
-        {
-            // Handled below: the read was cancelled by the budget, a discard or shutdown.
-        }
-
-        if (budget.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            _logger.LogWarning("PrusaLink printer info exceeded the poll budget for {PrinterId}; retrying on the next poll", printer.Id);
-        }
-
-        return null;
     }
 
     /// <summary>
