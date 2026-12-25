@@ -158,6 +158,9 @@ public class CatalogUpdateService : ICatalogUpdateService
                 }
             }
 
+            await AddJournaledDivergenceAsync(result.ChangedFiles, remoteManifest, await ReadUpdaterWritesAsync());
+            result.UpdateAvailable |= result.ChangedFiles.Count > 0;
+
             _logger.LogInformation(
                 "[CatalogUpdate] Check complete. Update available: {Available}, changed files: {Count}",
                 result.UpdateAvailable,
@@ -292,6 +295,11 @@ public class CatalogUpdateService : ICatalogUpdateService
                     ChangeType = "New"
                 }).ToList();
 
+            // A journaled file can hold an interrupted apply's bytes even when its manifest entry did not change
+            // (for example, the newer manifest reverted it), so it must be rewritten before the journal is cleared.
+            Dictionary<string, HashSet<string>> updaterWrites = await ReadUpdaterWritesAsync();
+            await AddJournaledDivergenceAsync(changes, remoteManifest, updaterWrites);
+
             if (changes.Count == 0)
             {
                 if (!local.IsCurrentChannel)
@@ -309,7 +317,6 @@ public class CatalogUpdateService : ICatalogUpdateService
             {
                 // Download changed YAML files and overwrite local copies
                 List<string> keptFiles = [];
-                Dictionary<string, string> updaterWrites = await ReadUpdaterWritesAsync();
                 foreach (CatalogFileChange change in changes)
                 {
                     if (change.ChangeType == "Removed")
@@ -338,7 +345,14 @@ public class CatalogUpdateService : ICatalogUpdateService
                     byte[] content = await DownloadFileAsync(entry.Path, ct);
 
                     // Record the write before making it, so an interruption can never leave unvouched updater bytes.
-                    updaterWrites[entry.Path] = ComputeLfNormalizedSha256(content);
+                    // Earlier hashes stay too: if this write is interrupted, the file still holds older updater bytes.
+                    if (!updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
+                    {
+                        writtenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        updaterWrites[entry.Path] = writtenHashes;
+                    }
+
+                    writtenHashes.Add(ComputeLfNormalizedSha256(content));
                     await WriteUpdaterWritesAsync(updaterWrites, ct);
                     await SaveFileAsync(entry.Path, content, ct);
                     result.UpdatedCategories.Add(change.Category);
@@ -459,7 +473,7 @@ public class CatalogUpdateService : ICatalogUpdateService
     /// byte-identical to content once published at the live path. Anything else is treated as a local edit.
     /// </summary>
     private async Task<bool> IsSafeToOverwriteAsync(
-        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, string> updaterWrites)
+        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, HashSet<string>> updaterWrites)
     {
         string localPath = Path.Join(_seedDataPath, remoteEntry.Path);
         if (!File.Exists(localPath))
@@ -473,8 +487,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             return true;
         }
 
-        if (updaterWrites.TryGetValue(remoteEntry.Path, out string? writtenHash)
-            && string.Equals(writtenHash, localHash, StringComparison.OrdinalIgnoreCase))
+        if (updaterWrites.TryGetValue(remoteEntry.Path, out HashSet<string>? writtenHashes) && writtenHashes.Contains(localHash))
         {
             return true;
         }
@@ -546,33 +559,78 @@ public class CatalogUpdateService : ICatalogUpdateService
         }
     }
 
-    private async Task<Dictionary<string, string>> ReadUpdaterWritesAsync()
+    private async Task<Dictionary<string, HashSet<string>>> ReadUpdaterWritesAsync()
     {
+        Dictionary<string, HashSet<string>> writes = new(StringComparer.Ordinal);
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
         if (!File.Exists(journalPath))
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return writes;
         }
 
         try
         {
             await using FileStream stream = File.OpenRead(journalPath);
-            Dictionary<string, string>? writes = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream);
-            return new Dictionary<string, string>(writes ?? [], StringComparer.Ordinal);
+            Dictionary<string, JsonElement>? entries = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(stream);
+            foreach ((string path, JsonElement value) in entries ?? [])
+            {
+                // Journals written before hashes were accumulated hold a single hash string per path.
+                IEnumerable<string?> hashes = value.ValueKind == JsonValueKind.Array
+                    ? value.EnumerateArray().Select(hash => hash.GetString())
+                    : [value.GetString()];
+                writes[path] = new HashSet<string>(hashes.OfType<string>(), StringComparer.OrdinalIgnoreCase);
+            }
+
+            return writes;
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             // Without the record, interrupted-apply files are kept rather than overwritten.
             _logger.LogWarning(ex, "[CatalogUpdate] Ignoring unreadable update journal {Path}", journalPath);
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         }
     }
 
-    private async Task WriteUpdaterWritesAsync(Dictionary<string, string> writes, CancellationToken ct)
+    private async Task WriteUpdaterWritesAsync(Dictionary<string, HashSet<string>> writes, CancellationToken ct)
     {
         Directory.CreateDirectory(_seedDataPath);
         await WriteAtomicallyAsync(
             Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.SerializeToUtf8Bytes(writes), ct);
+    }
+
+    /// <summary>
+    /// Adds a change for every listed file that still holds bytes this updater journaled but differs from the
+    /// published content, even when its manifest entry did not change. Clearing the journal without rewriting
+    /// such a file would turn the updater's own bytes into an apparent local edit (VSQ-4350-11).
+    /// </summary>
+    private async Task AddJournaledDivergenceAsync(
+        List<CatalogFileChange> changes, CatalogManifest remoteManifest, Dictionary<string, HashSet<string>> updaterWrites)
+    {
+        if (updaterWrites.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> changedKeys = new(changes.Select(change => change.FileName), StringComparer.Ordinal);
+        foreach ((string key, CatalogFileEntry entry) in remoteManifest.Files)
+        {
+            if (changedKeys.Contains(key) || !updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
+            {
+                continue;
+            }
+
+            string localPath = Path.Join(_seedDataPath, entry.Path);
+            if (!File.Exists(localPath))
+            {
+                continue;
+            }
+
+            string localHash = ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath));
+            if (writtenHashes.Contains(localHash) && !string.Equals(localHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                changes.Add(new CatalogFileChange { FileName = key, Category = GetCategoryName(key), ChangeType = "Modified" });
+            }
+        }
     }
 
     private async Task<byte[]> DownloadFileAsync(string relativePath, CancellationToken ct)

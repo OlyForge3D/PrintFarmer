@@ -511,6 +511,124 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUpdatesAsync_SameFileInterruptedTwice_KeepsEveryJournaledHashAndConverges()
+    {
+        const string publishedNozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld)));
+
+        // First interruption: v2 writes nozzles, then the hotends download fails.
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+        (await CreateService(handler).ApplyUpdatesAsync()).Success.Should().BeFalse();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+
+        // Second interruption: v3 journals the new nozzles hash, then the nozzles replace fails, so the file
+        // still holds the first interruption's bytes.
+        string v3Manifest = Manifest(
+            "3",
+            ("nozzles", "components/nozzles.yaml", publishedNozzlesV3),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew));
+        responses[BaseUrl + CurrentManifestName] = v3Manifest;
+        responses[BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV3;
+        responses[BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew;
+        FaultingCatalogUpdateService faulting = CreateFaultingService(handler, "nozzles.yaml", 1);
+        (await faulting.ApplyUpdatesAsync()).Success.Should().BeFalse();
+        faulting.Faulted.Should().BeTrue();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+
+        CatalogUpdateApplyResult recovered = await CreateService(handler).ApplyUpdatesAsync();
+
+        recovered.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(publishedNozzlesV3, "the first interruption's hash is still journaled");
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+        ReadLocal(CurrentManifestName).Should().Be(v3Manifest);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_ManifestRevertsJournaledFileWithUnrelatedChange_RewritesItBeforeClearingJournal()
+    {
+        const string publishedToolheadsNew = "- name: Published Toolhead v2\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal("components/toolheads.yaml", PublishedToolheads);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("toolheads", "components/toolheads.yaml", PublishedToolheads)));
+
+        // v2 writes nozzles, then the hotends download fails.
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+                ("toolheads", "components/toolheads.yaml", PublishedToolheads)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+        CatalogUpdateService service = CreateService(handler);
+        (await service.ApplyUpdatesAsync()).Success.Should().BeFalse();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+
+        // v3 reverts nozzles and hotends to the local baseline and changes only toolheads.
+        string v3Manifest = Manifest(
+            "3",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("toolheads", "components/toolheads.yaml", publishedToolheadsNew));
+        responses[BaseUrl + CurrentManifestName] = v3Manifest;
+        responses[BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesOld;
+        responses[BaseUrl + "components/toolheads.yaml"] = publishedToolheadsNew;
+        Dictionary<string, byte[]> untouched = SnapshotBytes("components/hotends.yaml");
+
+        CatalogUpdateCheckResult check = await service.CheckForUpdatesAsync();
+        check.ChangedFiles.Select(change => change.FileName).Should().BeEquivalentTo(["nozzles", "toolheads"]);
+
+        CatalogUpdateApplyResult recovered = await service.ApplyUpdatesAsync();
+
+        recovered.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesOld, "journaled updater bytes must converge before recovery is cleared");
+        ReadLocal("components/toolheads.yaml").Should().Be(publishedToolheadsNew);
+        AssertBytesUnchanged(untouched);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_JournalWithSingleHashPerFile_IsStillHonoured()
+    {
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesNew);
+        WriteLocal(CurrentManifestName, Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld)));
+        WriteLocal(UpdaterWritesName, $"{{\"components/nozzles.yaml\":\"{Sha256(PublishedNozzlesNew)}\"}}");
+        const string publishedNozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest("3", ("nozzles", "components/nozzles.yaml", publishedNozzlesV3)),
+            [BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV3,
+        };
+        using RecordingHandler handler = new(responses);
+
+        CatalogUpdateApplyResult result = await CreateService(handler).ApplyUpdatesAsync();
+
+        result.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(publishedNozzlesV3);
+    }
+
+    [Fact]
     public async Task ApplyUpdatesAsync_SeedDirectoryLockedByAnotherUpdater_WaitsWithoutWritingThenApplies()
     {
         Dictionary<string, string> responses = SetUpSingleFileUpdate();
