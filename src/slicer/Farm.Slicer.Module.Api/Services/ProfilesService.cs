@@ -1112,8 +1112,9 @@ public class ProfilesService(
                 }
             }
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
+            // GetString throws InvalidOperationException for names with invalid UTF-16 escapes.
             return true;
         }
 
