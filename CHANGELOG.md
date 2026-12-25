@@ -8,6 +8,17 @@
   project referenced; WebSockets come from the ASP.NET Core shared framework
   (#3864).
 
+- When two printers go idle at the same time, auto-dispatch no longer picks a
+  job the other printer just started. Before, the second printer skipped that
+  dispatch round and waited for the next one while other jobs were still
+  queued (#4398).
+
+- Drop the unused `System.Security.Cryptography.Xml` and
+  `System.Net.WebSockets.WebSocketProtocol` version pins, and fix the
+  standalone API, monolith and printer-discovery Dockerfiles, which no longer
+  restored: they now copy every project file and the shared version
+  properties before `dotnet restore` (#4397).
+
 - Show a **Take a tour** label on web page help and enlarge the touch targets
   for tour help and **Retry loading objects** (#4022, #4088).
 

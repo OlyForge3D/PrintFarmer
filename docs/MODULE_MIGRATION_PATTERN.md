@@ -192,19 +192,14 @@ string substitution (not a blind re-dump) so the diff is auditable as
    CodeQL build filter from `.sln` `Project(...)` entries, excluding
    anything under `tests/`. Regenerate and spot-check the new production
    project is present and the `.Tests` project is excluded.
-5. **Dockerfiles**: `scripts/docker/dockerfiles/Dockerfile.api` and
-   `scripts/docker/dockerfiles/Dockerfile` each restore a curated subset of
-   `.csproj` files before the full `COPY src/ ./` for Docker layer-cache
-   efficiency. Add
-   `COPY src/modules/Farm.Modules.<Name>/*.csproj ./modules/Farm.Modules.<Name>/`
-   immediately before the `COPY src/api/*.csproj ./api/` line in **both**
-   files — it must precede the early API restore, since
-   `Farm.Web.Api.csproj` now references it. `Dockerfile.multistage` needs no
-   change; it copies the whole `src/` tree in one layer and has no per-project
-   restore optimization to update. Per
-   `.github/instructions/docker-file-hierarchy.instructions.md`, these two
-   files under `scripts/docker/dockerfiles/` **are** the source of truth —
-   do not edit the generated root/`dockerfiles/` copies directly.
+5. **Dockerfiles**: no change. `Dockerfile.multistage`, `Dockerfile.api`,
+   `Dockerfile` and `Dockerfile.printer-discovery` all restore from a
+   restore-manifest stage that copies `src/` and prunes it to `*.csproj`,
+   `*.sln` and `Directory.*` files, so every newly referenced project is
+   included automatically. Per
+   `.github/instructions/docker-file-hierarchy.instructions.md`, the files
+   under `scripts/docker/dockerfiles/` **are** the source of truth — do not
+   edit the generated root/`dockerfiles/` copies directly.
 6. **`docs/CI.md`**: add rows for the new bucket(s) to the "Bucket →
    downstream mapping" table, and extend the `infra` row if the module
    depends on `Farm.Infrastructure`.
