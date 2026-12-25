@@ -14,7 +14,17 @@ namespace Farm.Infrastructure.Services.DataManagement;
 public class CatalogUpdateService : ICatalogUpdateService
 {
     private const string DefaultGitHubBaseUrl = "https://raw.githubusercontent.com/OlyForge3D/PrintFarmer/main/src/api/Data/seed/";
-    private const string ManifestFileName = "catalog-manifest.yaml";
+
+    // Older app versions hard-code catalog-manifest.yaml, so content they cannot seed correctly is only
+    // published through this newer manifest (issue #4044).
+    private const string ManifestFileName = "catalog-manifest.v2.yaml";
+
+    // Seed directories persisted from an older app version only have the legacy manifest. It is still the
+    // best description of the local files, so it is the comparison baseline until v2 is applied (issue #4363).
+    private const string LegacyManifestFileName = "catalog-manifest.yaml";
+
+    // Legacy manifest entries may point at frozen copies of earlier published content under this folder.
+    private const string FrozenLegacyDirectory = "legacy/v1/";
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -79,7 +89,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             result.CurrentVersion = current?.Version;
 
             // Read local manifest
-            CatalogManifest? localManifest = await ReadLocalManifestAsync();
+            CatalogManifest? localManifest = (await ReadLocalManifestAsync()).Manifest;
 
             // Fetch remote manifest from GitHub
             CatalogManifest? remoteManifest = await FetchRemoteManifestAsync(ct);
@@ -150,7 +160,8 @@ public class CatalogUpdateService : ICatalogUpdateService
             result.PreviousVersion = current?.Version;
 
             // Read local manifest for comparison
-            CatalogManifest? localManifest = await ReadLocalManifestAsync();
+            LocalManifest local = await ReadLocalManifestAsync();
+            CatalogManifest? localManifest = local.Manifest;
 
             // Fetch remote manifest
             CatalogManifest? remoteManifest = await FetchRemoteManifestAsync(ct);
@@ -172,6 +183,12 @@ public class CatalogUpdateService : ICatalogUpdateService
 
             if (changes.Count == 0)
             {
+                if (!local.IsCurrentChannel)
+                {
+                    // Adopt the v2 manifest so later updates compare against it instead of the legacy baseline.
+                    await DownloadAndSaveFileAsync(ManifestFileName, ct);
+                }
+
                 result.Success = true;
                 result.AppliedVersion = remoteManifest.Version;
                 result.AppliedAt = DateTime.UtcNow;
@@ -180,6 +197,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             else
             {
                 // Download changed YAML files and overwrite local copies
+                List<string> keptFiles = [];
                 foreach (CatalogFileChange change in changes)
                 {
                     if (change.ChangeType == "Removed")
@@ -192,8 +210,27 @@ public class CatalogUpdateService : ICatalogUpdateService
                         continue;
                     }
 
+                    // Until a v2 manifest has been applied, only the legacy manifest (or nothing) describes the
+                    // local files, so never overwrite a file that baseline does not vouch for (issue #4363).
+                    if (!local.IsCurrentChannel && !await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
+                    {
+                        _logger.LogWarning(
+                            "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
+                            entry.Path);
+                        keptFiles.Add(entry.Path);
+                        continue;
+                    }
+
                     await DownloadAndSaveFileAsync(entry.Path, ct);
                     result.UpdatedCategories.Add(change.Category);
+                }
+
+                if (keptFiles.Count > 0)
+                {
+                    _logger.LogWarning(
+                        "[CatalogUpdate] Kept {Count} local seed file(s) unchanged on the first v2 update: {Files}",
+                        keptFiles.Count,
+                        string.Join(", ", keptFiles));
                 }
 
                 // Download the updated manifest itself
@@ -258,9 +295,26 @@ public class CatalogUpdateService : ICatalogUpdateService
             .FirstOrDefaultAsync(ct);
     }
 
-    private async Task<CatalogManifest?> ReadLocalManifestAsync()
+    private async Task<LocalManifest> ReadLocalManifestAsync()
     {
-        string manifestPath = Path.Join(_seedDataPath, ManifestFileName);
+        CatalogManifest? current = await ReadLocalManifestFileAsync(ManifestFileName);
+        if (current != null)
+        {
+            return new LocalManifest(current, IsCurrentChannel: true);
+        }
+
+        CatalogManifest? legacy = await ReadLocalManifestFileAsync(LegacyManifestFileName);
+        if (legacy != null)
+        {
+            _logger.LogInformation("[CatalogUpdate] Using the legacy local manifest as the comparison baseline");
+        }
+
+        return new LocalManifest(legacy, IsCurrentChannel: false);
+    }
+
+    private async Task<CatalogManifest?> ReadLocalManifestFileAsync(string fileName)
+    {
+        string manifestPath = Path.Join(_seedDataPath, fileName);
         if (!File.Exists(manifestPath))
         {
             _logger.LogWarning("[CatalogUpdate] Local manifest not found at {Path}", manifestPath);
@@ -278,6 +332,52 @@ public class CatalogUpdateService : ICatalogUpdateService
             return null;
         }
     }
+
+    /// <summary>
+    /// A local file may be replaced when it is absent, already matches the remote content, or still matches
+    /// the hash the local baseline manifest recorded for it. The baseline entry must describe the same path,
+    /// or a frozen legacy copy of it: frozen copies are byte-identical to content once published at the live
+    /// path. Anything else is treated as a local edit.
+    /// </summary>
+    private async Task<bool> IsSafeToOverwriteAsync(string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline)
+    {
+        string localPath = Path.Join(_seedDataPath, remoteEntry.Path);
+        if (!File.Exists(localPath))
+        {
+            return true;
+        }
+
+        string localHash = await ComputeLfNormalizedSha256Async(localPath);
+        if (string.Equals(localHash, remoteEntry.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return baseline != null
+            && baseline.Files.TryGetValue(key, out CatalogFileEntry? baselineEntry)
+            && (string.Equals(baselineEntry.Path, remoteEntry.Path, StringComparison.Ordinal)
+                || string.Equals(baselineEntry.Path, FrozenLegacyDirectory + remoteEntry.Path, StringComparison.Ordinal))
+            && string.Equals(baselineEntry.Sha256, localHash, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<string> ComputeLfNormalizedSha256Async(string path)
+    {
+        byte[] bytes = await File.ReadAllBytesAsync(path);
+        using MemoryStream normalized = new(bytes.Length);
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] == (byte)'\r' && i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n')
+            {
+                continue;
+            }
+
+            normalized.WriteByte(bytes[i]);
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(normalized.ToArray()));
+    }
+
+    private sealed record LocalManifest(CatalogManifest? Manifest, bool IsCurrentChannel);
 
     private async Task<CatalogManifest?> FetchRemoteManifestAsync(CancellationToken ct)
     {

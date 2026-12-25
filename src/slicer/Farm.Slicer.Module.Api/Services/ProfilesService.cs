@@ -1,4 +1,6 @@
 ﻿using System.Globalization;
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2664,32 +2666,8 @@ public class ProfilesService(
             return null;
         }
 
-        IReadOnlyList<SlicerModelAliasEntry> aliases =
-            await _aliasService.ListAliasesAsync("OrcaSlicer", ct);
-        (IReadOnlyList<PrinterModelDto> models, _) =
-            await _catalogService.GetModelsAsync(null, ct);
-        (IReadOnlyList<ManufacturerDto> manufacturers, _) =
-            await _catalogService.GetManufacturersAsync(ct);
-
-        Dictionary<Guid, Guid> manufacturerIdByModelId =
-            models.ToDictionary(model => model.Id, model => model.ManufacturerId);
-        Dictionary<Guid, string> manufacturerNameById =
-            manufacturers.ToDictionary(manufacturer => manufacturer.Id, manufacturer => manufacturer.Name);
-        Dictionary<string, string> manufacturerByAlias =
-            new(StringComparer.OrdinalIgnoreCase);
-
-        foreach (SlicerModelAliasEntry alias in aliases)
-        {
-            if (manufacturerIdByModelId.TryGetValue(alias.PrinterModelId, out Guid manufacturerId)
-                && manufacturerNameById.TryGetValue(manufacturerId, out string? manufacturerName))
-            {
-                manufacturerByAlias[alias.SlicerModelName] = manufacturerName;
-            }
-        }
-
-        HashSet<string> catalogManufacturerNames =
-            manufacturers.Select(manufacturer => manufacturer.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        (Dictionary<string, string> manufacturerByAlias, HashSet<string> catalogManufacturerNames) =
+            await LoadCatalogAttributionAsync(ct);
         AllProfilesResponseDto attributed = new()
         {
             ByHierarchy = new Dictionary<string, ManufacturerProfilesDto>(
@@ -2704,74 +2682,12 @@ public class ProfilesService(
                 StringComparer.OrdinalIgnoreCase)
         };
         Dictionary<string, HashSet<string>> resolvedByWorkerManufacturer =
-            new(StringComparer.OrdinalIgnoreCase);
-
-        foreach ((string workerManufacturer, ManufacturerProfilesDto workerProfiles)
-                 in workerHierarchy.ByHierarchy)
-        {
-            foreach ((string modelKey, PrinterModelProfilesDto modelProfiles)
-                     in workerProfiles.Models)
-            {
-                string alias = string.IsNullOrWhiteSpace(modelProfiles.ModelId)
-                    ? modelKey
-                    : modelProfiles.ModelId;
-                string resolvedManufacturer = manufacturerByAlias.GetValueOrDefault(
-                    alias,
-                    workerManufacturer);
-
-                if (!resolvedByWorkerManufacturer.TryGetValue(
-                        workerManufacturer,
-                        out HashSet<string>? resolvedManufacturers))
-                {
-                    resolvedManufacturers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    resolvedByWorkerManufacturer[workerManufacturer] = resolvedManufacturers;
-                }
-
-                _ = resolvedManufacturers.Add(resolvedManufacturer);
-                if (resolvedManufacturer == workerManufacturer
-                    && workerManufacturer.StartsWith("PrintFarmer-", StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogWarning(
-                        "Worker profile model alias {Alias} could not be attributed; keeping manufacturer {Manufacturer}",
-                        LogSanitizer.Sanitize(alias),
-                        LogSanitizer.Sanitize(workerManufacturer));
-                }
-
-                foreach (MachineProfileDto machineProfile in modelProfiles.MachineProfiles)
-                {
-                    machineProfile.Manufacturer = resolvedManufacturer;
-                }
-
-                if (scope == "catalog"
-                    && !catalogManufacturerNames.Contains(resolvedManufacturer))
-                {
-                    continue;
-                }
-
-                if (!attributed.ByHierarchy.TryGetValue(
-                        resolvedManufacturer,
-                        out ManufacturerProfilesDto? targetManufacturer))
-                {
-                    targetManufacturer = new ManufacturerProfilesDto
-                    {
-                        Name = resolvedManufacturer,
-                        Models = new Dictionary<string, PrinterModelProfilesDto>(
-                            StringComparer.OrdinalIgnoreCase)
-                    };
-                    attributed.ByHierarchy[resolvedManufacturer] = targetManufacturer;
-                }
-
-                if (targetManufacturer.Models.ContainsKey(modelKey))
-                {
-                    _logger.LogWarning(
-                        "Catalog-attributed worker hierarchy model {Model} collides under manufacturer {Manufacturer}; using the last worker entry",
-                        LogSanitizer.Sanitize(modelKey),
-                        LogSanitizer.Sanitize(resolvedManufacturer));
-                }
-
-                targetManufacturer.Models[modelKey] = modelProfiles;
-            }
-        }
+            AttributeHierarchy(
+                workerHierarchy.ByHierarchy,
+                attributed.ByHierarchy,
+                manufacturerByAlias,
+                catalogManufacturerNames,
+                scope);
 
         foreach ((string workerManufacturer, IList<MachineProfileDto> profiles)
                  in workerHierarchy.MachineProfiles)
@@ -2814,6 +2730,240 @@ public class ProfilesService(
             catalogManufacturerNames);
 
         return attributed;
+    }
+
+    /// <inheritdoc />
+    public async Task<MachineSummaryHierarchyDto?> GetCatalogAttributedMachineSummaryAsync(
+        HttpClient httpClient,
+        string scope,
+        CancellationToken ct)
+    {
+        string? workerUrl = await GetOrcaSlicerWorkerUrlAsync(null, ct);
+        if (string.IsNullOrEmpty(workerUrl))
+        {
+            throw new HttpRequestException("OrcaSlicer worker not found in registry");
+        }
+
+        MachineSummaryHierarchyDto? workerSummary;
+        try
+        {
+            workerSummary = await FetchWorkerMachineSummaryAsync(httpClient, workerUrl, ct);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient.Timeout elapsed while the worker was sending headers or body.
+            throw new HttpRequestException("OrcaSlicer worker timed out returning machine profiles", ex);
+        }
+
+        if (workerSummary is null)
+        {
+            return null;
+        }
+
+        // Reuse the full-hierarchy attribution so both views produce identical keys and manufacturers.
+        Dictionary<string, ManufacturerProfilesDto> workerHierarchy = new();
+        foreach ((string manufacturerKey, ManufacturerMachineSummaryDto manufacturer) in workerSummary.ByHierarchy)
+        {
+            ManufacturerProfilesDto profiles = new() { Name = manufacturer.Name };
+            foreach ((string modelKey, PrinterModelMachineSummaryDto model) in manufacturer.Models)
+            {
+                profiles.Models[modelKey] = new PrinterModelProfilesDto
+                {
+                    Name = model.Name,
+                    ModelId = model.ModelId,
+                    MachineProfiles = model.MachineProfiles
+                        .Select(machine => new MachineProfileDto
+                        {
+                            Name = machine.Name,
+                            Manufacturer = machine.Manufacturer,
+                            NozzleDiameter = machine.NozzleDiameter
+                        })
+                        .ToList()
+                };
+            }
+
+            workerHierarchy[manufacturerKey] = profiles;
+        }
+
+        (Dictionary<string, string> manufacturerByAlias, HashSet<string> catalogManufacturerNames) =
+            await LoadCatalogAttributionAsync(ct);
+        Dictionary<string, ManufacturerProfilesDto> attributed = new(StringComparer.OrdinalIgnoreCase);
+        _ = AttributeHierarchy(workerHierarchy, attributed, manufacturerByAlias, catalogManufacturerNames, scope);
+
+        MachineSummaryHierarchyDto summary = new()
+        {
+            ByHierarchy = new Dictionary<string, ManufacturerMachineSummaryDto>(StringComparer.OrdinalIgnoreCase)
+        };
+        foreach ((string manufacturerKey, ManufacturerProfilesDto manufacturer) in attributed)
+        {
+            ManufacturerMachineSummaryDto manufacturerSummary = new()
+            {
+                Name = manufacturer.Name,
+                Models = new Dictionary<string, PrinterModelMachineSummaryDto>(StringComparer.OrdinalIgnoreCase)
+            };
+            foreach ((string modelKey, PrinterModelProfilesDto model) in manufacturer.Models)
+            {
+                manufacturerSummary.Models[modelKey] = new PrinterModelMachineSummaryDto
+                {
+                    Name = model.Name,
+                    ModelId = model.ModelId,
+                    MachineProfiles = model.MachineProfiles.Select(MachineProfileSummaryDto.From).ToList()
+                };
+            }
+
+            summary.ByHierarchy[manufacturerKey] = manufacturerSummary;
+        }
+
+        return summary;
+    }
+
+    private static async Task<MachineSummaryHierarchyDto?> FetchWorkerMachineSummaryAsync(
+        HttpClient httpClient,
+        string workerUrl,
+        CancellationToken ct)
+    {
+        // Both responses are small and fully buffered, so HttpClient.Timeout bounds headers and body.
+        using HttpResponseMessage response = await httpClient.GetAsync($"{workerUrl}/api/profiles/machine-summary", ct);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+        {
+            await EnsureWorkerSuccessAsync(response, ct);
+            return await response.Content.ReadFromJsonAsync<MachineSummaryHierarchyDto>(CaseInsensitiveJsonOptions, ct);
+        }
+
+        // Workers predating issue #4334 lack the summary route; their flat machine list is grouped
+        // identically to their hierarchy and avoids transferring filament and process profiles.
+        using HttpResponseMessage legacy = await httpClient.GetAsync($"{workerUrl}/api/profiles/machine", ct);
+        await EnsureWorkerSuccessAsync(legacy, ct);
+        Dictionary<string, List<MachineProfileDto>>? machinesByManufacturer =
+            await legacy.Content.ReadFromJsonAsync<Dictionary<string, List<MachineProfileDto>>>(CaseInsensitiveJsonOptions, ct);
+        return machinesByManufacturer is null
+            ? null
+            : MachineSummaryHierarchyDto.FromMachines(machinesByManufacturer.Values.SelectMany(machines => machines));
+    }
+
+    private static async Task EnsureWorkerSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            string error = await response.Content.ReadAsStringAsync(ct);
+            throw new HttpRequestException($"Worker returned {(int)response.StatusCode}: {error}", null, response.StatusCode);
+        }
+    }
+
+    private async Task<(Dictionary<string, string> ManufacturerByAlias, HashSet<string> CatalogManufacturerNames)>
+        LoadCatalogAttributionAsync(CancellationToken ct)
+    {
+        IReadOnlyList<SlicerModelAliasEntry> aliases =
+            await _aliasService.ListAliasesAsync("OrcaSlicer", ct);
+        (IReadOnlyList<PrinterModelDto> models, _) =
+            await _catalogService.GetModelsAsync(null, ct);
+        (IReadOnlyList<ManufacturerDto> manufacturers, _) =
+            await _catalogService.GetManufacturersAsync(ct);
+
+        Dictionary<Guid, Guid> manufacturerIdByModelId =
+            models.ToDictionary(model => model.Id, model => model.ManufacturerId);
+        Dictionary<Guid, string> manufacturerNameById =
+            manufacturers.ToDictionary(manufacturer => manufacturer.Id, manufacturer => manufacturer.Name);
+        Dictionary<string, string> manufacturerByAlias =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        foreach (SlicerModelAliasEntry alias in aliases)
+        {
+            if (manufacturerIdByModelId.TryGetValue(alias.PrinterModelId, out Guid manufacturerId)
+                && manufacturerNameById.TryGetValue(manufacturerId, out string? manufacturerName))
+            {
+                manufacturerByAlias[alias.SlicerModelName] = manufacturerName;
+            }
+        }
+
+        HashSet<string> catalogManufacturerNames =
+            manufacturers.Select(manufacturer => manufacturer.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (manufacturerByAlias, catalogManufacturerNames);
+    }
+
+    /// <summary>
+    /// Re-keys worker hierarchy models under catalog manufacturers, mutating each machine's
+    /// manufacturer, and returns the catalog manufacturers each worker manufacturer resolved to.
+    /// </summary>
+    private Dictionary<string, HashSet<string>> AttributeHierarchy(
+        Dictionary<string, ManufacturerProfilesDto> workerHierarchy,
+        Dictionary<string, ManufacturerProfilesDto> destination,
+        Dictionary<string, string> manufacturerByAlias,
+        HashSet<string> catalogManufacturerNames,
+        string scope)
+    {
+        Dictionary<string, HashSet<string>> resolvedByWorkerManufacturer =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        foreach ((string workerManufacturer, ManufacturerProfilesDto workerProfiles)
+                 in workerHierarchy)
+        {
+            foreach ((string modelKey, PrinterModelProfilesDto modelProfiles)
+                     in workerProfiles.Models)
+            {
+                string alias = string.IsNullOrWhiteSpace(modelProfiles.ModelId)
+                    ? modelKey
+                    : modelProfiles.ModelId;
+                string resolvedManufacturer = manufacturerByAlias.GetValueOrDefault(
+                    alias,
+                    workerManufacturer);
+
+                if (!resolvedByWorkerManufacturer.TryGetValue(
+                        workerManufacturer,
+                        out HashSet<string>? resolvedManufacturers))
+                {
+                    resolvedManufacturers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    resolvedByWorkerManufacturer[workerManufacturer] = resolvedManufacturers;
+                }
+
+                _ = resolvedManufacturers.Add(resolvedManufacturer);
+                if (resolvedManufacturer == workerManufacturer
+                    && workerManufacturer.StartsWith("PrintFarmer-", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning(
+                        "Worker profile model alias {Alias} could not be attributed; keeping manufacturer {Manufacturer}",
+                        LogSanitizer.Sanitize(alias),
+                        LogSanitizer.Sanitize(workerManufacturer));
+                }
+
+                foreach (MachineProfileDto machineProfile in modelProfiles.MachineProfiles)
+                {
+                    machineProfile.Manufacturer = resolvedManufacturer;
+                }
+
+                if (scope == "catalog"
+                    && !catalogManufacturerNames.Contains(resolvedManufacturer))
+                {
+                    continue;
+                }
+
+                if (!destination.TryGetValue(
+                        resolvedManufacturer,
+                        out ManufacturerProfilesDto? targetManufacturer))
+                {
+                    targetManufacturer = new ManufacturerProfilesDto
+                    {
+                        Name = resolvedManufacturer,
+                        Models = new Dictionary<string, PrinterModelProfilesDto>(
+                            StringComparer.OrdinalIgnoreCase)
+                    };
+                    destination[resolvedManufacturer] = targetManufacturer;
+                }
+
+                if (targetManufacturer.Models.ContainsKey(modelKey))
+                {
+                    _logger.LogWarning(
+                        "Catalog-attributed worker hierarchy model {Model} collides under manufacturer {Manufacturer}; using the last worker entry",
+                        LogSanitizer.Sanitize(modelKey),
+                        LogSanitizer.Sanitize(resolvedManufacturer));
+                }
+
+                targetManufacturer.Models[modelKey] = modelProfiles;
+            }
+        }
+
+        return resolvedByWorkerManufacturer;
     }
 
     private static string ResolveFlatManufacturer(

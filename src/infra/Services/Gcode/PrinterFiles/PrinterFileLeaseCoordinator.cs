@@ -23,22 +23,61 @@ public sealed class PrinterFileLeaseCoordinator(
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(45);
     internal const int AcquisitionAttempts = 8;
 
+    // A waiting request refreshes its interactive demand only this often. Rewriting the scan state on every poll
+    // would advance the revision the current holder's renewal fence compares against and cancel its lease.
+    private static readonly TimeSpan InteractiveDemandRefresh = TimeSpan.FromSeconds(30);
+
     public Task<IPrinterFileLease?> TryAcquireAsync(
         Guid printerId, bool interactive, CancellationToken ct = default) =>
-        TryAcquireCoreAsync(printerId, interactive, requireIdle: !interactive, ct);
+        TryAcquireLeaseAsync(printerId, interactive, requireIdle: !interactive, ct);
 
     public Task<IPrinterFileLease?> TryAcquireForRefreshAsync(Guid printerId, CancellationToken ct = default) =>
-        TryAcquireCoreAsync(printerId, interactive: true, requireIdle: true, ct);
+        TryAcquireLeaseAsync(printerId, interactive: true, requireIdle: true, ct);
 
-    private async Task<IPrinterFileLease?> TryAcquireCoreAsync(
-        Guid printerId, bool interactive, bool requireIdle, CancellationToken ct)
+    public async Task<IPrinterFileLease?> TryAcquireInteractiveAsync(
+        Guid printerId, TimeSpan capacityWait, CancellationToken ct = default)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        int attempt = 0;
+        while (true)
+        {
+            attempt++;
+            (IPrinterFileLease? lease, bool capacityBusy) = await TryAcquireCoreAsync(
+                printerId, interactive: true, requireIdle: false, refreshDemandOnly: attempt > 1, ct);
+            TimeSpan delay = TimeSpan.FromMilliseconds(RandomNumberGenerator.GetInt32(200, 350));
+            if (lease is not null || !capacityBusy || elapsed.Elapsed + delay >= capacityWait)
+            {
+                if (lease is null || attempt > 1)
+                {
+                    logger.LogInformation(
+                        "Interactive printer-file lease for {PrinterId} {Outcome} after {Attempts} attempt(s) in {ElapsedMs}ms (capacityBusy={CapacityBusy})",
+                        printerId,
+                        lease is null ? "refused" : "acquired",
+                        attempt,
+                        (long)elapsed.Elapsed.TotalMilliseconds,
+                        capacityBusy);
+                }
+
+                return lease;
+            }
+
+            await Task.Delay(delay, ct);
+        }
+    }
+
+    private async Task<IPrinterFileLease?> TryAcquireLeaseAsync(
+        Guid printerId, bool interactive, bool requireIdle, CancellationToken ct) =>
+        (await TryAcquireCoreAsync(printerId, interactive, requireIdle, refreshDemandOnly: false, ct)).Lease;
+
+    private async Task<(IPrinterFileLease? Lease, bool CapacityBusy)> TryAcquireCoreAsync(
+        Guid printerId, bool interactive, bool requireIdle, bool refreshDemandOnly, CancellationToken ct)
     {
         for (int attempt = 1; attempt <= AcquisitionAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                return await TryAcquireOnceAsync(printerId, interactive, requireIdle, ct);
+                return await TryAcquireOnceAsync(printerId, interactive, requireIdle, refreshDemandOnly, ct);
             }
             catch (Exception ex) when (IsAcquisitionConflict(ex))
             {
@@ -56,7 +95,7 @@ public sealed class PrinterFileLeaseCoordinator(
         logger.LogWarning(
             "Printer file lease acquisition remained contended for {PrinterId} after {Attempts} attempts; deferring",
             printerId, AcquisitionAttempts);
-        return null;
+        return (null, true);
     }
 
     private static bool IsAcquisitionConflict(Exception exception)
@@ -91,8 +130,8 @@ public sealed class PrinterFileLeaseCoordinator(
         };
     }
 
-    private async Task<IPrinterFileLease?> TryAcquireOnceAsync(
-        Guid printerId, bool interactive, bool requireIdle, CancellationToken ct)
+    private async Task<(IPrinterFileLease? Lease, bool CapacityBusy)> TryAcquireOnceAsync(
+        Guid printerId, bool interactive, bool requireIdle, bool refreshDemandOnly, CancellationToken ct)
     {
         await using AppDbContext db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -101,7 +140,7 @@ public sealed class PrinterFileLeaseCoordinator(
         Printer? printer = await db.Printers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == printerId, ct);
         if (printer is null || !printer.IsEnabled)
         {
-            return null;
+            return (null, false);
         }
 
         if (!await db.AppSettingsEntities.AnyAsync(x => x.Key == PrinterFileIndexSettings.SectionName, ct))
@@ -139,7 +178,8 @@ public sealed class PrinterFileLeaseCoordinator(
             state.NextScanAtUtc = now;
         }
 
-        if (interactive)
+        if (interactive && (!refreshDemandOnly || state.InteractiveRequestedAtUtc is not { } requested ||
+            requested <= now - InteractiveDemandRefresh))
         {
             state.InteractiveRequestedAtUtc = now;
         }
@@ -173,7 +213,7 @@ public sealed class PrinterFileLeaseCoordinator(
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return null;
+            return (null, occupied && !deferred && confirmedIdle);
         }
 
         List<PrinterFileIoSlot> slots = await db.PrinterFileIoSlots.OrderBy(x => x.Id).ToListAsync(ct);
@@ -201,7 +241,7 @@ public sealed class PrinterFileLeaseCoordinator(
         {
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return null;
+            return (null, true);
         }
 
         Guid owner = Guid.NewGuid();
@@ -215,7 +255,7 @@ public sealed class PrinterFileLeaseCoordinator(
         slot.LeaseFence++;
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return new Lease(dbFactory, statusCache, logger, state, slot, fingerprint, interactive, requireIdle, ct);
+        return (new Lease(dbFactory, statusCache, logger, state, slot, fingerprint, interactive, requireIdle, ct), false);
     }
 
     private sealed class Lease : IPrinterFileLease

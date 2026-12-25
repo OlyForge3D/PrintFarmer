@@ -113,6 +113,50 @@ All YAML files use camelCase for property names and follow these conventions:
   url: https://example.com/product
 ```
 
+## Catalog Manifests
+
+Remote catalog updates (`CatalogUpdateService`) compare the remote manifest with the local one
+and download a seed file when its `sha256` changes. Each hash is the SHA-256 of the file after
+normalizing CRLF to LF:
+
+```bash
+python -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read().replace(b'\r\n',b'\n')).hexdigest())" components/nozzles.yaml
+```
+
+There are two manifests, because app versions that predate issue #4044 hard-code the manifest
+name and ignore manifest fields they do not know:
+
+| Manifest | Read by | Points at |
+|---|---|---|
+| `catalog-manifest.v2.yaml` | Current app versions | The live seed files |
+| `catalog-manifest.yaml` | Older app versions only | Live files they can seed, or frozen copies under `legacy/v1/` |
+
+When you change a seed file, update its hash and bump `version` in `catalog-manifest.v2.yaml`.
+Then decide whether older app versions can seed the new content correctly:
+
+- **Yes:** update the same entry and `version` in `catalog-manifest.yaml`.
+- **No** (for example a new enum value their code does not parse): copy the last compatible
+  content to `legacy/v1/<path>` if it is not already there, and point the legacy entry at that
+  copy with its hash. Older versions save the frozen copy at a path they never seed from, so
+  they keep their shipped content even without a readable local manifest.
+
+`CatalogManifestIntegrityTests` fails if any hash in either manifest drifts from its file, if
+the manifests list different entries, if the v2 manifest points into `legacy/`, or if the
+legacy nozzles or printer-models files use enum values (`nozzleType`, `motionType`,
+`defaultBackend`) that older versions do not understand. Remote checks
+read the manifests from `main`, so `catalog-manifest.v2.yaml` is only available once this
+change is released there; until then, update checks on newer builds report that the remote
+manifest could not be fetched. A custom `CatalogUpdate:GitHubBaseUrl` mirror must publish
+`catalog-manifest.v2.yaml` too.
+
+A seed directory persisted from an older app version has only `catalog-manifest.yaml`. Until a
+v2 update is applied there, it serves as the local comparison baseline, and an update replaces a
+file only if the file is absent, already matches the published content, or still matches the hash
+that baseline recorded for it, either at the same path or at its frozen `legacy/v1/<path>` copy.
+Locally edited files and files the baseline does not list are kept, and applying the update saves
+`catalog-manifest.v2.yaml` as the new baseline (issue #4363). With no readable local manifest at
+all, only files that are absent or already match the published content are downloaded.
+
 ## Customization
 
 To customize seed data for your deployment:
