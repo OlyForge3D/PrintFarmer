@@ -374,6 +374,9 @@ jobs:
       - name: Test SDK drift controls
         run: node --test scripts/ci/tests/test-dotnet-sdk.mjs
 
+      - name: Test NuGet vulnerability gate
+        run: node --test scripts/ci/tests/test-check-nuget-vulnerabilities.mjs
+
       - name: Install shellcheck
         run: |
           sudo apt-get update -qq
@@ -744,9 +747,25 @@ jobs:
       - name: Verify selected SDK
         run: python3 scripts/dotnet-sdk.py verify
 
+      - name: Setup Node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .nvmrc
+
       - name: Restore .NET
         working-directory: src
         run: dotnet restore ./farm-web.sln
+
+      # `dotnet list package --vulnerable` exits 0 even when it reports advisories,
+      # so the checker reads its JSON and fails on any finding or scan problem (#4407).
+      - name: Fail on vulnerable NuGet packages
+        working-directory: src
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/nuget-vulnerable.json"
+          dotnet list ./farm-web.sln package --vulnerable --include-transitive \
+            --format json --output-version 1 > "$report"
+          node ../scripts/ci/check-nuget-vulnerabilities.mjs "$report"
 
       - name: Build .NET
         working-directory: src
