@@ -124,7 +124,10 @@ Every run command registers a private spawn intent before launch. Its child
 registers itself before executing work, and descendants inherit a unique process
 token. Recovery terminates only matching run-owned processes using pidfds, then
 verifies their absence before runtime deletion. An unresolved spawn intent blocks
-cleanup rather than claiming that an unaccounted child is gone. Process records
+cleanup rather than claiming that an unaccounted child is gone. A session member
+already inside kernel exit (its `/proc` environment unreadable or empty) still
+counts as present until reaped; a live member that cannot be inspected blocks
+cleanup. Process records
 remain in the run's `processes` directory. Interrupted/timed-out partial test
 evidence is retained but never authorizes the next phase.
 

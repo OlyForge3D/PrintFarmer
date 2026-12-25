@@ -148,6 +148,18 @@ def redact(text, env):
     return text
 
 
+PF_EXITING = 0x4
+
+
+def exiting(path):
+    """True once a task is in do_exit(); after exit_mm() its /proc files turn root-owned or empty."""
+    try:
+        fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
+
+
 def owned_processes(record):
     marker = f'PF_DAILY_PROCESS_TOKEN={record["token"]}'.encode()
     found = []
@@ -166,7 +178,17 @@ def owned_processes(record):
             require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
             if path.stat().st_uid != os.getuid():
                 continue
-            marked = marker in (path / "environ").read_bytes().split(b"\0")
+            try:
+                environment = (path / "environ").read_bytes()
+            except PermissionError:
+                environment = None
+            marked = environment is not None and marker in environment.split(b"\0")
+            if member and not marked and exiting(path):
+                # Still owned until reaped: keep cleanup waiting rather than failing closed.
+                found.append(int(path.name))
+                continue
+            require(not member or environment is not None,
+                    "Cannot inspect run-owned process; cleanup cannot be proven")
             require(not member or marked, "Run session lost its ownership token; cleanup cannot be proven")
             if marked:
                 found.append(int(path.name))
