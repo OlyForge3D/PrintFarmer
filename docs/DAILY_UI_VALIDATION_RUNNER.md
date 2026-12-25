@@ -128,8 +128,9 @@ cleanup rather than claiming that an unaccounted child is gone. A session member
 already inside kernel exit (its `/proc` environment unreadable or empty) still
 counts as present until it becomes a zombie or is reaped; a live member that
 cannot be inspected blocks cleanup. A process whose leader thread exited while
-other threads run is inspected through a live thread rather than skipped as a
-zombie. Process records
+other threads run stays present until its whole thread group exits; it is
+inspected through its threads, and a thread exiting mid-scan never proves the
+group gone. Process records
 remain in the run's `processes` directory. Interrupted/timed-out partial test
 evidence is retained but never authorizes the next phase.
 

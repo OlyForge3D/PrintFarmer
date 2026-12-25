@@ -165,22 +165,25 @@ def exiting(path):
     return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
 
 
-def live_task(path):
-    """Return a live thread's /proc entry and stat fields, or (None, None) once every thread is dead.
+def group_ownership(path, leader, marker):
+    """Return "marked", "unmarked", "unreadable" or "exiting" for a thread group that still has live threads.
 
-    A leader thread that exited while other threads run reports Z, and its environ is unreadable.
+    A leader thread that exited while other threads run reports Z and its environ is unreadable, so the
+    group is inspected through its threads. A thread exiting mid-inspection never proves the group gone.
     """
-    fields = stat_fields(path)
-    if fields[0] not in ("Z", "X"):
-        return path, fields
-    for task in (path / "task").glob("[0-9]*"):
+    tasks = [path] if leader[0] not in ("Z", "X") else (path / "task").glob("[0-9]*")
+    for task in tasks:
         try:
-            fields = stat_fields(task)
+            environment = (task / "environ").read_bytes()
+        except PermissionError:
+            environment = None
         except (FileNotFoundError, ProcessLookupError):
             continue
-        if fields[0] not in ("Z", "X"):
-            return task, fields
-    return None, None
+        if environment is not None and marker in environment.split(b"\0"):
+            return "marked"
+        if not exiting(task):
+            return "unreadable" if environment is None else "unmarked"
+    return "exiting"
 
 
 def owned_processes(record):
@@ -196,27 +199,21 @@ def owned_processes(record):
     for path in Path("/proc").glob("[0-9]*"):
         member = False
         try:
-            task, details = live_task(path)
-            if task is None:
-                continue
+            details = stat_fields(path)
+            if details[0] in ("Z", "X") and int(details[17]) <= 1:
+                continue  # Every thread has exited; num_threads counts a zombie leader plus live threads.
             member = session_owned and int(details[3]) == record["pid"]
-            require(not member or task.stat().st_uid == os.getuid(), "Run session changed process owner")
-            if task.stat().st_uid != os.getuid():
+            require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
+            if path.stat().st_uid != os.getuid():
                 continue
-            try:
-                environment = (task / "environ").read_bytes()
-            except PermissionError:
-                environment = None
-            marked = environment is not None and marker in environment.split(b"\0")
-            if member and not marked and exiting(task):
-                # Still owned until it becomes a zombie or is reaped: keep cleanup waiting, not failing.
+            ownership = group_ownership(path, details, marker)
+            if ownership == "marked" or (member and ownership == "exiting"):
+                # An exiting member stays owned until it becomes a zombie or is reaped: keep cleanup waiting.
                 found.append(int(path.name))
                 continue
-            require(not member or environment is not None,
+            require(not member or ownership == "unmarked",
                     "Cannot inspect run-owned process; cleanup cannot be proven")
-            require(not member or marked, "Run session lost its ownership token; cleanup cannot be proven")
-            if marked:
-                found.append(int(path.name))
+            require(not member, "Run session lost its ownership token; cleanup cannot be proven")
         except (FileNotFoundError, ProcessLookupError):
             continue
         except PermissionError:

@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import uuid
 
 spec = importlib.util.spec_from_file_location("daily", Path(__file__).parents[1] / "daily-validation.py")
 daily = importlib.util.module_from_spec(spec)
@@ -516,27 +517,27 @@ class LifecycleTests(unittest.TestCase):
             foreign.terminate()
             foreign.wait(timeout=5)
 
-    def session_member(self, token, code="import time;time.sleep(60)", ready=lambda fields: True):
+    def session_member(self, token, code="import time;time.sleep(60)", ready=lambda stat, fields: True):
         member = subprocess.Popen([sys.executable, "-c", code],
                                   env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
         self.addCleanup(member.wait, timeout=5)
         self.addCleanup(member.kill)
         stat = Path(f"/proc/{member.pid}/stat")
         deadline = time.monotonic() + 10
-        while not ready(stat.read_bytes().rsplit(b")", 1)[1].split()) and time.monotonic() < deadline:
+        while not ready(stat, stat.read_bytes().rsplit(b")", 1)[1].split()) and time.monotonic() < deadline:
             time.sleep(0.02)
         prefix, fields = stat.read_bytes().rsplit(b")", 1)
         fields = fields.split()
-        self.assertTrue(ready(fields), "Session member did not reach the expected state")
+        self.assertTrue(ready(stat, fields), "Session member did not reach the expected state")
         return member, stat, prefix, fields
 
     def test_exiting_session_member_waits_but_live_uninspectable_member_blocks(self):
-        token = "exiting-member-token"
+        token = uuid.uuid4().hex
         # comm holds ')', spaces and invalid UTF-8 so stat parsing must split on the last ')' as bytes.
         comm = b"pf) R 1 \xff"
         code = f"import pathlib,time;pathlib.Path('/proc/self/comm').write_bytes({comm!r});time.sleep(60)"
         member, stat, prefix, fields = self.session_member(
-            token, code, lambda fields: Path(f"/proc/{fields[3].decode()}/comm").read_bytes() == comm + b"\n")
+            token, code, lambda stat, fields: stat.with_name("comm").read_bytes() == comm + b"\n")
         record = {"token": token, "pid": member.pid, "startTicks": fields[19].decode()}
         pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
         exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
@@ -566,19 +567,38 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(daily.exiting(stat.parent))
         self.assertTrue(daily.exiting(Path(self.temp.name) / "vanished"), "A vanished task has exited")
 
-    def test_zombie_leader_with_live_thread_is_still_owned_and_terminated(self):
-        token = "zombie-leader-token"
-        # The leader thread exits while another thread keeps running: /proc/<pid> reports Z.
-        code = ("import ctypes,threading,time;threading.Thread(target=time.sleep,args=(60,)).start();"
+    def test_zombie_leader_group_stays_owned_until_every_thread_exits(self):
+        token = uuid.uuid4().hex
+        # The leader thread exits while two workers keep running: /proc/<pid> reports Z, num_threads 3.
+        code = ("import ctypes,threading,time;"
+                "[threading.Thread(target=time.sleep,args=(60,)).start() for _ in range(2)];"
                 "ctypes.CDLL(None).pthread_exit(None)")
-        member, stat, _, fields = self.session_member(token, code, lambda fields: fields[0] == b"Z")
+        member, stat, _, fields = self.session_member(
+            token, code, lambda stat, fields: fields[0] == b"Z" and fields[17] == b"3")
+        workers = [int(task.name) for task in (stat.parent / "task").iterdir() if int(task.name) != member.pid]
+        self.assertEqual(len(workers), 2)
         processes = self.run.directory / "processes"
         processes.mkdir(exist_ok=True)
         path = processes / f"{token}.json"
         daily.write_json(path, {"validationId": self.run.directory.name, "token": token, "status": "running",
                                 "bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                                 "pid": member.pid, "startTicks": fields[19].decode()})
-        self.assertEqual(daily.owned_processes(daily.read_json(path)), [member.pid])
+        record = daily.read_json(path)
+        read_bytes = Path.read_bytes
+
+        def vanishing(tids):
+            def data(task_path):
+                if task_path.name == "environ" and task_path.parent.parent.name == "task" and \
+                        int(task_path.parent.name) in tids:
+                    raise ProcessLookupError(3, "No such process", str(task_path))
+                return read_bytes(task_path)
+            return patch.object(Path, "read_bytes", data)
+
+        # A worker exiting mid-inspection must not hide the group: inspect another, else keep it owned.
+        for tids in ({workers[0]}, {workers[1]}, set(workers)):
+            with vanishing(tids):
+                self.assertEqual(daily.owned_processes(record), [member.pid])
+        self.assertEqual(daily.owned_processes(record), [member.pid])
         daily.finish_process_record(path)
         self.assertEqual(member.wait(timeout=5), -15, "Cleanup must terminate the live thread group")
         self.assertEqual(daily.read_json(path)["status"], "complete")
