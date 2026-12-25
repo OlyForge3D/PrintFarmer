@@ -408,14 +408,17 @@ class LifecycleTests(unittest.TestCase):
         runtime = Path(self.run.state["workspace"])
         real_finish = daily.finish_process_record
         # The capture's own process record fails verification in execute()'s finally: by Blocked, by an I/O
-        # error while checking (e.g. pidfd_open EMFILE), or the operator interrupts the capture (exit 130).
+        # error while checking (e.g. pidfd_open EMFILE), or the operator interrupts the capture (exit 130),
+        # including an interrupt whose log write or process-group kill then fails (R4352-V07).
         cases = (
             ("blocked", daily.Blocked("Run-owned child processes remain; runtime must not be deleted"), 0,
-             "Run-owned child processes remain"),
-            ("io", OSError(24, "Too many open files"), 0, "Cannot verify run-owned process cleanup"),
-            ("interrupt", None, 130, "API log capture interrupted"),
+             "Run-owned child processes remain", None),
+            ("io", OSError(24, "Too many open files"), 0, "Cannot verify run-owned process cleanup", None),
+            ("interrupt", None, 130, "API log capture interrupted", None),
+            ("interrupt-write", None, 0, "docker interrupted; runtime must not be deleted", "write"),
+            ("interrupt-kill", None, 0, "docker interrupted; runtime must not be deleted", "kill"),
         )
-        for label, failure, exit_code, message in cases:
+        for label, failure, exit_code, message, interrupted in cases:
             with self.subTest(label):
                 self.run.state["cleanup"] = {}
                 self.run.state.pop("apiLogs", None)
@@ -441,12 +444,24 @@ class LifecycleTests(unittest.TestCase):
                         return None
                     return real_finish(path, allow_pending)
 
+                write_text = Path.write_text
+
+                def write(path, *args, **kwargs):
+                    if interrupted == "write" and path.name == "api-logs.log":
+                        raise OSError(28, "No space left on device", str(path))
+                    return write_text(path, *args, **kwargs)
+
+                killpg = OSError(1, "Operation not permitted") if interrupted == "kill" else None
                 with patch.object(self.run, "owned_resources", return_value=["running-api"]), \
                         patch.object(self.run, "compose", side_effect=compose), \
                         patch.object(self.run, "command", return_value=(0, "")) as command, \
                         patch.object(daily, "finish_process_record", side_effect=finish), \
+                        patch.object(Path, "write_text", write), \
+                        patch.object(daily.os, "killpg", side_effect=killpg), \
                         patch.object(daily.subprocess, "Popen") as popen:
                     popen.return_value.communicate.return_value = (b"", b"")
+                    if interrupted:
+                        popen.return_value.communicate.side_effect = [KeyboardInterrupt(), (b"", b"")]
                     popen.return_value.returncode = exit_code
                     with self.assertRaisesRegex(daily.Blocked, message):
                         self.run.cleanup()

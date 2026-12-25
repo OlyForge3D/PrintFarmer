@@ -292,23 +292,31 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
             record.update(status="not-started", finishedAt=now())
             write_json(record_path, record)
         raise
+    interrupted = False
     try:
         try:
-            output, errors = process.communicate(timeout=timeout)
-            code = process.returncode
-        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-            os.killpg(process.pid, signal.SIGTERM)
             try:
-                output, errors = process.communicate(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                output, errors = process.communicate()
-            code = 130 if isinstance(error, KeyboardInterrupt) else 124
-        text = output.decode("utf-8", errors="replace")
-        diagnostic = text + errors.decode("utf-8", errors="replace")
-        if log:
-            Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
-            os.chmod(log, 0o600)
+                output, errors = process.communicate(timeout=timeout)
+                code = process.returncode
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                interrupted = isinstance(error, KeyboardInterrupt)
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    output, errors = process.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    output, errors = process.communicate()
+                code = 130 if interrupted else 124
+            text = output.decode("utf-8", errors="replace")
+            diagnostic = text + errors.decode("utf-8", errors="replace")
+            if log:
+                Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
+                os.chmod(log, 0o600)
+        except OSError as error:
+            # A kill or log-write failure must not turn an operator interrupt into an ordinary I/O error.
+            if interrupted:
+                raise Blocked(f"{Path(arguments[0]).name} interrupted; runtime must not be deleted") from error
+            raise
     finally:
         # A failed kill or log write must not leave its ownership record pending, and an I/O error while
         # verifying ownership is never an ordinary command error: callers must not treat it as one.
