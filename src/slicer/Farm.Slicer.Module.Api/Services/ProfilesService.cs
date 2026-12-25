@@ -1688,9 +1688,11 @@ public class ProfilesService(
                     or SelectiveProfileImportOutcome.AlreadyImported);
             if (conflictingMachineNames.Count > 0 && !machineProfileSecured)
             {
-                IReadOnlyList<MachineProfile> storedMachines = await _machineProfileRepo.GetByEngineAsync(
-                    SlicerType.OrcaSlicer, includeSystem: true, userId: null, ct);
-                if (!storedMachines.Any(p => p.IsSystem && p.PrinterModelId == printerModelId))
+                // Same MachineProfile coverage predicate ProfileTaskCheckService uses to decide whether
+                // the model still needs an import task. MachineModelProfile coverage is not consulted
+                // here, so a model covered only by one reports the conflict (fails closed).
+                HashSet<Guid> coveredModels = await _machineProfileRepo.GetPrinterModelIdsWithProfilesAsync([printerModelId], ct);
+                if (!coveredModels.Contains(printerModelId))
                 {
                     result.Error =
                         $"Machine profile '{string.Join("', '", conflictingMachineNames)}' conflicts with an existing profile " +
@@ -1739,21 +1741,7 @@ public class ProfilesService(
         switch (profileType)
         {
             case ProfileResolutionType.Machine:
-            {
-                IReadOnlyList<MachineProfile> machines = await _machineProfileRepo.GetByEngineAsync(SlicerType.OrcaSlicer, includeSystem: true, userId: null, ct);
-                List<MachineProfile> candidates = machines
-                    .Where(m => viewer.CanView(m) && string.Equals(m.Name, profileName, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                // Machine names are unique per owner, not globally (#3198); see the filament case.
-                List<MachineProfile> tier = SelectOwnershipCandidateTier(
-                    candidates,
-                    viewer,
-                    m => m.CreatedByUserId,
-                    m => m.PrinterModelId == printerModelId,
-                    m => m.PrinterModelId is null);
-                return SelectCompatibleMachineCandidate(tier, printerModelId)?.Id;
-            }
+                return (await FindExistingMachineByNameAsync(profileName, printerModelId, viewer, ct))?.Id;
 
             case ProfileResolutionType.Process:
             {
@@ -1923,6 +1911,48 @@ public class ProfilesService(
         return modelAgnostic.Count == 1 ? modelAgnostic[0] : null;
     }
 
+    private async Task<MachineProfile?> FindExistingMachineByNameAsync(string profileName, Guid printerModelId, ProfileViewer viewer, CancellationToken ct)
+    {
+        IReadOnlyList<MachineProfile> machines = await _machineProfileRepo.GetByEngineAsync(SlicerType.OrcaSlicer, includeSystem: true, userId: null, ct);
+        List<MachineProfile> candidates = machines
+            .Where(m => viewer.CanView(m) && string.Equals(m.Name, profileName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // Machine names are unique per owner, not globally (#3198); see the filament case.
+        List<MachineProfile> tier = SelectOwnershipCandidateTier(
+            candidates,
+            viewer,
+            m => m.CreatedByUserId,
+            m => m.PrinterModelId == printerModelId,
+            m => m.PrinterModelId is null);
+        return SelectCompatibleMachineCandidate(tier, printerModelId);
+    }
+
+    /// <summary>
+    /// Runs the selective machine import for <paramref name="profileName"/> and returns its error
+    /// only when the import proved a settings conflict. Any other outcome, including an unreachable
+    /// worker, returns null so resolution keeps its previous behaviour.
+    /// </summary>
+    private async Task<string?> GetMachineConflictErrorAsync(HttpClient httpClient, Guid printerModelId, string profileName, CancellationToken ct)
+    {
+        PrinterModelDto? catalogModel = await _catalogService.GetModelByIdAsync(printerModelId, ct);
+        ManufacturerDto? manufacturer = catalogModel is null
+            ? null
+            : await _catalogService.GetManufacturerByIdAsync(catalogModel.ManufacturerId, ct);
+        if (manufacturer is null)
+        {
+            return null;
+        }
+
+        SelectiveProfileImportRequest importRequest = new() { ManufacturerName = manufacturer.Name };
+        importRequest.SelectedMachineProfiles.Add(profileName);
+        SelectiveProfileImportResultDto importResult = await ImportSelectedProfilesForModelAsync(httpClient, printerModelId, importRequest, ct);
+
+        bool conflicted = importResult.Outcomes.Any(o =>
+            o.ProfileType == "machine" && o.Outcome == SelectiveProfileImportOutcome.ConflictsWithExistingProfile);
+        return conflicted && !string.IsNullOrEmpty(importResult.Error) ? importResult.Error : null;
+    }
+
     /// <inheritdoc />
     public async Task<ResolveProfileForModelResultDto> ResolveOrImportProfileForModelAsync(
         HttpClient httpClient,
@@ -1950,9 +1980,29 @@ public class ProfilesService(
         {
             // Already-imported case: no worker call, no admin action needed — this is the common
             // path once a model has been used at least once (#2004).
-            Guid? existingId = await FindExistingProfileIdByNameAsync(profileType, profileName, printerModelId, viewer, ct);
+            MachineProfile? existingMachine = profileType == ProfileResolutionType.Machine
+                ? await FindExistingMachineByNameAsync(profileName, printerModelId, viewer, ct)
+                : null;
+            Guid? existingId = profileType == ProfileResolutionType.Machine
+                ? existingMachine?.Id
+                : await FindExistingProfileIdByNameAsync(profileType, profileName, printerModelId, viewer, ct);
             if (existingId.HasValue)
             {
+                if (existingMachine is { IsSystem: true, SlicerType: SlicerType.OrcaSlicer, PrinterModelId: null })
+                {
+                    // A model-agnostic system machine with this name may carry different settings
+                    // than the worker profile the model expects; run the conflict-aware import so a
+                    // proven conflict is surfaced instead of silently resolving it (VSQ-4350-08).
+                    string? conflictError = await GetMachineConflictErrorAsync(httpClient, printerModelId, profileName, ct);
+                    if (conflictError is not null)
+                    {
+                        result.Error = conflictError;
+                        return result;
+                    }
+
+                    existingId = await FindExistingProfileIdByNameAsync(profileType, profileName, printerModelId, viewer, ct) ?? existingId;
+                }
+
                 result.ProfileId = existingId;
                 result.Imported = false;
                 return result;
