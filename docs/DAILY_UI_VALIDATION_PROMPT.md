@@ -123,7 +123,8 @@ sanitized logs/results and private browser evidence. Just before teardown it sav
 the API service log, redacted and private, as `api-logs.log` (`apiLogs` in
 `summary.json` records its path and capture exit code; nonzero means partial or
 missing output, and a null code with `error` means the capture itself failed; teardown
-still runs); read it through `read` when a failure depends on a server-side
+still runs. An ownership-verification failure during capture is not a capture error:
+cleanup fails and the runtime is kept); read it through `read` when a failure depends on a server-side
 refusal reason. Quote only short inspected excerpts publicly, never the whole
 file. Do not delete other runs,
 global leftovers, shared images or caches. Report actual `cleanup.status`;

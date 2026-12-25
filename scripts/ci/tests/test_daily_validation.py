@@ -403,6 +403,42 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("cannot write evidence", self.run.state["apiLogs"]["error"])
         self.assertNotIn("capture-secret-value", self.run.state["apiLogs"]["error"])
 
+    def test_cleanup_api_log_ownership_blocked_keeps_runtime_and_fails(self):
+        self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
+        runtime = Path(self.run.state["workspace"])
+        names = []
+        real_finish = daily.finish_process_record
+
+        def compose(args, name, *unused, **kwargs):
+            names.append(name)
+            if name == "api-logs":
+                # Run the real execute() so its finally verifies the capture's own process record.
+                return daily.execute(["docker", "logs"], self.temp.name, {}, log=self.run.directory /
+                                     "api-logs.log", check=False, owner=self.run.directory)
+            return 0, ""
+
+        def finish(path, allow_pending=False):
+            if allow_pending:
+                raise daily.Blocked("Run-owned child processes remain; runtime must not be deleted")
+            return real_finish(path, allow_pending)
+
+        with patch.object(self.run, "owned_resources", return_value=["running-api"]), \
+                patch.object(self.run, "compose", side_effect=compose), \
+                patch.object(self.run, "command", return_value=(0, "")) as command, \
+                patch.object(daily, "finish_process_record", side_effect=finish), \
+                patch.object(daily.subprocess, "Popen") as popen:
+            popen.return_value.communicate.return_value = (b"", b"")
+            popen.return_value.returncode = 0
+            with self.assertRaisesRegex(daily.Blocked, "Run-owned child processes remain"):
+                self.run.cleanup()
+        self.assertEqual(names, ["api-logs"], "Unverified ownership must not proceed to teardown")
+        command.assert_not_called()
+        self.assertTrue(runtime.exists(), "The runtime must be kept for retry or operator intervention")
+        saved = daily.read_json(self.run.directory / "state.json")
+        self.assertEqual(saved["cleanup"]["status"], "failed")
+        self.assertIn("Run-owned child processes remain", saved["cleanup"]["error"])
+        self.assertNotIn("error", saved.get("apiLogs") or {}, "Blocked is not a capture error")
+
     def test_cleanup_retry_records_failed_capture_and_keeps_successful_one(self):
         self.run.state.update(resources={"volumes": {}, "networks": {}}, fileHashes={})
         codes = iter([124, 0])

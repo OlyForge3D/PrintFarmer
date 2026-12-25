@@ -920,14 +920,15 @@ class Run:
                 if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
                     # private, with this run's evidence before teardown discards it. A retry after partial
-                    # teardown never replaces an earlier successful capture. Capture is best effort: any failure
+                    # teardown never replaces an earlier successful capture. Capture is best effort: a failure
                     # to run it or write the file is recorded and must never skip the owned teardown below.
+                    # Blocked (e.g. unverified process ownership) is not a capture error and must fail cleanup.
                     try:
                         code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
                                             check=False)[0]
                         self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
                                                  "exitCode": code, "capturedAt": now()}
-                    except Exception as error:
+                    except OSError as error:
                         self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
                                                  "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
