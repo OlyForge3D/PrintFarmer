@@ -278,6 +278,60 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         handler.RequestedUrls.Should().NotContain(BaseUrl + "components/hotends.yaml");
     }
 
+    [Fact]
+    public async Task ApplyUpdatesAsync_DeletedKeptFile_IsRestoredWithoutAnUpstreamChange()
+    {
+        WriteLocal("components/hotends.yaml", CustomHotends);
+        WriteLocal(LegacyManifestName, Manifest("1", ("hotends", "components/hotends.yaml", PublishedHotendsOld)));
+        string remoteManifest = Manifest("2", ("hotends", "components/hotends.yaml", PublishedHotendsNew));
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = remoteManifest,
+            [BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew,
+        });
+        CatalogUpdateService service = CreateService(handler);
+
+        (await service.ApplyUpdatesAsync()).Error.Should().BeNull();
+        ReadLocal("components/hotends.yaml").Should().Be(CustomHotends);
+        (await service.CheckForUpdatesAsync()).UpdateAvailable.Should().BeFalse();
+
+        // The operator opts into the published version by deleting the kept file.
+        File.Delete(Path.Join(_seedDirectory, "components", "hotends.yaml"));
+        CatalogUpdateCheckResult check = await service.CheckForUpdatesAsync();
+        CatalogUpdateApplyResult apply = await service.ApplyUpdatesAsync();
+
+        check.ChangedFiles.Select(change => (change.FileName, change.ChangeType)).Should().Equal(("hotends", "New"));
+        apply.Error.Should().BeNull();
+        apply.Success.Should().BeTrue();
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_PublishedFileWithBom_IsSavedVerbatimAndStillUpdatesLater()
+    {
+        const string publishedWithBom = "\uFEFF- name: BOM Hotend\n";
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal(CurrentManifestName, Manifest("1", ("hotends", "components/hotends.yaml", PublishedHotendsOld)));
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest("2", ("hotends", "components/hotends.yaml", publishedWithBom)),
+            [BaseUrl + "components/hotends.yaml"] = publishedWithBom,
+        };
+        using RecordingHandler handler = new(responses);
+        CatalogUpdateService service = CreateService(handler);
+
+        (await service.ApplyUpdatesAsync()).Error.Should().BeNull();
+        File.ReadAllBytes(Path.Join(_seedDirectory, "components", "hotends.yaml"))
+            .Should().Equal(Encoding.UTF8.GetBytes(publishedWithBom), "the manifest hash covers the published bytes");
+
+        responses[BaseUrl + CurrentManifestName] = Manifest("3", ("hotends", "components/hotends.yaml", PublishedHotendsNew));
+        responses[BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew;
+        CatalogUpdateApplyResult second = await service.ApplyUpdatesAsync();
+
+        second.Error.Should().BeNull();
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew, "an unedited downloaded file is not a local edit");
+    }
+
     private CatalogUpdateService CreateService(RecordingHandler handler)
     {
         Mock<IHttpClientFactory> httpClientFactory = new();

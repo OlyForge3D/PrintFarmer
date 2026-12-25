@@ -157,9 +157,11 @@ at the same path or at its frozen `legacy/v1/<path>` copy. The baseline is the l
 there. Locally edited files and files the baseline does not list are kept, and each update saves
 the published `catalog-manifest.v2.yaml` as the new baseline. It records the published hash, not
 a kept file's local bytes, so a kept edit stays protected on every later update (issues #4363,
-#4373). To take the published version of a kept file, delete it or restore the published content
-before the next update. With no readable local manifest at all, only files that are absent or
-already match the published content are downloaded.
+#4373). To take the published version of a kept file, delete it or restore the published content;
+the next update downloads any listed file that is missing locally, even if its published hash is
+unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. With
+no readable local manifest at all, only files that are absent or already match the published
+content are downloaded.
 
 ## Customization
 

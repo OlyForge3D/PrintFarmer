@@ -421,7 +421,9 @@ public class CatalogUpdateService : ICatalogUpdateService
             HttpResponseMessage response = await client.GetAsync(url, ct);
             response.EnsureSuccessStatusCode();
 
-            string content = await response.Content.ReadAsStringAsync(ct);
+            // Save the published bytes unchanged: manifest hashes cover them, so re-encoding (e.g. dropping a
+            // BOM) would make an unedited file look locally modified to later updates (#4373).
+            byte[] content = await response.Content.ReadAsByteArrayAsync(ct);
             string localPath = Path.Join(_seedDataPath, relativePath);
 
             // Ensure directory exists
@@ -431,7 +433,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 Directory.CreateDirectory(directory);
             }
 
-            await File.WriteAllTextAsync(localPath, content, ct);
+            await File.WriteAllBytesAsync(localPath, content, ct);
             _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", relativePath, localPath);
         }
         catch (Exception ex)
@@ -454,7 +456,7 @@ public class CatalogUpdateService : ICatalogUpdateService
         return Convert.ToHexStringLower(hash);
     }
 
-    private static List<CatalogFileChange> CompareManifests(CatalogManifest local, CatalogManifest remote)
+    private List<CatalogFileChange> CompareManifests(CatalogManifest local, CatalogManifest remote)
     {
         List<CatalogFileChange> changes = [];
 
@@ -470,6 +472,16 @@ public class CatalogUpdateService : ICatalogUpdateService
                         FileName = remoteEntry.Key,
                         Category = GetCategoryName(remoteEntry.Key),
                         ChangeType = "Modified"
+                    });
+                }
+                else if (!File.Exists(Path.Join(_seedDataPath, remoteEntry.Value.Path)))
+                {
+                    // A listed file deleted locally is restored even when its published hash is unchanged (#4373).
+                    changes.Add(new CatalogFileChange
+                    {
+                        FileName = remoteEntry.Key,
+                        Category = GetCategoryName(remoteEntry.Key),
+                        ChangeType = "New"
                     });
                 }
             }
