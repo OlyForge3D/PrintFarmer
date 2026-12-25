@@ -293,26 +293,30 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
             write_json(record_path, record)
         raise
     try:
-        output, errors = process.communicate(timeout=timeout)
-        code = process.returncode
-    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
-        os.killpg(process.pid, signal.SIGTERM)
         try:
-            output, errors = process.communicate(timeout=15)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, errors = process.communicate()
-        code = 130 if isinstance(error, KeyboardInterrupt) else 124
-    text = output.decode("utf-8", errors="replace")
-    diagnostic = text + errors.decode("utf-8", errors="replace")
-    try:
+            output, errors = process.communicate(timeout=timeout)
+            code = process.returncode
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                output, errors = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                output, errors = process.communicate()
+            code = 130 if isinstance(error, KeyboardInterrupt) else 124
+        text = output.decode("utf-8", errors="replace")
+        diagnostic = text + errors.decode("utf-8", errors="replace")
         if log:
             Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
             os.chmod(log, 0o600)
     finally:
-        # The child has already been reaped; a failed log write must not leave its ownership record pending.
+        # A failed kill or log write must not leave its ownership record pending, and an I/O error while
+        # verifying ownership is never an ordinary command error: callers must not treat it as one.
         if record_path is not None:
-            finish_process_record(record_path, allow_pending=True)
+            try:
+                finish_process_record(record_path, allow_pending=True)
+            except OSError as error:
+                raise Blocked("Cannot verify run-owned process cleanup; runtime must not be deleted") from error
     if check and code:
         detail = redact(diagnostic, env)[-2500:]
         raise Blocked(f"{Path(arguments[0]).name} exited {code}: {detail}")
@@ -932,6 +936,9 @@ class Run:
                         self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
                                                  "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
+                    # execute() reports an operator interrupt as 130; honor it rather than tearing down.
+                    require(self.state["apiLogs"].get("exitCode") != 130,
+                            "API log capture interrupted; cleanup stopped and runtime kept")
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")
                 for kind, command in (("volumes", "volume"), ("networks", "network")):
