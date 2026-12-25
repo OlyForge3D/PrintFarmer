@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -148,28 +149,72 @@ def redact(text, env):
     return text
 
 
+PF_EXITING = 0x4
+
+
+def stat_fields(path):
+    """Fields after the command name; comm may hold any bytes, including ')' and invalid UTF-8."""
+    return (path / "stat").read_bytes().rsplit(b")", 1)[1].decode("ascii").split()
+
+
+def exiting(path):
+    """True once a task is in do_exit(); after exit_mm() its /proc files turn root-owned or empty."""
+    try:
+        fields = stat_fields(path)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
+
+
+def group_ownership(path, marker):
+    """Return "marked", "unmarked", "unreadable" or "exiting" for a thread group that still has live threads.
+
+    The leader decides unless it is exiting or vanished: a leader thread that exited while other threads
+    run reports Z and its environ is unreadable, so the group is then inspected through its threads.
+    A thread exiting mid-inspection never proves the group gone.
+    """
+    for task in itertools.chain([path], (path / "task").glob("[0-9]*")):
+        try:
+            environment = (task / "environ").read_bytes()
+        except PermissionError:
+            environment = None
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if environment is not None and marker in environment.split(b"\0"):
+            return "marked"
+        if not exiting(task):
+            return "unreadable" if environment is None else "unmarked"
+    return "exiting"
+
+
 def owned_processes(record):
     marker = f'PF_DAILY_PROCESS_TOKEN={record["token"]}'.encode()
     found = []
     session_owned = "pid" in record
     if session_owned:
         try:
-            leader = (Path("/proc") / str(record["pid"]) / "stat").read_text().rsplit(")", 1)[1].split()
+            leader = stat_fields(Path("/proc") / str(record["pid"]))
             session_owned = leader[19] == record["startTicks"]
         except (FileNotFoundError, ProcessLookupError):
             pass
     for path in Path("/proc").glob("[0-9]*"):
         member = False
         try:
-            details = (path / "stat").read_text().rsplit(")", 1)[1].split()
-            member = session_owned and int(details[3]) == record["pid"] and details[0] != "Z"
+            details = stat_fields(path)
+            if details[0] in ("Z", "X") and int(details[17]) <= 1:
+                continue  # Every thread has exited; num_threads counts a zombie leader plus live threads.
+            member = session_owned and int(details[3]) == record["pid"]
             require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
             if path.stat().st_uid != os.getuid():
                 continue
-            marked = marker in (path / "environ").read_bytes().split(b"\0")
-            require(not member or marked, "Run session lost its ownership token; cleanup cannot be proven")
-            if marked:
+            ownership = group_ownership(path, marker)
+            if ownership == "marked" or (member and ownership == "exiting"):
+                # An exiting member stays owned until it becomes a zombie or is reaped: keep cleanup waiting.
                 found.append(int(path.name))
+                continue
+            require(not member or ownership == "unmarked",
+                    "Cannot inspect run-owned process; cleanup cannot be proven")
+            require(not member, "Run session lost its ownership token; cleanup cannot be proven")
         except (FileNotFoundError, ProcessLookupError):
             continue
         except PermissionError:
@@ -219,7 +264,7 @@ def owned_child():
     path = Path(sys.argv[2])
     record = read_json(path)
     require(os.environ.get("PF_DAILY_PROCESS_TOKEN") == record["token"], "Child ownership token mismatch")
-    fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+    fields = stat_fields(Path("/proc/self"))
     record.update(status="running", pid=os.getpid(), startTicks=fields[19], startedAt=now())
     write_json(path, record)
     os.execvpe(sys.argv[3], sys.argv[3:], os.environ)
@@ -260,11 +305,14 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
         code = 130 if isinstance(error, KeyboardInterrupt) else 124
     text = output.decode("utf-8", errors="replace")
     diagnostic = text + errors.decode("utf-8", errors="replace")
-    if log:
-        Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
-        os.chmod(log, 0o600)
-    if record_path is not None:
-        finish_process_record(record_path, allow_pending=True)
+    try:
+        if log:
+            Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
+            os.chmod(log, 0o600)
+    finally:
+        # The child has already been reaped; a failed log write must not leave its ownership record pending.
+        if record_path is not None:
+            finish_process_record(record_path, allow_pending=True)
     if check and code:
         detail = redact(diagnostic, env)[-2500:]
         raise Blocked(f"{Path(arguments[0]).name} exited {code}: {detail}")
@@ -872,11 +920,16 @@ class Run:
                 if containers and previous_logs.get("exitCode") != 0:
                     # Server-side refusal reasons (e.g. #4345) are only in the API log; keep it, redacted and
                     # private, with this run's evidence before teardown discards it. A retry after partial
-                    # teardown never replaces an earlier successful capture.
-                    code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
-                                        check=False)[0]
-                    self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
-                                             "exitCode": code, "capturedAt": now()}
+                    # teardown never replaces an earlier successful capture. Capture is best effort: any failure
+                    # to run it or write the file is recorded and must never skip the owned teardown below.
+                    try:
+                        code = self.compose(["logs", "--no-color", "--timestamps", "api"], "api-logs", 120,
+                                            check=False)[0]
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"),
+                                                 "exitCode": code, "capturedAt": now()}
+                    except Exception as error:
+                        self.state["apiLogs"] = {"path": str(self.directory / "api-logs.log"), "exitCode": None,
+                                                 "error": redact(str(error), self.env), "capturedAt": now()}
                     self.save()
                 self.compose(["down", "--volumes", "--remove-orphans", "--timeout", "20"], "down", 180)
                 require(not self.owned_resources(), "Containers remain after teardown")
