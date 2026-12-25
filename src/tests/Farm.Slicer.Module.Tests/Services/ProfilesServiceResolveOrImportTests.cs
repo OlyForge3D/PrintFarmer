@@ -520,12 +520,17 @@ public class ProfilesServiceResolveOrImportTests
     /// VSQ-4350-05: equivalence compares canonical JSON with object keys sorted at every depth, so a
     /// stored row whose nested settings were serialized in another key order (a genuine hash miss)
     /// is linked exactly once. Changed nested values and reordered arrays remain real differences:
-    /// they are reported as conflicts and nothing is written.
+    /// they are reported as conflicts and nothing is written. So is stored JSON that repeats a
+    /// property name, even when the last repeated value matches: deserializing it would drop the
+    /// other value, so the stored settings can't be shown to be the same.
     /// </summary>
     [Theory]
     [InlineData("reordered-nested-keys", true)]
     [InlineData("changed-nested-value", false)]
     [InlineData("reordered-array", false)]
+    [InlineData("duplicate-settings-key", false)]
+    [InlineData("duplicate-nested-key", false)]
+    [InlineData("duplicate-root-key-case-variant", false)]
     public async Task ImportSelectedProfilesForModelAsync_UnlinkedSameNameNestedSettings_ComparesKeyOrderInsensitively(string storedShape, bool equivalent)
     {
         Guid modelId = Guid.NewGuid();
@@ -534,10 +539,13 @@ public class ProfilesServiceResolveOrImportTests
         worker.Settings["bed_mesh"] = JsonDocument.Parse("""[3,1,2]""").RootElement.Clone();
         string storedSettings = storedShape switch
         {
-            "reordered-nested-keys" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
+            "reordered-nested-keys" or "duplicate-root-key-case-variant" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
             "changed-nested-value" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"steel","diameter":0.4}}}""",
+            "duplicate-settings-key" => """{"bed_mesh":[9,9,9],"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
+            "duplicate-nested-key" => """{"bed_mesh":[3,1,2],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"steel","type":"brass","diameter":0.4}}}""",
             _ => """{"bed_mesh":[1,2,3],"extruder":{"offsets":[{"y":0,"x":0},{"y":2,"x":1}],"nozzle":{"type":"brass","diameter":0.4}}}""",
         };
+        string storedRootPrefix = storedShape == "duplicate-root-key-case-variant" ? "\"Manufacturer\":\"Other Vendor\"," : string.Empty;
         MachineProfile stored = new()
         {
             Id = Guid.NewGuid(),
@@ -545,12 +553,17 @@ public class ProfilesServiceResolveOrImportTests
             IsSystem = true,
             SlicerType = SlicerType.OrcaSlicer,
             Hash = "stored-hash",
-            RawJson = $$"""{"settings":{{storedSettings}},"printer_model":"{{ModelName}}","manufacturer":"{{ManufacturerName}}","name":"{{ModelName}}"}""",
+            RawJson = $$"""{{{storedRootPrefix}}"settings":{{storedSettings}},"printer_model":"{{ModelName}}","manufacturer":"{{ManufacturerName}}","name":"{{ModelName}}"}""",
         };
         ProfileParsingService parsing = new();
-        string workerJson = JsonSerializer.Serialize(worker);
-        string storedReserialized = JsonSerializer.Serialize(JsonSerializer.Deserialize<MachineProfileDto>(stored.RawJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
-        Assert.NotEqual(parsing.ParseAndPrepare(workerJson).Hash, parsing.ParseAndPrepare(storedReserialized).Hash);
+        if (storedShape != "duplicate-nested-key")
+        {
+            // ParseAndPrepare can't clone an object that repeats a nested key, so that shape skips
+            // the hash-miss precondition; the repository still finds the row only by name.
+            string workerJson = JsonSerializer.Serialize(worker);
+            string storedReserialized = JsonSerializer.Serialize(JsonSerializer.Deserialize<MachineProfileDto>(stored.RawJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }));
+            Assert.NotEqual(parsing.ParseAndPrepare(workerJson).Hash, parsing.ParseAndPrepare(storedReserialized).Hash);
+        }
 
         Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
         _ = machineRepo
