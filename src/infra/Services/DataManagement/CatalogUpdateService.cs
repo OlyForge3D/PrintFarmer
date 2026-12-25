@@ -159,7 +159,15 @@ public class CatalogUpdateService : ICatalogUpdateService
     {
         // Concurrent applies to one seed directory would overwrite each other's update record.
         SemaphoreSlim gate = ApplyGates.GetOrAdd(Path.GetFullPath(_seedDataPath), static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
+        try
+        {
+            await gate.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return new CatalogUpdateApplyResult { Error = "Catalog update was cancelled before it started." };
+        }
+
         try
         {
             return await ApplyUpdatesCoreAsync(ct);
@@ -550,10 +558,23 @@ public class CatalogUpdateService : ICatalogUpdateService
         }
         finally
         {
+            DeleteTempFile(tempPath);
+        }
+    }
+
+    // Best effort: a failed cleanup must not mask the write's own error. Seed readers ignore *.tmp files.
+    private void DeleteTempFile(string tempPath)
+    {
+        try
+        {
             if (File.Exists(tempPath))
             {
                 File.Delete(tempPath);
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "[CatalogUpdate] Could not delete temporary file {Path}", tempPath);
         }
     }
 
