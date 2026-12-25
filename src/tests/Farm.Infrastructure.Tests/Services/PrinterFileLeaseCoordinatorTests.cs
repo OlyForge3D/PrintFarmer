@@ -201,39 +201,92 @@ public sealed class PrinterFileLeaseCoordinatorTests
         finally
         {
             // A failed assertion must not leave the waiter polling or a lease renewing past the SQLite teardown.
-            // A cleanup failure is reported only when the test body passed, so it never replaces the assertion.
-            try
-            {
-                await waiterCancellation.CancelAsync();
-                await ReleaseWaiterAsync(waiting);
-                await background.DisposeAsync();
-            }
-            catch (Exception) when (!completed)
-            {
-                // The original assertion failure is already propagating.
-            }
+            await CleanUpInteractiveWaitAsync(
+                waiterCancellation, waiting, background, TimeSpan.FromSeconds(20), surfaceErrors: completed);
         }
     }
 
-    private static async Task ReleaseWaiterAsync(Task<IPrinterFileLease?>? waiting)
+    /// <summary>
+    /// Cancels and joins the waiter, then disposes any lease it obtained and the background holder. Every step runs
+    /// even if an earlier one fails. Failures, including a waiter that does not stop within <paramref name="join"/>,
+    /// are thrown only when <paramref name="surfaceErrors"/> is set, so they never replace a test's own assertion.
+    /// </summary>
+    private static async Task CleanUpInteractiveWaitAsync(
+        CancellationTokenSource waiterCancellation,
+        Task<IPrinterFileLease?>? waiting,
+        IPrinterFileLease background,
+        TimeSpan join,
+        bool surfaceErrors)
     {
-        if (waiting is null)
-        {
-            return;
-        }
-
+        List<Exception> failures = [];
         try
         {
-            if (await waiting.WaitAsync(TimeSpan.FromSeconds(20)) is { } late)
+            await waiterCancellation.CancelAsync();
+            if (waiting is not null && await waiting.WaitAsync(join) is { } late)
             {
                 await late.DisposeAsync();
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        catch (OperationCanceledException)
         {
-            // Expected once the waiter is cancelled.
+            // The waiter stopped because it was cancelled.
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
+
+        try
+        {
+            await background.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
+
+        if (surfaceErrors && failures.Count > 0)
+        {
+            throw new AggregateException("Interactive-wait cleanup failed.", failures);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CleanUpInteractiveWait_FaultedOrStuckWaiter_StillDisposesHolder(bool faulted)
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+
+        foreach (bool surfaceErrors in new[] { false, true })
+        {
+            IPrinterFileLease? background = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+            Assert.NotNull(background);
+            using var cancellation = new CancellationTokenSource();
+            TimeSpan join = TimeSpan.FromMilliseconds(100);
+            if (surfaceErrors)
+            {
+                AggregateException failure = await Assert.ThrowsAsync<AggregateException>(async () =>
+                    await CleanUpInteractiveWaitAsync(
+                        cancellation, BrokenWaiterAsync(faulted), background, join, surfaceErrors: true));
+                Assert.IsType(faulted ? typeof(InvalidOperationException) : typeof(TimeoutException),
+                    Assert.Single(failure.InnerExceptions));
+            }
+            else
+            {
+                await CleanUpInteractiveWaitAsync(
+                    cancellation, BrokenWaiterAsync(faulted), background, join, surfaceErrors: false);
+            }
+
+            // The holder was released: the same printer's lease is free again.
+            await using IPrinterFileLease? next = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+            Assert.NotNull(next);
+        }
+    }
+
+    private static Task<IPrinterFileLease?> BrokenWaiterAsync(bool faulted) => faulted
+        ? Task.FromException<IPrinterFileLease?>(new InvalidOperationException("waiter faulted"))
+        : new TaskCompletionSource<IPrinterFileLease?>().Task;
 
     [Fact]
     public async Task AcquireInteractiveAsync_CapacityWaitIsBounded()

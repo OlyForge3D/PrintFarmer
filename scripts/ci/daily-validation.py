@@ -260,11 +260,14 @@ def execute(arguments, cwd, env, timeout=120, log=None, check=True, owner=None):
         code = 130 if isinstance(error, KeyboardInterrupt) else 124
     text = output.decode("utf-8", errors="replace")
     diagnostic = text + errors.decode("utf-8", errors="replace")
-    if log:
-        Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
-        os.chmod(log, 0o600)
-    if record_path is not None:
-        finish_process_record(record_path, allow_pending=True)
+    try:
+        if log:
+            Path(log).write_text(redact(diagnostic, env), encoding="utf-8")
+            os.chmod(log, 0o600)
+    finally:
+        # The child has already been reaped; a failed log write must not leave its ownership record pending.
+        if record_path is not None:
+            finish_process_record(record_path, allow_pending=True)
     if check and code:
         detail = redact(diagnostic, env)[-2500:]
         raise Blocked(f"{Path(arguments[0]).name} exited {code}: {detail}")

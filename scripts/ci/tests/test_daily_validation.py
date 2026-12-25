@@ -461,6 +461,13 @@ class LifecycleTests(unittest.TestCase):
             self.run.cleanup()
         self.assertEqual(self.run.state["cleanup"]["status"], "complete")
 
+    def test_failed_log_write_still_finishes_process_record(self):
+        unwritable = Path(self.temp.name) / "missing-directory" / "capture.log"
+        with self.assertRaises(FileNotFoundError):
+            daily.execute(["true"], self.temp.name, {}, log=unwritable, owner=self.run.directory)
+        records = [daily.read_json(path) for path in (self.run.directory / "processes").glob("*.json")]
+        self.assertEqual([record["status"] for record in records], ["complete"])
+
     def test_prepared_status_can_resume_before_deployment_without_claiming_health(self):
         self.run.state["steps"]["prepare"] = {"status": "complete"}
         with patch.object(daily, "Run", return_value=self.run), \
