@@ -233,8 +233,14 @@ or rejection from a PR that never had squad evidence.
   Exit `1` (API/permission/GraphQL error or malformed/incomplete pagination) and
   exit `3` (head mismatch) block merge; report the named reason and obtain fresh
   evidence. An error report never means zero unresolved threads.
-- Only after the thread preflight passes, merge an approved PR with
-  `gh pr merge <number> --match-head-commit <reviewedHeadSha> ...`. Never
+- Immediately before landing, apply the
+  [overlap-only base sync check](skills/pr-landing/SKILL.md#procedure):
+  sync only if incoming `development` changes touch a PR-changed path or
+  GitHub reports a conflict. A mergeable, non-overlapping PR may land at its
+  reviewed head even when behind. Required PR checks still apply; integration
+  coverage comes from post-merge CI on `development`.
+- Only after the thread preflight and overlap check pass, merge an approved PR
+  with `gh pr merge <number> --squash --match-head-commit <reviewedHeadSha>`. Never
   leave a force-push window between evidence verification and merge. GitHub
   remains authoritative: threads can open or reopen without changing the SHA.
   Report a merge refusal after a clean preflight; do not retry blindly.

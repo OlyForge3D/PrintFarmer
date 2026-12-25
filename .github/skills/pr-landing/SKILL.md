@@ -29,10 +29,33 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
    is `development`, the `squad` label is present, and every issue this PR
    resolves appears in `closingIssuesReferences`. Correct missing labels or
    closing references before readiness; do not merge without them.
-4. If the branch is behind `development`, sync before collecting final evidence:
+4. Sync `development` into the PR only when incoming changes overlap the PR
+   or GitHub reports a merge conflict. A `BEHIND` status alone is not a reason
+   to sync. Fetch `origin/development` and compare both sides from the same
+   merge base, using the live PR head as `HEAD_SHA`:
 
    ```bash
    git fetch origin development
+   MERGE_BASE=$(git merge-base "$HEAD_SHA" origin/development)
+   comm -z -12 \
+     <(git diff --name-only --no-renames -z "$MERGE_BASE"..origin/development | sort -z) \
+     <(git diff --name-only --no-renames -z "$MERGE_BASE".."$HEAD_SHA" | sort -z) \
+     | tr '\0' '\n'
+   gh pr view <N> --json mergeable --jq .mergeable
+   ```
+
+   Overlap means `comm` prints at least one path: an exact file path appears
+   in both lists. Compare the NUL-delimited paths as-is; counting both sides of a rename (delete and add)
+   prevents missing overlap on its old path. Check GitHub's `mergeable` field:
+   `CONFLICTING` requires a sync even with no shared paths. If any read fails
+   or mergeability is `UNKNOWN`, obtain fresh evidence before proceeding.
+   With no overlap and `MERGEABLE`, keep the existing head and verify its own
+   required CI, review verdict and threads. Integration coverage comes from
+   post-merge CI on `development`.
+
+   When a sync is required, merge the fetched base locally:
+
+   ```bash
    git merge --no-edit origin/development
    ```
 
@@ -105,7 +128,8 @@ description: "Land a PrintFarmer pull request after review, CI, sync, and thread
 9. For delivery through merge, immediately before merging verify all four
    conditions again: required reviews complete, every finding fixed, complete
    fix delta re-reviewed, and all PR gates passing at the same live `HEAD`.
-   Rerun both verifiers with `--expected-head "$HEAD"` and recheck required CI.
+   Refresh the overlap and conflict check from step 4 against the latest base,
+   rerun both verifiers with `--expected-head "$HEAD"`, and recheck required CI.
    A passing verdict or ready state alone is insufficient. If the head changes,
    stop and refresh the affected review and gate evidence. Only then merge
    with the reviewed SHA:

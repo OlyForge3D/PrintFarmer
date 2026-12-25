@@ -2,11 +2,16 @@
 
 Use only for a changed or slot-blocking PR. Re-fetch terminal state, head, draft,
 base, checks, holds, and mergeability immediately before acting. Never mutate
-from the main checkout. Before dispatching any BEHIND base-sync work, run
+from the main checkout. For PRs targeting `development`, use the
+[overlap-only landing check](../../../../.github/skills/pr-landing/SKILL.md#procedure):
+dispatch sync work only for overlapping file paths or a reported conflict.
+Being `BEHIND` alone does not block landing or put a PR in the sync queue.
+Where the sync planner is installed, run
 `npm run plan:behind-sync-order` from the repository. It surveys every open PR
-and yields one global (not per-base) oldest-first sync order. If it reports an
+for one global (not per-base) oldest-first sync order. If it reports an
 active sync lease, stand down: do not dispatch or start another sync. Otherwise,
-dispatch only its single next PR; the owning author claims the lease with
+dispatch only its single next PR after verifying that it needs a sync under
+the overlap check; the owning author claims the lease with
 `npm run plan:behind-sync-order -- --claim` when it starts the local sync merge,
 not at push time, and holds it through rereview and the approved push. A base
 sync is a change to an open PR: the author commits the merge locally and pushes
