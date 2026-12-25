@@ -525,7 +525,8 @@ class LifecycleTests(unittest.TestCase):
             prefix, fields = stat.read_text().rsplit(")", 1)
             fields = fields.split()
             record = {"token": token, "pid": member.pid, "startTicks": fields[19]}
-            exiting_stat = f"{prefix}) {' '.join(fields[:6] + [str(int(fields[6]) | daily.PF_EXITING)] + fields[7:])}\n"
+            pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+            exiting_stat = f"{prefix}) {' '.join(fields[:6] + [str(int(fields[6]) | pf_exiting)] + fields[7:])}\n"
             read_text, read_bytes = Path.read_text, Path.read_bytes
 
             def proc(environ, dying):

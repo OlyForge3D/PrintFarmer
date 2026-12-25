@@ -184,7 +184,7 @@ def owned_processes(record):
                 environment = None
             marked = environment is not None and marker in environment.split(b"\0")
             if member and not marked and exiting(path):
-                # Still owned until reaped: keep cleanup waiting rather than failing closed.
+                # Still owned until it becomes a zombie or is reaped: keep cleanup waiting, not failing.
                 found.append(int(path.name))
                 continue
             require(not member or environment is not None,
