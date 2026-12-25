@@ -1034,6 +1034,31 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task CheckAndApply_JournalPathExistsButIsNotAReadableFile_FailWithoutTreatingItAsAbsent()
+    {
+        // HCK-4350-03: File.Exists reports false for a path it can't open as a file; a directory stands in for that.
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(CurrentManifestName, Manifest("1", ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld)));
+        Directory.CreateDirectory(Path.Join(_seedDirectory, UpdaterWritesName));
+        Dictionary<string, byte[]> preserved = SnapshotBytes(CurrentManifestName, "components/nozzles.yaml");
+        using RecordingHandler handler = new(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest("2", ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        });
+
+        CatalogUpdateCheckResult check = await CreateService(handler).CheckForUpdatesAsync();
+        CatalogUpdateApplyResult apply = await CreateService(handler).ApplyUpdatesAsync();
+
+        check.Error.Should().NotBeNull();
+        apply.Success.Should().BeFalse();
+        apply.Error.Should().NotBeNull();
+        handler.RequestedUrls.Should().NotContain(BaseUrl + "components/nozzles.yaml");
+        AssertBytesUnchanged(preserved);
+        _seedService.Verify(seed => seed.SeedAllAsync(), Times.Never);
+    }
+
+    [Fact]
     public async Task CheckForUpdatesAsync_VersionOnlyChange_MatchesWhatApplyDoes()
     {
         WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);

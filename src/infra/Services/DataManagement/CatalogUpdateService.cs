@@ -745,14 +745,21 @@ public class CatalogUpdateService : ICatalogUpdateService
     {
         UpdateJournal journal = new();
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
-        if (!File.Exists(journalPath))
+
+        // Open directly: File.Exists reports false for paths it cannot access, which would hide the journal.
+        FileStream opened;
+        try
+        {
+            opened = File.OpenRead(journalPath);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return journal;
         }
 
+        await using FileStream stream = opened;
         try
         {
-            await using FileStream stream = File.OpenRead(journalPath);
             using JsonDocument document = await JsonDocument.ParseAsync(stream);
             JsonElement root = document.RootElement;
             if (root.TryGetProperty("formatVersion", out JsonElement format) && format.GetInt32() == JournalFormatVersion)
