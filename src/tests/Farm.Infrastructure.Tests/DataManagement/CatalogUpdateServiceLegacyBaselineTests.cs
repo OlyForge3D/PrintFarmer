@@ -609,6 +609,60 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplyUpdatesAsync_JournaledFileRemovedThenReintroduced_StillConverges()
+    {
+        const string publishedNozzlesV4 = "- name: Diamondback v4\n  nozzleType: Diamond\n";
+        const string publishedToolheadsNew = "- name: Published Toolhead v2\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal("components/toolheads.yaml", PublishedToolheads);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("toolheads", "components/toolheads.yaml", PublishedToolheads)));
+
+        // v2 writes nozzles, then the hotends download fails.
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+                ("toolheads", "components/toolheads.yaml", PublishedToolheads)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+        CatalogUpdateService service = CreateService(handler);
+        (await service.ApplyUpdatesAsync()).Success.Should().BeFalse();
+
+        // v3 drops nozzles and changes only toolheads. The unlisted nozzles file is left on disk.
+        responses[BaseUrl + CurrentManifestName] = Manifest(
+            "3",
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("toolheads", "components/toolheads.yaml", publishedToolheadsNew));
+        responses[BaseUrl + "components/toolheads.yaml"] = publishedToolheadsNew;
+        (await service.ApplyUpdatesAsync()).Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeTrue("the unlisted file still holds journaled bytes");
+
+        // v4 lists nozzles again.
+        string v4Manifest = Manifest(
+            "4",
+            ("nozzles", "components/nozzles.yaml", publishedNozzlesV4),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("toolheads", "components/toolheads.yaml", publishedToolheadsNew));
+        responses[BaseUrl + CurrentManifestName] = v4Manifest;
+        responses[BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV4;
+
+        CatalogUpdateApplyResult reintroduced = await service.ApplyUpdatesAsync();
+
+        reintroduced.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(publishedNozzlesV4, "the updater's own bytes are not a local edit");
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ApplyUpdatesAsync_JournalWithSingleHashPerFile_IsStillHonoured()
     {
         WriteLocal("components/nozzles.yaml", PublishedNozzlesNew);

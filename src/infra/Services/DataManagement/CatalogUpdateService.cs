@@ -549,11 +549,59 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     private async Task SaveManifestAsync(CancellationToken ct)
     {
-        await SaveFileAsync(ManifestFileName, await DownloadFileAsync(ManifestFileName, ct), ct);
+        byte[] manifestBytes = await DownloadFileAsync(ManifestFileName, ct);
+        await SaveFileAsync(ManifestFileName, manifestBytes, ct);
+        await PruneUpdaterWritesAsync(manifestBytes, ct);
+    }
 
-        // The saved manifest now vouches for every file this updater wrote.
+    /// <summary>
+    /// After a manifest is saved, every listed file has converged or is kept as a local edit, so its journal entry
+    /// is dropped. An unlisted file still holding journaled bytes keeps its entry: if a later manifest lists that
+    /// path again, those bytes must still be recognised as the updater's own.
+    /// </summary>
+    private async Task PruneUpdaterWritesAsync(byte[] savedManifestBytes, CancellationToken ct)
+    {
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
-        if (File.Exists(journalPath))
+        if (!File.Exists(journalPath))
+        {
+            return;
+        }
+
+        CatalogManifest? saved;
+        try
+        {
+            using StreamReader reader = new(new MemoryStream(savedManifestBytes));
+            saved = _yamlDeserializer.Deserialize<CatalogManifest>(await reader.ReadToEndAsync(ct));
+        }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            // Without a readable manifest nothing can be proven converged, so keep the whole journal.
+            _logger.LogWarning(ex, "[CatalogUpdate] Keeping the update journal: the saved manifest could not be parsed");
+            return;
+        }
+
+        HashSet<string> listedPaths = new(
+            saved?.Files.Values.Select(entry => entry.Path) ?? [], StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> retained = new(StringComparer.Ordinal);
+        foreach ((string path, HashSet<string> hashes) in await ReadUpdaterWritesAsync())
+        {
+            string localPath = Path.Join(_seedDataPath, path);
+            if (listedPaths.Contains(path) || !File.Exists(localPath))
+            {
+                continue;
+            }
+
+            if (hashes.Contains(ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath, ct))))
+            {
+                retained[path] = hashes;
+            }
+        }
+
+        if (retained.Count > 0)
+        {
+            await WriteUpdaterWritesAsync(retained, ct);
+        }
+        else
         {
             File.Delete(journalPath);
         }

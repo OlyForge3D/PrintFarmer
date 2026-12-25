@@ -162,8 +162,9 @@ the next update downloads any listed file that is missing locally, even if its p
 unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. If an
 update is interrupted before it saves the new manifest, every version of a file it wrote is recorded in
 `.catalog-update-writes.json`. A later update still replaces a file holding any recorded version, even if
-the newer manifest reverted that file's entry, while files edited afterwards are kept. The record is
-removed once the manifest is saved. An update holds an
+the newer manifest reverted that file's entry, while files edited afterwards are kept. Once the manifest
+is saved, the record keeps only files the manifest no longer lists that still hold recorded bytes, so they
+are still updated if a later manifest lists them again. An update holds an
 exclusive lock on `.catalog-update.lock` in the seed directory for its whole run, so updaters in
 separate processes sharing one seed volume never interleave their writes. A second updater waits
 up to `CatalogUpdate:ApplyLockTimeoutSeconds` (default 30) and then fails without writing
