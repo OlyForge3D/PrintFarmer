@@ -159,7 +159,10 @@ the published `catalog-manifest.v2.yaml` as the new baseline. It records the pub
 a kept file's local bytes, so a kept edit stays protected on every later update (issues #4363,
 #4373). To take the published version of a kept file, delete it or restore the published content;
 the next update downloads any listed file that is missing locally, even if its published hash is
-unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. With
+unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. If an
+update is interrupted before it saves the new manifest, the files it already wrote are recorded in
+`.catalog-update-writes.json` and are still replaced by a later update, while files edited
+afterwards are kept; the record is removed once the manifest is saved. With
 no readable local manifest at all, only files that are absent or already match the published
 content are downloaded.
 
