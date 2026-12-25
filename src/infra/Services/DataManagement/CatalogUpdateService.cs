@@ -1,4 +1,6 @@
-﻿using System.Security.Cryptography;
+﻿using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Dtos.DataManagement;
@@ -25,6 +27,12 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     // Legacy manifest entries may point at frozen copies of earlier published content under this folder.
     private const string FrozenLegacyDirectory = "legacy/v1/";
+
+    // Hashes of files this updater wrote since the local manifest was last saved. An interrupted apply leaves
+    // the old manifest in place, so without this record its own writes would later look like local edits.
+    private const string UpdaterWritesFileName = ".catalog-update-writes.json";
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ApplyGates = new(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -149,6 +157,29 @@ public class CatalogUpdateService : ICatalogUpdateService
     /// <inheritdoc/>
     public async Task<CatalogUpdateApplyResult> ApplyUpdatesAsync(CancellationToken ct = default)
     {
+        // Concurrent applies to one seed directory would overwrite each other's update record.
+        SemaphoreSlim gate = ApplyGates.GetOrAdd(Path.GetFullPath(_seedDataPath), static _ => new SemaphoreSlim(1, 1));
+        try
+        {
+            await gate.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return new CatalogUpdateApplyResult { Error = "Catalog update was cancelled before it started." };
+        }
+
+        try
+        {
+            return await ApplyUpdatesCoreAsync(ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<CatalogUpdateApplyResult> ApplyUpdatesCoreAsync(CancellationToken ct)
+    {
         _logger.LogInformation("[CatalogUpdate] Applying catalog updates...");
 
         CatalogUpdateApplyResult result = new();
@@ -186,7 +217,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 if (!local.IsCurrentChannel)
                 {
                     // Adopt the v2 manifest so later updates compare against it instead of the legacy baseline.
-                    await DownloadAndSaveFileAsync(ManifestFileName, ct);
+                    await SaveManifestAsync(ct);
                 }
 
                 result.Success = true;
@@ -198,6 +229,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             {
                 // Download changed YAML files and overwrite local copies
                 List<string> keptFiles = [];
+                Dictionary<string, string> updaterWrites = await ReadUpdaterWritesAsync();
                 foreach (CatalogFileChange change in changes)
                 {
                     if (change.ChangeType == "Removed")
@@ -213,7 +245,8 @@ public class CatalogUpdateService : ICatalogUpdateService
                     // Never overwrite a file the local baseline manifest (v2, or legacy before v2 is applied)
                     // does not vouch for. The saved v2 manifest records the published hash, not a kept
                     // file's local bytes, so a kept edit stays protected on every later update (#4363, #4373).
-                    if (!await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
+                    // Bytes this updater wrote during an interrupted apply are vouched for too (VSQ-4350-10).
+                    if (!await IsSafeToOverwriteAsync(change.FileName, entry, localManifest, updaterWrites))
                     {
                         _logger.LogWarning(
                             "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
@@ -222,7 +255,12 @@ public class CatalogUpdateService : ICatalogUpdateService
                         continue;
                     }
 
-                    await DownloadAndSaveFileAsync(entry.Path, ct);
+                    byte[] content = await DownloadFileAsync(entry.Path, ct);
+
+                    // Record the write before making it, so an interruption can never leave unvouched updater bytes.
+                    updaterWrites[entry.Path] = ComputeLfNormalizedSha256(content);
+                    await WriteUpdaterWritesAsync(updaterWrites, ct);
+                    await SaveFileAsync(entry.Path, content, ct);
                     result.UpdatedCategories.Add(change.Category);
                 }
 
@@ -235,7 +273,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 }
 
                 // Download the updated manifest itself
-                await DownloadAndSaveFileAsync(ManifestFileName, ct);
+                await SaveManifestAsync(ct);
 
                 // Re-seed the database with updated YAML files
                 _logger.LogInformation("[CatalogUpdate] Re-seeding database with updated catalog data...");
@@ -335,12 +373,13 @@ public class CatalogUpdateService : ICatalogUpdateService
     }
 
     /// <summary>
-    /// A local file may be replaced when it is absent, already matches the remote content, or still matches
-    /// the hash the local baseline manifest recorded for it. The baseline entry must describe the same path,
-    /// or a frozen legacy copy of it: frozen copies are byte-identical to content once published at the live
-    /// path. Anything else is treated as a local edit.
+    /// A local file may be replaced when it is absent, already matches the remote content, still matches
+    /// the hash the local baseline manifest recorded for it, or still holds the bytes this updater last wrote
+    /// there. The baseline entry must describe the same path, or a frozen legacy copy of it: frozen copies are
+    /// byte-identical to content once published at the live path. Anything else is treated as a local edit.
     /// </summary>
-    private async Task<bool> IsSafeToOverwriteAsync(string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline)
+    private async Task<bool> IsSafeToOverwriteAsync(
+        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, string> updaterWrites)
     {
         string localPath = Path.Join(_seedDataPath, remoteEntry.Path);
         if (!File.Exists(localPath))
@@ -348,8 +387,14 @@ public class CatalogUpdateService : ICatalogUpdateService
             return true;
         }
 
-        string localHash = await ComputeLfNormalizedSha256Async(localPath);
+        string localHash = ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath));
         if (string.Equals(localHash, remoteEntry.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (updaterWrites.TryGetValue(remoteEntry.Path, out string? writtenHash)
+            && string.Equals(writtenHash, localHash, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -361,9 +406,8 @@ public class CatalogUpdateService : ICatalogUpdateService
             && string.Equals(baselineEntry.Sha256, localHash, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<string> ComputeLfNormalizedSha256Async(string path)
+    private static string ComputeLfNormalizedSha256(byte[] bytes)
     {
-        byte[] bytes = await File.ReadAllBytesAsync(path);
         using MemoryStream normalized = new(bytes.Length);
         for (int i = 0; i < bytes.Length; i++)
         {
@@ -410,7 +454,48 @@ public class CatalogUpdateService : ICatalogUpdateService
         }
     }
 
-    private async Task DownloadAndSaveFileAsync(string relativePath, CancellationToken ct)
+    private async Task SaveManifestAsync(CancellationToken ct)
+    {
+        await SaveFileAsync(ManifestFileName, await DownloadFileAsync(ManifestFileName, ct), ct);
+
+        // The saved manifest now vouches for every file this updater wrote.
+        string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
+        if (File.Exists(journalPath))
+        {
+            File.Delete(journalPath);
+        }
+    }
+
+    private async Task<Dictionary<string, string>> ReadUpdaterWritesAsync()
+    {
+        string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
+        if (!File.Exists(journalPath))
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        try
+        {
+            await using FileStream stream = File.OpenRead(journalPath);
+            Dictionary<string, string>? writes = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream);
+            return new Dictionary<string, string>(writes ?? [], StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            // Without the record, interrupted-apply files are kept rather than overwritten.
+            _logger.LogWarning(ex, "[CatalogUpdate] Ignoring unreadable update journal {Path}", journalPath);
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+    }
+
+    private async Task WriteUpdaterWritesAsync(Dictionary<string, string> writes, CancellationToken ct)
+    {
+        Directory.CreateDirectory(_seedDataPath);
+        await WriteAtomicallyAsync(
+            Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.SerializeToUtf8Bytes(writes), ct);
+    }
+
+    private async Task<byte[]> DownloadFileAsync(string relativePath, CancellationToken ct)
     {
         try
         {
@@ -423,24 +508,83 @@ public class CatalogUpdateService : ICatalogUpdateService
 
             // Save the published bytes unchanged: manifest hashes cover them, so re-encoding (e.g. dropping a
             // BOM) would make an unedited file look locally modified to later updates (#4373).
-            byte[] content = await response.Content.ReadAsByteArrayAsync(ct);
-            string localPath = Path.Join(_seedDataPath, relativePath);
-
-            // Ensure directory exists
-            string? directory = Path.GetDirectoryName(localPath);
-            if (directory != null && !Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            await File.WriteAllBytesAsync(localPath, content, ct);
-            _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", relativePath, localPath);
+            return await response.Content.ReadAsByteArrayAsync(ct);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[CatalogUpdate] Error downloading {File}: {Message}", relativePath, ex.Message);
             throw;
         }
+    }
+
+    private async Task SaveFileAsync(string relativePath, byte[] content, CancellationToken ct)
+    {
+        string localPath = Path.Join(_seedDataPath, relativePath);
+
+        // Ensure directory exists
+        string? directory = Path.GetDirectoryName(localPath);
+        if (directory != null && !Directory.Exists(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        await WriteAtomicallyAsync(localPath, content, ct);
+        _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", relativePath, localPath);
+    }
+
+    /// <summary>
+    /// Writes to a temporary file in the same directory, then replaces the target, so an interrupted write
+    /// leaves the previous complete file in place instead of a partial one.
+    /// </summary>
+    private async Task WriteAtomicallyAsync(string path, byte[] content, CancellationToken ct)
+    {
+        string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            FileStreamOptions options = new()
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough,
+            };
+            await using (FileStream stream = new(tempPath, options))
+            {
+                await stream.WriteAsync(content, ct);
+                await stream.FlushAsync(ct);
+            }
+
+            await ReplaceFileAsync(tempPath, path);
+        }
+        finally
+        {
+            DeleteTempFile(tempPath);
+        }
+    }
+
+    // Best effort: a failed cleanup must not mask the write's own error. Seed readers ignore *.tmp files.
+    private void DeleteTempFile(string tempPath)
+    {
+        try
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "[CatalogUpdate] Could not delete temporary file {Path}", tempPath);
+        }
+    }
+
+    /// <summary>
+    /// Atomically replaces <paramref name="destinationPath"/> with a completed temporary file.
+    /// </summary>
+    protected virtual Task ReplaceFileAsync(string tempPath, string destinationPath)
+    {
+        File.Move(tempPath, destinationPath, overwrite: true);
+        return Task.CompletedTask;
     }
 
     private async Task<string> ComputeLocalManifestHashAsync()

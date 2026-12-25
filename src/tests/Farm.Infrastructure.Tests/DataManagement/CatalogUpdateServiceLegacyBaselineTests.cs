@@ -14,13 +14,15 @@ namespace Farm.Infrastructure.Tests.DataManagement;
 /// <summary>
 /// A seed directory persisted from an older app version only has the legacy catalog-manifest.yaml. The first
 /// v2 update must compare against it instead of replacing every file, and must keep local edits (issue #4363).
-/// Kept edits must stay protected on every later v2 update too (issue #4373).
+/// Kept edits must stay protected on every later v2 update too (issue #4373), and an interrupted apply must
+/// not turn the updater's own writes into apparent local edits (VSQ-4350-10).
 /// </summary>
 public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
 {
     private const string BaseUrl = "https://catalog.test/seed/";
     private const string LegacyManifestName = "catalog-manifest.yaml";
     private const string CurrentManifestName = "catalog-manifest.v2.yaml";
+    private const string UpdaterWritesName = ".catalog-update-writes.json";
 
     private const string PublishedPrinterModels = "- name: Published Printer\n";
     private const string CustomPrinterModels = "- name: Published Printer\n- name: My Custom Printer\n";
@@ -332,26 +334,198 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew, "an unedited downloaded file is not a local edit");
     }
 
-    private CatalogUpdateService CreateService(RecordingHandler handler)
+    [Fact]
+    public async Task ApplyUpdatesAsync_InterruptedApplyThenNewerManifest_ConvergesAndKeepsLocalEdits()
+    {
+        const string publishedNozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        const string publishedPrinterModelsV3 = "- name: Published Printer v3\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels)));
+
+        // v2 writes nozzles, then the hotends download fails, leaving the v1 manifest in place.
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+                ("printer-models", "printer-models.yaml", PublishedPrinterModels)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+        CatalogUpdateService service = CreateService(handler);
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml");
+
+        CatalogUpdateApplyResult interrupted = await service.ApplyUpdatesAsync();
+
+        interrupted.Success.Should().BeFalse();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew, "the interrupted apply wrote nozzles first");
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeTrue("the interrupted apply recorded its write");
+
+        string v3Manifest = Manifest(
+            "3",
+            ("nozzles", "components/nozzles.yaml", publishedNozzlesV3),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+            ("printer-models", "printer-models.yaml", publishedPrinterModelsV3));
+        responses[BaseUrl + CurrentManifestName] = v3Manifest;
+        responses[BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV3;
+        responses[BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew;
+        responses[BaseUrl + "printer-models.yaml"] = publishedPrinterModelsV3;
+
+        CatalogUpdateApplyResult recovered = await service.ApplyUpdatesAsync();
+
+        recovered.Error.Should().BeNull();
+        recovered.Success.Should().BeTrue();
+        ReadLocal("components/nozzles.yaml").Should().Be(publishedNozzlesV3, "the updater's own earlier bytes are not a local edit");
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+        AssertBytesUnchanged(preserved);
+        handler.RequestedUrls.Should().NotContain(BaseUrl + "printer-models.yaml");
+        ReadLocal(CurrentManifestName).Should().Be(v3Manifest);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse("the saved manifest now vouches for every write");
+    }
+
+    [Theory]
+    [InlineData(UpdaterWritesName, 2)]
+    [InlineData("hotends.yaml", 1)]
+    public async Task ApplyUpdatesAsync_InterruptedPersistenceWrite_LeavesCompleteFilesAndConverges(string failingFile, int occurrence)
+    {
+        const string publishedNozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal("components/hotends.yaml", PublishedHotendsOld);
+        WriteLocal("printer-models.yaml", CustomPrinterModels);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld),
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels)));
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+                ("printer-models", "printer-models.yaml", PublishedPrinterModels)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+            [BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew,
+        };
+        using RecordingHandler handler = new(responses);
+
+        // Fails the replace step once, after the nozzles write: either the next journal update or the hotends file.
+        FaultingCatalogUpdateService service = CreateFaultingService(handler, failingFile, occurrence);
+        Dictionary<string, byte[]> preserved = SnapshotBytes("printer-models.yaml", "components/hotends.yaml");
+
+        CatalogUpdateApplyResult interrupted = await service.ApplyUpdatesAsync();
+
+        interrupted.Success.Should().BeFalse();
+        service.Faulted.Should().BeTrue();
+        ReadLocal("components/nozzles.yaml").Should().Be(PublishedNozzlesNew);
+        AssertBytesUnchanged(preserved);
+        Directory.EnumerateFiles(_seedDirectory, "*.tmp", SearchOption.AllDirectories).Should().BeEmpty();
+
+        string v3Manifest = Manifest(
+            "3",
+            ("nozzles", "components/nozzles.yaml", publishedNozzlesV3),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew),
+            ("printer-models", "printer-models.yaml", PublishedPrinterModels));
+        responses[BaseUrl + CurrentManifestName] = v3Manifest;
+        responses[BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV3;
+        preserved = SnapshotBytes("printer-models.yaml");
+
+        CatalogUpdateApplyResult recovered = await service.ApplyUpdatesAsync();
+
+        recovered.Error.Should().BeNull();
+        ReadLocal("components/nozzles.yaml").Should().Be(publishedNozzlesV3, "the journal still vouches for the earlier write");
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+        AssertBytesUnchanged(preserved);
+        ReadLocal(CurrentManifestName).Should().Be(v3Manifest);
+        File.Exists(Path.Join(_seedDirectory, UpdaterWritesName)).Should().BeFalse();
+    }
+
+    private FaultingCatalogUpdateService CreateFaultingService(RecordingHandler handler, string failingFile, int occurrence) =>
+        new(_context, CreateHttpClientFactory(handler), CreateConfiguration(), failingFile, occurrence);
+
+    private sealed class FaultingCatalogUpdateService(
+        AppDbContext context, IHttpClientFactory httpClientFactory, IConfiguration configuration, string failingFile, int occurrence)
+        : CatalogUpdateService(context, Mock.Of<IDataSeedService>(), httpClientFactory, NullLogger<CatalogUpdateService>.Instance, configuration)
+    {
+        private int _matches;
+
+        public bool Faulted { get; private set; }
+
+        protected override Task ReplaceFileAsync(string tempPath, string destinationPath)
+        {
+            if (Path.GetFileName(destinationPath) == failingFile && ++_matches == occurrence)
+            {
+                Faulted = true;
+                throw new IOException("Simulated interruption before the replace");
+            }
+
+            return base.ReplaceFileAsync(tempPath, destinationPath);
+        }
+    }
+
+    [Fact]
+    public async Task ApplyUpdatesAsync_InterruptedApplyFileEditedBeforeRetry_IsKept()
+    {
+        const string publishedNozzlesV3 = "- name: Diamondback v3\n  nozzleType: Diamond\n";
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
+        WriteLocal(CurrentManifestName, Manifest(
+            "1",
+            ("nozzles", "components/nozzles.yaml", PublishedNozzlesOld),
+            ("hotends", "components/hotends.yaml", PublishedHotendsOld)));
+        Dictionary<string, string> responses = new(StringComparer.Ordinal)
+        {
+            [BaseUrl + CurrentManifestName] = Manifest(
+                "2",
+                ("nozzles", "components/nozzles.yaml", PublishedNozzlesNew),
+                ("hotends", "components/hotends.yaml", PublishedHotendsNew)),
+            [BaseUrl + "components/nozzles.yaml"] = PublishedNozzlesNew,
+        };
+        using RecordingHandler handler = new(responses);
+        CatalogUpdateService service = CreateService(handler);
+        (await service.ApplyUpdatesAsync()).Success.Should().BeFalse();
+
+        // The operator edits the file the interrupted apply wrote.
+        WriteLocal("components/nozzles.yaml", PublishedNozzlesNew + "- name: My Nozzle\n");
+        Dictionary<string, byte[]> preserved = SnapshotBytes("components/nozzles.yaml");
+        responses[BaseUrl + CurrentManifestName] = Manifest(
+            "3",
+            ("nozzles", "components/nozzles.yaml", publishedNozzlesV3),
+            ("hotends", "components/hotends.yaml", PublishedHotendsNew));
+        responses[BaseUrl + "components/nozzles.yaml"] = publishedNozzlesV3;
+        responses[BaseUrl + "components/hotends.yaml"] = PublishedHotendsNew;
+
+        CatalogUpdateApplyResult recovered = await service.ApplyUpdatesAsync();
+
+        recovered.Error.Should().BeNull();
+        AssertBytesUnchanged(preserved);
+        ReadLocal("components/hotends.yaml").Should().Be(PublishedHotendsNew);
+    }
+
+    private CatalogUpdateService CreateService(RecordingHandler handler) =>
+        new(_context, Mock.Of<IDataSeedService>(), CreateHttpClientFactory(handler), NullLogger<CatalogUpdateService>.Instance, CreateConfiguration());
+
+    private static IHttpClientFactory CreateHttpClientFactory(RecordingHandler handler)
     {
         Mock<IHttpClientFactory> httpClientFactory = new();
         httpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
+        return httpClientFactory.Object;
+    }
 
-        IConfiguration configuration = new ConfigurationBuilder()
+    private IConfiguration CreateConfiguration() =>
+        new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["SeedData:Path"] = _seedDirectory,
                 ["CatalogUpdate:GitHubBaseUrl"] = BaseUrl,
             })
             .Build();
-
-        return new CatalogUpdateService(
-            _context,
-            Mock.Of<IDataSeedService>(),
-            httpClientFactory.Object,
-            NullLogger<CatalogUpdateService>.Instance,
-            configuration);
-    }
 
     private static string Manifest(string version, params (string Key, string Path, string Content)[] entries)
     {
