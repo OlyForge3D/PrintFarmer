@@ -712,6 +712,54 @@ public class JobQueueServiceTests
     }
 
     [Fact]
+    public async Task AddJobToQueueWithOutcomeAsync_WithModelAndOnlyMatchingPrinterAtQueueCap_StillQueues()
+    {
+        // Issue #3668: model-matched G-code may exceed the generic five-job queue cap.
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "micron.gcode" };
+        Printer fullQueue = new PrinterBuilder().AsOnlineAndReady().Build();
+        var request = new QueuePrintJobDto { GcodeFileId = gcodeFile.Id, RequiredPrinterModel = "Micron 180" };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetPrintersMatchingModelAsync("Micron 180", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { fullQueue });
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { fullQueue });
+        _mockDataService.Setup(x => x.CountQueuedJobsForPrinterAsync(fullQueue.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(5);
+
+        QueueJobAddResult result = await _sut.AddJobToQueueWithOutcomeAsync(request, null, CancellationToken.None);
+
+        result.FailureReason.Should().BeNull();
+        result.Job.Should().NotBeNull();
+        result.Job!.AssignedPrinterId.Should().Be(fullQueue.Id);
+        _mockRepo.Verify(x => x.AddAsync(It.IsAny<PrintJob>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AddJobToQueueWithOutcomeAsync_WithoutModelAndAllPrintersAtQueueCap_RejectsForQueueCapacity()
+    {
+        // The model-matched exception (issue #3668) must not lift the generic cap for other jobs.
+        var gcodeFile = new GcodeFile { Id = Guid.NewGuid(), FileName = "unknown-model.gcode" };
+        Printer first = new PrinterBuilder().AsOnlineAndReady().Build();
+        Printer second = new PrinterBuilder().AsOnlineAndReady().Build();
+        var request = new QueuePrintJobDto { GcodeFileId = gcodeFile.Id };
+        _mockDataService.Setup(x => x.GetGcodeFileAsync(request.GcodeFileId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(gcodeFile);
+        _mockDataService.Setup(x => x.GetAvailablePrintersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Printer> { first, second });
+        _mockDataService.Setup(x => x.CountQueuedJobsForPrinterAsync(first.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(5);
+        _mockDataService.Setup(x => x.CountQueuedJobsForPrinterAsync(second.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(6);
+
+        QueueJobAddResult result = await _sut.AddJobToQueueWithOutcomeAsync(request, null, CancellationToken.None);
+
+        result.Job.Should().BeNull();
+        result.FailureReason.Should().Be(QueueJobAddFailureReason.QueueCapacity);
+        _mockRepo.Verify(x => x.AddAsync(It.IsAny<PrintJob>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task AddJobToQueueAsync_WhenNoPrinterSupportsMaterial_StillAssignsAPrinter()
     {
         // Issue #3947: SupportedMaterials never excludes a printer from queue admission.
