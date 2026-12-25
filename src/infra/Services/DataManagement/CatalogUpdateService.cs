@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
@@ -32,6 +33,15 @@ public class CatalogUpdateService : ICatalogUpdateService
     // the old manifest in place, so without this record its own writes would later look like local edits.
     private const string UpdaterWritesFileName = ".catalog-update-writes.json";
 
+    // Held exclusively for a whole apply, so updaters in separate processes sharing one seed volume never
+    // interleave their writes. The file is never deleted: unlinking a lock file lets two holders lock different
+    // files with the same name.
+    private const string ApplyLockFileName = ".catalog-update.lock";
+
+    private static readonly TimeSpan DefaultApplyLockTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaxApplyLockTimeout = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ApplyLockPollInterval = TimeSpan.FromMilliseconds(100);
+
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ApplyGates = new(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, string> FileCategoryNames = new(StringComparer.OrdinalIgnoreCase)
@@ -54,6 +64,7 @@ public class CatalogUpdateService : ICatalogUpdateService
     private readonly ILogger<CatalogUpdateService> _logger;
     private readonly string _seedDataPath;
     private readonly string _gitHubBaseUrl;
+    private readonly TimeSpan _applyLockTimeout;
     private readonly IDeserializer _yamlDeserializer;
 
     /// <summary>
@@ -77,6 +88,13 @@ public class CatalogUpdateService : ICatalogUpdateService
         _logger = logger;
         _seedDataPath = configuration["SeedData:Path"] ?? Path.Join(AppContext.BaseDirectory, "Data", "seed");
         _gitHubBaseUrl = configuration["CatalogUpdate:GitHubBaseUrl"] ?? DefaultGitHubBaseUrl;
+        _applyLockTimeout = double.TryParse(
+                configuration["CatalogUpdate:ApplyLockTimeoutSeconds"],
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double lockSeconds) && double.IsFinite(lockSeconds) && lockSeconds >= 0
+            ? TimeSpan.FromSeconds(Math.Min(lockSeconds, MaxApplyLockTimeout.TotalSeconds))
+            : DefaultApplyLockTimeout;
         _yamlDeserializer = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
             .IgnoreUnmatchedProperties()
@@ -140,6 +158,9 @@ public class CatalogUpdateService : ICatalogUpdateService
                 }
             }
 
+            await AddJournaledDivergenceAsync(result.ChangedFiles, remoteManifest, await ReadUpdaterWritesAsync());
+            result.UpdateAvailable |= result.ChangedFiles.Count > 0;
+
             _logger.LogInformation(
                 "[CatalogUpdate] Check complete. Update available: {Available}, changed files: {Count}",
                 result.UpdateAvailable,
@@ -170,11 +191,73 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         try
         {
-            return await ApplyUpdatesCoreAsync(ct);
+            FileStream? applyLock;
+            string? lockError;
+            try
+            {
+                (applyLock, lockError) = await AcquireApplyLockAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return new CatalogUpdateApplyResult { Error = "Catalog update was cancelled before it started." };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "[CatalogUpdate] Could not open the seed directory lock: {Message}", ex.Message);
+                return new CatalogUpdateApplyResult { Error = $"Error applying updates: {ex.Message}" };
+            }
+
+            if (applyLock == null)
+            {
+                return new CatalogUpdateApplyResult
+                {
+                    Error = "Another catalog update is applying to this seed directory, or its lock file cannot be " +
+                        $"opened. Try again later. Last error: {lockError}",
+                };
+            }
+
+            await using (applyLock)
+            {
+                return await ApplyUpdatesCoreAsync(ct);
+            }
         }
         finally
         {
             gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Opens the seed directory's lock file exclusively, waiting up to the configured timeout for another
+    /// process's apply to finish. Returns no lock, with the last open error, when it is still held after the wait.
+    /// </summary>
+    private async Task<(FileStream? Lock, string? LastError)> AcquireApplyLockAsync(CancellationToken ct)
+    {
+        Directory.CreateDirectory(_seedDataPath);
+        string lockPath = Path.Join(_seedDataPath, ApplyLockFileName);
+        long started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), null);
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException and not PathTooLongException)
+            {
+                // A sharing violation (Windows) or held flock (Unix): another apply owns the directory.
+                if (Stopwatch.GetElapsedTime(started) >= _applyLockTimeout)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "[CatalogUpdate] Seed directory {Path} is locked by another catalog update; giving up after {Seconds}s",
+                        _seedDataPath,
+                        _applyLockTimeout.TotalSeconds);
+                    return (null, ex.Message);
+                }
+            }
+
+            await Task.Delay(ApplyLockPollInterval, ct);
         }
     }
 
@@ -212,6 +295,11 @@ public class CatalogUpdateService : ICatalogUpdateService
                     ChangeType = "New"
                 }).ToList();
 
+            // A journaled file can hold an interrupted apply's bytes even when its manifest entry did not change
+            // (for example, the newer manifest reverted it), so it must be rewritten before the journal is cleared.
+            Dictionary<string, HashSet<string>> updaterWrites = await ReadUpdaterWritesAsync();
+            await AddJournaledDivergenceAsync(changes, remoteManifest, updaterWrites);
+
             if (changes.Count == 0)
             {
                 if (!local.IsCurrentChannel)
@@ -229,7 +317,6 @@ public class CatalogUpdateService : ICatalogUpdateService
             {
                 // Download changed YAML files and overwrite local copies
                 List<string> keptFiles = [];
-                Dictionary<string, string> updaterWrites = await ReadUpdaterWritesAsync();
                 foreach (CatalogFileChange change in changes)
                 {
                     if (change.ChangeType == "Removed")
@@ -258,7 +345,14 @@ public class CatalogUpdateService : ICatalogUpdateService
                     byte[] content = await DownloadFileAsync(entry.Path, ct);
 
                     // Record the write before making it, so an interruption can never leave unvouched updater bytes.
-                    updaterWrites[entry.Path] = ComputeLfNormalizedSha256(content);
+                    // Earlier hashes stay too: if this write is interrupted, the file still holds older updater bytes.
+                    if (!updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
+                    {
+                        writtenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        updaterWrites[entry.Path] = writtenHashes;
+                    }
+
+                    writtenHashes.Add(ComputeLfNormalizedSha256(content));
                     await WriteUpdaterWritesAsync(updaterWrites, ct);
                     await SaveFileAsync(entry.Path, content, ct);
                     result.UpdatedCategories.Add(change.Category);
@@ -379,7 +473,7 @@ public class CatalogUpdateService : ICatalogUpdateService
     /// byte-identical to content once published at the live path. Anything else is treated as a local edit.
     /// </summary>
     private async Task<bool> IsSafeToOverwriteAsync(
-        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, string> updaterWrites)
+        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, HashSet<string>> updaterWrites)
     {
         string localPath = Path.Join(_seedDataPath, remoteEntry.Path);
         if (!File.Exists(localPath))
@@ -393,8 +487,7 @@ public class CatalogUpdateService : ICatalogUpdateService
             return true;
         }
 
-        if (updaterWrites.TryGetValue(remoteEntry.Path, out string? writtenHash)
-            && string.Equals(writtenHash, localHash, StringComparison.OrdinalIgnoreCase))
+        if (updaterWrites.TryGetValue(remoteEntry.Path, out HashSet<string>? writtenHashes) && writtenHashes.Contains(localHash))
         {
             return true;
         }
@@ -456,43 +549,136 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     private async Task SaveManifestAsync(CancellationToken ct)
     {
-        await SaveFileAsync(ManifestFileName, await DownloadFileAsync(ManifestFileName, ct), ct);
+        byte[] manifestBytes = await DownloadFileAsync(ManifestFileName, ct);
+        await SaveFileAsync(ManifestFileName, manifestBytes, ct);
+        await PruneUpdaterWritesAsync(manifestBytes, ct);
+    }
 
-        // The saved manifest now vouches for every file this updater wrote.
+    /// <summary>
+    /// After a manifest is saved, every listed file has converged or is kept as a local edit, so its journal entry
+    /// is dropped. An unlisted file still holding journaled bytes keeps its entry: if a later manifest lists that
+    /// path again, those bytes must still be recognised as the updater's own.
+    /// </summary>
+    private async Task PruneUpdaterWritesAsync(byte[] savedManifestBytes, CancellationToken ct)
+    {
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
-        if (File.Exists(journalPath))
+        if (!File.Exists(journalPath))
+        {
+            return;
+        }
+
+        CatalogManifest? saved;
+        try
+        {
+            using StreamReader reader = new(new MemoryStream(savedManifestBytes));
+            saved = _yamlDeserializer.Deserialize<CatalogManifest>(await reader.ReadToEndAsync(ct));
+        }
+        catch (YamlDotNet.Core.YamlException ex)
+        {
+            // Without a readable manifest nothing can be proven converged, so keep the whole journal.
+            _logger.LogWarning(ex, "[CatalogUpdate] Keeping the update journal: the saved manifest could not be parsed");
+            return;
+        }
+
+        HashSet<string> listedPaths = new(
+            saved?.Files.Values.Select(entry => entry.Path) ?? [], StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> retained = new(StringComparer.Ordinal);
+        foreach ((string path, HashSet<string> hashes) in await ReadUpdaterWritesAsync())
+        {
+            string localPath = Path.Join(_seedDataPath, path);
+            if (listedPaths.Contains(path) || !File.Exists(localPath))
+            {
+                continue;
+            }
+
+            if (hashes.Contains(ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath, ct))))
+            {
+                retained[path] = hashes;
+            }
+        }
+
+        if (retained.Count > 0)
+        {
+            await WriteUpdaterWritesAsync(retained, ct);
+        }
+        else
         {
             File.Delete(journalPath);
         }
     }
 
-    private async Task<Dictionary<string, string>> ReadUpdaterWritesAsync()
+    private async Task<Dictionary<string, HashSet<string>>> ReadUpdaterWritesAsync()
     {
+        Dictionary<string, HashSet<string>> writes = new(StringComparer.Ordinal);
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
         if (!File.Exists(journalPath))
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return writes;
         }
 
         try
         {
             await using FileStream stream = File.OpenRead(journalPath);
-            Dictionary<string, string>? writes = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream);
-            return new Dictionary<string, string>(writes ?? [], StringComparer.Ordinal);
+            Dictionary<string, JsonElement>? entries = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(stream);
+            foreach ((string path, JsonElement value) in entries ?? [])
+            {
+                // Journals written before hashes were accumulated hold a single hash string per path.
+                IEnumerable<string?> hashes = value.ValueKind == JsonValueKind.Array
+                    ? value.EnumerateArray().Select(hash => hash.GetString())
+                    : [value.GetString()];
+                writes[path] = new HashSet<string>(hashes.OfType<string>(), StringComparer.OrdinalIgnoreCase);
+            }
+
+            return writes;
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             // Without the record, interrupted-apply files are kept rather than overwritten.
             _logger.LogWarning(ex, "[CatalogUpdate] Ignoring unreadable update journal {Path}", journalPath);
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         }
     }
 
-    private async Task WriteUpdaterWritesAsync(Dictionary<string, string> writes, CancellationToken ct)
+    private async Task WriteUpdaterWritesAsync(Dictionary<string, HashSet<string>> writes, CancellationToken ct)
     {
         Directory.CreateDirectory(_seedDataPath);
         await WriteAtomicallyAsync(
             Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.SerializeToUtf8Bytes(writes), ct);
+    }
+
+    /// <summary>
+    /// Adds a change for every listed file that still holds bytes this updater journaled but differs from the
+    /// published content, even when its manifest entry did not change. Clearing the journal without rewriting
+    /// such a file would turn the updater's own bytes into an apparent local edit (VSQ-4350-11).
+    /// </summary>
+    private async Task AddJournaledDivergenceAsync(
+        List<CatalogFileChange> changes, CatalogManifest remoteManifest, Dictionary<string, HashSet<string>> updaterWrites)
+    {
+        if (updaterWrites.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> changedKeys = new(changes.Select(change => change.FileName), StringComparer.Ordinal);
+        foreach ((string key, CatalogFileEntry entry) in remoteManifest.Files)
+        {
+            if (changedKeys.Contains(key) || !updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
+            {
+                continue;
+            }
+
+            string localPath = Path.Join(_seedDataPath, entry.Path);
+            if (!File.Exists(localPath))
+            {
+                continue;
+            }
+
+            string localHash = ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath));
+            if (writtenHashes.Contains(localHash) && !string.Equals(localHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                changes.Add(new CatalogFileChange { FileName = key, Category = GetCategoryName(key), ChangeType = "Modified" });
+            }
+        }
     }
 
     private async Task<byte[]> DownloadFileAsync(string relativePath, CancellationToken ct)
