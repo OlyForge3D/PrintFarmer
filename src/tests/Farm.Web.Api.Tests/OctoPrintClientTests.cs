@@ -234,7 +234,10 @@ public class OctoPrintClientTests
         async Task<T> TimeoutAsync<T>()
         {
             calls++;
-            await caller.CancelAsync();
+            // Synchronous on purpose: CancelAsync runs the breaker's linked-token callbacks on the thread pool, so
+            // under CI load the read could stall past StatusTestWait. Inline callbacks keep the read pool-independent.
+            caller.Cancel();
+            await Task.CompletedTask;
             var timeout = new TimeoutException("OctoPrint request timed out");
             throw wrapped ? new TaskCanceledException("timed out", timeout) : timeout;
         }
