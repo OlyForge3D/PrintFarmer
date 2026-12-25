@@ -295,19 +295,31 @@ test.describe('Slicer profile management', () => {
         expect(['AlreadyImported', 'IncompatibleWithModel', 'DuplicateInRequest'], `Filament "${filamentProfileName}" outcome`)
           .toContain(entry.outcome);
       }
-      const expectedMachineOutcome = machineAlreadyImported
-        ? 'AlreadyImported'
+      // An unscoped same-name row is linked only when its settings match the worker profile;
+      // otherwise the importer reports a conflict and leaves the row untouched.
+      const expectedMachineOutcomes = machineAlreadyImported
+        ? ['AlreadyImported']
         : !managedProfileExists
-          ? 'Created'
-          : existingOwnerModelId === null ? 'LinkedToModel' : 'OwnedByOtherModel';
-      expect(decisiveOutcomes('machine', machineProfileName), `Machine "${machineProfileName}" import outcome`)
-        .toEqual([expectedMachineOutcome]);
+          ? ['Created']
+          : existingOwnerModelId === null
+            ? ['LinkedToModel', 'ConflictsWithExistingProfile']
+            : ['OwnedByOtherModel', 'ConflictsWithExistingProfile'];
+      const machineOutcomes = decisiveOutcomes('machine', machineProfileName);
+      expect(machineOutcomes, `Machine "${machineProfileName}" must report one decisive outcome`).toHaveLength(1);
+      const [machineOutcome] = machineOutcomes;
+      expect(expectedMachineOutcomes, `Machine "${machineProfileName}" import outcome`).toContain(machineOutcome);
       if (machineAlreadyImported) {
         expect(importedMachineCount, `Already-linked profile "${machineProfileName}" must be skipped`)
           .toBe(0);
       } else if (!managedProfileExists) {
         expect(importedMachineCount, `New profile "${machineProfileName}" must be imported`)
           .toBe(1);
+      } else if (machineOutcome === 'ConflictsWithExistingProfile') {
+        expect(importedMachineCount, `Conflicting profile "${machineProfileName}" must be skipped`)
+          .toBe(0);
+        const ownerAfterConflict = await getMachineProfileOwnerModelId(page, managedMachineProfiles[0].id);
+        expect(ownerAfterConflict, `Conflicting profile "${machineProfileName}" must keep its model link`)
+          .toBe(existingOwnerModelId);
       } else if (existingOwnerModelId === null) {
         expect(importedMachineCount, `Unscoped profile "${machineProfileName}" must be linked to this model`)
           .toBe(1);
