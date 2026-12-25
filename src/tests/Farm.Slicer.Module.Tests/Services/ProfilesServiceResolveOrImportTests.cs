@@ -342,6 +342,9 @@ public class ProfilesServiceResolveOrImportTests
         _ = machineRepo
             .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(existing);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(existing.Id, existing.Hash, modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
 
@@ -431,13 +434,81 @@ public class ProfilesServiceResolveOrImportTests
         _ = machineRepo
             .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stored);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(stored.Id, stored.Hash, modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
 
         Assert.Equal(1, result.MachineProfilesImported);
         Assert.Equal(SelectiveProfileImportOutcome.LinkedToModel, Assert.Single(result.Outcomes).Outcome);
-        Assert.Equal(modelId, stored.PrinterModelId);
-        machineRepo.Verify(r => r.UpdateAsync(stored, It.IsAny<CancellationToken>()), Times.Once);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(stored.Id, stored.Hash, modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// Issue #4377: when a concurrent import links the row first, the conditional link reports no
+    /// change and the re-read classification wins; the stale snapshot is never written back.
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_LinkLostToConcurrentImport_ReportsCommittedOwner()
+    {
+        Guid modelId = Guid.NewGuid();
+        Guid profileId = Guid.NewGuid();
+        MachineProfile unlinked = new() { Id = profileId, Name = ModelName, IsSystem = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        MachineProfile linkedElsewhere = new() { Id = profileId, Name = ModelName, IsSystem = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h", PrinterModelId = Guid.NewGuid() };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .SetupSequence(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(unlinked)
+            .ReturnsAsync(linkedElsewhere);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(profileId, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+
+        Assert.Null(result.Error);
+        Assert.Equal(0, result.MachineProfilesImported);
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(SelectiveProfileImportOutcome.OwnedByOtherModel, outcome.Outcome);
+        Assert.False(outcome.Imported);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+        machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// Issue #4377: a row that keeps changing under the conditional link is reported as a conflict
+    /// after the bounded retry rather than inserted as a duplicate or overwritten.
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_LinkRepeatedlyLost_ReportsConflictWithoutWriting()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile unlinked = new() { Id = Guid.NewGuid(), Name = ModelName, IsSystem = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(unlinked);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(unlinked.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
+
+        SelectiveProfileImportOutcomeDto outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(SelectiveProfileImportOutcome.ConflictsWithExistingProfile, outcome.Outcome);
+        Assert.False(outcome.Imported);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+        machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
         machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -485,6 +556,9 @@ public class ProfilesServiceResolveOrImportTests
         Assert.Equal(SelectiveProfileImportOutcome.ConflictsWithExistingProfile, outcome.Outcome);
         Assert.False(outcome.Imported);
         Assert.Null(stored.PrinterModelId);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
         machineRepo.Verify(r => r.UpdateAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
         machineRepo.Verify(r => r.AddAsync(It.IsAny<MachineProfile>(), It.IsAny<CancellationToken>()), Times.Never);
     }
