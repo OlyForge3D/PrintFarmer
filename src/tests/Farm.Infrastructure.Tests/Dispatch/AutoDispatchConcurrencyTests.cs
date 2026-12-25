@@ -432,6 +432,125 @@ public class AutoDispatchConcurrencyTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Regression for #4398. A selector snapshots queued jobs before checking in-process
+    /// claims. If another printer's cycle commits its job and releases the claim between
+    /// those two steps, the selector must not pick that job again.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Dispatch")]
+    [Trait("Phase", "2")]
+    public async Task ClaimReleasedAfterSnapshot_SecondPrinterDoesNotReselectDispatchedJob()
+    {
+        SeedSettings(enabled: true, mode: AutoDispatchMode.Auto, idleThresholdSeconds: 0, maxConcurrentDispatches: 5);
+        Guid printerA = SeedPrinter("PA", 30);
+        Guid printerB = SeedPrinter("PB", 31);
+        Guid j1 = SeedQueuedJob("Job-1", priority: 0, queuePosition: 1);
+        Guid j2 = SeedQueuedJob("Job-2", priority: 0, queuePosition: 2);
+        Guid blocker = SeedQueuedJob("Blocker", priority: 0, queuePosition: 1);
+
+        DateTime queuedAt = DateTime.UtcNow;
+        _db.PrintJobs.Single(job => job.Id == j1).QueuedAt = queuedAt.AddMinutes(-2);
+        _db.PrintJobs.Single(job => job.Id == j2).QueuedAt = queuedAt.AddMinutes(-1);
+        _db.PrintJobs.Single(job => job.Id == blocker).AssignedPrinterId = printerB;
+        foreach (Guid printerId in new[] { printerA, printerB })
+        {
+            Printer printer = _db.Printers.Single(value => value.Id == printerId);
+            printer.AutoDispatchEnabled = true;
+            printer.DispatchState = new PrinterDispatchState
+            {
+                PrinterId = printerId,
+                AutoDispatchState = AutoDispatchState.Ready,
+            };
+        }
+
+        _db.SaveChanges();
+
+        DispatchScore scoreA = new(printerA, "PA", 80.0, new Dictionary<string, FactorScore>(), false, []);
+        DispatchScore scoreB = new(printerB, "PB", 75.0, new Dictionary<string, FactorScore>(), false, []);
+        var aInDispatch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bSnapshotTaken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? cycleA = null;
+
+        async Task<DispatchScore?> HoldSelectorBAfterSnapshotAsync()
+        {
+            bSnapshotTaken.TrySetResult();
+
+            // Give printer A's cycle time to commit and release its claim. Before the #4398 fix
+            // the release completes here and B then reselects Job-1. With the fix the release
+            // waits for B's selection, so this bound only controls how quickly the test runs,
+            // not its outcome.
+#pragma warning disable VSTHRD003 // The test owns cycleA and only observes its completion.
+            await Task.WhenAny(cycleA!, Task.Delay(TimeSpan.FromSeconds(2)));
+#pragma warning restore VSTHRD003
+            return null;
+        }
+
+        var scorerMock = new Mock<IDispatchScorer>();
+        scorerMock
+            .Setup(s => s.ScorePrinterForJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns((Guid jobId, Guid printerId, CancellationToken _) =>
+            {
+                if (jobId == blocker && printerId == printerB)
+                {
+                    return HoldSelectorBAfterSnapshotAsync();
+                }
+
+                DispatchScore? score = printerId == printerA
+                    ? (jobId == j1 ? scoreA : null)
+                    : scoreB;
+                return Task.FromResult(score);
+            });
+
+        var dispatchMock = new Mock<IJobDispatchService>();
+        dispatchMock
+            .Setup(d => d.DispatchAutoJobAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<DispatchScore>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid jobId, Guid printerId, DispatchScore _, long _, long _, CancellationToken _) =>
+            {
+                if (printerId == printerA)
+                {
+                    aInDispatch.TrySetResult();
+#pragma warning disable VSTHRD003 // The test controls this gate.
+                    await releaseA.Task;
+#pragma warning restore VSTHRD003
+                }
+
+                lock (_dispatchLock)
+                {
+                    _dispatchedPairs.Add((jobId, printerId));
+                    PrintJob job = _db.PrintJobs.Single(value => value.Id == jobId);
+                    job.AssignedPrinterId = printerId;
+                    job.Status = PrintJobStatus.Starting;
+                    _db.SaveChanges();
+                }
+
+                return new QueuedPrintJobDto();
+            });
+
+        await using ServiceProvider provider = BuildServiceProvider(scorerMock, dispatchMock);
+        IServiceScopeFactory scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+        using CancellationTokenSource shutdown = new();
+        using AutoDispatchBackgroundService svc = new(
+            _trigger,
+            scopeFactory,
+            _concurrencyCoordinator,
+            _hubMock.Object,
+            NullLogger<AutoDispatchBackgroundService>.Instance);
+
+        cycleA = svc.ProcessPrinterIdleAsync(printerA, skipIdleThreshold: true, shutdown.Token);
+        await aInDispatch.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Task cycleB = svc.ProcessPrinterIdleAsync(printerB, skipIdleThreshold: true, shutdown.Token);
+        await bSnapshotTaken.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        releaseA.TrySetResult();
+        await Task.WhenAll(cycleA, cycleB).WaitAsync(TimeSpan.FromSeconds(30));
+
+        lock (_dispatchLock)
+        {
+            _dispatchedPairs.Should().BeEquivalentTo([(j1, printerA), (j2, printerB)]);
+        }
+    }
+
     [Fact]
     [Trait("Category", "Dispatch")]
     [Trait("Phase", "2")]

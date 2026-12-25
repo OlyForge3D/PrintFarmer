@@ -15,8 +15,8 @@ ARG GIT_SHA
 ENV VITE_GIT_SHA=${GIT_SHA}
 WORKDIR /app
 
-# Copy package files first for better caching
-COPY src/Web/ReactApp/package*.json ./
+# Copy package files (and .npmrc, which sets legacy-peer-deps) first for better caching
+COPY src/Web/ReactApp/package*.json src/Web/ReactApp/.npmrc ./
 RUN npm install --silent
 
 # Copy React source code
@@ -25,41 +25,49 @@ COPY src/Web/ReactApp/ ./
 # Build React application for production
 RUN npm run build
 
-# Stage 2: Build .NET API
+# Stage 2a: Restore manifest - project files and MSBuild props/targets only.
+# Pruning by filename keeps every transitively referenced project and the
+# Directory.Build.* files that define package versions, so restore never runs
+# against a partial project graph (same pattern as Dockerfile.multistage).
+FROM mcr.microsoft.com/dotnet/sdk:${SDK_TAG} AS restore-manifest
+WORKDIR /manifest
+COPY src/ ./src/
+RUN find ./src -type f \
+      ! -name '*.csproj' \
+      ! -name '*.sln' \
+      ! -name 'Directory.Build.props' \
+      ! -name 'Directory.Build.targets' \
+      ! -name 'Directory.Packages.props' \
+      -delete
+
+# Stage 2b: Build .NET API
 FROM mcr.microsoft.com/dotnet/sdk:${SDK_TAG} AS dotnet-build
 ARG GIT_SHA
-WORKDIR /src
+WORKDIR /
 
-# Copy project files for dependency restoration
-COPY src/infra/*.csproj ./infra/
-COPY src/import/*.csproj ./import/
-COPY src/modules/Farm.Modules.Abstractions/*.csproj ./modules/Farm.Modules.Abstractions/
-COPY src/modules/Farm.Modules.SmartPlug/*.csproj ./modules/Farm.Modules.SmartPlug/
-COPY src/modules/Farm.Modules.PrintQueue/*.csproj ./modules/Farm.Modules.PrintQueue/
-COPY src/modules/Farm.Modules.Maintenance/*.csproj ./modules/Farm.Modules.Maintenance/
-COPY src/modules/Farm.Modules.Gcode/*.csproj ./modules/Farm.Modules.Gcode/
-COPY src/modules/Farm.Modules.Identity/*.csproj ./modules/Farm.Modules.Identity/
-COPY src/modules/Farm.Modules.Inventory/*.csproj ./modules/Farm.Modules.Inventory/
-COPY src/modules/Farm.Modules.Administration/*.csproj ./modules/Farm.Modules.Administration/
-COPY src/api/*.csproj ./api/
+# Root files keep the repository layout: src/Directory.Build.props imports the
+# root props (shared package versions), which reads VERSION and finds
+# sixlabors.lic next to itself; ../../proto from /src/api resolves to /proto.
 COPY Directory.Build.props ./
-# Six Labors license, passed explicitly to publish below (the root props is
-# shadowed by src/Directory.Build.props in this layout).
-COPY sixlabors.lic /sixlabors.lic
+COPY sixlabors.lic ./
 COPY global.json ./
+COPY VERSION ./
+COPY proto ./proto
+COPY --from=restore-manifest /manifest/src/ ./src/
+
+WORKDIR /src
 
 # Restore dependencies
 RUN dotnet --version && dotnet restore ./api/Farm.Web.Api.csproj
 
-# Copy source code
-COPY src/ ./
+# Copy source code (absolute destination overwrites the pruned manifest tree)
+COPY src/ /src/
 
 # Publish the API
 RUN dotnet publish ./api/Farm.Web.Api.csproj \
     -c Release \
     -o /app/publish \
     -p:GitCommitSha=${GIT_SHA} \
-    -p:SixLaborsLicenseFile=/sixlabors.lic \
     --no-restore \
     --verbosity minimal
 

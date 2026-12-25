@@ -5,12 +5,29 @@ ARG SOURCE_ARCHIVE_URL=""
 ARG SBOM_URL=""
 ARG SDK_TAG
 
+FROM mcr.microsoft.com/dotnet/sdk:${SDK_TAG} AS restore-manifest
+WORKDIR /manifest
+COPY src/ ./src/
+# Keep only project files and MSBuild props/targets (which define package
+# versions), so the restore layer below sees the full project graph and is
+# cached until a manifest changes (same pattern as Dockerfile.multistage).
+RUN find ./src -type f \
+      ! -name '*.csproj' \
+      ! -name '*.sln' \
+      ! -name 'Directory.Build.props' \
+      ! -name 'Directory.Build.targets' \
+      ! -name 'Directory.Packages.props' \
+      -delete
+
 FROM mcr.microsoft.com/dotnet/sdk:${SDK_TAG} AS build
 WORKDIR /src
 COPY global.json ./
 RUN dotnet --version
 
-COPY ["src/printer-discovery/PrinterDiscoveryService.csproj", "src/printer-discovery/"]
+# The root props imported by src/Directory.Build.props defines the shared
+# package-version properties and reads VERSION, so both precede the restore.
+COPY Directory.Build.props VERSION ./
+COPY --from=restore-manifest /manifest/src/ ./src/
 
 RUN dotnet restore "src/printer-discovery/PrinterDiscoveryService.csproj"
 
