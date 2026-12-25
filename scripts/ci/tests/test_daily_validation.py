@@ -516,43 +516,72 @@ class LifecycleTests(unittest.TestCase):
             foreign.terminate()
             foreign.wait(timeout=5)
 
+    def session_member(self, token, code="import time;time.sleep(60)", ready=lambda fields: True):
+        member = subprocess.Popen([sys.executable, "-c", code],
+                                  env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
+        self.addCleanup(member.wait, timeout=5)
+        self.addCleanup(member.kill)
+        stat = Path(f"/proc/{member.pid}/stat")
+        deadline = time.monotonic() + 10
+        while not ready(stat.read_bytes().rsplit(b")", 1)[1].split()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        prefix, fields = stat.read_bytes().rsplit(b")", 1)
+        fields = fields.split()
+        self.assertTrue(ready(fields), "Session member did not reach the expected state")
+        return member, stat, prefix, fields
+
     def test_exiting_session_member_waits_but_live_uninspectable_member_blocks(self):
         token = "exiting-member-token"
-        member = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"],
-                                  env=dict(os.environ, PF_DAILY_PROCESS_TOKEN=token), start_new_session=True)
-        try:
-            stat = Path(f"/proc/{member.pid}/stat")
-            prefix, fields = stat.read_text().rsplit(")", 1)
-            fields = fields.split()
-            record = {"token": token, "pid": member.pid, "startTicks": fields[19]}
-            pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
-            exiting_stat = f"{prefix}) {' '.join(fields[:6] + [str(int(fields[6]) | pf_exiting)] + fields[7:])}\n"
-            read_text, read_bytes = Path.read_text, Path.read_bytes
+        # comm holds ')', spaces and invalid UTF-8 so stat parsing must split on the last ')' as bytes.
+        comm = b"pf) R 1 \xff"
+        code = f"import pathlib,time;pathlib.Path('/proc/self/comm').write_bytes({comm!r});time.sleep(60)"
+        member, stat, prefix, fields = self.session_member(
+            token, code, lambda fields: Path(f"/proc/{fields[3].decode()}/comm").read_bytes() == comm + b"\n")
+        record = {"token": token, "pid": member.pid, "startTicks": fields[19].decode()}
+        pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+        exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
+                                                  fields[7:]) + b"\n"
+        read_bytes = Path.read_bytes
 
-            def proc(environ, dying):
-                def text(path, *args, **kwargs):
-                    return exiting_stat if dying and path == stat else read_text(path, *args, **kwargs)
+        def proc(environ, dying):
+            def data(path):
+                if dying and path == stat:
+                    return exiting_stat
+                if path != stat.with_name("environ"):
+                    return read_bytes(path)
+                if environ is None:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return environ
+            return patch.object(Path, "read_bytes", data)
 
-                def data(path):
-                    if path != stat.with_name("environ"):
-                        return read_bytes(path)
-                    if environ is None:
-                        raise PermissionError(13, "Permission denied", str(path))
-                    return environ
-                return patch.multiple(Path, read_text=text, read_bytes=data)
+        # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
+        for environ in (None, b""):
+            with proc(environ, dying=True):
+                self.assertIn(member.pid, daily.owned_processes(record))
+        with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
+            daily.owned_processes(record)
+        with proc(b"", dying=False), self.assertRaisesRegex(daily.Blocked, "lost its ownership token"):
+            daily.owned_processes(record)
+        self.assertEqual(daily.owned_processes(record), [member.pid])
+        self.assertFalse(daily.exiting(stat.parent))
+        self.assertTrue(daily.exiting(Path(self.temp.name) / "vanished"), "A vanished task has exited")
 
-            # Past exit_mm(), environ is root-owned (EACCES) or reads empty while stat still shows R.
-            for environ in (None, b""):
-                with proc(environ, dying=True):
-                    self.assertIn(member.pid, daily.owned_processes(record))
-            with proc(None, dying=False), self.assertRaisesRegex(daily.Blocked, "Cannot inspect"):
-                daily.owned_processes(record)
-            with proc(b"", dying=False), self.assertRaisesRegex(daily.Blocked, "lost its ownership token"):
-                daily.owned_processes(record)
-            self.assertEqual(daily.owned_processes(record), [member.pid])
-        finally:
-            member.kill()
-            member.wait(timeout=5)
+    def test_zombie_leader_with_live_thread_is_still_owned_and_terminated(self):
+        token = "zombie-leader-token"
+        # The leader thread exits while another thread keeps running: /proc/<pid> reports Z.
+        code = ("import ctypes,threading,time;threading.Thread(target=time.sleep,args=(60,)).start();"
+                "ctypes.CDLL(None).pthread_exit(None)")
+        member, stat, _, fields = self.session_member(token, code, lambda fields: fields[0] == b"Z")
+        processes = self.run.directory / "processes"
+        processes.mkdir(exist_ok=True)
+        path = processes / f"{token}.json"
+        daily.write_json(path, {"validationId": self.run.directory.name, "token": token, "status": "running",
+                                "bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                                "pid": member.pid, "startTicks": fields[19].decode()})
+        self.assertEqual(daily.owned_processes(daily.read_json(path)), [member.pid])
+        daily.finish_process_record(path)
+        self.assertEqual(member.wait(timeout=5), -15, "Cleanup must terminate the live thread group")
+        self.assertEqual(daily.read_json(path)["status"], "complete")
 
     def test_resume_exhausted_or_interrupted_step_does_not_run(self):
         calls = []
