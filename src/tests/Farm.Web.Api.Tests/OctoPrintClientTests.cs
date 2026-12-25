@@ -188,7 +188,7 @@ public class OctoPrintClientTests
 
             // Also without the context, which would otherwise stop the held read's continuations running inline: the
             // release finishes the read on this thread before the wait below.
-            WithoutSynchronizationContext(handler.Release.TrySetResult);
+            WithoutSynchronizationContext(handler.Release.TrySetResult).Should().BeTrue();
         }
 
         PrinterStatusDto result = await read.WaitAsync(StatusTestWait);
@@ -339,6 +339,17 @@ public class OctoPrintClientTests
             return path == "/api/printer"
                 ? Json(new { state = new { text = "Operational", flags = new { operational = true, printing = false } } })
                 : Json(new { job = new { file = new { name = Healthy ? "healthy.gcode" : "stalled-before.gcode" } }, progress = new { completion = 10.0 } });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // A test that fails before releasing the held request still ends it instead of leaving the read pending.
+            if (disposing)
+            {
+                Release.TrySetCanceled();
+            }
+
+            base.Dispose(disposing);
         }
     }
 
