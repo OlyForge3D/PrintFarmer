@@ -603,6 +603,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(member.wait(timeout=5), -15, "Cleanup must terminate the live thread group")
         self.assertEqual(daily.read_json(path)["status"], "complete")
 
+    def test_marked_non_member_with_exiting_leader_is_found_through_live_thread(self):
+        token = uuid.uuid4().hex
+        code = "import threading,time;threading.Thread(target=time.sleep,args=(60,)).start();time.sleep(60)"
+        member, stat, prefix, fields = self.session_member(token, code, lambda stat, fields: fields[17] == b"2")
+        leader_task = stat.parent / "task" / str(member.pid)
+        pf_exiting = 0x4  # Linux include/linux/sched.h, independent of the harness constant
+        exiting_stat = prefix + b") " + b" ".join(fields[:6] + [str(int(fields[6]) | pf_exiting).encode()] +
+                                                  fields[7:]) + b"\n"
+        read_bytes = Path.read_bytes
+
+        def data(path):
+            # Past exit_mm() the leader still reports R, but its environ is root-owned.
+            if path in (stat, leader_task / "stat"):
+                return exiting_stat
+            if path in (stat.with_name("environ"), leader_task / "environ"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_bytes(path)
+
+        # Without a session pid the process is not a member; only its marker can make it owned.
+        with patch.object(Path, "read_bytes", data):
+            self.assertEqual(daily.owned_processes({"token": token}), [member.pid])
+
     def test_resume_exhausted_or_interrupted_step_does_not_run(self):
         calls = []
         self.run.step("prepare", lambda: calls.append(1))

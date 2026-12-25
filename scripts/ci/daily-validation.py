@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -165,14 +166,14 @@ def exiting(path):
     return fields[0] in ("Z", "X") or bool(int(fields[6]) & PF_EXITING)
 
 
-def group_ownership(path, leader, marker):
+def group_ownership(path, marker):
     """Return "marked", "unmarked", "unreadable" or "exiting" for a thread group that still has live threads.
 
-    A leader thread that exited while other threads run reports Z and its environ is unreadable, so the
-    group is inspected through its threads. A thread exiting mid-inspection never proves the group gone.
+    The leader decides unless it is exiting or vanished: a leader thread that exited while other threads
+    run reports Z and its environ is unreadable, so the group is then inspected through its threads.
+    A thread exiting mid-inspection never proves the group gone.
     """
-    tasks = [path] if leader[0] not in ("Z", "X") else (path / "task").glob("[0-9]*")
-    for task in tasks:
+    for task in itertools.chain([path], (path / "task").glob("[0-9]*")):
         try:
             environment = (task / "environ").read_bytes()
         except PermissionError:
@@ -206,7 +207,7 @@ def owned_processes(record):
             require(not member or path.stat().st_uid == os.getuid(), "Run session changed process owner")
             if path.stat().st_uid != os.getuid():
                 continue
-            ownership = group_ownership(path, details, marker)
+            ownership = group_ownership(path, marker)
             if ownership == "marked" or (member and ownership == "exiting"):
                 # An exiting member stays owned until it becomes a zombie or is reaped: keep cleanup waiting.
                 found.append(int(path.name))
