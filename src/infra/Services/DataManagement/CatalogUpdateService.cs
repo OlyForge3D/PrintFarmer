@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Farm.Infrastructure.Data;
@@ -38,6 +39,7 @@ public class CatalogUpdateService : ICatalogUpdateService
     private const string ApplyLockFileName = ".catalog-update.lock";
 
     private static readonly TimeSpan DefaultApplyLockTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaxApplyLockTimeout = TimeSpan.FromHours(1);
     private static readonly TimeSpan ApplyLockPollInterval = TimeSpan.FromMilliseconds(100);
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ApplyGates = new(StringComparer.Ordinal);
@@ -90,8 +92,8 @@ public class CatalogUpdateService : ICatalogUpdateService
                 configuration["CatalogUpdate:ApplyLockTimeoutSeconds"],
                 System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,
-                out double lockSeconds) && lockSeconds >= 0
-            ? TimeSpan.FromSeconds(lockSeconds)
+                out double lockSeconds) && double.IsFinite(lockSeconds) && lockSeconds >= 0
+            ? TimeSpan.FromSeconds(Math.Min(lockSeconds, MaxApplyLockTimeout.TotalSeconds))
             : DefaultApplyLockTimeout;
         _yamlDeserializer = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
@@ -187,9 +189,10 @@ public class CatalogUpdateService : ICatalogUpdateService
         try
         {
             FileStream? applyLock;
+            string? lockError;
             try
             {
-                applyLock = await AcquireApplyLockAsync(ct);
+                (applyLock, lockError) = await AcquireApplyLockAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -205,7 +208,8 @@ public class CatalogUpdateService : ICatalogUpdateService
             {
                 return new CatalogUpdateApplyResult
                 {
-                    Error = "Another catalog update is applying to this seed directory. Try again later.",
+                    Error = "Another catalog update is applying to this seed directory, or its lock file cannot be " +
+                        $"opened. Try again later. Last error: {lockError}",
                 };
             }
 
@@ -222,31 +226,31 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     /// <summary>
     /// Opens the seed directory's lock file exclusively, waiting up to the configured timeout for another
-    /// process's apply to finish. Returns <see langword="null"/> when the lock is still held after the wait.
+    /// process's apply to finish. Returns no lock, with the last open error, when it is still held after the wait.
     /// </summary>
-    private async Task<FileStream?> AcquireApplyLockAsync(CancellationToken ct)
+    private async Task<(FileStream? Lock, string? LastError)> AcquireApplyLockAsync(CancellationToken ct)
     {
         Directory.CreateDirectory(_seedDataPath);
         string lockPath = Path.Join(_seedDataPath, ApplyLockFileName);
-        DateTime deadline = DateTime.UtcNow + _applyLockTimeout;
+        long started = Stopwatch.GetTimestamp();
         while (true)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), null);
             }
             catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException and not PathTooLongException)
             {
                 // A sharing violation (Windows) or held flock (Unix): another apply owns the directory.
-                if (DateTime.UtcNow >= deadline)
+                if (Stopwatch.GetElapsedTime(started) >= _applyLockTimeout)
                 {
                     _logger.LogWarning(
                         ex,
                         "[CatalogUpdate] Seed directory {Path} is locked by another catalog update; giving up after {Seconds}s",
                         _seedDataPath,
                         _applyLockTimeout.TotalSeconds);
-                    return null;
+                    return (null, ex.Message);
                 }
             }
 

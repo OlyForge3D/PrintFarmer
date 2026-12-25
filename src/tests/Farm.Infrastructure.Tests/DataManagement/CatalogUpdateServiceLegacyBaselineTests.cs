@@ -515,7 +515,7 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     {
         Dictionary<string, string> responses = SetUpSingleFileUpdate();
         using RecordingHandler handler = new(responses);
-        CatalogUpdateService service = CreateService(handler, lockTimeoutSeconds: 30);
+        CatalogUpdateService service = CreateService(handler, lockTimeoutSeconds: "30");
         Dictionary<string, byte[]> before = SnapshotBytes("components/nozzles.yaml", CurrentManifestName);
         Task<CatalogUpdateApplyResult> apply;
 
@@ -542,7 +542,7 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
     {
         Dictionary<string, string> responses = SetUpSingleFileUpdate();
         using RecordingHandler handler = new(responses);
-        CatalogUpdateService service = CreateService(handler, lockTimeoutSeconds: 0.2);
+        CatalogUpdateService service = CreateService(handler, lockTimeoutSeconds: "0.2");
         Dictionary<string, byte[]> before = SnapshotBytes("components/nozzles.yaml", CurrentManifestName);
 
         CatalogUpdateApplyResult skipped;
@@ -579,6 +579,22 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         IsLockHeldByAnotherHandle().Should().BeFalse("the lock is released when the apply finishes");
     }
 
+    [Theory]
+    [InlineData("Infinity")]
+    [InlineData("1e300")]
+    [InlineData("1e11")]
+    public async Task ApplyUpdatesAsync_UnboundedLockTimeoutSetting_StillConstructsAndApplies(string lockTimeoutSeconds)
+    {
+        Dictionary<string, string> responses = SetUpSingleFileUpdate();
+        using RecordingHandler handler = new(responses);
+
+        CatalogUpdateService service = CreateService(handler, lockTimeoutSeconds);
+        CatalogUpdateApplyResult result = await service.ApplyUpdatesAsync();
+
+        result.Error.Should().BeNull();
+        result.Success.Should().BeTrue();
+    }
+
     private Dictionary<string, string> SetUpSingleFileUpdate()
     {
         WriteLocal("components/nozzles.yaml", PublishedNozzlesOld);
@@ -606,7 +622,7 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         }
     }
 
-    private CatalogUpdateService CreateService(RecordingHandler handler, double? lockTimeoutSeconds = null) =>
+    private CatalogUpdateService CreateService(RecordingHandler handler, string? lockTimeoutSeconds = null) =>
         new(_context, Mock.Of<IDataSeedService>(), CreateHttpClientFactory(handler), NullLogger<CatalogUpdateService>.Instance, CreateConfiguration(lockTimeoutSeconds));
 
     private static IHttpClientFactory CreateHttpClientFactory(RecordingHandler handler)
@@ -616,14 +632,13 @@ public sealed class CatalogUpdateServiceLegacyBaselineTests : IDisposable
         return httpClientFactory.Object;
     }
 
-    private IConfiguration CreateConfiguration(double? lockTimeoutSeconds = null) =>
+    private IConfiguration CreateConfiguration(string? lockTimeoutSeconds = null) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["SeedData:Path"] = _seedDirectory,
                 ["CatalogUpdate:GitHubBaseUrl"] = BaseUrl,
-                ["CatalogUpdate:ApplyLockTimeoutSeconds"] =
-                    lockTimeoutSeconds?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["CatalogUpdate:ApplyLockTimeoutSeconds"] = lockTimeoutSeconds,
             })
             .Build();
 
