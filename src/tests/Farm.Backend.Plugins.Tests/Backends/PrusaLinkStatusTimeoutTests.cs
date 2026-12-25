@@ -179,11 +179,17 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
         await using WebApplication app = CreateServer();
         var started = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var infoRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool infoRequestedDuringStall = false;
         int polls = 0;
 
         async Task StallAsync(CancellationToken ct)
         {
-            using var registration = ct.Register(() => disconnected.TrySetResult());
+            using var registration = ct.Register(() =>
+            {
+                infoRequestedDuringStall = infoRequested.Task.IsCompleted;
+                disconnected.TrySetResult();
+            });
             await Task.Delay(TimeSpan.FromSeconds(8), ct);
         }
 
@@ -192,11 +198,18 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             if (context.Request.Path == "/api/v1/status" && Interlocked.Increment(ref polls) == 1)
             {
                 started.SetResult(Stopwatch.GetTimestamp());
-                if (stalledPath != "/api/v1/status")
+                // The spool lookup starts with the composite, so delaying status would only
+                // shrink the metadata headroom and make the spool case timing-dependent (#4370).
+                if (stalledPath is not "/api/v1/status" and not "spool")
                 {
                     // Leave less than a full budget for optional startup metadata.
                     await Task.Delay(TimeSpan.FromMilliseconds(1200), context.RequestAborted);
                 }
+            }
+
+            if (Volatile.Read(ref polls) == 1 && context.Request.Path == "/api/v1/info")
+            {
+                infoRequested.TrySetResult();
             }
 
             if (Volatile.Read(ref polls) == 1 && context.Request.Path.Value == stalledPath)
@@ -252,7 +265,8 @@ public sealed class PrusaLinkStatusTimeoutTests(ITestOutputHelper output)
             await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
             if (stalledPath == "spool")
             {
-                printer.HasMmu.Should().BeTrue("a stalled spool lookup must not prevent startup metadata from completing");
+                // Ordering, not wall-clock headroom: metadata must not wait for the stalled lookup.
+                infoRequestedDuringStall.Should().BeTrue("a stalled spool lookup must not delay the startup metadata read");
             }
             else
             {
