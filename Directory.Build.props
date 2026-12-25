@@ -153,6 +153,20 @@
     <AssemblyMetadata Include="RepositoryUrl" Value="$(RepositoryUrl)" />
   </ItemGroup>
 
+  <!-- Single version source for each strongly versioned Microsoft package family. Central
+       Package Management is off, so project files reference these properties instead of
+       repeating literal versions. The families match the Dependabot groups in
+       .github/dependabot.yml; each family must move as one unit (CS1705 otherwise).
+       ASP.NET Core server components (SignalR, WebSockets, health checks, ...) come from the
+       Microsoft.AspNetCore.App shared framework, not from these packages. -->
+  <PropertyGroup>
+    <AspNetCorePackageVersion>10.0.16</AspNetCorePackageVersion>
+    <MicrosoftExtensionsPackageVersion>10.0.16</MicrosoftExtensionsPackageVersion>
+    <!-- Microsoft.EntityFrameworkCore.*, Microsoft.Data.Sqlite and
+         Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore. -->
+    <EntityFrameworkCorePackageVersion>10.0.16</EntityFrameworkCorePackageVersion>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="IDisposableAnalyzers" Version="4.0.8" PrivateAssets="all" />
     <PackageReference Include="Microsoft.VisualStudio.Threading" Version="18.7.23" PrivateAssets="all" />
@@ -161,7 +175,6 @@
     <!-- Global overrides for vulnerable transitive dependencies -->
     <!-- These fix high-severity vulnerabilities in dependencies used across the solution. -->
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="Microsoft.AspNetCore.WebSockets" Version="2.3.14" />
     <PackageReference Include="System.Net.WebSockets.WebSocketProtocol" Version="5.1.3" />
     <PackageReference Include="Refit" Version="15.2.0" />
     <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.14" />
