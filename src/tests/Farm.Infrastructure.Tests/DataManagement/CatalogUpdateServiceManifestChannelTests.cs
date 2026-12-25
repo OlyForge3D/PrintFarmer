@@ -1,4 +1,6 @@
 ﻿using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Dtos.DataManagement;
 using Farm.Infrastructure.Services.DataManagement;
@@ -35,15 +37,16 @@ public sealed class CatalogUpdateServiceManifestChannelTests : IDisposable
             sha256: "local-hash"
         """;
 
-    private const string RemoteCurrentManifest = """
+    private const string RemoteNozzles = "- name: Diamondback\n  nozzleType: Diamond\n";
+
+    // Apply verifies downloaded bytes against the manifest it applies, so the remote hash must be real.
+    private static readonly string RemoteCurrentManifest = $$"""
         version: "3"
         files:
           nozzles:
             path: "components/nozzles.yaml"
-            sha256: "remote-hash"
+            sha256: "{{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(RemoteNozzles)))}}"
         """;
-
-    private const string RemoteNozzles = "- name: Diamondback\n  nozzleType: Diamond\n";
 
     private readonly string _seedDirectory = Path.Join(Path.GetTempPath(), $"catalog-channel-{Guid.NewGuid():N}");
     private readonly AppDbContext _context;

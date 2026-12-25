@@ -14,6 +14,20 @@ using YamlDotNet.Serialization.NamingConventions;
 namespace Farm.Infrastructure.Services.DataManagement;
 
 /// <inheritdoc/>
+/// <remarks>
+/// Apply keeps these invariants (VSQ-4350-13, -14, -15; see src/api/Data/seed/README.md):
+/// <list type="number">
+/// <item>One remote manifest snapshot is fetched per apply; planning, download verification and the commit all use it.</item>
+/// <item>A seed file is replaced only if, re-read immediately before the atomic replace, it is absent or holds the
+/// snapshot's bytes, the baseline manifest's bytes, or bytes the journal records this updater wrote. Only downloaded
+/// bytes matching the snapshot hash are written.</item>
+/// <item>Each write is journaled, with the pending-commit marker set, before it is made.</item>
+/// <item>The journal shrinks only to hashes on disk: before the commit (obsolete hashes retired), and after the
+/// commit and version row (listed paths dropped and the marker cleared, in one write).</item>
+/// <item>The manifest is committed, with the snapshot's exact bytes, only after every listed file is converged or kept
+/// and the database reseed has succeeded whenever files were written or a commit was pending.</item>
+/// </list>
+/// </remarks>
 public class CatalogUpdateService : ICatalogUpdateService
 {
     private const string DefaultGitHubBaseUrl = "https://raw.githubusercontent.com/OlyForge3D/PrintFarmer/main/src/api/Data/seed/";
@@ -29,9 +43,12 @@ public class CatalogUpdateService : ICatalogUpdateService
     // Legacy manifest entries may point at frozen copies of earlier published content under this folder.
     private const string FrozenLegacyDirectory = "legacy/v1/";
 
-    // Hashes of files this updater wrote since the local manifest was last saved. An interrupted apply leaves
-    // the old manifest in place, so without this record its own writes would later look like local edits.
+    // Hashes of files this updater wrote since the local manifest was last committed, plus a pending-commit marker.
+    // An interrupted apply leaves the old manifest in place, so without this record its own writes would later look
+    // like local edits, and the database could stay unseeded.
     private const string UpdaterWritesFileName = ".catalog-update-writes.json";
+
+    private const int JournalFormatVersion = 2;
 
     // Held exclusively for a whole apply, so updaters in separate processes sharing one seed volume never
     // interleave their writes. The file is never deleted: unlinking a lock file lets two holders lock different
@@ -110,56 +127,48 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         try
         {
-            // Get current applied version
             CatalogVersion? current = await GetLatestAppliedVersionAsync(ct);
             result.CurrentVersion = current?.Version;
 
-            // Read local manifest
-            CatalogManifest? localManifest = (await ReadLocalManifestAsync()).Manifest;
-
-            // Fetch remote manifest from GitHub
-            CatalogManifest? remoteManifest = await FetchRemoteManifestAsync(ct);
-            if (remoteManifest == null)
+            RemoteSnapshot? snapshot = await FetchRemoteSnapshotAsync(ct);
+            if (snapshot == null)
             {
                 result.Error = "Unable to fetch remote catalog manifest. Check network connectivity.";
                 _logger.LogWarning("[CatalogUpdate] Failed to fetch remote manifest");
                 return result;
             }
 
-            result.AvailableVersion = remoteManifest.Version;
+            result.AvailableVersion = snapshot.Manifest.Version;
 
-            // Compare manifests
-            if (localManifest != null && localManifest.Version == remoteManifest.Version)
+            // Check reports exactly what Apply would act on, using the same plan.
+            LocalManifest local = await ReadLocalManifestAsync();
+            UpdateJournal journal = await ReadJournalAsync();
+            List<PlannedFile> plan = await PlanAsync(snapshot.Manifest, local.Manifest, journal);
+
+            foreach (PlannedFile file in plan.Where(file => file.Action == PlanAction.Candidate))
             {
-                // Same version — check individual file hashes for drift
-                result.ChangedFiles = CompareManifests(localManifest, remoteManifest);
-                result.UpdateAvailable = result.ChangedFiles.Count > 0;
+                result.ChangedFiles.Add(new CatalogFileChange
+                {
+                    FileName = file.Key,
+                    Category = GetCategoryName(file.Key),
+                    ChangeType = DescribeCandidate(file, local.Manifest),
+                });
             }
-            else
+
+            if (local.Manifest != null)
             {
-                // Different version or no local manifest — full comparison
-                result.UpdateAvailable = true;
-                if (localManifest != null)
+                foreach (string removedKey in local.Manifest.Files.Keys.Where(key => !snapshot.Manifest.Files.ContainsKey(key)))
                 {
-                    result.ChangedFiles = CompareManifests(localManifest, remoteManifest);
-                }
-                else
-                {
-                    // No local manifest — treat all remote files as new
-                    foreach (KeyValuePair<string, CatalogFileEntry> entry in remoteManifest.Files)
+                    result.ChangedFiles.Add(new CatalogFileChange
                     {
-                        result.ChangedFiles.Add(new CatalogFileChange
-                        {
-                            FileName = entry.Key,
-                            Category = GetCategoryName(entry.Key),
-                            ChangeType = "New"
-                        });
-                    }
+                        FileName = removedKey,
+                        Category = GetCategoryName(removedKey),
+                        ChangeType = "Removed",
+                    });
                 }
             }
 
-            await AddJournaledDivergenceAsync(result.ChangedFiles, remoteManifest, await ReadUpdaterWritesAsync());
-            result.UpdateAvailable |= result.ChangedFiles.Count > 0;
+            result.UpdateAvailable = RequiresApply(plan, journal, local, snapshot, current);
 
             _logger.LogInformation(
                 "[CatalogUpdate] Check complete. Update available: {Available}, changed files: {Count}",
@@ -261,6 +270,11 @@ public class CatalogUpdateService : ICatalogUpdateService
         }
     }
 
+    /// <summary>
+    /// Applies one remote manifest snapshot following the invariants in the class remarks: plan, write each
+    /// candidate only with fresh hash evidence, reseed, reduce the journal, commit the manifest, record the
+    /// version, and only then clear the pending-commit marker.
+    /// </summary>
     private async Task<CatalogUpdateApplyResult> ApplyUpdatesCoreAsync(CancellationToken ct)
     {
         _logger.LogInformation("[CatalogUpdate] Applying catalog updates...");
@@ -269,126 +283,108 @@ public class CatalogUpdateService : ICatalogUpdateService
 
         try
         {
-            // Get current version
             CatalogVersion? current = await GetLatestAppliedVersionAsync(ct);
             result.PreviousVersion = current?.Version;
 
-            // Read local manifest for comparison
-            LocalManifest local = await ReadLocalManifestAsync();
-            CatalogManifest? localManifest = local.Manifest;
-
-            // Fetch remote manifest
-            CatalogManifest? remoteManifest = await FetchRemoteManifestAsync(ct);
-            if (remoteManifest == null)
+            // One snapshot is planned, verified and committed. It is never refetched (VSQ-4350-14).
+            RemoteSnapshot? snapshot = await FetchRemoteSnapshotAsync(ct);
+            if (snapshot == null)
             {
                 result.Error = "Unable to fetch remote catalog manifest. Check network connectivity.";
                 return result;
             }
 
-            // Determine which files changed
-            List<CatalogFileChange> changes = localManifest != null
-                ? CompareManifests(localManifest, remoteManifest)
-                : remoteManifest.Files.Select(e => new CatalogFileChange
-                {
-                    FileName = e.Key,
-                    Category = GetCategoryName(e.Key),
-                    ChangeType = "New"
-                }).ToList();
+            CatalogManifest remote = snapshot.Manifest;
+            LocalManifest local = await ReadLocalManifestAsync();
+            UpdateJournal journal = await ReadJournalAsync();
+            bool pendingAtStart = journal.PendingCommit;
+            List<PlannedFile> plan = await PlanAsync(remote, local.Manifest, journal);
 
-            // A journaled file can hold an interrupted apply's bytes even when its manifest entry did not change
-            // (for example, the newer manifest reverted it), so it must be rewritten before the journal is cleared.
-            Dictionary<string, HashSet<string>> updaterWrites = await ReadUpdaterWritesAsync();
-            await AddJournaledDivergenceAsync(changes, remoteManifest, updaterWrites);
-
-            if (changes.Count == 0)
+            if (!RequiresApply(plan, journal, local, snapshot, current))
             {
-                if (!local.IsCurrentChannel)
-                {
-                    // Adopt the v2 manifest so later updates compare against it instead of the legacy baseline.
-                    await SaveManifestAsync(ct);
-                }
-
                 result.Success = true;
-                result.AppliedVersion = remoteManifest.Version;
-                result.AppliedAt = DateTime.UtcNow;
-                _logger.LogInformation("[CatalogUpdate] No file changes detected, but version updated");
+                result.AppliedVersion = remote.Version;
+                result.AppliedAt = current?.AppliedAt ?? DateTime.UtcNow;
+                _logger.LogInformation("[CatalogUpdate] Catalog {Version} is already applied", remote.Version);
+                return result;
             }
-            else
+
+            List<string> keptFiles = plan.Where(file => file.Action == PlanAction.Kept).Select(file => file.Entry.Path).ToList();
+            bool wroteFiles = false;
+            foreach (PlannedFile file in plan.Where(file => file.Action == PlanAction.Candidate))
             {
-                // Download changed YAML files and overwrite local copies
-                List<string> keptFiles = [];
-                foreach (CatalogFileChange change in changes)
+                byte[] content = await DownloadFileAsync(file.Entry.Path, ct);
+                string contentHash = ComputeLfNormalizedSha256(content);
+                if (!HashEquals(contentHash, file.Entry.Sha256))
                 {
-                    if (change.ChangeType == "Removed")
-                    {
-                        continue; // Don't delete local files
-                    }
-
-                    if (!remoteManifest.Files.TryGetValue(change.FileName, out CatalogFileEntry? entry))
-                    {
-                        continue;
-                    }
-
-                    // Never overwrite a file the local baseline manifest (v2, or legacy before v2 is applied)
-                    // does not vouch for. The saved v2 manifest records the published hash, not a kept
-                    // file's local bytes, so a kept edit stays protected on every later update (#4363, #4373).
-                    // Bytes this updater wrote during an interrupted apply are vouched for too (VSQ-4350-10).
-                    if (!await IsSafeToOverwriteAsync(change.FileName, entry, localManifest, updaterWrites))
-                    {
-                        _logger.LogWarning(
-                            "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
-                            entry.Path);
-                        keptFiles.Add(entry.Path);
-                        continue;
-                    }
-
-                    byte[] content = await DownloadFileAsync(entry.Path, ct);
-
-                    // Record the write before making it, so an interruption can never leave unvouched updater bytes.
-                    // Earlier hashes stay too: if this write is interrupted, the file still holds older updater bytes.
-                    if (!updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
-                    {
-                        writtenHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        updaterWrites[entry.Path] = writtenHashes;
-                    }
-
-                    writtenHashes.Add(ComputeLfNormalizedSha256(content));
-                    await WriteUpdaterWritesAsync(updaterWrites, ct);
-                    await SaveFileAsync(entry.Path, content, ct);
-                    result.UpdatedCategories.Add(change.Category);
+                    throw new InvalidDataException(
+                        $"Published content for {file.Entry.Path} does not match the catalog manifest being applied " +
+                        $"(expected {file.Entry.Sha256}, downloaded {contentHash}). The catalog may have changed during " +
+                        "the update; try again later.");
                 }
 
-                if (keptFiles.Count > 0)
+                // I2: record the bytes before writing them, so an interruption never leaves unvouched updater bytes.
+                journal.Record(file.Entry.Path, contentHash);
+                await WriteJournalAsync(journal, ct);
+
+                // I1: the file is re-read immediately before the replace (VSQ-4350-15).
+                if (await SaveSeedFileIfStillTrustedAsync(file, content, local.Manifest, journal, ct))
                 {
-                    _logger.LogWarning(
-                        "[CatalogUpdate] Kept {Count} locally modified seed file(s) unchanged: {Files}",
-                        keptFiles.Count,
-                        string.Join(", ", keptFiles));
+                    wroteFiles = true;
+                    result.UpdatedCategories.Add(GetCategoryName(file.Key));
                 }
+                else
+                {
+                    _logger.LogWarning("[CatalogUpdate] Keeping {File}: it was edited locally during the update", file.Entry.Path);
+                    keptFiles.Add(file.Entry.Path);
+                }
+            }
 
-                // Download the updated manifest itself
-                await SaveManifestAsync(ct);
+            if (keptFiles.Count > 0)
+            {
+                _logger.LogWarning(
+                    "[CatalogUpdate] Kept {Count} locally modified seed file(s) unchanged: {Files}",
+                    keptFiles.Count,
+                    string.Join(", ", keptFiles));
+            }
 
-                // Re-seed the database with updated YAML files
+            // I4.2: seeding reads fixed paths, so it must follow every updater write, including an earlier
+            // apply's that never committed (VSQ-4350-13).
+            if (wroteFiles || pendingAtStart)
+            {
                 _logger.LogInformation("[CatalogUpdate] Re-seeding database with updated catalog data...");
                 await _seedService.SeedAllAsync();
-
-                result.Success = true;
-                result.AppliedVersion = remoteManifest.Version;
-                result.AppliedAt = DateTime.UtcNow;
             }
 
-            // Record the applied version
-            string manifestHash = await ComputeLocalManifestHashAsync();
-            _context.CatalogVersions.Add(new CatalogVersion
+            // I3(a): retire obsolete hashes before the commit (VSQ-4350-13).
+            await ReduceJournalAsync(journal, remote, local.Manifest, ct);
+
+            // I4: commit exactly the snapshot that was applied.
+            if (local.CurrentChannelBytes == null || !local.CurrentChannelBytes.AsSpan().SequenceEqual(snapshot.Bytes))
             {
-                Id = Guid.NewGuid(),
-                Version = remoteManifest.Version,
-                ManifestHash = manifestHash,
-                AppliedAt = result.AppliedAt,
-                Source = "github"
-            });
-            await _context.SaveChangesAsync(ct);
+                await SaveFileAsync(ManifestFileName, snapshot.Bytes, ct);
+            }
+
+            DateTime appliedAt = DateTime.UtcNow;
+            if (!string.Equals(current?.Version, remote.Version, StringComparison.Ordinal))
+            {
+                _context.CatalogVersions.Add(new CatalogVersion
+                {
+                    Id = Guid.NewGuid(),
+                    Version = remote.Version,
+                    ManifestHash = Convert.ToHexStringLower(SHA256.HashData(snapshot.Bytes)),
+                    AppliedAt = appliedAt,
+                    Source = "github"
+                });
+                await _context.SaveChangesAsync(ct);
+            }
+
+            // I3(b): the commit now vouches for every listed path.
+            await FinishJournalAsync(journal, remote, ct);
+
+            result.Success = true;
+            result.AppliedVersion = remote.Version;
+            result.AppliedAt = appliedAt;
 
             _logger.LogInformation(
                 "[CatalogUpdate] Update applied successfully. Version: {Version}, Categories: {Categories}",
@@ -430,64 +426,98 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     private async Task<LocalManifest> ReadLocalManifestAsync()
     {
-        CatalogManifest? current = await ReadLocalManifestFileAsync(ManifestFileName);
+        (CatalogManifest? current, byte[]? currentBytes) = await ReadLocalManifestFileAsync(ManifestFileName);
         if (current != null)
         {
-            return new LocalManifest(current, IsCurrentChannel: true);
+            return new LocalManifest(current, currentBytes);
         }
 
-        CatalogManifest? legacy = await ReadLocalManifestFileAsync(LegacyManifestFileName);
+        (CatalogManifest? legacy, _) = await ReadLocalManifestFileAsync(LegacyManifestFileName);
         if (legacy != null)
         {
             _logger.LogInformation("[CatalogUpdate] Using the legacy local manifest as the comparison baseline");
         }
 
-        return new LocalManifest(legacy, IsCurrentChannel: false);
+        return new LocalManifest(legacy, CurrentChannelBytes: null);
     }
 
-    private async Task<CatalogManifest?> ReadLocalManifestFileAsync(string fileName)
+    private async Task<(CatalogManifest? Manifest, byte[]? Bytes)> ReadLocalManifestFileAsync(string fileName)
     {
         string manifestPath = Path.Join(_seedDataPath, fileName);
         if (!File.Exists(manifestPath))
         {
             _logger.LogWarning("[CatalogUpdate] Local manifest not found at {Path}", manifestPath);
-            return null;
+            return (null, null);
         }
 
         try
         {
-            string yaml = await File.ReadAllTextAsync(manifestPath);
-            return _yamlDeserializer.Deserialize<CatalogManifest>(yaml);
+            byte[] bytes = await File.ReadAllBytesAsync(manifestPath);
+            return (ParseManifest(bytes), bytes);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[CatalogUpdate] Error reading local manifest: {Message}", ex.Message);
-            return null;
+            return (null, null);
         }
     }
 
-    /// <summary>
-    /// A local file may be replaced when it is absent, already matches the remote content, still matches
-    /// the hash the local baseline manifest recorded for it, or still holds the bytes this updater last wrote
-    /// there. The baseline entry must describe the same path, or a frozen legacy copy of it: frozen copies are
-    /// byte-identical to content once published at the live path. Anything else is treated as a local edit.
-    /// </summary>
-    private async Task<bool> IsSafeToOverwriteAsync(
-        string key, CatalogFileEntry remoteEntry, CatalogManifest? baseline, Dictionary<string, HashSet<string>> updaterWrites)
+    private CatalogManifest? ParseManifest(byte[] bytes)
     {
-        string localPath = Path.Join(_seedDataPath, remoteEntry.Path);
-        if (!File.Exists(localPath))
+        using StreamReader reader = new(new MemoryStream(bytes));
+        return _yamlDeserializer.Deserialize<CatalogManifest>(reader.ReadToEnd());
+    }
+
+    /// <summary>
+    /// Plans every entry the snapshot lists: converged files match it, candidates are absent or hold trusted
+    /// bytes, and anything else is an operator edit that is kept.
+    /// </summary>
+    private async Task<List<PlannedFile>> PlanAsync(CatalogManifest remote, CatalogManifest? baseline, UpdateJournal journal)
+    {
+        List<PlannedFile> plan = [];
+        foreach ((string key, CatalogFileEntry entry) in remote.Files)
+        {
+            string? localHash = await ReadLocalHashAsync(entry.Path);
+            PlanAction action = localHash == null ? PlanAction.Candidate
+                : HashEquals(localHash, entry.Sha256) ? PlanAction.Converged
+                : IsTrusted(key, entry, localHash, baseline, journal) ? PlanAction.Candidate
+                : PlanAction.Kept;
+            plan.Add(new PlannedFile(key, entry, action, Exists: localHash != null));
+        }
+
+        return plan;
+    }
+
+    private static bool RequiresApply(
+        List<PlannedFile> plan, UpdateJournal journal, LocalManifest local, RemoteSnapshot snapshot, CatalogVersion? current) =>
+        plan.Any(file => file.Action == PlanAction.Candidate)
+        || journal.PendingCommit
+        || local.CurrentChannelBytes == null
+        || !local.CurrentChannelBytes.AsSpan().SequenceEqual(snapshot.Bytes)
+        || !string.Equals(current?.Version, snapshot.Manifest.Version, StringComparison.Ordinal);
+
+    private static string DescribeCandidate(PlannedFile file, CatalogManifest? baseline) =>
+        file.Exists
+            || (baseline != null
+                && baseline.Files.TryGetValue(file.Key, out CatalogFileEntry? baselineEntry)
+                && !HashEquals(baselineEntry.Sha256, file.Entry.Sha256))
+            ? "Modified"
+            : "New";
+
+    /// <summary>
+    /// Bytes the updater may overwrite at a listed path: the snapshot's own content, the hash the local baseline
+    /// recorded for it (at the same path, or at its frozen legacy copy, which is byte-identical to content once
+    /// published at the live path), or bytes the journal says this updater wrote there.
+    /// </summary>
+    private static bool IsTrusted(
+        string key, CatalogFileEntry remoteEntry, string localHash, CatalogManifest? baseline, UpdateJournal journal)
+    {
+        if (HashEquals(localHash, remoteEntry.Sha256))
         {
             return true;
         }
 
-        string localHash = ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath));
-        if (string.Equals(localHash, remoteEntry.Sha256, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (updaterWrites.TryGetValue(remoteEntry.Path, out HashSet<string>? writtenHashes) && writtenHashes.Contains(localHash))
+        if (journal.Writes.TryGetValue(remoteEntry.Path, out HashSet<string>? writtenHashes) && writtenHashes.Contains(localHash))
         {
             return true;
         }
@@ -496,8 +526,51 @@ public class CatalogUpdateService : ICatalogUpdateService
             && baseline.Files.TryGetValue(key, out CatalogFileEntry? baselineEntry)
             && (string.Equals(baselineEntry.Path, remoteEntry.Path, StringComparison.Ordinal)
                 || string.Equals(baselineEntry.Path, FrozenLegacyDirectory + remoteEntry.Path, StringComparison.Ordinal))
-            && string.Equals(baselineEntry.Sha256, localHash, StringComparison.OrdinalIgnoreCase);
+            && HashEquals(baselineEntry.Sha256, localHash);
     }
+
+    /// <summary>
+    /// Replaces a seed file only if, re-read after the download and the temporary write, it is still absent or
+    /// trusted. Returns <see langword="false"/> and keeps the file when it was edited in the meantime.
+    /// </summary>
+    private async Task<bool> SaveSeedFileIfStillTrustedAsync(
+        PlannedFile file, byte[] content, CatalogManifest? baseline, UpdateJournal journal, CancellationToken ct)
+    {
+        string localPath = Path.Join(_seedDataPath, file.Entry.Path);
+        string? directory = Path.GetDirectoryName(localPath);
+        if (directory != null)
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        bool replaced = await WriteAtomicallyAsync(localPath, content, ct, async () =>
+        {
+            string? currentHash = await ReadLocalHashAsync(file.Entry.Path);
+            return currentHash == null || IsTrusted(file.Key, file.Entry, currentHash, baseline, journal);
+        });
+
+        if (replaced)
+        {
+            _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", file.Entry.Path, localPath);
+        }
+
+        return replaced;
+    }
+
+    private async Task<string?> ReadLocalHashAsync(string relativePath)
+    {
+        try
+        {
+            return ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(Path.Join(_seedDataPath, relativePath)));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static bool HashEquals(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     private static string ComputeLfNormalizedSha256(byte[] bytes)
     {
@@ -515,9 +588,39 @@ public class CatalogUpdateService : ICatalogUpdateService
         return Convert.ToHexStringLower(SHA256.HashData(normalized.ToArray()));
     }
 
-    private sealed record LocalManifest(CatalogManifest? Manifest, bool IsCurrentChannel);
+    private sealed record LocalManifest(CatalogManifest? Manifest, byte[]? CurrentChannelBytes);
 
-    private async Task<CatalogManifest?> FetchRemoteManifestAsync(CancellationToken ct)
+    private sealed record RemoteSnapshot(byte[] Bytes, CatalogManifest Manifest);
+
+    private enum PlanAction
+    {
+        Converged,
+        Candidate,
+        Kept,
+    }
+
+    private sealed record PlannedFile(string Key, CatalogFileEntry Entry, PlanAction Action, bool Exists);
+
+    private sealed class UpdateJournal
+    {
+        public Dictionary<string, HashSet<string>> Writes { get; } = new(StringComparer.Ordinal);
+
+        public bool PendingCommit { get; set; }
+
+        public void Record(string path, string hash)
+        {
+            if (!Writes.TryGetValue(path, out HashSet<string>? hashes))
+            {
+                hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Writes[path] = hashes;
+            }
+
+            hashes.Add(hash);
+            PendingCommit = true;
+        }
+    }
+
+    private async Task<RemoteSnapshot?> FetchRemoteSnapshotAsync(CancellationToken ct)
     {
         try
         {
@@ -532,8 +635,9 @@ public class CatalogUpdateService : ICatalogUpdateService
                 return null;
             }
 
-            string yaml = await response.Content.ReadAsStringAsync(ct);
-            return _yamlDeserializer.Deserialize<CatalogManifest>(yaml);
+            byte[] bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            CatalogManifest? manifest = ParseManifest(bytes);
+            return manifest == null ? null : new RemoteSnapshot(bytes, manifest);
         }
         catch (HttpRequestException ex)
         {
@@ -547,138 +651,157 @@ public class CatalogUpdateService : ICatalogUpdateService
         }
     }
 
-    private async Task SaveManifestAsync(CancellationToken ct)
-    {
-        byte[] manifestBytes = await DownloadFileAsync(ManifestFileName, ct);
-        await SaveFileAsync(ManifestFileName, manifestBytes, ct);
-        await PruneUpdaterWritesAsync(manifestBytes, ct);
-    }
-
     /// <summary>
-    /// After a manifest is saved, every listed file has converged or is kept as a local edit, so its journal entry
-    /// is dropped. An unlisted file still holding journaled bytes keeps its entry: if a later manifest lists that
-    /// path again, those bytes must still be recognised as the updater's own.
+    /// I3(a), before the commit: each journal entry shrinks to the hash now on disk if that is updater or
+    /// published content, and is removed otherwise. A path the baseline listed and the snapshot drops keeps its
+    /// current hash when it still holds baseline or journaled bytes, so a later reintroduction still converges.
+    /// The pending-commit marker stays set until the commit and version row are recorded.
     /// </summary>
-    private async Task PruneUpdaterWritesAsync(byte[] savedManifestBytes, CancellationToken ct)
+    private async Task ReduceJournalAsync(UpdateJournal journal, CatalogManifest remote, CatalogManifest? baseline, CancellationToken ct)
     {
-        string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
-        if (!File.Exists(journalPath))
+        Dictionary<string, string> remoteByPath = RemoteHashesByPath(remote);
+        foreach ((string path, HashSet<string> hashes) in journal.Writes.ToList())
         {
-            return;
+            string? currentHash = await ReadLocalHashAsync(path);
+            bool updaterBytes = currentHash != null
+                && (hashes.Contains(currentHash)
+                    || (remoteByPath.TryGetValue(path, out string? remoteHash) && HashEquals(remoteHash, currentHash)));
+            if (updaterBytes)
+            {
+                journal.Writes[path] = new HashSet<string>([currentHash!], StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                journal.Writes.Remove(path);
+            }
         }
 
-        CatalogManifest? saved;
-        try
+        foreach (CatalogFileEntry baselineEntry in baseline?.Files.Values ?? Enumerable.Empty<CatalogFileEntry>())
         {
-            using StreamReader reader = new(new MemoryStream(savedManifestBytes));
-            saved = _yamlDeserializer.Deserialize<CatalogManifest>(await reader.ReadToEndAsync(ct));
-        }
-        catch (YamlDotNet.Core.YamlException ex)
-        {
-            // Without a readable manifest nothing can be proven converged, so keep the whole journal.
-            _logger.LogWarning(ex, "[CatalogUpdate] Keeping the update journal: the saved manifest could not be parsed");
-            return;
-        }
-
-        HashSet<string> listedPaths = new(
-            saved?.Files.Values.Select(entry => entry.Path) ?? [], StringComparer.Ordinal);
-        Dictionary<string, HashSet<string>> retained = new(StringComparer.Ordinal);
-        foreach ((string path, HashSet<string> hashes) in await ReadUpdaterWritesAsync())
-        {
-            string localPath = Path.Join(_seedDataPath, path);
-            if (listedPaths.Contains(path) || !File.Exists(localPath))
+            string livePath = baselineEntry.Path.StartsWith(FrozenLegacyDirectory, StringComparison.Ordinal)
+                ? baselineEntry.Path[FrozenLegacyDirectory.Length..]
+                : baselineEntry.Path;
+            if (remoteByPath.ContainsKey(livePath))
             {
                 continue;
             }
 
-            if (hashes.Contains(ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath, ct))))
+            string? currentHash = await ReadLocalHashAsync(livePath);
+            if (currentHash != null
+                && (HashEquals(currentHash, baselineEntry.Sha256)
+                    || (journal.Writes.TryGetValue(livePath, out HashSet<string>? hashes) && hashes.Contains(currentHash))))
             {
-                retained[path] = hashes;
+                journal.Writes[livePath] = new HashSet<string>([currentHash], StringComparer.OrdinalIgnoreCase);
             }
         }
 
-        if (retained.Count > 0)
+        journal.PendingCommit = true;
+        await WriteJournalAsync(journal, ct);
+    }
+
+    /// <summary>
+    /// I3(b), after the commit and version row: listed paths are vouched for by the committed manifest, unlisted
+    /// entries keep their single current hash, and the pending-commit marker is cleared in the same write.
+    /// </summary>
+    private async Task FinishJournalAsync(UpdateJournal journal, CatalogManifest remote, CancellationToken ct)
+    {
+        Dictionary<string, string> remoteByPath = RemoteHashesByPath(remote);
+        foreach (string path in journal.Writes.Keys.Where(remoteByPath.ContainsKey).ToList())
         {
-            await WriteUpdaterWritesAsync(retained, ct);
+            journal.Writes.Remove(path);
         }
-        else
+
+        journal.PendingCommit = false;
+        string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
+        if (journal.Writes.Count > 0)
+        {
+            await WriteJournalAsync(journal, ct);
+        }
+        else if (File.Exists(journalPath))
         {
             File.Delete(journalPath);
         }
     }
 
-    private async Task<Dictionary<string, HashSet<string>>> ReadUpdaterWritesAsync()
+    private static Dictionary<string, string> RemoteHashesByPath(CatalogManifest remote)
     {
-        Dictionary<string, HashSet<string>> writes = new(StringComparer.Ordinal);
+        Dictionary<string, string> byPath = new(StringComparer.Ordinal);
+        foreach (CatalogFileEntry entry in remote.Files.Values)
+        {
+            byPath.TryAdd(entry.Path, entry.Sha256);
+        }
+
+        return byPath;
+    }
+
+    private async Task<UpdateJournal> ReadJournalAsync()
+    {
+        UpdateJournal journal = new();
         string journalPath = Path.Join(_seedDataPath, UpdaterWritesFileName);
         if (!File.Exists(journalPath))
         {
-            return writes;
+            return journal;
         }
 
         try
         {
             await using FileStream stream = File.OpenRead(journalPath);
-            Dictionary<string, JsonElement>? entries = await JsonSerializer.DeserializeAsync<Dictionary<string, JsonElement>>(stream);
-            foreach ((string path, JsonElement value) in entries ?? [])
+            using JsonDocument document = await JsonDocument.ParseAsync(stream);
+            JsonElement root = document.RootElement;
+            if (root.TryGetProperty("formatVersion", out JsonElement format) && format.GetInt32() == JournalFormatVersion)
             {
-                // Journals written before hashes were accumulated hold a single hash string per path.
-                IEnumerable<string?> hashes = value.ValueKind == JsonValueKind.Array
-                    ? value.EnumerateArray().Select(hash => hash.GetString())
-                    : [value.GetString()];
-                writes[path] = new HashSet<string>(hashes.OfType<string>(), StringComparer.OrdinalIgnoreCase);
+                foreach (JsonProperty entry in root.GetProperty("writes").EnumerateObject())
+                {
+                    AddHashes(journal, entry.Name, entry.Value);
+                }
+
+                journal.PendingCommit = root.GetProperty("pendingCommit").GetBoolean();
+                return journal;
             }
 
-            return writes;
+            // Journals from before the marker existed may predate a reseed, so they are always pending.
+            foreach (JsonProperty entry in root.EnumerateObject())
+            {
+                AddHashes(journal, entry.Name, entry.Value);
+            }
+
+            journal.PendingCommit = true;
+            return journal;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException
+            or FormatException or IOException or UnauthorizedAccessException)
         {
-            // Without the record, interrupted-apply files are kept rather than overwritten.
+            // An unreadable journal grants no trust, so interrupted-apply files are kept, but it may record writes
+            // that were never seeded, so the next apply must reseed and commit.
             _logger.LogWarning(ex, "[CatalogUpdate] Ignoring unreadable update journal {Path}", journalPath);
-            return new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            return new UpdateJournal { PendingCommit = true };
         }
     }
 
-    private async Task WriteUpdaterWritesAsync(Dictionary<string, HashSet<string>> writes, CancellationToken ct)
+    private static void AddHashes(UpdateJournal journal, string path, JsonElement value)
+    {
+        IEnumerable<string?> hashes = value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray().Select(hash => hash.GetString())
+            : [value.GetString()];
+        foreach (string hash in hashes.OfType<string>())
+        {
+            journal.Record(path, hash);
+        }
+    }
+
+    private async Task WriteJournalAsync(UpdateJournal journal, CancellationToken ct)
     {
         Directory.CreateDirectory(_seedDataPath);
-        await WriteAtomicallyAsync(
-            Path.Join(_seedDataPath, UpdaterWritesFileName), JsonSerializer.SerializeToUtf8Bytes(writes), ct);
-    }
-
-    /// <summary>
-    /// Adds a change for every listed file that still holds bytes this updater journaled but differs from the
-    /// published content, even when its manifest entry did not change. Clearing the journal without rewriting
-    /// such a file would turn the updater's own bytes into an apparent local edit (VSQ-4350-11).
-    /// </summary>
-    private async Task AddJournaledDivergenceAsync(
-        List<CatalogFileChange> changes, CatalogManifest remoteManifest, Dictionary<string, HashSet<string>> updaterWrites)
-    {
-        if (updaterWrites.Count == 0)
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            return;
-        }
-
-        HashSet<string> changedKeys = new(changes.Select(change => change.FileName), StringComparer.Ordinal);
-        foreach ((string key, CatalogFileEntry entry) in remoteManifest.Files)
-        {
-            if (changedKeys.Contains(key) || !updaterWrites.TryGetValue(entry.Path, out HashSet<string>? writtenHashes))
-            {
-                continue;
-            }
-
-            string localPath = Path.Join(_seedDataPath, entry.Path);
-            if (!File.Exists(localPath))
-            {
-                continue;
-            }
-
-            string localHash = ComputeLfNormalizedSha256(await File.ReadAllBytesAsync(localPath));
-            if (writtenHashes.Contains(localHash) && !string.Equals(localHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                changes.Add(new CatalogFileChange { FileName = key, Category = GetCategoryName(key), ChangeType = "Modified" });
-            }
-        }
+            formatVersion = JournalFormatVersion,
+            pendingCommit = journal.PendingCommit,
+            writes = journal.Writes.ToDictionary(
+                entry => entry.Key,
+                entry => entry.Value.Order(StringComparer.Ordinal).ToArray(),
+                StringComparer.Ordinal),
+        });
+        await WriteAtomicallyAsync(Path.Join(_seedDataPath, UpdaterWritesFileName), json, ct);
     }
 
     private async Task<byte[]> DownloadFileAsync(string relativePath, CancellationToken ct)
@@ -706,10 +829,8 @@ public class CatalogUpdateService : ICatalogUpdateService
     private async Task SaveFileAsync(string relativePath, byte[] content, CancellationToken ct)
     {
         string localPath = Path.Join(_seedDataPath, relativePath);
-
-        // Ensure directory exists
         string? directory = Path.GetDirectoryName(localPath);
-        if (directory != null && !Directory.Exists(directory))
+        if (directory != null)
         {
             Directory.CreateDirectory(directory);
         }
@@ -720,9 +841,11 @@ public class CatalogUpdateService : ICatalogUpdateService
 
     /// <summary>
     /// Writes to a temporary file in the same directory, then replaces the target, so an interrupted write
-    /// leaves the previous complete file in place instead of a partial one.
+    /// leaves the previous complete file in place instead of a partial one. When
+    /// <paramref name="mayReplace"/> is given, it runs after the temporary file is complete and immediately before
+    /// the replace; if it returns <see langword="false"/>, the target is left untouched.
     /// </summary>
-    private async Task WriteAtomicallyAsync(string path, byte[] content, CancellationToken ct)
+    private async Task<bool> WriteAtomicallyAsync(string path, byte[] content, CancellationToken ct, Func<Task<bool>>? mayReplace = null)
     {
         string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
@@ -740,7 +863,13 @@ public class CatalogUpdateService : ICatalogUpdateService
                 await stream.FlushAsync(ct);
             }
 
+            if (mayReplace != null && !await mayReplace())
+            {
+                return false;
+            }
+
             await ReplaceFileAsync(tempPath, path);
+            return true;
         }
         finally
         {
@@ -771,73 +900,6 @@ public class CatalogUpdateService : ICatalogUpdateService
     {
         File.Move(tempPath, destinationPath, overwrite: true);
         return Task.CompletedTask;
-    }
-
-    private async Task<string> ComputeLocalManifestHashAsync()
-    {
-        string manifestPath = Path.Join(_seedDataPath, ManifestFileName);
-        if (!File.Exists(manifestPath))
-        {
-            return string.Empty;
-        }
-
-        byte[] bytes = await File.ReadAllBytesAsync(manifestPath);
-        byte[] hash = SHA256.HashData(bytes);
-        return Convert.ToHexStringLower(hash);
-    }
-
-    private List<CatalogFileChange> CompareManifests(CatalogManifest local, CatalogManifest remote)
-    {
-        List<CatalogFileChange> changes = [];
-
-        // Check for modified or new files in remote
-        foreach (KeyValuePair<string, CatalogFileEntry> remoteEntry in remote.Files)
-        {
-            if (local.Files.TryGetValue(remoteEntry.Key, out CatalogFileEntry? localEntry))
-            {
-                if (!string.Equals(localEntry.Sha256, remoteEntry.Value.Sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    changes.Add(new CatalogFileChange
-                    {
-                        FileName = remoteEntry.Key,
-                        Category = GetCategoryName(remoteEntry.Key),
-                        ChangeType = "Modified"
-                    });
-                }
-                else if (!File.Exists(Path.Join(_seedDataPath, remoteEntry.Value.Path)))
-                {
-                    // A listed file deleted locally is restored even when its published hash is unchanged (#4373).
-                    changes.Add(new CatalogFileChange
-                    {
-                        FileName = remoteEntry.Key,
-                        Category = GetCategoryName(remoteEntry.Key),
-                        ChangeType = "New"
-                    });
-                }
-            }
-            else
-            {
-                changes.Add(new CatalogFileChange
-                {
-                    FileName = remoteEntry.Key,
-                    Category = GetCategoryName(remoteEntry.Key),
-                    ChangeType = "New"
-                });
-            }
-        }
-
-        // Check for removed files (in local but not in remote)
-        foreach (KeyValuePair<string, CatalogFileEntry> localEntry in local.Files.Where(localEntry => !remote.Files.ContainsKey(localEntry.Key)))
-        {
-            changes.Add(new CatalogFileChange
-            {
-                FileName = localEntry.Key,
-                Category = GetCategoryName(localEntry.Key),
-                ChangeType = "Removed"
-            });
-        }
-
-        return changes;
     }
 
     private static string GetCategoryName(string fileName)

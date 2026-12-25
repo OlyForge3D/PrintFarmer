@@ -149,28 +149,40 @@ change is released there; until then, update checks on newer builds report that 
 manifest could not be fetched. A custom `CatalogUpdate:GitHubBaseUrl` mirror must publish
 `catalog-manifest.v2.yaml` too.
 
-A catalog update replaces a local seed file only if the file is absent, already matches the
-published content, or still matches the hash the local baseline manifest recorded for it, either
-at the same path or at its frozen `legacy/v1/<path>` copy. The baseline is the local
-`catalog-manifest.v2.yaml`. A seed directory persisted from an older app version has only
-`catalog-manifest.yaml`, so that legacy manifest is the baseline until a v2 update is applied
-there. Locally edited files and files the baseline does not list are kept, and each update saves
-the published `catalog-manifest.v2.yaml` as the new baseline. It records the published hash, not
-a kept file's local bytes, so a kept edit stays protected on every later update (issues #4363,
-#4373). To take the published version of a kept file, delete it or restore the published content;
-the next update downloads any listed file that is missing locally, even if its published hash is
-unchanged. Downloads are saved byte for byte, so they keep matching their published hashes. If an
-update is interrupted before it saves the new manifest, every version of a file it wrote is recorded in
-`.catalog-update-writes.json`. A later update still replaces a file holding any recorded version, even if
-the newer manifest reverted that file's entry, while files edited afterwards are kept. Once the manifest
-is saved, the record keeps only files the manifest no longer lists that still hold recorded bytes, so they
-are still updated if a later manifest lists them again. An update holds an
-exclusive lock on `.catalog-update.lock` in the seed directory for its whole run, so updaters in
-separate processes sharing one seed volume never interleave their writes. A second updater waits
-up to `CatalogUpdate:ApplyLockTimeoutSeconds` (default 30) and then fails without writing
-anything. The lock file is left in place; do not delete it while an update may be running. With
-no readable local manifest at all, only files that are absent or already match the published
-content are downloaded.
+A catalog update keeps these rules:
+
+- **One snapshot.** Each update fetches the remote `catalog-manifest.v2.yaml` once. It plans,
+  verifies downloads and saves the manifest against that snapshot only. A download whose hash
+  doesn't match the snapshot (the catalog moved during the update) fails the update before
+  anything is committed; try again later.
+- **What may be overwritten.** A listed seed file is replaced only if it is absent, or holds bytes
+  that match the snapshot, the local baseline manifest's hash for it (at the same path or at its
+  frozen `legacy/v1/<path>` copy), or bytes the update journal records the updater wrote. The file
+  is re-read after the download, immediately before the atomic replace, so an edit saved during
+  the update is kept. Everything else is a local edit and is kept on every later update (issues
+  #4363, #4373). Downloads are saved byte for byte. To take the published version of a kept file,
+  delete it or restore the published content; a missing listed file is always downloaded.
+- **Update journal.** Before writing, the updater records the file's hash in
+  `.catalog-update-writes.json` and marks a commit as pending. Before the manifest is saved, each
+  entry is reduced to the hash now on disk, or dropped if the file was edited, so older hashes
+  never vouch for an operator's bytes. A file the snapshot no longer lists keeps its current hash
+  there if it still holds baseline or updater bytes, so a later manifest that lists it again still
+  updates it. An unreadable journal grants no trust.
+- **When the manifest is saved.** The baseline is replaced with exactly the snapshot's bytes only
+  after every listed file matches it or is a kept edit, and after the database reseed succeeds
+  whenever files were written or a commit was pending. The catalog version is then recorded, and
+  only then is the pending marker cleared. An interrupted or failed update therefore never reports
+  success; the next update reseeds and commits even if no file needs writing. Check reports an
+  update whenever Apply would act, including a pending commit or a version-only change.
+- **One updater at a time.** An update holds an exclusive lock on `.catalog-update.lock` for its
+  whole run, so updaters in separate processes sharing one seed volume never interleave. A second
+  updater waits up to `CatalogUpdate:ApplyLockTimeoutSeconds` (default 30), then fails without
+  writing. Leave the lock file in place. The lock does not coordinate startup seeding or older app
+  versions.
+
+A seed directory persisted from an older app version has only `catalog-manifest.yaml`, so that
+legacy manifest is the baseline until a v2 update is applied there. With no readable local
+manifest at all, only absent files and files already matching the snapshot are treated as safe.
 
 ## Customization
 
