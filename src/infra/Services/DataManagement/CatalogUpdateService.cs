@@ -210,9 +210,10 @@ public class CatalogUpdateService : ICatalogUpdateService
                         continue;
                     }
 
-                    // Until a v2 manifest has been applied, only the legacy manifest (or nothing) describes the
-                    // local files, so never overwrite a file that baseline does not vouch for (issue #4363).
-                    if (!local.IsCurrentChannel && !await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
+                    // Never overwrite a file the local baseline manifest (v2, or legacy before v2 is applied)
+                    // does not vouch for. The saved v2 manifest records the published hash, not a kept
+                    // file's local bytes, so a kept edit stays protected on every later update (#4363, #4373).
+                    if (!await IsSafeToOverwriteAsync(change.FileName, entry, localManifest))
                     {
                         _logger.LogWarning(
                             "[CatalogUpdate] Keeping {File}: it differs from the published content and the local catalog baseline does not vouch for it",
@@ -228,7 +229,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 if (keptFiles.Count > 0)
                 {
                     _logger.LogWarning(
-                        "[CatalogUpdate] Kept {Count} local seed file(s) unchanged on the first v2 update: {Files}",
+                        "[CatalogUpdate] Kept {Count} locally modified seed file(s) unchanged: {Files}",
                         keptFiles.Count,
                         string.Join(", ", keptFiles));
                 }
@@ -420,7 +421,9 @@ public class CatalogUpdateService : ICatalogUpdateService
             HttpResponseMessage response = await client.GetAsync(url, ct);
             response.EnsureSuccessStatusCode();
 
-            string content = await response.Content.ReadAsStringAsync(ct);
+            // Save the published bytes unchanged: manifest hashes cover them, so re-encoding (e.g. dropping a
+            // BOM) would make an unedited file look locally modified to later updates (#4373).
+            byte[] content = await response.Content.ReadAsByteArrayAsync(ct);
             string localPath = Path.Join(_seedDataPath, relativePath);
 
             // Ensure directory exists
@@ -430,7 +433,7 @@ public class CatalogUpdateService : ICatalogUpdateService
                 Directory.CreateDirectory(directory);
             }
 
-            await File.WriteAllTextAsync(localPath, content, ct);
+            await File.WriteAllBytesAsync(localPath, content, ct);
             _logger.LogInformation("[CatalogUpdate] Saved {File} to {Path}", relativePath, localPath);
         }
         catch (Exception ex)
@@ -453,7 +456,7 @@ public class CatalogUpdateService : ICatalogUpdateService
         return Convert.ToHexStringLower(hash);
     }
 
-    private static List<CatalogFileChange> CompareManifests(CatalogManifest local, CatalogManifest remote)
+    private List<CatalogFileChange> CompareManifests(CatalogManifest local, CatalogManifest remote)
     {
         List<CatalogFileChange> changes = [];
 
@@ -469,6 +472,16 @@ public class CatalogUpdateService : ICatalogUpdateService
                         FileName = remoteEntry.Key,
                         Category = GetCategoryName(remoteEntry.Key),
                         ChangeType = "Modified"
+                    });
+                }
+                else if (!File.Exists(Path.Join(_seedDataPath, remoteEntry.Value.Path)))
+                {
+                    // A listed file deleted locally is restored even when its published hash is unchanged (#4373).
+                    changes.Add(new CatalogFileChange
+                    {
+                        FileName = remoteEntry.Key,
+                        Category = GetCategoryName(remoteEntry.Key),
+                        ChangeType = "New"
                     });
                 }
             }
