@@ -902,13 +902,12 @@ public sealed class PrusaLinkPollingService(
             PrinterInformation? info = await prusaLinkClient.GetPrinterInformationAsync(printer.BackendUrl, printer.Credential, readToken);
             return readToken.IsCancellationRequested ? (null, true) : (info, false);
         }
-        catch (Exception ex)
+        catch (Exception) when (readToken.IsCancellationRequested)
         {
-            if (readToken.IsCancellationRequested)
-            {
-                return (null, true);
-            }
-
+            return (null, true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
             _logger.LogWarning(ex, "[PrusaLinkPollingService] Failed to read printer info for {PrinterId}", printer.Id);
             return (null, false);
         }
