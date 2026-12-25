@@ -22,6 +22,23 @@ namespace Farm.Slicer.Module.Tests.HostedServices;
 
 public sealed class ProfileTaskScanBatchTests(ITestOutputHelper output)
 {
+    [Fact]
+    public async Task MachineCoverage_ForEngine_ExcludesOtherEngineProfiles()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync(2, 2);
+        Guid orcaModel = fixture.Printers[0].ModelId;
+        Guid otherEngineModel = fixture.Printers[1].ModelId;
+        fixture.Slicer.MachineProfiles.Add(new() { Id = Guid.NewGuid(), PrinterModelId = orcaModel, Name = "orca", SlicerType = SlicerType.OrcaSlicer });
+        fixture.Slicer.MachineProfiles.Add(new() { Id = Guid.NewGuid(), PrinterModelId = otherEngineModel, Name = "prusa", SlicerType = SlicerType.PrusaSlicer });
+        await fixture.Slicer.SaveChangesAsync();
+        fixture.Slicer.ChangeTracker.Clear();
+
+        HashSet<Guid> covered = await fixture.MachineProfiles.GetPrinterModelIdsWithProfilesAsync(
+            [orcaModel, otherEngineModel], SlicerType.OrcaSlicer);
+
+        Assert.Equal([orcaModel], covered);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

@@ -25,6 +25,20 @@ public class EfMachineProfileRepository(SlicerDbContext db) : IMachineProfileRep
     }
 
     /// <inheritdoc/>
+    public async Task<HashSet<Guid>> GetPrinterModelIdsWithProfilesAsync(IEnumerable<Guid> printerModelIds, SlicerType engine, CancellationToken ct = default)
+    {
+        HashSet<Guid> result = [];
+        foreach (Guid[] batch in printerModelIds.Distinct().Chunk(100))
+        {
+            result.UnionWith(await _db.MachineProfiles.AsNoTracking()
+                .Where(p => p.SlicerType == engine && p.PrinterModelId.HasValue && batch.Contains(p.PrinterModelId.Value))
+                .Select(p => p.PrinterModelId!.Value).Distinct().ToListAsync(ct));
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc/>
     public async Task<MachineProfile?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
         await _db.MachineProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
 

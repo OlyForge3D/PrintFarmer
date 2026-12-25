@@ -500,7 +500,7 @@ public class ProfilesServiceResolveOrImportTests
             .Setup(r => r.TryLinkToPrinterModelAsync(unlinked.Id, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         _ = machineRepo
-            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo);
@@ -612,7 +612,7 @@ public class ProfilesServiceResolveOrImportTests
             .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stored);
         _ = machineRepo
-            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
@@ -658,7 +658,7 @@ public class ProfilesServiceResolveOrImportTests
             .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(conflicting);
         _ = machineRepo
-            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync([modelId]);
 
         SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
@@ -829,6 +829,121 @@ public class ProfilesServiceResolveOrImportTests
             parsingServiceOverride: new ProfileParsingService());
     }
 
+    /// <summary>
+    /// VSQ-4350-08: coverage that exists only for another slicer engine cannot satisfy the
+    /// OrcaSlicer import, so the conflict is still reported.
+    /// </summary>
+    [Fact]
+    public async Task ImportSelectedProfilesForModelAsync_ConflictWithOnlyOtherEngineCoverage_ReportsError()
+    {
+        Guid modelId = Guid.NewGuid();
+        Mock<IMachineProfileRepository> machineRepo = CreateConflictingMachineRepo(CreateConflictingStoredMachine());
+        _ = machineRepo
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([modelId]);
+
+        SelectiveProfileImportResultDto result = await ImportSingleMachineAsync(modelId, machineRepo, new ProfileParsingService());
+
+        Assert.Contains("conflicts with an existing profile", result.Error);
+        machineRepo.Verify(
+            r => r.GetPrinterModelIdsWithProfilesAsync(
+                It.Is<IEnumerable<Guid>>(ids => ids.Single() == modelId), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09: a usable machine covering the model suppresses the aggregate import error, but
+    /// exact-name resolution must still refuse the specific row proven to conflict.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_ConflictingUnscopedMachineWithModelCovered_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        MachineProfile conflicting = CreateConflictingStoredMachine();
+        Mock<IMachineProfileRepository> machineRepo = CreateConflictingMachineRepo(conflicting);
+        _ = machineRepo
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([modelId]);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { conflicting });
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo);
+
+        Assert.Null(result.ProfileId);
+        Assert.Contains("not found or is not compatible", result.Error);
+        machineRepo.Verify(
+            r => r.TryLinkToPrinterModelAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<Guid>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09: a competing import that links the row to another model before this link
+    /// lands must not leak that row's id to this model.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_CompetingLinkToOtherModel_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        Guid profileId = Guid.NewGuid();
+        MachineProfile unscoped = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        MachineProfile linkedElsewhere = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h", PrinterModelId = Guid.NewGuid() };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .Setup(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { unscoped });
+        _ = machineRepo
+            .SetupSequence(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(unscoped)
+            .ReturnsAsync(linkedElsewhere);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(profileId, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo);
+
+        Assert.Null(result.ProfileId);
+        Assert.Contains("not found or is not compatible", result.Error);
+    }
+
+    /// <summary>
+    /// VSQ-4350-09: when the link succeeds but a competing writer moves the row to another model
+    /// before the re-read, the stale pre-check id is not returned.
+    /// </summary>
+    [Fact]
+    public async Task ResolveOrImportProfileForModelAsync_LinkedRowMovedBeforeReread_ReturnsNoId()
+    {
+        Guid modelId = Guid.NewGuid();
+        Guid profileId = Guid.NewGuid();
+        MachineProfile unscoped = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h" };
+        MachineProfile movedElsewhere = new() { Id = profileId, Name = ModelName, IsSystem = true, IsPublic = true, SlicerType = SlicerType.OrcaSlicer, Hash = "h", PrinterModelId = Guid.NewGuid() };
+        Mock<IMachineProfileRepository> machineRepo = new(MockBehavior.Loose);
+        _ = machineRepo
+            .SetupSequence(r => r.GetByEngineAsync(SlicerType.OrcaSlicer, true, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MachineProfile> { unscoped })
+            .ReturnsAsync(new List<MachineProfile> { movedElsewhere });
+        _ = machineRepo
+            .Setup(r => r.GetByHashAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(unscoped);
+        _ = machineRepo
+            .Setup(r => r.TryLinkToPrinterModelAsync(profileId, "h", modelId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+
+        ResolveProfileForModelResultDto result = await ResolveUnscopedMachineAsync(modelId, machineRepo);
+
+        Assert.Null(result.ProfileId);
+        Assert.Contains("not found or is not compatible", result.Error);
+    }
+
+    private static async Task<ResolveProfileForModelResultDto> ResolveUnscopedMachineAsync(Guid modelId, Mock<IMachineProfileRepository> machineRepo)
+    {
+        ProfilesService svc = CreateUnscopedMachineResolveService(modelId, machineRepo);
+        using HttpClient httpClient = CreateWorkerHttpClient(BuildWorkerProfilesResponseJson(
+            ManufacturerName, ModelName, new List<MachineProfileDto> { CreateWorkerMachineProfile() }));
+        return await svc.ResolveOrImportProfileForModelAsync(
+            httpClient, modelId, ProfileResolutionType.Machine, ModelName, ProfileViewer.Administrator, CancellationToken.None);
+    }
+
     private static MachineProfile CreateConflictingStoredMachine()
     {
         MachineProfileDto differentSettings = CreateWorkerMachineProfile();
@@ -854,7 +969,7 @@ public class ProfilesServiceResolveOrImportTests
             .Setup(r => r.GetUnownedByNameAsync(ModelName, SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(conflicting);
         _ = machineRepo
-            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.GetPrinterModelIdsWithProfilesAsync(It.IsAny<IEnumerable<Guid>>(), SlicerType.OrcaSlicer, It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         return machineRepo;
     }
