@@ -1,5 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
+import { canConfirmStarted, confirmStartedFailureText, useConfirmDispatchStarted } from '@/features/queue/hooks/useConfirmDispatchStarted';
+import { useDispatchReconciliation } from '@/features/queue/hooks/useDispatchReconciliation';
 import { apiClient, type QueueJobRevisions } from '@/services/api';
 import { manualStartDeadline, startPrinterName } from '@/services/api/manualStart';
 import type { QueuedPrintJobWithFileMetaDto } from '@/types/api';
@@ -39,6 +41,9 @@ export function ManualStartCheck({
   const [pendingText, setPendingText] = useState<string>();
   const [uncertain, setUncertain] = useState<{ printer: string; attempt: string }>();
   const claim = indeterminate && printerId && attemptId ? { printer: printerId, attempt: attemptId } : uncertain;
+  const { data: reconciliation } = useDispatchReconciliation(claim?.printer, !!claim);
+  const confirmation = useConfirmDispatchStarted(claim?.printer, claim?.attempt);
+  const offered = canConfirmStarted(reconciliation?.reconciliation, claim?.printer, claim?.attempt);
 
   useEffect(() => {
     if (indeterminate) return;
@@ -97,5 +102,17 @@ export function ManualStartCheck({
 
   return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText} centered={centered}
     onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
+    confirmStarted={claim && (offered || confirmation.failure) ? {
+      offered,
+      pending: confirmation.pending,
+      failureText: confirmation.failure && confirmStartedFailureText(confirmation.failure, name),
+      onConfirm: () => void confirmation.confirm().then(confirmed => {
+        if (!confirmed) return;
+        // The start is no longer uncertain; read the job again so the check settles as started.
+        setUncertain(undefined);
+        setCheck(value => value + 1);
+      }),
+      onCheckAgain: confirmation.checkAgain,
+    } : undefined}
     onCheck={() => { setFailed(false); setPendingText(undefined); setCheck(value => value + 1); }} />;
 }

@@ -14,6 +14,7 @@ const { api, enqueue } = vi.hoisted(() => ({
     getPrinter: vi.fn(),
     getDispatchReconciliation: vi.fn(),
     recoverDispatchClaim: vi.fn(),
+    confirmDispatchStarted: vi.fn(),
   },
   enqueue: vi.fn(),
 }));
@@ -21,6 +22,7 @@ const { api, enqueue } = vi.hoisted(() => ({
 vi.mock('@/services/api', () => ({ apiClient: api }));
 vi.mock('@/services/printJobQueueService', () => ({ printJobQueueService: { enqueue } }));
 vi.mock('@/common/hooks/useApi', () => ({
+  queryKeys: { printers: ['printers'] },
   usePrinterDetails: () => ({ data: undefined, isLoading: false, refetch: vi.fn() }),
 }));
 vi.mock('@/features/printers/components/ToolheadSpoolPicker', () => ({
@@ -181,7 +183,7 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       id: 'job-1', assignedPrinterId: 'printer-1', status: 'Printing', rowVersion: 'rv-2',
       dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
     });
-    await act(async () => { render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />); });
+    await act(async () => { render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>); });
     vi.useFakeTimers();
     try {
       fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
@@ -199,6 +201,41 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       expect(document.activeElement?.tagName).not.toBe('BUTTON');
       expect(api.getQueueJob.mock.calls).toEqual([['job-1'], ['job-1']]);
       expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(api.dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('confirms an unconfirmed start in place, then settles as started', async () => {
+    api.dispatchPrintQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    api.getQueueJob.mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Unknown', requiresReconciliation: true },
+    }).mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Printing', rowVersion: 'rv-3',
+      dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
+    });
+    api.getDispatchReconciliation.mockResolvedValue({ etag: '"state-7"', reconciliation: {
+      printerId: 'printer-1', printerName: 'Printer 1', hasIndeterminateClaim: true, jobId: 'job-1',
+      dispatchAttemptId: 'first', claimRevision: 4, recoveryPermission: true, printingMatchFileName: 'benchy.gcode',
+    } });
+    api.confirmDispatchStarted.mockResolvedValue(undefined);
+    await act(async () => { render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>); });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      const confirm = screen.getByRole('button', { name: 'It’s this print: confirm Printer 1 is printing this queued job' });
+      expect(screen.getByText('Printer 1 is printing this file.')).toBeInTheDocument();
+      await act(async () => fireEvent.click(confirm));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(screen.getByText('Print job dispatched to printer')).toBeInTheDocument();
+      expect(api.confirmDispatchStarted).toHaveBeenCalledExactlyOnceWith('printer-1', '"state-7"', expect.any(String),
+        { dispatchAttemptId: 'first', claimRevision: 4 });
       expect(api.dispatchPrintQueueJob).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

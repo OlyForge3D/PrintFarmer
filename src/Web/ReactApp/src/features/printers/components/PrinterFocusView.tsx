@@ -155,7 +155,7 @@ function FocusPage({ printer, backendCapabilities, history, onBack, onEdit, onTo
 
         <div className="pf-focus-operations pf-focus-column">
           <h2 className="pf-focus-label pf-focus-controls-label">Controls</h2>
-          <div className="pf-focus-primary" role="group" aria-label="Primary printer controls">
+          <div className="pf-focus-primary outline-none" role="group" aria-label="Primary printer controls" data-start-check-focus tabIndex={-1}>
             <DispatchRecoveryControl printerId={printer.id} printerName={printer.name} claim={claim} />
             <BedClearBanner printerId={printer.id} printerName={printer.name} printerState={printer.state}
               autoDispatchStatus={bedClearStatus} canCancelDispatch={canCancelDispatch}

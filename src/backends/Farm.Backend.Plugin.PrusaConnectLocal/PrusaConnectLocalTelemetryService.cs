@@ -493,6 +493,10 @@ public sealed class PrusaConnectLocalTelemetryService(
         {
             RawActivityState = status.RawActivityState,
             FileName = status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
+
+            // Measured at map time, after the device read stamped as the observation start, so it
+            // can only make the job look older. Queue reconciliation needs it to credit a start.
+            ActiveJobElapsedSeconds = status.ActiveJobElapsedSeconds,
         };
 
     /// <summary>Writes the cache and broadcasts; the caller must hold <see cref="_publishLock"/>.</summary>

@@ -4378,7 +4378,16 @@ export interface DispatchReconciliation {
   claimAgeSeconds?: number | null;
   escalationLevel?: string | null;
   senderSettled?: boolean | null;
+  /** The file the printer is printing when it matches this claim; offers the operator confirmation. */
+  printingMatchFileName?: string | null;
   recoveryPermission: boolean;
+}
+
+/** POST /api/dispatch/{printerId}/reconciliation/confirm-started body. */
+export interface DispatchConfirmStartedRequest {
+  dispatchAttemptId: string;
+  claimRevision: number;
+  clientReportedAtUtc?: string;
 }
 
 /** GET reconciliation resource plus the state ETag required by recover. */

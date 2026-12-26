@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Button } from '@/common/components/ui';
+import { START_CHECK_FOCUS_ATTR, focusLost } from '@/features/queue/hooks/useActionFocus';
 import { startPrinterName } from '@/services/api/manualStart';
 
 export interface StartCheckState {
@@ -11,21 +12,28 @@ export interface StartCheckState {
   held?: boolean;
 }
 
-/** Marks a stable ancestor that takes focus when a check holding focus ends. */
-const START_CHECK_FOCUS_ATTR = 'data-start-check-focus';
 
-function focusLost() {
-  const active = document.activeElement;
-  return !active || active === document.body || active.matches(':disabled');
+
+export interface ConfirmStartedControl {
+  /** The server offers the confirmation for this claim. */
+  offered: boolean;
+  pending: boolean;
+  /** Replaces the warning after a refused or failed confirmation. */
+  failureText?: string;
+  onConfirm: () => void;
+  onCheckAgain: () => void;
 }
+
 
 export function StartCheckStatus({
   printerName, failed, onCheck, compact, pendingText, poll, held, onResolve,
-  checkingText, failedText, checkLabel, centered, autoFocus, stacked,
+  checkingText, failedText, checkLabel, centered, autoFocus, stacked, confirmStarted,
 }: StartCheckState & {
   printerName: string;
   compact?: boolean;
   onResolve?: () => void;
+  /** Offered beside Resolve when the printer is printing this claim's file. */
+  confirmStarted?: ConfirmStartedControl;
   checkingText?: string;
   failedText?: string;
   checkLabel?: string;
@@ -42,7 +50,7 @@ export function StartCheckStatus({
   const actionHadFocus = useRef(false);
   const action = useCallback((node: HTMLButtonElement | null) => {
     if (!node) return;
-    return () => { actionHadFocus.current = document.activeElement === node; };
+    return () => { if (document.activeElement === node) actionHadFocus.current = true; };
   }, []);
   useEffect(() => {
     if (!poll) return;
@@ -54,11 +62,27 @@ export function StartCheckStatus({
       region.current?.querySelector('button')?.focus();
     }
   }, [actionable]);
+  // The region holds focus only while a disabled action waits for its request.
+  const parked = useRef(false);
   useLayoutEffect(() => {
+    const node = region.current;
+    const active = document.activeElement;
+    if (parked.current) {
+      const next = active === node ? node?.querySelector<HTMLElement>('button:not(:disabled)') : undefined;
+      if (active !== node || next) parked.current = false;
+      next?.focus({ preventScroll: true });
+    }
+    if (node && active instanceof HTMLElement && active !== node && node.contains(active) && active.matches(':disabled')) {
+      node.focus({ preventScroll: true });
+      parked.current = true;
+    }
     // An action withdrawn while focused, by a revoke or a newer check, leaves focus here as clicking it does.
     if (!actionHadFocus.current) return;
     actionHadFocus.current = false;
-    if (focusLost()) region.current?.focus({ preventScroll: true });
+    if (!focusLost()) return;
+    const next = node?.querySelector<HTMLElement>('button:not(:disabled)');
+    if (next) next.focus({ preventScroll: true });
+    else node?.focus({ preventScroll: true });
   });
   useLayoutEffect(() => {
     const node = region.current;
@@ -73,7 +97,10 @@ export function StartCheckStatus({
     };
   }, [autoFocus]);
 
-  const text = onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
+  const confirm = onResolve ? confirmStarted : undefined;
+  const text = confirm?.failureText ? confirm.failureText
+    : confirm?.offered ? `${name} is printing this file.`
+    : onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
     : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
   const layout = stacked ? 'flex flex-col gap-2 text-sm' : `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
     centered ? 'justify-center text-center' : ''}`;
@@ -84,9 +111,26 @@ export function StartCheckStatus({
   return (
     <div ref={region} tabIndex={-1} className={compact ? 'min-w-0' : undefined}>
       {actionable ? (
-        <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
+        <div key={confirm?.failureText ? 'refused' : 'alert'} role="alert" className={`${layout} text-pf-warning-text`}>
           {label}
+          {confirm?.failureText ? (
+            <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+              onClick={event => {
+                event.stopPropagation();
+                confirm.onCheckAgain();
+              }}
+              aria-label={`Check again for ${name}`}>Check again</Button>
+          ) : confirm?.offered && (
+            <Button ref={action} variant="primary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+              disabled={confirm.pending}
+              onClick={event => {
+                event.stopPropagation();
+                confirm.onConfirm();
+              }}
+              aria-label={`It’s this print: confirm ${name} is printing this queued job`}>{confirm.pending ? 'Confirming…' : 'It’s this print'}</Button>
+          )}
           <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+            disabled={confirm?.pending}
             onClick={event => {
               event.stopPropagation();
               if (onResolve) return onResolve();

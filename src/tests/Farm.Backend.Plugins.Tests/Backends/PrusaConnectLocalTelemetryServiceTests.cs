@@ -393,6 +393,29 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ActivePrint_PublishesElapsedSinceTheServerFirstSawIt_ForQueueReconciliation()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "PRINTING"));
+        DateTimeOffset started = DateTimeOffset.UtcNow.AddMinutes(-20);
+        _handler.Jobs = _ => Task.FromResult(Json($$"""
+            {"current":{"id":"0199e3a4-5bb5-7aac-8a2c-9c3982e6373f","device_id":"{{DeviceA}}","device_job_id":"41",
+             "path":"/usb/part.gcode","display_name":"part.gcode","state":"PRINTING","progress":37,
+             "started":"{{started:O}}"},"last":null}
+            """));
+
+        await StartAsync(FastTimings);
+
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.FileName == "part.gcode"));
+        PrinterStatusDto status = _published.First(s => s.Id == printer.Id && s.IsOnline && s.FileName == "part.gcode");
+        status.ActiveJobElapsedSeconds.Should().NotBeNull("reconciliation cannot credit an uncertain start without it");
+        DateTime estimatedStart = status.ObservationStartedAtUtc!.Value.AddSeconds(-status.ActiveJobElapsedSeconds!.Value);
+        estimatedStart.Should().BeOnOrBefore(started.UtcDateTime, "the estimate may only make the print look older")
+            .And.BeCloseTo(started.UtcDateTime, TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
     public async Task ObservationTime_IsCapturedBeforeTheDeviceRead_AndNotAdvancedByDeltas()
     {
         Printer printer = CreatePrinter(1, DeviceA);

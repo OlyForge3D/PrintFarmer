@@ -26,6 +26,7 @@ namespace Farm.Web.Api.Tests.Dispatch;
 public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
 {
     private static readonly DateTimeOffset Now = new(2026, 9, 24, 18, 0, 0, TimeSpan.Zero);
+    private const string ConfirmFileName = "usb/PUG_v4_part.gcode";
 
     private readonly SqliteConnection _keepAlive;
     private readonly string _connectionString;
@@ -675,6 +676,148 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
             .WithMessage("Dispatch recovery journal and escalation markers are append-only evidence.");
     }
 
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmStartedAsync_PrinterRunningTheClaimedFile_AdvancesToPrintingWithAudit(bool senderSettled)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled);
+        PrinterStatusDto live = Printing("PUG_v4_part.gcode");
+
+        using (JsonDocument offer = JsonDocument.Parse((await CreateRecoveryService(CreateContext(), live)
+            .GetReconciliationAsync(fixture.PrinterId, recoveryPermission: true, CancellationToken.None)).BodyJson))
+        {
+            offer.RootElement.GetProperty("printingMatchFileName").GetString().Should().Be("PUG_v4_part.gcode");
+        }
+
+        DispatchRecoveryResult result = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), live), fixture, "confirm-ok");
+
+        result.StatusCode.Should().Be(StatusCodes.Status200OK);
+        await using AppDbContext verify = CreateContext();
+        QueueDispatchAttempt attempt = await verify.QueueDispatchAttempts.SingleAsync(a => a.Id == fixture.AttemptId);
+        PrintJob job = await verify.PrintJobs.SingleAsync(j => j.Id == fixture.JobId);
+        PrinterDispatchState state = await verify.PrinterDispatchStates.SingleAsync(s => s.PrinterId == fixture.PrinterId);
+        DispatchRecoveryJournalEntry journal = await verify.DispatchRecoveryJournalEntries.SingleAsync();
+
+        attempt.Outcome.Should().Be(DispatchAttemptOutcome.Accepted);
+        attempt.RequiresReconciliation.Should().BeFalse();
+        attempt.BackendCallPhase.Should().Be(DispatchBackendCallPhase.PostAccept);
+        job.Status.Should().Be(PrintJobStatus.Printing);
+        state.ActiveDispatchAttemptId.Should().Be(fixture.AttemptId, "the print still owns the printer");
+        state.ActiveJobId.Should().Be(fixture.JobId);
+        state.PhysicalControlCommandId.Should().BeNull();
+        state.PhysicalControlRequiresReconciliation.Should().BeFalse();
+        (await verify.QueueDispatchOutbox.SingleAsync(o => o.Id == fixture.StartOutboxId)).Status
+            .Should().Be(QueueOutboxEventStatus.Published, "the start must never be replayed");
+        (await verify.BedClearCommandRecords.SingleAsync(r => r.Id == fixture.BedClearRecordId)).Status
+            .Should().Be(BedClearCommandStatus.Accepted);
+        (await verify.JobStateHistories.SingleAsync(h => h.JobId == fixture.JobId && h.ToState == nameof(PrintJobStatus.Printing)))
+            .Notes.Should().Contain("operator confirmed").And.Contain("not independently verified");
+        (await verify.QueueOperationAudits.SingleAsync(a => a.DispatchAttemptId == fixture.AttemptId)).ReasonCode
+            .Should().Be("operator_confirmed_active");
+        (await verify.QueueDispatchOutbox.AnyAsync(o => o.EventType == DispatchClaimService.EventTypeReconciliationAccepted))
+            .Should().BeTrue();
+        journal.Transition.Should().Be(DispatchRecoveryService.TransitionAccepted);
+        journal.ActorSubject.Should().Be("operator-1");
+        DispatchRecoveryService.ToAuditDto(journal).ActivePrintConfirmed.Should().BeTrue();
+        DispatchRecoveryService.ToAuditDto(journal).PhysicalCheckConfirmed.Should().BeFalse();
+    }
+
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData("other.gcode", "printing", true)]
+    [InlineData("PUG_v4_part.gcode", "idle", true)]
+    [InlineData("PUG_v4_part.gcode", "printing", false)]
+    public async Task ConfirmStartedAsync_PrinterNotRunningTheClaimedFile_RejectsAndKeepsTheClaim(
+        string fileName, string printerState, bool online)
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true);
+        PrinterStatusDto live = Printing(fileName, printerState) with { IsOnline = online };
+
+        DispatchRecoveryResult result = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), live), fixture, "confirm-no-match");
+
+        result.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        JsonError(result).Should().Be(DispatchRecoveryService.TransitionRejectedNotPrintingMatch);
+        await using AppDbContext verify = CreateContext();
+        (await verify.QueueDispatchAttempts.SingleAsync(a => a.Id == fixture.AttemptId)).Outcome
+            .Should().Be(DispatchAttemptOutcome.Unknown);
+        (await verify.PrintJobs.SingleAsync(j => j.Id == fixture.JobId)).Status.Should().Be(PrintJobStatus.Starting);
+        (await verify.DispatchRecoveryJournalEntries.SingleAsync()).Transition
+            .Should().Be(DispatchRecoveryService.TransitionRejectedNotPrintingMatch);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task ConfirmStartedAsync_StaleRevisionOrLiveSender_RejectsWithoutChange()
+    {
+        RecoveryFixture stale = await SeedIndeterminateClaimAsync(senderSettled: true);
+        DispatchRecoveryResult staleResult = await CreateRecoveryService(CreateContext(), Printing("PUG_v4_part.gcode")).ConfirmStartedAsync(
+            stale.PrinterId, "operator-1", stale.StateRevision, "confirm-stale",
+            new DispatchConfirmStartedRequest { DispatchAttemptId = stale.AttemptId, ClaimRevision = stale.AttemptRevision + 1 },
+            null, CancellationToken.None);
+        staleResult.StatusCode.Should().Be(StatusCodes.Status412PreconditionFailed);
+
+        RecoveryFixture live = await SeedIndeterminateClaimAsync(senderSettled: true, liveSenderKind: LiveSenderKind.StartProcessing);
+        DispatchRecoveryResult liveResult = await ConfirmStartedAsync(
+            CreateRecoveryService(CreateContext(), Printing("PUG_v4_part.gcode")), live, "confirm-live");
+        liveResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        JsonError(liveResult).Should().Be(DispatchRecoveryService.TransitionRejectedSenderLive);
+
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrintJobs.Where(j => j.Id == stale.JobId || j.Id == live.JobId).Select(j => j.Status).ToListAsync())
+            .Should().OnlyContain(status => status == PrintJobStatus.Starting);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task ConfirmStartedAsync_SameIdempotencyKey_ReplaysTheDecision()
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true);
+        PrinterStatusDto live = Printing("PUG_v4_part.gcode");
+
+        DispatchRecoveryResult first = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), live), fixture, "confirm-replay");
+        DispatchRecoveryResult replay = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), null), fixture, "confirm-replay");
+
+        replay.StatusCode.Should().Be(first.StatusCode).And.Be(StatusCodes.Status200OK);
+        replay.BodyJson.Should().Be(first.BodyJson);
+        await using AppDbContext verify = CreateContext();
+        (await verify.DispatchRecoveryJournalEntries.CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task ConfirmStartedAsync_NoStartBarrier_ReturnsTheSavedRevisionAsETag()
+    {
+        RecoveryFixture seeded = await SeedIndeterminateClaimAsync(senderSettled: true);
+        long stateRevision;
+        await using (AppDbContext seed = CreateContext())
+        {
+            // An unknown outcome can be recorded without a start barrier on the printer.
+            PrinterDispatchState unbarred = await seed.PrinterDispatchStates.SingleAsync(s => s.PrinterId == seeded.PrinterId);
+            unbarred.PhysicalControlCommandId = null;
+            unbarred.PhysicalControlAttemptId = null;
+            unbarred.PhysicalControlOperation = null;
+            unbarred.PhysicalControlActorSubject = null;
+            unbarred.PhysicalControlStartedAtUtc = null;
+            unbarred.PhysicalControlRequiresReconciliation = false;
+            await seed.SaveChangesAsync();
+            stateRevision = unbarred.Revision;
+        }
+        RecoveryFixture fixture = seeded with { StateRevision = stateRevision };
+        PrinterStatusDto live = Printing("PUG_v4_part.gcode");
+
+        DispatchRecoveryResult first = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), live), fixture, "confirm-unbarred");
+        DispatchRecoveryResult replay = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), null), fixture, "confirm-unbarred");
+
+        first.StatusCode.Should().Be(StatusCodes.Status200OK);
+        await using AppDbContext verify = CreateContext();
+        PrinterDispatchState saved = await verify.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == fixture.PrinterId);
+        saved.Revision.Should().Be(stateRevision + 1);
+        first.ETag.Should().Be(RevisionETag.EncodeQuoted(saved.Revision));
+        replay.ETag.Should().Be(first.ETag);
+    }
+
     [Fact]
     public void Validate_NonIncreasingThresholds_ReturnsFailure()
     {
@@ -706,6 +849,19 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
             RevisionETag.EncodeQuoted(fixture.StateRevision),
             idempotencyKey,
             request,
+            null,
+            CancellationToken.None);
+
+    private static Task<DispatchRecoveryResult> ConfirmStartedAsync(
+        DispatchRecoveryService sut,
+        RecoveryFixture fixture,
+        string idempotencyKey) =>
+        sut.ConfirmStartedAsync(
+            fixture.PrinterId,
+            "operator-1",
+            fixture.StateRevision,
+            idempotencyKey,
+            new DispatchConfirmStartedRequest { DispatchAttemptId = fixture.AttemptId, ClaimRevision = fixture.AttemptRevision },
             null,
             CancellationToken.None);
 
@@ -790,6 +946,7 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
             BackendSenderSettledAtUtc = senderSettled ? now.AddMinutes(-30) : null,
             ErrorCode = "backend_outcome_unknown",
             ErrorDetail = "response lost",
+            BackendFileName = ConfirmFileName,
             UpdatedAtUtc = now,
         });
         db.QueueDispatchOutbox.Add(new QueueDispatchOutbox
@@ -876,13 +1033,33 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
             .AddScoped<IDbOutboxSequenceAllocator, DbOutboxSequenceAllocator>()
             .BuildServiceProvider();
 
-    private DispatchRecoveryService CreateRecoveryService(AppDbContext db) =>
+    private DispatchRecoveryService CreateRecoveryService(AppDbContext db, PrinterStatusDto? liveStatus = null) =>
         new(
             db,
             new DbOutboxSequenceAllocator(),
             Options.Create(new DispatchEscalationOptions()),
             _clock,
-            NullLogger<DispatchRecoveryService>.Instance);
+            NullLogger<DispatchRecoveryService>.Instance,
+            LiveStatus(liveStatus),
+            CachedStatus(liveStatus));
+
+    private static IPrintersService LiveStatus(PrinterStatusDto? status)
+    {
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.GetStatusDtoAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => (status ?? new PrinterStatusDto(id, false, null, null)) with { Id = id });
+        return printers.Object;
+    }
+
+    private static IPrinterStatusCacheReader CachedStatus(PrinterStatusDto? status)
+    {
+        var cache = new Mock<IPrinterStatusCacheReader>();
+        cache.Setup(c => c.GetStatus(It.IsAny<Guid>())).Returns((Guid id) => status is null ? null : status with { Id = id });
+        return cache.Object;
+    }
+
+    private static PrinterStatusDto Printing(string fileName, string state = "printing") =>
+        new(Guid.Empty, true, state, 42) { FileName = fileName };
 
     private static DispatchClaimService CreateClaim(AppDbContext db) =>
         new(
@@ -1004,6 +1181,22 @@ public sealed class DispatchRecoveryControllerTests
 
         NotFoundObjectResult result = action.Should().BeOfType<NotFoundObjectResult>().Subject;
         ErrorCode(result).Should().Be("printer_not_found");
+        recovery.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ConfirmStartedAsync_OutOfScopeOrMissingHeaders_NeverReachesTheService()
+    {
+        Guid printerId = Guid.NewGuid();
+        var recovery = new Mock<IDispatchRecoveryService>(MockBehavior.Strict);
+
+        IActionResult outOfScope = await CreateController(recovery.Object, AuthorizedPrinter(printerId, canAccess: false).Object)
+            .ConfirmStartedAsync(printerId, new DispatchConfirmStartedRequest(), "key", CancellationToken.None);
+        DispatchRecoveryController inScope = CreateController(recovery.Object, AuthorizedPrinter(printerId, canAccess: true).Object);
+        IActionResult noIfMatch = await inScope.ConfirmStartedAsync(printerId, new DispatchConfirmStartedRequest(), "key", CancellationToken.None);
+
+        ErrorCode(outOfScope.Should().BeOfType<NotFoundObjectResult>().Subject).Should().Be("printer_not_found");
+        noIfMatch.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status428PreconditionRequired);
         recovery.VerifyNoOtherCalls();
     }
 

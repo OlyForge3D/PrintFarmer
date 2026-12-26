@@ -637,6 +637,23 @@ The durable read and write contract is a printer-scoped reconciliation resource:
   The attempt is `OperatorRecovered`, not backend-accepted. Completion emits no
   hardware command. Bed clearance is still required. If a new start opened
   this dialog, it targets only the older claim and never retries the new start.
+- `POST /api/dispatch/{printerId}/reconciliation/confirm-started` is the
+  inverse operator decision: the printer is running the claimed print. It takes
+  the same `If-Match`, `Idempotency-Key`, `queue:reconcile`, and printer-scope
+  fences with body `{"dispatchAttemptId":"...","claimRevision":42}`. The GET
+  resource offers it through `printingMatchFileName`, set only when the cached
+  status shows the printer online, active, and printing a file that matches the
+  attempt's persisted identity. On submit the server reads the printer status
+  again and rejects with `409 rejected_not_printing_match` unless the same match
+  holds; a live start or control sender returns `409 rejected_sender_live`.
+  An unsettled sender is not a blocker here, because the printer is already busy
+  with that file. On success the attempt is `Accepted` (`PostAccept`), the start
+  barrier clears, the job moves `Starting` → `Printing` with a history note that
+  the operator confirmed it (not independently verified), pending start commands
+  are finalized so they are never replayed, and the queue audit records
+  `operator_confirmed_active`. The journal entry uses assertion version 5
+  (`activePrintConfirmed: true` in the audit DTO). The automatic reconciler is
+  unchanged: it still credits a same-name active job only with elapsed-time proof.
 - `GET /api/dispatch/{printerId}/reconciliation/audit/{auditId}` returns the
   authorized, redacted immutable recovery-evidence record, including
   `auditId`, `printerId`, `jobId`, `dispatchAttemptId`, `claimRevision`,
