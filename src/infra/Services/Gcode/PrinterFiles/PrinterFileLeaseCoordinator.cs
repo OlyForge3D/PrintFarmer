@@ -22,6 +22,7 @@ public sealed class PrinterFileLeaseCoordinator(
 {
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromSeconds(45);
     internal const int AcquisitionAttempts = 8;
+    internal const int ReleaseAttempts = 4;
 
     // A waiting request refreshes its interactive demand only this often. Rewriting the scan state on every poll
     // would advance the revision the current holder's renewal fence compares against and cancel its lease.
@@ -448,27 +449,50 @@ public sealed class PrinterFileLeaseCoordinator(
 #pragma warning restore VSTHRD003
             try
             {
-                await using AppDbContext db = await _dbFactory.CreateDbContextAsync();
-                await using var transaction = await db.Database.BeginTransactionAsync();
-                await db.PrinterFileScanStates.Where(x => x.SourcePrinterId == PrinterId &&
-                    x.LeaseOwner == OwnerId && x.LeaseFence == Fence)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseOwner, (Guid?)null)
-                        .SetProperty(x => x.LeaseExpiresAtUtc, (DateTime?)null)
-                        .SetProperty(x => x.Revision, x => x.Revision + 1));
-                await db.PrinterFileIoSlots.Where(x => x.Id == _slotId &&
-                    x.LeaseOwner == OwnerId && x.LeaseFence == _slotFence)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseOwner, (Guid?)null)
-                        .SetProperty(x => x.LeaseExpiresAtUtc, (DateTime?)null)
-                        .SetProperty(x => x.Revision, x => x.Revision + 1));
-                await transaction.CommitAsync();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Printer file lease release failed for {PrinterId}; expiry will release ownership", PrinterId);
+                await ReleaseAsync();
             }
             finally
             {
                 _lifetime.Dispose();
+            }
+        }
+
+        // A transient conflict must not strand ownership until expiry, which would stall interactive waiters for up
+        // to the lease duration. Each attempt uses a fresh context and only clears rows this owner and fence still
+        // hold, so a retry after an ambiguous commit cannot release a successor's lease.
+        private async Task ReleaseAsync()
+        {
+            for (int attempt = 1; attempt <= ReleaseAttempts; attempt++)
+            {
+                try
+                {
+                    await using AppDbContext db = await _dbFactory.CreateDbContextAsync();
+                    await using var transaction = await db.Database.BeginTransactionAsync();
+                    await db.PrinterFileScanStates.Where(x => x.SourcePrinterId == PrinterId &&
+                        x.LeaseOwner == OwnerId && x.LeaseFence == Fence)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseOwner, (Guid?)null)
+                            .SetProperty(x => x.LeaseExpiresAtUtc, (DateTime?)null)
+                            .SetProperty(x => x.Revision, x => x.Revision + 1));
+                    await db.PrinterFileIoSlots.Where(x => x.Id == _slotId &&
+                        x.LeaseOwner == OwnerId && x.LeaseFence == _slotFence)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.LeaseOwner, (Guid?)null)
+                            .SetProperty(x => x.LeaseExpiresAtUtc, (DateTime?)null)
+                            .SetProperty(x => x.Revision, x => x.Revision + 1));
+                    await transaction.CommitAsync();
+                    return;
+                }
+                catch (Exception ex) when (attempt < ReleaseAttempts && IsAcquisitionConflict(ex))
+                {
+                    _logger.LogDebug(ex, "Printer file lease release raced for {PrinterId}; attempt {Attempt}", PrinterId, attempt);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Printer file lease release failed for {PrinterId}; expiry will release ownership", PrinterId);
+                    return;
+                }
+
+                int backoffMs = Math.Min(25 << (attempt - 1), 250) + RandomNumberGenerator.GetInt32(25, 100);
+                await Task.Delay(TimeSpan.FromMilliseconds(backoffMs));
             }
         }
     }
