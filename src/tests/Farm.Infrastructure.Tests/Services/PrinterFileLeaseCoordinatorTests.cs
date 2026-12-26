@@ -661,11 +661,14 @@ public sealed class PrinterFileLeaseCoordinatorTests
 
     private sealed class Fixture : IAsyncDisposable
     {
-        private readonly SqliteConnection _connection;
+        private readonly SqliteConnection _keepAlive;
+        private readonly DbContextOptions<AppDbContext> _options;
 
-        private Fixture(SqliteConnection connection, IDbContextFactory<AppDbContext> factory)
+        private Fixture(
+            SqliteConnection keepAlive, DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> factory)
         {
-            _connection = connection;
+            _keepAlive = keepAlive;
+            _options = options;
             Factory = factory;
             Coordinator = new PrinterFileLeaseCoordinator(factory, Status.Object,
                 NullLogger<PrinterFileLeaseCoordinator>.Instance);
@@ -683,7 +686,7 @@ public sealed class PrinterFileLeaseCoordinatorTests
 
         public List<FaultingDbContext> InjectSaveFailures(Func<int, Exception?> failure)
         {
-            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options;
+            DbContextOptions<AppDbContext> options = _options;
             List<FaultingDbContext> attempts = [];
             Mock.Get(Factory).Setup(x => x.CreateDbContextAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() =>
@@ -784,14 +787,17 @@ public sealed class PrinterFileLeaseCoordinatorTests
 
         public static async Task<Fixture> CreateAsync(int slots, bool enabled = true)
         {
-            var connection = new SqliteConnection("Data Source=:memory:");
-            await connection.OpenAsync();
-            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options;
+            // Leases renew and waiters poll while the test reads, so each context gets its own connection, as in
+            // production. A shared SqliteConnection is not thread-safe and collides mid-statement (#4411).
+            var keepAlive = new SqliteConnection(
+                $"Data Source=file:lease_{Guid.NewGuid():N}?mode=memory&cache=shared;Pooling=False");
+            await keepAlive.OpenAsync();
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(keepAlive.ConnectionString).Options;
             var factory = new Mock<IDbContextFactory<AppDbContext>>();
             factory.Setup(x => x.CreateDbContext()).Returns(() => new AppDbContext(options));
             factory.Setup(x => x.CreateDbContextAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => new AppDbContext(options));
-            var fixture = new Fixture(connection, factory.Object);
+            var fixture = new Fixture(keepAlive, options, factory.Object);
             await using AppDbContext db = factory.Object.CreateDbContext();
             await db.Database.EnsureCreatedAsync();
             var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Lease test" };
@@ -828,7 +834,7 @@ public sealed class PrinterFileLeaseCoordinatorTests
             return fixture;
         }
 
-        public ValueTask DisposeAsync() => _connection.DisposeAsync();
+        public ValueTask DisposeAsync() => _keepAlive.DisposeAsync();
     }
 
     private sealed class FaultingDbContext(DbContextOptions<AppDbContext> options, Func<Exception?> failureAfterSave) : AppDbContext(options)
