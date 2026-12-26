@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Data.Common;
+using System.Text.Json;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Gcode.PrinterFiles;
@@ -6,6 +7,7 @@ using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Settings;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Npgsql;
@@ -205,6 +207,100 @@ public sealed class PrinterFileLeaseCoordinatorTests
                 waiterCancellation, waiting, background, TimeSpan.FromSeconds(20), surfaceErrors: completed);
         }
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(PrinterFileLeaseCoordinator.ReleaseAttempts - 1)]
+    public async Task DisposeAsync_TransientReleaseConflictRetriesSoWaiterAcquiresPromptly(int conflicts)
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+        await fixture.PrepareFutureScanAsync();
+        await using (AppDbContext due = fixture.Factory.CreateDbContext())
+        {
+            await due.PrinterFileScanStates.ExecuteUpdateAsync(s =>
+                s.SetProperty(x => x.NextScanAtUtc, DateTime.UtcNow.AddMinutes(-1)));
+        }
+
+        IPrinterFileLease? background = await fixture.Coordinator.TryAcquireAsync(fixture.First, false);
+        Assert.NotNull(background);
+        using var waiterCancellation = new CancellationTokenSource();
+        Task<IPrinterFileLease?>? waiting = null;
+        bool completed = false;
+        try
+        {
+            DateTime started = DateTime.UtcNow;
+            waiting = fixture.Coordinator.TryAcquireInteractiveAsync(
+                fixture.First, TimeSpan.FromSeconds(20), waiterCancellation.Token);
+            DateTime? requested = (await fixture.ScanStateDemandAsync(fixture.First)).InteractiveRequestedAtUtc;
+            for (int poll = 0; poll < 100 && !(requested >= started); poll++)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100));
+                requested = (await fixture.ScanStateDemandAsync(fixture.First)).InteractiveRequestedAtUtc;
+            }
+
+            Assert.True(requested >= started);
+            Assert.False(waiting.IsCompleted);
+
+            int failed = 0;
+            fixture.Commands.Fault = command => IsScanStateRelease(command) && Interlocked.Increment(ref failed) <= conflicts
+                ? new SqliteException("database is locked", 5)
+                : null;
+            await background.DisposeAsync();
+
+            // Without a retry the 45 s lease outlives the waiter's 20 s budget and the waiter gives up empty-handed.
+            await using IPrinterFileLease? acquired = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(acquired);
+            Assert.NotEqual(background.OwnerId, acquired.OwnerId);
+            Assert.Equal(conflicts + 1, Volatile.Read(ref failed));
+            completed = true;
+        }
+        finally
+        {
+            fixture.Commands.Fault = null;
+            await CleanUpInteractiveWaitAsync(
+                waiterCancellation, waiting, background, TimeSpan.FromSeconds(20), surfaceErrors: completed);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, PrinterFileLeaseCoordinator.ReleaseAttempts)]
+    [InlineData(false, 1)]
+    public async Task DisposeAsync_ReleaseRetriesOnlyConflictsAndStopsAtTheBound(bool conflict, int expectedAttempts)
+    {
+        await using var fixture = await Fixture.CreateAsync(2);
+        IPrinterFileLease? lease = await fixture.Coordinator.TryAcquireAsync(fixture.First, true);
+        Assert.NotNull(lease);
+        int attempts = 0;
+        fixture.Commands.Fault = command =>
+        {
+            if (!IsScanStateRelease(command))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref attempts);
+            return conflict ? new SqliteException("database is locked", 5) : new SqliteException("disk I/O error", 10);
+        };
+
+        try
+        {
+            await lease.DisposeAsync();
+        }
+        finally
+        {
+            fixture.Commands.Fault = null;
+        }
+
+        Assert.Equal(expectedAttempts, attempts);
+        // Every attempt rolled back, so ownership is left for expiry rather than half-released.
+        await using AppDbContext db = fixture.Factory.CreateDbContext();
+        Assert.Equal(lease.OwnerId, (await db.PrinterFileScanStates.SingleAsync()).LeaseOwner);
+        Assert.Equal(lease.OwnerId, (await db.PrinterFileIoSlots.SingleAsync()).LeaseOwner);
+    }
+
+    private static bool IsScanStateRelease(DbCommand command) =>
+        command.CommandText.Contains("UPDATE \"PrinterFileScanStates\"", StringComparison.Ordinal) &&
+        command.CommandText.Contains("\"LeaseOwner\" = NULL", StringComparison.Ordinal);
 
     /// <summary>
     /// Cancels and joins the waiter, then disposes any lease it obtained and the background holder. Every step runs
@@ -665,10 +761,14 @@ public sealed class PrinterFileLeaseCoordinatorTests
         private readonly DbContextOptions<AppDbContext> _options;
 
         private Fixture(
-            SqliteConnection keepAlive, DbContextOptions<AppDbContext> options, IDbContextFactory<AppDbContext> factory)
+            SqliteConnection keepAlive,
+            DbContextOptions<AppDbContext> options,
+            IDbContextFactory<AppDbContext> factory,
+            CommandFaultInterceptor commands)
         {
             _keepAlive = keepAlive;
             _options = options;
+            Commands = commands;
             Factory = factory;
             Coordinator = new PrinterFileLeaseCoordinator(factory, Status.Object,
                 NullLogger<PrinterFileLeaseCoordinator>.Instance);
@@ -679,6 +779,9 @@ public sealed class PrinterFileLeaseCoordinatorTests
         public Guid Second { get; } = Guid.NewGuid();
 
         public IDbContextFactory<AppDbContext> Factory { get; }
+
+        /// <summary>Fails selected non-query commands, such as a lease release, on every context.</summary>
+        public CommandFaultInterceptor Commands { get; }
 
         public Mock<IPrinterStatusCacheReader> Status { get; } = new();
 
@@ -792,12 +895,14 @@ public sealed class PrinterFileLeaseCoordinatorTests
             var keepAlive = new SqliteConnection(
                 $"Data Source=file:lease_{Guid.NewGuid():N}?mode=memory&cache=shared;Pooling=False");
             await keepAlive.OpenAsync();
-            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(keepAlive.ConnectionString).Options;
+            var commands = new CommandFaultInterceptor();
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(keepAlive.ConnectionString)
+                .AddInterceptors(commands).Options;
             var factory = new Mock<IDbContextFactory<AppDbContext>>();
             factory.Setup(x => x.CreateDbContext()).Returns(() => new AppDbContext(options));
             factory.Setup(x => x.CreateDbContextAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => new AppDbContext(options));
-            var fixture = new Fixture(keepAlive, options, factory.Object);
+            var fixture = new Fixture(keepAlive, options, factory.Object, commands);
             await using AppDbContext db = factory.Object.CreateDbContext();
             await db.Database.EnsureCreatedAsync();
             var manufacturer = new Manufacturer { Id = Guid.NewGuid(), Name = "Lease test" };
@@ -835,6 +940,27 @@ public sealed class PrinterFileLeaseCoordinatorTests
         }
 
         public ValueTask DisposeAsync() => _keepAlive.DisposeAsync();
+    }
+
+    private sealed class CommandFaultInterceptor : DbCommandInterceptor
+    {
+        private Func<DbCommand, Exception?>? _fault;
+
+        /// <summary>Returns the exception to throw before a non-query command runs, or null to let it run.</summary>
+        public Func<DbCommand, Exception?>? Fault
+        {
+            get => Volatile.Read(ref _fault);
+            set => Volatile.Write(ref _fault, value);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default) =>
+            Fault?.Invoke(command) is { } failure
+                ? throw failure
+                : base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
     }
 
     private sealed class FaultingDbContext(DbContextOptions<AppDbContext> options, Func<Exception?> failureAfterSave) : AppDbContext(options)
