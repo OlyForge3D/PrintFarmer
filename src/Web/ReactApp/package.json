@@ -59,7 +59,7 @@
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@simplewebauthn/browser": "^14.0.0",
     "@tanstack/react-query": "5.108.7",
-    "@tanstack/react-virtual": "^3.14.31",
+    "@tanstack/react-virtual": "^3.15.4",
     "@types/qrcode": "^1.5.6",
     "axios": "^1.22.0",
     "date-fns": "^4.4.0",
