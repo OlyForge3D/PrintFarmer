@@ -756,6 +756,12 @@ final class DashboardViewModel {
         projection.setFarmData(printers, pendingReadyPrinterIDs: pendingReadyPrinterIDs)
     }
 
+    /// Seeds the Farm list from the backing storage, so the view body that creates it does not
+    /// observe the live fleet. Later changes arrive through `farmDataRevision` (#4416).
+    func makeFarmProjection() -> PrinterListViewModel {
+        PrinterListViewModel(initialPrinters: _printers, pendingReadyPrinterIDs: _pendingReadyPrinterIDs)
+    }
+
     // MARK: - Snapshot → Printer projection
 
     /// Reconstruct display `Printer` values from the non-secret cached
