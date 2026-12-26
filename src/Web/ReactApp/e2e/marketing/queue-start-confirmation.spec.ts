@@ -91,6 +91,9 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(checkAgain).toBeFocused();
     await expect(page.getByText("Cedar isn't printing this file now.")).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`queue-row-refused-${viewport.width}.png`) });
+    // Check again re-offers the confirmation and keeps keyboard focus in the row.
+    await checkAgain.press('Enter');
+    await expect(confirm).toBeFocused();
 
     await page.getByRole('button', { name: 'Resolve Cedar' }).click();
     const dialog = page.getByRole('dialog');

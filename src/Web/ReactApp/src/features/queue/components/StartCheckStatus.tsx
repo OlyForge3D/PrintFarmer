@@ -50,7 +50,7 @@ export function StartCheckStatus({
   const actionHadFocus = useRef(false);
   const action = useCallback((node: HTMLButtonElement | null) => {
     if (!node) return;
-    return () => { actionHadFocus.current = document.activeElement === node; };
+    return () => { if (document.activeElement === node) actionHadFocus.current = true; };
   }, []);
   useEffect(() => {
     if (!poll) return;
@@ -79,7 +79,10 @@ export function StartCheckStatus({
     // An action withdrawn while focused, by a revoke or a newer check, leaves focus here as clicking it does.
     if (!actionHadFocus.current) return;
     actionHadFocus.current = false;
-    if (focusLost()) node?.focus({ preventScroll: true });
+    if (!focusLost()) return;
+    const next = node?.querySelector<HTMLElement>('button:not(:disabled)');
+    if (next) next.focus({ preventScroll: true });
+    else node?.focus({ preventScroll: true });
   });
   useLayoutEffect(() => {
     const node = region.current;
