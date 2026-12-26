@@ -150,6 +150,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
             more.frame.maxX, filters.frame.maxX + 0.5,
             "More must fit the row at the default size without scrolling: \(more.frame) in \(filters.frame)"
         )
+        XCTAssertTrue(more.isHittable, "More must be reachable at the default size without scrolling")
         attachInventoryScreen("4165-chips-default")
         let overflow = petgIsChip ? ["ABS", "ASA", "TPU"] : ["ABS", "ASA", "PETG", "TPU"]
         let rows = overflow.map { app.buttons["inventory.filter.material.\($0)"] }

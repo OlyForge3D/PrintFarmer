@@ -543,9 +543,10 @@ enum InventoryMenuChoice {
 }
 
 /// How many material chips the Filament filter row shows before More. A
-/// compact-width, regular-height row (an iPhone held upright) keeps one, so More
-/// fits beside it at the default text size (#4418), as does any compact-width
-/// row from XXXL up. Regular width and iPhone landscape keep two.
+/// compact-width, regular-height row (an iPhone held upright, or a narrow iPad
+/// window) keeps one, so More fits beside it at the default text size (#4418),
+/// as does any compact-width row from XXXL up. Regular width and iPhone
+/// landscape keep two, as does an unknown width class.
 enum InventoryFilterRow {
     static func materialChipCount(
         horizontalSizeClass: UserInterfaceSizeClass?,
