@@ -452,30 +452,3 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         add(attachment)
     }
 }
-
-extension PrintFarmerUITestCase {
-    /// Scrolls the Filament filter row, which scrolls sideways from large text
-    /// (#3595), until `element` is wholly on screen and hittable.
-    ///
-    /// Each step drags slowly by about the distance still needed and holds
-    /// before lifting, so the row does not fling past a chip at the edge and
-    /// bounce back to it on the next step.
-    func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
-        let window = app.windows.firstMatch.frame
-        for _ in 0..<6 where !(window.contains(element.frame) && element.isHittable) {
-            let frame = element.frame
-            let row = filters.frame.intersection(window)
-            let towardEnd = frame.maxX > window.maxX
-            let needed = towardEnd ? frame.maxX - window.maxX : window.minX - frame.minX
-            let distance = min(max(needed + 16, 24), row.width * 0.45)
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = origin.withOffset(CGVector(dx: row.midX, dy: row.midY))
-            let end = start.withOffset(CGVector(dx: towardEnd ? -distance : distance, dy: 0))
-            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-        }
-        XCTAssertTrue(
-            window.contains(element.frame) && element.isHittable,
-            "\(element.identifier) must be reachable in the filter row: \(element.frame)"
-        )
-    }
-}
