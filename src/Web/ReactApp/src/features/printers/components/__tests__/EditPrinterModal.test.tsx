@@ -434,6 +434,46 @@ describe('EditPrinterModal', () => {
     });
   });
 
+  it('keeps a Prusa Connect Local connection read-only and never submits it', async () => {
+    const user = userEvent.setup();
+    mockUsePrinterDetails.mockReturnValue({
+      data: {
+        rowVersion: 'printer-v1',
+        name: 'col1',
+        serverUrl: 'http://10.0.0.70:8080/api/v1/devices/3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+        originalServerUrl: 'http://10.0.0.70:8080/api/v1/devices/3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+        notes: '',
+        manufacturerId: 'manufacturer-1',
+        modelId: 'model-1',
+        backend: 'PrusaConnectLocal',
+        apiKey: 'pcl_server-key',
+        capabilities: {},
+        backendPort: 8080,
+        obicoEnabled: false,
+        printGuardEnabled: false,
+        toolheads: [],
+      },
+    });
+
+    render(<EditPrinterModal printerId="printer-1" isOpen onClose={vi.fn()} onSuccess={vi.fn()} />);
+
+    expect(await screen.findByLabelText('Backend')).toHaveValue('Prusa Connect Local');
+    expect(screen.queryByRole('combobox', { name: 'Printer backend' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/server url/i)).toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled();
+
+    await user.click(screen.getByLabelText(/enable obico monitoring for this printer/i));
+    await user.click(screen.getByLabelText(/enable printguard monitoring for this printer/i));
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const sent = mutateAsync.mock.calls[0][0].printer;
+    expect(sent).toMatchObject({ backend: PrinterBackend.PrusaConnectLocal, obicoEnabled: true, printGuardEnabled: true });
+    for (const field of ['serverUrl', 'originalServerUrl', 'apiKey', 'username', 'password', 'backendPort', 'frontendPort']) {
+      expect(sent).not.toHaveProperty(field);
+    }
+  });
+
   describe('Show external spool (QidiBox Rack)', () => {
     const qidiDetails = (overrides: Record<string, unknown> = {}) => ({
       rowVersion: 'printer-v1',

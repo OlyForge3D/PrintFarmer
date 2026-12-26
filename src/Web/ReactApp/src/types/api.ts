@@ -892,6 +892,8 @@ export enum PrinterBackend {
   SDCP = 'SDCP',
   OctoPrint = 'OctoPrint',
   FlashForge = 'FlashForge',
+  /** Enrolled from Admin > Prusa Connect Local; the edit form cannot select or change it. */
+  PrusaConnectLocal = 'PrusaConnectLocal',
 }
 
 /**
@@ -914,7 +916,8 @@ export type PrinterBackendString =
   | "PrusaLink"
   | "SDCP"
   | "OctoPrint"
-  | "FlashForge";
+  | "FlashForge"
+  | "PrusaConnectLocal";
 export type MotionTypeString = "Cartesian" | "CoreXY" | "Delta" | "Unknown";
 
 export interface PrinterSpoolInfo {
