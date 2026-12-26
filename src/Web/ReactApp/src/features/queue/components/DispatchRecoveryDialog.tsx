@@ -5,6 +5,7 @@ import { Modal } from '@/common/components/modals/Modal';
 import { AuthContext } from '@/common/contexts/auth-context';
 import { Alert, Button, Checkbox } from '@/common/components/ui';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
+import { canConfirmStarted, confirmStartedFailureText, useConfirmDispatchStarted } from '@/features/queue/hooks/useConfirmDispatchStarted';
 import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
 import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
 import { apiClient } from '@/services/api';
@@ -89,6 +90,8 @@ export function DispatchRecoveryDialog({
   const [cancelError, setCancelError] = useState<string | null>(null);
   // This dialog's own release succeeded, so later reads can't make it uncertain again.
   const [releaseConfirmed, setReleaseConfirmed] = useState(false);
+  const confirmation = useConfirmDispatchStarted(printerId, dispatchAttemptId);
+  const resetConfirmation = confirmation.reset;
   const confirmQuestionId = useId();
   const keepJobRef = useRef<HTMLButtonElement>(null);
   const cancelJobRef = useRef<HTMLButtonElement>(null);
@@ -103,12 +106,13 @@ export function DispatchRecoveryDialog({
       setConfirmCancel(null);
       setCancelError(null);
       setReleaseConfirmed(false);
+      resetConfirmation();
       setIdempotencyKey(generateUUID());
       setOpenNonce(generateUUID());
     } else {
       setOpenNonce(null);
     }
-  }, [isOpen, printerId, jobId, dispatchAttemptId]);
+  }, [isOpen, printerId, jobId, dispatchAttemptId, resetConfirmation]);
 
   const reconciliation = data?.reconciliation;
   const fallback = lastPrinter?.id === printerId ? lastPrinter.name : printerName;
@@ -123,8 +127,9 @@ export function DispatchRecoveryDialog({
   const needsIsolation = reconciliation?.senderSettled !== true;
   const checked = !!version && physicalVersion === version;
   const isolated = !!version && isolationVersion === version;
-  const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting && !loadError;
+  const ready = canRecover && checked && (!needsIsolation || isolated) && !submitting && !loadError && !confirmation.pending;
   const canMarkFinished = !!claimJobId && reconciliation?.canMarkFinished === true;
+  const offerConfirm = hasClaim && canConfirmStarted(reconciliation, printerId, dispatchAttemptId);
 
   // Losing a claim proves neither that we released it nor that queue-only
   // cancellation succeeded. Never continue the write sequence from a read.
@@ -192,6 +197,19 @@ export function DispatchRecoveryDialog({
       setPendingAction(null);
       void queryClient.invalidateQueries({ queryKey: dispatchReconciliationQueryKey(printerId) });
       reread();
+    }
+  };
+
+  const confirmStarted = async () => {
+    if (actionLock.current || !offerConfirm) return;
+    actionLock.current = true;
+    try {
+      if (await confirmation.confirm()) {
+        onReleased?.();
+        onClose();
+      }
+    } finally {
+      actionLock.current = false;
     }
   };
 
@@ -363,6 +381,24 @@ export function DispatchRecoveryDialog({
   } else {
     body = (
       <div className="space-y-3 [&_label]:min-h-11 [&_label]:w-full">
+        {(offerConfirm || confirmation.failure) && (
+          <div className="space-y-2">
+            <p role={confirmation.failure ? 'alert' : undefined} className="text-sm text-pf-text-primary">
+              {confirmation.failure ? confirmStartedFailureText(confirmation.failure, name) : `${name} is printing this file.`}
+            </p>
+            {offerConfirm && !confirmation.failure && (
+              <Button
+                variant="primary"
+                className="min-h-11"
+                disabled={confirmation.pending || submitting}
+                onClick={() => void confirmStarted()}
+                aria-label={`Confirm ${name} is printing this queued job`}
+              >
+                {confirmation.pending ? 'Confirming…' : 'It’s this print'}
+              </Button>
+            )}
+          </div>
+        )}
         {blockedJobName && (
           <p className="break-words text-sm text-pf-text-primary">
             <strong>{blockedJobName}</strong> was not started. It will stay queued.
@@ -401,7 +437,7 @@ export function DispatchRecoveryDialog({
   }
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={title} size="md" footer={footer} isDisabled={submitting}>
+    <Modal isOpen={isOpen} onClose={onClose} title={title} size="md" footer={footer} isDisabled={submitting || confirmation.pending}>
       <div data-start-check-focus tabIndex={-1} className="outline-none">{body}</div>
     </Modal>
   );

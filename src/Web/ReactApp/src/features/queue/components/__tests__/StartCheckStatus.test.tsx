@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { StartCheckStatus } from '../StartCheckStatus';
+import { StartCheckStatus, type ConfirmStartedControl } from '../StartCheckStatus';
 
 describe('StartCheckStatus when its action is withdrawn while it stays', () => {
   const check = (failed: boolean, onResolve?: () => void) => (
@@ -27,5 +27,40 @@ describe('StartCheckStatus when its action is withdrawn while it stays', () => {
     act(() => screen.getByRole('button', { name: 'Elsewhere' }).focus());
     rerender(check(false));
     expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus();
+  });
+});
+
+describe('StartCheckStatus printing confirmation', () => {
+  const confirm = (overrides: Partial<ConfirmStartedControl> = {}): ConfirmStartedControl => ({
+    offered: true, pending: false, onConfirm: vi.fn(), onCheckAgain: vi.fn(), ...overrides,
+  });
+
+  it('offers the confirmation beside Resolve when the printer is printing this file', () => {
+    const control = confirm();
+    render(<StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()} confirmStarted={control} />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Cedar is printing this file.');
+    const buttons = screen.getAllByRole('button');
+    expect(buttons.map(button => button.textContent)).toEqual(['It’s this print', 'Resolve']);
+    fireEvent.click(buttons[0]);
+    expect(control.onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it('disables both actions while confirming', () => {
+    render(<StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()}
+      confirmStarted={confirm({ pending: true })} />);
+
+    expect(screen.getByRole('button', { name: 'Confirm Cedar is printing this queued job' })).toHaveTextContent('Confirming…');
+    for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
+  });
+
+  it('replaces the text after a refusal and offers Check again with Resolve', () => {
+    const control = confirm({ failureText: "Cedar isn't printing this file now." });
+    render(<StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()} confirmStarted={control} />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent("Cedar isn't printing this file now.");
+    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Check again', 'Resolve']);
+    fireEvent.click(screen.getByRole('button', { name: 'Check again for Cedar' }));
+    expect(control.onCheckAgain).toHaveBeenCalledOnce();
   });
 });

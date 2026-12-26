@@ -14,6 +14,16 @@ export interface StartCheckState {
 /** Marks a stable ancestor that takes focus when a check holding focus ends. */
 const START_CHECK_FOCUS_ATTR = 'data-start-check-focus';
 
+export interface ConfirmStartedControl {
+  /** The server offers the confirmation for this claim. */
+  offered: boolean;
+  pending: boolean;
+  /** Replaces the warning after a refused or failed confirmation. */
+  failureText?: string;
+  onConfirm: () => void;
+  onCheckAgain: () => void;
+}
+
 function focusLost() {
   const active = document.activeElement;
   return !active || active === document.body || active.matches(':disabled');
@@ -21,11 +31,13 @@ function focusLost() {
 
 export function StartCheckStatus({
   printerName, failed, onCheck, compact, pendingText, poll, held, onResolve,
-  checkingText, failedText, checkLabel, centered, autoFocus, stacked,
+  checkingText, failedText, checkLabel, centered, autoFocus, stacked, confirmStarted,
 }: StartCheckState & {
   printerName: string;
   compact?: boolean;
   onResolve?: () => void;
+  /** Offered beside Resolve when the printer is printing this claim's file. */
+  confirmStarted?: ConfirmStartedControl;
   checkingText?: string;
   failedText?: string;
   checkLabel?: string;
@@ -73,7 +85,10 @@ export function StartCheckStatus({
     };
   }, [autoFocus]);
 
-  const text = onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
+  const confirm = onResolve ? confirmStarted : undefined;
+  const text = confirm?.failureText ? confirm.failureText
+    : confirm?.offered ? `${name} is printing this file.`
+    : onResolve ? `PrintFarmer can't confirm whether ${name} started this print.`
     : failed ? failedText ?? `Can’t confirm ${name}.` : pendingText ?? checkingText ?? `Checking ${name}…`;
   const layout = stacked ? 'flex flex-col gap-2 text-sm' : `flex items-center ${compact ? 'min-w-0 gap-1 text-xs' : 'flex-wrap gap-2 text-sm'} ${
     centered ? 'justify-center text-center' : ''}`;
@@ -86,7 +101,24 @@ export function StartCheckStatus({
       {actionable ? (
         <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
           {label}
+          {confirm?.failureText ? (
+            <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+              onClick={event => {
+                event.stopPropagation();
+                confirm.onCheckAgain();
+              }}
+              aria-label={`Check again for ${name}`}>Check again</Button>
+          ) : confirm?.offered && (
+            <Button ref={action} variant="primary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+              disabled={confirm.pending}
+              onClick={event => {
+                event.stopPropagation();
+                confirm.onConfirm();
+              }}
+              aria-label={`Confirm ${name} is printing this queued job`}>{confirm.pending ? 'Confirming…' : 'It’s this print'}</Button>
+          )}
           <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
+            disabled={confirm?.pending}
             onClick={event => {
               event.stopPropagation();
               if (onResolve) return onResolve();

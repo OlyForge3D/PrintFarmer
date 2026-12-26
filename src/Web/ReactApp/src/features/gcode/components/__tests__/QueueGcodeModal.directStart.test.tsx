@@ -181,7 +181,7 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
       id: 'job-1', assignedPrinterId: 'printer-1', status: 'Printing', rowVersion: 'rv-2',
       dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
     });
-    await act(async () => { render(<QueueGcodeModal file={file} isOpen onClose={vi.fn()} />); });
+    await act(async () => { render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>); });
     vi.useFakeTimers();
     try {
       fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));

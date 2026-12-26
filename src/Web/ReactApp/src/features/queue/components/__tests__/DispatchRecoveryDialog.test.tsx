@@ -16,6 +16,7 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
     getDispatchReconciliation: vi.fn(),
     recoverDispatchClaim: vi.fn(),
+    confirmDispatchStarted: vi.fn(),
     getQueueJob: vi.fn(),
     cancelPrintQueueJob: vi.fn(),
   },
@@ -84,6 +85,47 @@ describe('DispatchRecoveryDialog', () => {
       status: 'Queued', blockedReasonCode: 'OperatorRecoveryRequired',
       dispatchResult: { attemptId: ATTEMPT_ID, outcome: 'OperatorRecovered' } });
     apiMock.cancelPrintQueueJob.mockResolvedValue(undefined);
+  });
+
+  it('offers no printing confirmation unless the printer is printing this claim\'s file', async () => {
+    renderDialog();
+
+    await screen.findByLabelText(CHECKBOX_LABEL);
+    expect(screen.queryByRole('button', { name: /is printing this queued job/ })).not.toBeInTheDocument();
+  });
+
+  it('confirms in one click that the printer is running this print, then closes', async () => {
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ printingMatchFileName: 'plate.gcode' }), etag: '"rev-7"',
+    });
+    apiMock.confirmDispatchStarted.mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    const { onClose, onReleased } = renderDialog();
+
+    expect(await screen.findByText('Voron 2.4 is printing this file.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onReleased).toHaveBeenCalledOnce();
+    expect(apiMock.confirmDispatchStarted).toHaveBeenCalledWith(PRINTER_ID, '"rev-7"', expect.any(String),
+      { dispatchAttemptId: ATTEMPT_ID, claimRevision: 7 });
+    expect(apiMock.recoverDispatchClaim).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it('shows a refused confirmation in place and keeps the dialog open', async () => {
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ printingMatchFileName: 'plate.gcode' }), etag: '"rev-7"',
+    });
+    apiMock.confirmDispatchStarted.mockRejectedValue({ statusCode: 409, data: { error: 'rejected_not_printing_match' } });
+    const user = userEvent.setup();
+    const { onClose } = renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' }));
+
+    expect(await screen.findByText("Voron 2.4 isn't printing this file now.")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
   });
 
   it('shows the approved copy without exposing identifiers', async () => {
