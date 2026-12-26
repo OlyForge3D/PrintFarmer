@@ -282,8 +282,14 @@ public sealed class PrinterFileLeaseCoordinatorTests
             return conflict ? new SqliteException("database is locked", 5) : new SqliteException("disk I/O error", 10);
         };
 
-        await lease.DisposeAsync();
-        fixture.Commands.Fault = null;
+        try
+        {
+            await lease.DisposeAsync();
+        }
+        finally
+        {
+            fixture.Commands.Fault = null;
+        }
 
         Assert.Equal(expectedAttempts, attempts);
         // Every attempt rolled back, so ownership is left for expiry rather than half-released.
