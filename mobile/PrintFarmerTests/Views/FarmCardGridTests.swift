@@ -84,7 +84,8 @@ final class FarmCardGridTests: XCTestCase {
         window.isHidden = false
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        try await settle(host) { thumbnails.ids.count }
+        let requests = { thumbnails.ids.count + service.statusRequestedIDs.count }
+        try await settle(host, until: { thumbnails.ids.contains(printers[0].id) }, observed: requests)
         let first = thumbnails.ids
         XCTAssertTrue(first.contains(printers[0].id), "Visible cards load their job thumbnail")
         XCTAssertFalse(first.contains(printers[39].id), "A card far below the viewport waits")
@@ -95,7 +96,7 @@ final class FarmCardGridTests: XCTestCase {
         scrollView.setContentOffset(
             CGPoint(x: 0, y: scrollView.contentSize.height - scrollView.bounds.height), animated: false
         )
-        try await settle(host) { thumbnails.ids.count }
+        try await settle(host, until: { thumbnails.ids.contains(printers[39].id) }, observed: requests)
         XCTAssertTrue(thumbnails.ids.contains(printers[39].id), "Scrolling near a card starts its media")
     }
 
@@ -151,12 +152,17 @@ final class FarmCardGridTests: XCTestCase {
         return recorder
     }
 
-    /// Lays the host out until `observed` stays unchanged and nonzero for several passes.
-    private func settle(_ host: UIViewController, observed: () -> Int) async throws {
+    /// Lays the host out until `until` holds and `observed` stays unchanged and nonzero for
+    /// several passes, or three seconds pass.
+    private func settle(
+        _ host: UIViewController,
+        until condition: () -> Bool = { true },
+        observed: () -> Int
+    ) async throws {
         var stableIterations = 0
         var last = -1
         let deadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < deadline, stableIterations < 5 {
+        while ContinuousClock.now < deadline, stableIterations < 5 || !condition() {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
