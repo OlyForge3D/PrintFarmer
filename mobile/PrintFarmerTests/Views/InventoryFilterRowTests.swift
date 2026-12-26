@@ -33,6 +33,7 @@ final class InventoryFilterRowTests: XCTestCase {
     func testUnknownSizeClassesKeepThePreviousRule() {
         for size in [DynamicTypeSize.large, .xxxLarge, .accessibility5] {
             XCTAssertEqual(count(nil, .regular, size), 2, "\(size)")
+            XCTAssertEqual(count(nil, .compact, size), 2, "\(size)")
             XCTAssertEqual(count(nil, nil, size), 2, "\(size)")
         }
         XCTAssertEqual(count(.compact, nil, .large), 2)
