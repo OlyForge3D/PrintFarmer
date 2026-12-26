@@ -90,6 +90,39 @@ final class DashboardViewModelTests: XCTestCase {
         XCTAssertEqual(vm.farmDataRevision, 1)
     }
 
+    /// #4416: the Farm builds every card, so a burst of live updates publishes one Farm
+    /// revision at once and one more when the interval ends, while printers update at once.
+    func testLiveUpdateBurstPublishesCoalescedFarmRevisions() async throws {
+        let callbackQueue = ShiftTaskCallbackQueue()
+        let printer = try TestData.decodePrinter()
+        let signalR = MockSignalRService()
+        let interval = Duration.seconds(1)
+        let vm = DashboardViewModel(
+            callbackEnqueuer: callbackQueue.enqueuer, liveUpdateRevisionInterval: interval
+        )
+        vm.printers = [printer]
+        vm.configureSignalR(signalR)
+        await signalR.waitForPrinterSubscriptionCallCount(1)
+
+        for progress in [10, 20, 30] {
+            let update = try JSONDecoder().decode(PrinterStatusUpdate.self, from: Data("""
+            {"id":"\(printer.id)","isOnline":true,"progress":\(progress)}
+            """.utf8))
+            signalR.simulatePrinterUpdate(update)
+            await callbackQueue.runNext()
+        }
+        XCTAssertEqual(vm.printers.first?.progress, 0.3)
+        XCTAssertEqual(vm.farmDataRevision, 1, "The first live update publishes at once")
+
+        let deadline = ContinuousClock.now + interval * 3
+        while vm.farmDataRevision < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(vm.farmDataRevision, 2, "Later updates in the interval publish together")
+        try await Task.sleep(for: interval * 2)
+        XCTAssertEqual(vm.farmDataRevision, 2, "A quiet fleet publishes nothing more")
+    }
+
     func testServerReconfigurationClearsPriorFarmDataUntilNewAuthorityLoads() async throws {
         let priorPrinter = try TestData.decodePrinter()
         mockPrinterService.printersToReturn = [priorPrinter]

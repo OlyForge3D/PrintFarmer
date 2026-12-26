@@ -225,7 +225,7 @@ struct PrinterListView: View {
                         }
                         .padding(.top, 40)
                     } else {
-                        FarmCardGrid(cardCount: viewModel.filteredPrinters.count, metrics: farmGridMetrics) {
+                        FarmCardGrid(metrics: farmGridMetrics) {
                             ForEach(viewModel.filteredPrinters) { printer in
                                 NavigationLink(value: AppDestination.printerDetail(id: printer.id)) {
                                     PrinterCardView(

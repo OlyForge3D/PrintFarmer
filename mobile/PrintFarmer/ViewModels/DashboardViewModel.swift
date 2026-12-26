@@ -82,6 +82,13 @@ final class DashboardViewModel {
     private(set) var lastUpdatedAt: Date?
     private(set) var farmDataRevision: UInt64 = 0
 
+    /// Live status updates arrive for every printer every few seconds, and the Farm builds
+    /// every card (#4416), so they publish a revision at most once per interval. The first
+    /// update publishes at once; others within the interval publish together when it ends.
+    private let liveUpdateRevisionInterval: Duration
+    @ObservationIgnored private var liveUpdateRevisionCooldown: Task<Void, Never>?
+    @ObservationIgnored private var hasUnpublishedLiveUpdate = false
+
     /// True once an authoritative session exists but its record is absent — the
     /// "no cached data yet" state, distinct from a present-but-empty fleet.
     var hasNoCachedData: Bool { farmSource == .absent }
@@ -116,9 +123,11 @@ final class DashboardViewModel {
     init(
         callbackEnqueuer: @escaping CallbackEnqueuer = { operation in
             Task { @MainActor in await operation() }
-        }
+        },
+        liveUpdateRevisionInterval: Duration = .milliseconds(250)
     ) {
         self.callbackEnqueuer = callbackEnqueuer
+        self.liveUpdateRevisionInterval = liveUpdateRevisionInterval
     }
 
     deinit {
@@ -263,7 +272,25 @@ final class DashboardViewModel {
         if let ht = update.hotendTarget { printers[idx].hotendTarget = ht }
         if let bt = update.bedTarget { printers[idx].bedTarget = bt }
         if let spool = update.spoolInfo { printers[idx].spoolInfo = spool }
+        publishLiveUpdateRevision()
+    }
+
+    private func publishLiveUpdateRevision() {
+        guard liveUpdateRevisionCooldown == nil else {
+            hasUnpublishedLiveUpdate = true
+            return
+        }
         farmDataRevision &+= 1
+        let interval = liveUpdateRevisionInterval
+        liveUpdateRevisionCooldown = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: interval)
+            guard let self else { return }
+            self.liveUpdateRevisionCooldown = nil
+            if self.hasUnpublishedLiveUpdate {
+                self.hasUnpublishedLiveUpdate = false
+                self.publishLiveUpdateRevision()
+            }
+        }
     }
 
     private func synchronizePrinterSubscriptions(for printers: [Printer]) {

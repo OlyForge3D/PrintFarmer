@@ -5,56 +5,11 @@ import SwiftUI
 /// SwiftUI lazy stacks can leave cards realized after the first render out of the
 /// accessibility tree when realization races accessibility registration on a busy
 /// device (#4416). The cards still draw, but VoiceOver and XCUITest cannot reach them,
-/// even after scrolling away and back. Fleets below the web dashboard's virtualization
-/// threshold therefore build every card eagerly, with the same geometry as the lazy
-/// grid. Larger fleets stay lazy to bound per-card media requests.
-struct FarmCardGrid<Content: View>: View {
-    /// Mirrors `PRINTER_GRID_VIRTUALIZATION_THRESHOLD` in the web `PrinterCardGrid`.
-    static var eagerCardLimit: Int { 60 }
-
-    let cardCount: Int
-    let metrics: FarmCardGridMetrics
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        if cardCount < Self.eagerCardLimit {
-            FarmCardGridLayout(metrics: metrics) { content() }
-        } else {
-            LazyVGrid(columns: metrics.gridItems, spacing: metrics.rowSpacing) { content() }
-        }
-    }
-}
-
-/// Column rules for `FarmCardGrid`, matching `LazyVGrid` with one flexible column or
-/// with a single adaptive `GridItem`.
-struct FarmCardGridMetrics: Equatable {
-    /// SwiftUI's default `GridItem` spacing on iOS, kept explicit so both layouts agree.
-    static let defaultColumnSpacing: CGFloat = 8
-
-    /// `nil` lays out one flexible column; otherwise columns adapt to this minimum width.
-    var minimumColumnWidth: CGFloat?
-    var columnSpacing: CGFloat = Self.defaultColumnSpacing
-    var rowSpacing: CGFloat
-
-    var gridItems: [GridItem] {
-        guard let minimumColumnWidth else { return [GridItem(.flexible())] }
-        return [GridItem(.adaptive(minimum: minimumColumnWidth), spacing: columnSpacing)]
-    }
-
-    func columnCount(forWidth width: CGFloat) -> Int {
-        guard let minimumColumnWidth, width.isFinite, width > 0 else { return 1 }
-        let fitting = ((width + columnSpacing) / (minimumColumnWidth + columnSpacing)).rounded(.down)
-        return max(1, Int(fitting))
-    }
-
-    func columnWidth(forWidth width: CGFloat, columns: Int) -> CGFloat {
-        max(0, (width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
-    }
-}
-
-/// Eager equivalent of `LazyVGrid`: rows take their tallest card, cards are centred in
-/// their cells, and accessibility follows the data order.
-private struct FarmCardGridLayout: Layout {
+/// even after scrolling away and back. This grid therefore builds every card, for any
+/// fleet size, with the geometry `LazyVGrid` produced: rows take their tallest card,
+/// cards are centred in their cells, and accessibility follows the data order. Cards
+/// defer their network media until they near the viewport (`PrinterCardView`).
+struct FarmCardGrid: Layout {
     let metrics: FarmCardGridMetrics
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -98,5 +53,27 @@ private struct FarmCardGridLayout: Layout {
                 .map { $0.sizeThatFits(cellProposal).height }
                 .max() ?? 0
         }
+    }
+}
+
+/// Column rules for `FarmCardGrid`, matching `LazyVGrid` with one flexible column or
+/// with a single adaptive `GridItem`.
+struct FarmCardGridMetrics: Equatable {
+    /// SwiftUI's default `GridItem` spacing on iOS.
+    static let defaultColumnSpacing: CGFloat = 8
+
+    /// `nil` lays out one flexible column; otherwise columns adapt to this minimum width.
+    var minimumColumnWidth: CGFloat?
+    var columnSpacing: CGFloat = Self.defaultColumnSpacing
+    var rowSpacing: CGFloat
+
+    func columnCount(forWidth width: CGFloat) -> Int {
+        guard let minimumColumnWidth, width.isFinite, width > 0 else { return 1 }
+        let fitting = ((width + columnSpacing) / (minimumColumnWidth + columnSpacing)).rounded(.down)
+        return max(1, Int(fitting))
+    }
+
+    func columnWidth(forWidth width: CGFloat, columns: Int) -> CGFloat {
+        max(0, (width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
     }
 }

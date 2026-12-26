@@ -135,7 +135,7 @@ struct DashboardView: View {
             rowSpacing: 16
         )
         return ScrollView {
-            FarmCardGrid(cardCount: viewModel.printers.count, metrics: metrics) {
+            FarmCardGrid(metrics: metrics) {
                 ForEach(viewModel.printers.sorted { sortPriority($0) < sortPriority($1) }) { printer in
                     PrinterCardView(
                         printer: printer,

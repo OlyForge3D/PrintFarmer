@@ -10,6 +10,7 @@ struct PrinterCardView: View {
     var printerService: (any PrinterServiceProtocol)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var media = PrinterCardMediaModel()
+    @State private var isNearViewport = false
 
     private var presentation: PrinterCardPresentation {
         PrinterCardPresentation(
@@ -28,6 +29,11 @@ struct PrinterCardView: View {
             isFailureSuspected: failureReason != nil,
             serviceID: printerService.map { ObjectIdentifier($0 as AnyObject) }
         )
+    }
+
+    /// The eager Farm grid builds every card, so job media waits until the card nears the viewport.
+    private var mediaRequest: PrinterCardRequestID? {
+        isNearViewport ? requestID : nil
     }
 
     var body: some View {
@@ -105,8 +111,15 @@ struct PrinterCardView: View {
         .accessibilityHint(isReadOnly
             ? "Read-only cached status. Reconnect to control this printer."
             : "Opens \(printer.name) printer details.")
-        .task(id: requestID) {
-            await media.load(request: requestID, service: isReadOnly ? nil : printerService)
+        .onGeometryChange(for: Bool.self) { proxy in
+            PrinterCardMediaViewport.isNear(
+                cardBounds: CGRect(origin: .zero, size: proxy.size),
+                viewport: proxy.bounds(of: .scrollView)
+            )
+        } action: { isNearViewport = $0 }
+        .task(id: mediaRequest) {
+            guard let mediaRequest else { return }
+            await media.load(request: mediaRequest, service: isReadOnly ? nil : printerService)
         }
         .onDisappear { media.cancel() }
     }
