@@ -39,7 +39,13 @@ export function useConfirmDispatchStarted(printerId: string | undefined, dispatc
   const queryClient = useQueryClient();
   const lock = useRef(false);
   const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<ConfirmStartedFailure>();
+  // A failure belongs to the claim it was shown for; a newer claim never inherits it.
+  const claimKey = `${printerId ?? ''}:${dispatchAttemptId ?? ''}`;
+  const [shown, setShown] = useState<{ claim: string; failure: ConfirmStartedFailure }>();
+  const failure = shown?.claim === claimKey ? shown.failure : undefined;
+  const setFailure = useCallback((value: ConfirmStartedFailure | undefined) => {
+    setShown(value ? { claim: claimKey, failure: value } : undefined);
+  }, [claimKey]);
 
   const refresh = useCallback(async () => {
     await Promise.all([
@@ -77,15 +83,15 @@ export function useConfirmDispatchStarted(printerId: string | undefined, dispatc
       setPending(false);
       void refresh();
     }
-  }, [printerId, dispatchAttemptId, refresh]);
+  }, [printerId, dispatchAttemptId, refresh, setFailure]);
 
   /** Clears a shown failure and re-reads, so a still-valid match is offered again. */
   const checkAgain = useCallback(() => {
     setFailure(undefined);
     void refresh();
-  }, [refresh]);
+  }, [refresh, setFailure]);
 
-  const reset = useCallback(() => setFailure(undefined), []);
+  const reset = useCallback(() => setShown(undefined), []);
 
   return { confirm, pending, failure, checkAgain, reset };
 }

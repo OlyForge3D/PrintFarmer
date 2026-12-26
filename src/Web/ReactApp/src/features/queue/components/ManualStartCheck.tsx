@@ -24,13 +24,15 @@ interface ManualStartCheckProps extends StartCheckTarget {
   onResolve: (printerId: string, attemptId: string) => void;
   onStarting?: (job: QueueJobRevisions) => void;
   centered?: boolean;
+  /** Offer "It's this print" on an unconfirmed start. Queue rows only. */
+  offerConfirmStarted?: boolean;
   onSettled: (job: QueueJobRevisions) => void | Promise<boolean>;
 }
 
 /** This component only observes. A late or superseded read cannot launch any command. */
 export function ManualStartCheck({
   jobId, printerId, printerName, attemptId, previousAttemptId, reviewedVersion,
-  indeterminate, onResolve, onStarting, onSettled, centered,
+  indeterminate, onResolve, onStarting, onSettled, centered, offerConfirmStarted = true,
 }: ManualStartCheckProps) {
   const name = startPrinterName(printerName);
   const settle = useEffectEvent(onSettled);
@@ -102,7 +104,7 @@ export function ManualStartCheck({
 
   return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText} centered={centered}
     onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
-    confirmStarted={claim && (offered || confirmation.failure) ? {
+    confirmStarted={offerConfirmStarted && claim && (offered || confirmation.failure) ? {
       offered,
       pending: confirmation.pending,
       failureText: confirmation.failure && confirmStartedFailureText(confirmation.failure, name),

@@ -5,6 +5,7 @@ import { Modal } from '@/common/components/modals/Modal';
 import { AuthContext } from '@/common/contexts/auth-context';
 import { Alert, Button, Checkbox } from '@/common/components/ui';
 import { StartCheckStatus } from '@/features/queue/components/StartCheckStatus';
+import { useActionFocus } from '@/features/queue/hooks/useActionFocus';
 import { canConfirmStarted, confirmStartedFailureText, useConfirmDispatchStarted } from '@/features/queue/hooks/useConfirmDispatchStarted';
 import { manualStartDeadline, needsStartCheck, startPrinterName } from '@/services/api/manualStart';
 import { mutationErrorMessage, mutationErrorStatus } from '@/common/utils/mutationError';
@@ -92,6 +93,7 @@ export function DispatchRecoveryDialog({
   const [releaseConfirmed, setReleaseConfirmed] = useState(false);
   const confirmation = useConfirmDispatchStarted(printerId, dispatchAttemptId);
   const resetConfirmation = confirmation.reset;
+  const { holder: confirmHolder, action: confirmAction } = useActionFocus<HTMLDivElement>();
   const confirmQuestionId = useId();
   const keepJobRef = useRef<HTMLButtonElement>(null);
   const cancelJobRef = useRef<HTMLButtonElement>(null);
@@ -382,12 +384,22 @@ export function DispatchRecoveryDialog({
     body = (
       <div className="space-y-3 [&_label]:min-h-11 [&_label]:w-full">
         {(offerConfirm || confirmation.failure) && (
-          <div className="space-y-2">
-            <p role={confirmation.failure ? 'alert' : undefined} className="text-sm text-pf-text-primary">
-              {confirmation.failure ? confirmStartedFailureText(confirmation.failure, name) : `${name} is printing this file.`}
-            </p>
+          <div ref={confirmHolder} tabIndex={-1} className="space-y-2 outline-none">
+            {confirmation.failure ? (
+              // Mounted fresh so the refusal is announced.
+              <div key="failure" role="alert" className="space-y-2">
+                <p className="text-sm text-pf-text-primary">{confirmStartedFailureText(confirmation.failure, name)}</p>
+                <Button ref={confirmAction} variant="secondary" className="min-h-11" disabled={submitting}
+                  onClick={confirmation.checkAgain} aria-label={`Check again for ${name}`}>
+                  Check again
+                </Button>
+              </div>
+            ) : (
+              <p key="offer" className="text-sm text-pf-text-primary">{name} is printing this file.</p>
+            )}
             {offerConfirm && !confirmation.failure && (
               <Button
+                ref={confirmAction}
                 variant="primary"
                 className="min-h-11"
                 disabled={confirmation.pending || submitting}

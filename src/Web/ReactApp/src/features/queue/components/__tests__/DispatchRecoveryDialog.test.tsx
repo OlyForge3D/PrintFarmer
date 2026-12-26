@@ -123,9 +123,19 @@ describe('DispatchRecoveryDialog', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' }));
 
-    expect(await screen.findByText("Voron 2.4 isn't printing this file now.")).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent("Voron 2.4 isn't printing this file now.");
     expect(onClose).not.toHaveBeenCalled();
     expect(toastMock.error).not.toHaveBeenCalled();
+    // Focus stays in the dialog, on the way forward.
+    const checkAgain = screen.getByRole('button', { name: 'Check again for Voron 2.4' });
+    expect(checkAgain).toHaveClass('min-h-11');
+    expect(checkAgain).toHaveFocus();
+
+    await user.click(checkAgain);
+
+    const confirm = await screen.findByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' });
+    expect(screen.queryByText("Voron 2.4 isn't printing this file now.")).not.toBeInTheDocument();
+    expect(confirm).toHaveFocus();
   });
 
   it('shows the approved copy without exposing identifiers', async () => {

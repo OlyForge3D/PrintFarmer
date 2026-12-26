@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Button } from '@/common/components/ui';
+import { START_CHECK_FOCUS_ATTR, focusLost } from '@/features/queue/hooks/useActionFocus';
 import { startPrinterName } from '@/services/api/manualStart';
 
 export interface StartCheckState {
@@ -11,8 +12,7 @@ export interface StartCheckState {
   held?: boolean;
 }
 
-/** Marks a stable ancestor that takes focus when a check holding focus ends. */
-const START_CHECK_FOCUS_ATTR = 'data-start-check-focus';
+
 
 export interface ConfirmStartedControl {
   /** The server offers the confirmation for this claim. */
@@ -24,10 +24,6 @@ export interface ConfirmStartedControl {
   onCheckAgain: () => void;
 }
 
-function focusLost() {
-  const active = document.activeElement;
-  return !active || active === document.body || active.matches(':disabled');
-}
 
 export function StartCheckStatus({
   printerName, failed, onCheck, compact, pendingText, poll, held, onResolve,
@@ -66,11 +62,24 @@ export function StartCheckStatus({
       region.current?.querySelector('button')?.focus();
     }
   }, [actionable]);
+  // The region holds focus only while a disabled action waits for its request.
+  const parked = useRef(false);
   useLayoutEffect(() => {
+    const node = region.current;
+    const active = document.activeElement;
+    if (parked.current) {
+      const next = active === node ? node?.querySelector<HTMLElement>('button:not(:disabled)') : undefined;
+      if (active !== node || next) parked.current = false;
+      next?.focus({ preventScroll: true });
+    }
+    if (node && active instanceof HTMLElement && active !== node && node.contains(active) && active.matches(':disabled')) {
+      node.focus({ preventScroll: true });
+      parked.current = true;
+    }
     // An action withdrawn while focused, by a revoke or a newer check, leaves focus here as clicking it does.
     if (!actionHadFocus.current) return;
     actionHadFocus.current = false;
-    if (focusLost()) region.current?.focus({ preventScroll: true });
+    if (focusLost()) node?.focus({ preventScroll: true });
   });
   useLayoutEffect(() => {
     const node = region.current;
@@ -99,7 +108,7 @@ export function StartCheckStatus({
   return (
     <div ref={region} tabIndex={-1} className={compact ? 'min-w-0' : undefined}>
       {actionable ? (
-        <div key="alert" role="alert" className={`${layout} text-pf-warning-text`}>
+        <div key={confirm?.failureText ? 'refused' : 'alert'} role="alert" className={`${layout} text-pf-warning-text`}>
           {label}
           {confirm?.failureText ? (
             <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}

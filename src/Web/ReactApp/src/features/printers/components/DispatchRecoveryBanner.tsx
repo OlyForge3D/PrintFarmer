@@ -4,6 +4,7 @@ import { Button } from '@/common/components/ui';
 import { queryKeys } from '@/common/hooks/useApi';
 import { DispatchRecoveryDialog } from '@/features/queue/components/DispatchRecoveryDialog';
 import { canConfirmStarted, confirmStartedFailureText, useConfirmDispatchStarted } from '@/features/queue/hooks/useConfirmDispatchStarted';
+import { useActionFocus } from '@/features/queue/hooks/useActionFocus';
 import { useStuckDispatchClaim } from '@/features/queue/hooks/useDispatchReconciliation';
 import type { AutoDispatchEffectiveState } from '@/types/api';
 
@@ -40,6 +41,7 @@ export function DispatchRecoveryControl({
   const queryClient = useQueryClient();
   const [openedClaim, setOpenedClaim] = useState<typeof claim>();
   const confirmation = useConfirmDispatchStarted(printerId, claim?.dispatchAttemptId);
+  const { holder: focusHolder, action: focusAction } = useActionFocus<HTMLDivElement>();
   const offered = variant === 'banner' && canConfirmStarted(claim, printerId, claim?.dispatchAttemptId);
   const showFrozenSlot = variant === 'slot' && !claim && !!frozenReason;
 
@@ -73,22 +75,22 @@ export function DispatchRecoveryControl({
         </div>
       )}
       {variant === 'banner' && claim && (
-        <div
-          className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5"
-          role="alert"
-        >
-          <p className="mb-2 text-xs font-medium text-pf-warning">
+        <div ref={focusHolder} tabIndex={-1} data-recovery-banner className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5 outline-none">
+          {/* Each announcement mounts as its own live region. */}
+          <p key={confirmation.failure ? 'failure' : 'status'} role="alert" className="mb-2 text-xs font-medium text-pf-warning">
             {confirmation.failure ? confirmStartedFailureText(confirmation.failure, name)
               : offered ? `${name} is printing this file.`
               : <>PrintFarmer can&apos;t confirm whether {name} started this print.</>}
           </p>
           <div className="flex flex-wrap gap-2">
             {confirmation.failure ? (
-              <Button variant="secondary" size="sm" onClick={confirmation.checkAgain} aria-label={`Check again for ${name}`}>
+              <Button ref={focusAction} variant="secondary" size="sm" className="min-h-11"
+                onClick={confirmation.checkAgain} aria-label={`Check again for ${name}`}>
                 Check again
               </Button>
             ) : offered && (
               <Button
+                ref={focusAction}
                 variant="primary"
                 size="sm"
                 className="min-h-11"
@@ -102,7 +104,7 @@ export function DispatchRecoveryControl({
             <Button
               variant="secondary"
               size="sm"
-              className={offered || confirmation.failure ? 'min-h-11' : undefined}
+              className="min-h-11"
               disabled={confirmation.pending}
               onClick={() => setOpenedClaim(claim)}
               aria-label={`Resolve ${name}`}

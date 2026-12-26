@@ -63,4 +63,19 @@ describe('StartCheckStatus printing confirmation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check again for Cedar' }));
     expect(control.onCheckAgain).toHaveBeenCalledOnce();
   });
+  it('keeps focus in the row while confirming, then moves it to Check again on a refusal', () => {
+    const row = (control: ConfirmStartedControl) => (
+      <StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()} confirmStarted={control} />
+    );
+    const { rerender } = render(row(confirm()));
+    const button = screen.getByRole('button', { name: 'Confirm Cedar is printing this queued job' });
+    act(() => button.focus());
+
+    rerender(row(confirm({ pending: true })));
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBeDisabled();
+
+    rerender(row(confirm({ failureText: "Cedar isn't printing this file now." })));
+    expect(screen.getByRole('button', { name: 'Check again for Cedar' })).toHaveFocus();
+  });
 });
