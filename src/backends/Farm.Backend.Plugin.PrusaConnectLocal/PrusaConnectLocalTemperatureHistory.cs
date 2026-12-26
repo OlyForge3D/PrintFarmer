@@ -1,5 +1,4 @@
-using Farm.Infrastructure;
-using Farm.Infrastructure.Services.Printers;
+﻿using Farm.Infrastructure;
 
 namespace Farm.Backend.Plugin.PrusaConnectLocal;
 

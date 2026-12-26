@@ -728,8 +728,8 @@ an array of actual UTC timestamps aligned with `temperatures`. Their
 `sampleIntervalMilliseconds` is `0`, and `latestSampleAtUtc` is the newest
 observation across all series. Missing intervals are not filled in.
 Prusa Connect Local keeps up to 30 minutes in memory for the active printer assignment.
-Temperature events replayed after reconnect without a source time do not refresh this history;
-periodic device reads still supply observations.
+Temperature events replayed after reconnect without a source time, or whose timing cannot be ordered
+after a completed device read, do not refresh this history. Periodic device reads still supply observations.
 With no history the result is
 `{"latestSampleAtUtc": null, "sampleIntervalMilliseconds": 0, "series": []}`.
 

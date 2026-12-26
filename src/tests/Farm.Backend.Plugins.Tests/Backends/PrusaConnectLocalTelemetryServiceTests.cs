@@ -152,7 +152,9 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
                 Delta(43, "/temperature/bed", "98") +
                 Delta(44, "/temperature/bed", "99", DateTime.UtcNow.AddMinutes(-1)) +
                 Delta(45, "/temperature/bed_target", "100") +
-                Delta(46, "/state", "\"PRINTING\""))))
+                Delta(46, "/tools/1/nozzle_temp", "215") +
+                Delta(47, "/tool_count", "2") +
+                Delta(48, "/state", "\"PRINTING\""))))
             : EventStream(firstStream.Reader.AsStream());
 
         await firstStream.Writer.WriteAsync("id: 42\nevent: unrelated\ndata: {}\n\n"u8.ToArray());
@@ -163,7 +165,51 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         _handler.EventRequests.Should().Contain("42");
         _published.Where(s => s.Id == printer.Id && s.IsOnline).Should().OnlyContain(s => s.BedTemp == 24 && s.BedTarget == null);
+        PrinterStatusDto replay = _published.Last(s => s.Id == printer.Id && s.RawActivityState == "PRINTING");
+        replay.DetectedExtruderCount.Should().Be(2);
+        replay.Sensors.Should().NotContain(s => s.Id == "extruder1", "a tool-count change cannot promote an untimed replay");
         (await ReadHistoryAsync(printer)).Series.Single().Temperatures.Should().OnlyContain(value => value == 24);
+    }
+
+    [Fact]
+    public async Task MeasurementOverlappingPoll_DoesNotReplaceTheSnapshotOrEnterHistory()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        TaskCompletionSource pollStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releasePoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int deviceReads = 0;
+        _handler.DeviceAsync = async (id, ct) =>
+        {
+            int read = Interlocked.Increment(ref deviceReads);
+            if (read == 2)
+            {
+                pollStarted.SetResult();
+                await releasePoll.Task.WaitAsync(ct);
+            }
+
+            return Json(DeviceJson(id, connected: true, "IDLE", read == 1 ? 24 : 35));
+        };
+        Pipe events = new();
+        _handler.Events = _ => EventStream(events.Reader.AsStream());
+        await using Stream writer = events.Writer.AsStream();
+        await StartAsync(FastTimings with
+        {
+            DeviceRefreshInterval = TimeSpan.FromSeconds(1),
+            PollingFallbackInterval = TimeSpan.FromSeconds(1),
+        });
+        await pollStarted.Task.WaitAsync(WaitTimeout);
+        DateTime afterRequest = DateTime.UtcNow.AddMilliseconds(1);
+        await WaitUntilAsync(() => DateTime.UtcNow >= afterRequest);
+        await writer.WriteAsync(Encoding.UTF8.GetBytes(Delta(1, "/temperature/bed", "30", DateTime.UtcNow) +
+            Delta(2, "/state", "\"PRINTING\"")));
+        releasePoll.SetResult();
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.RawActivityState == "PRINTING"));
+
+        PrinterTemperatureHistorySeriesDto bed = (await ReadHistoryAsync(printer)).Series.Single();
+        bed.Temperatures.Take(2).Should().Equal(24, 35);
+        bed.Temperatures.Should().NotContain(30);
+        _published.Last(s => s.Id == printer.Id && s.RawActivityState == "PRINTING").BedTemp.Should().Be(35);
     }
 
     [Fact]
@@ -781,6 +827,8 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         public Func<string, HttpRequestMessage, HttpResponseMessage> Device { get; set; } =
             (_, _) => new HttpResponseMessage(HttpStatusCode.NotFound);
 
+        public Func<string, CancellationToken, Task<HttpResponseMessage>>? DeviceAsync { get; set; }
+
         public Func<CancellationToken, Task<HttpResponseMessage>> Jobs { get; set; } =
             _ => Task.FromResult(Json("""{"last":null}"""));
 
@@ -829,7 +877,9 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
             string deviceId = path[(path.LastIndexOf('/') + 1)..];
             _deviceRequests.AddOrUpdate(deviceId, 1, (_, count) => count + 1);
-            return Task.FromResult(Device(deviceId, request));
+            return DeviceAsync is { } device
+                ? device(deviceId, cancellationToken)
+                : Task.FromResult(Device(deviceId, request));
         }
     }
 

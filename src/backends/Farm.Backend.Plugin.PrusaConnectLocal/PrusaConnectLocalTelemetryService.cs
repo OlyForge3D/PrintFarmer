@@ -701,6 +701,9 @@ public sealed class PrusaConnectLocalTelemetryService(
         /// </summary>
         public DateTime? StateObservedStartedUtc { get; set; }
 
+        /// <summary>A snapshot can observe the device any time between request and response.</summary>
+        public DateTime StateSnapshotCompletedUtc { get; set; }
+
         public Dictionary<string, DateTime> TemperaturePatchObservations { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The capability epoch last read; a change means the printer reconnected.</summary>
@@ -1023,9 +1026,9 @@ public sealed class PrusaConnectLocalTelemetryService(
                 return;
             }
 
-            bool temperature = PrusaConnectLocalSensors.IsTemperaturePath(delta.Path, state.State, out bool measured);
+            bool temperature = PrusaConnectLocalSensors.IsTemperaturePath(delta.Path, out bool measured);
             if (temperature && (delta.ObservedAtUtc is not { } observedAt ||
-                observedAt <= state.StateObservedStartedUtc ||
+                observedAt <= state.StateSnapshotCompletedUtc ||
                 (state.TemperaturePatchObservations.TryGetValue(delta.Path, out DateTime previous) && observedAt <= previous)))
             {
                 return;
@@ -1134,6 +1137,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         DateTime fetchStartedUtc = DateTime.UtcNow;
                         PclDevice device = await _pollingApi.GetJsonAsync<PclDevice>(
                             PrusaConnectLocalApi.DeviceUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
+                        state.StateSnapshotCompletedUtc = DateTime.UtcNow;
                         state.StateObservedStartedUtc = fetchStartedUtc;
                         state.TemperaturePatchObservations.Clear();
                         state.Connected = device.Connected == true;

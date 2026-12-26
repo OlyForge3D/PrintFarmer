@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Globalization;
+using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Services.Printers;
 
@@ -17,15 +18,16 @@ internal static class PrusaConnectLocalSensors
     internal const string ChamberTargetArgument = "chamber.target_temp";
     internal const string BedPath = "/temperature/bed";
     internal const string BedTargetPath = "/temperature/bed_target";
+    private const int MaxTools = 16;
 
     internal static int ToolCount(IReadOnlyDictionary<string, JsonElement> state) =>
-        Math.Clamp(PrusaConnectLocalStateMapper.GetInt(state, "/tool_count") ?? 1, 1, 16);
+        Math.Clamp(PrusaConnectLocalStateMapper.GetInt(state, "/tool_count") ?? 1, 1, MaxTools);
 
     internal static string NozzlePath(int tool) => $"/tools/{tool}/nozzle_temp";
 
     internal static string NozzleTargetPath(int tool) => $"/tools/{tool}/nozzle_target_temp";
 
-    internal static bool IsTemperaturePath(string path, IReadOnlyDictionary<string, JsonElement> state, out bool measured)
+    internal static bool IsTemperaturePath(string path, out bool measured)
     {
         measured = path is BedPath or ChamberPath;
         if (measured || path is BedTargetPath or ChamberTargetPath)
@@ -33,29 +35,24 @@ internal static class PrusaConnectLocalSensors
             return true;
         }
 
-        if (!path.StartsWith("/tools/", StringComparison.Ordinal) ||
-            !(path.EndsWith("/nozzle_temp", StringComparison.Ordinal) ||
-              path.EndsWith("/nozzle_target_temp", StringComparison.Ordinal)))
+        const string toolPrefix = "/tools/";
+        if (!path.StartsWith(toolPrefix, StringComparison.Ordinal))
         {
             return false;
         }
 
-        int count = ToolCount(state);
-        for (int tool = 0; tool < count; tool++)
+        ReadOnlySpan<char> toolPath = path.AsSpan(toolPrefix.Length);
+        int separator = toolPath.IndexOf('/');
+        if (separator <= 0 ||
+            !int.TryParse(toolPath[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out int tool) ||
+            tool >= MaxTools)
         {
-            if (path == NozzlePath(tool))
-            {
-                measured = true;
-                return true;
-            }
-
-            if (path == NozzleTargetPath(tool))
-            {
-                return true;
-            }
+            return false;
         }
 
-        return false;
+        ReadOnlySpan<char> field = toolPath[(separator + 1)..];
+        measured = field is "nozzle_temp";
+        return measured || field is "nozzle_target_temp";
     }
 
     /// <summary>
