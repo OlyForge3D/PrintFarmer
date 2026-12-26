@@ -1295,11 +1295,11 @@ status colour.
 
 Colour alone does not keep series apart for colour-blind readers: under deuteranopia, Bed and Chamber, and
 several toolheads, become almost the same hue in every theme. Each series therefore also has its own line
-pattern, drawn on the trace and repeated in its legend and tooltip swatch: T0 solid, T1 dash-dot, T2 short
-dash, T3 dash-dot-dot, Bed long dash, Chamber dotted. Keep the patterns distinct when adding a series. Only
-Chamber uses round caps, which turn its tiny dashes into dots; round caps on the other patterns would nearly close
-their gaps. Swatches are 30 units long, enough to show where T1 and T3 differ. Like the colours, patterns repeat
-after four tools. A lone reading between gaps is a plain dot, named in the tooltip and recorded readings.
+pattern, drawn on the trace and repeated in its legend and tooltip swatch: T0 solid, T1 long then shorter
+dashes, T2 widely spaced dashes, T3 shorter then long dashes, Bed more closely spaced dashes, Chamber the
+longest dashes. Flat ends keep the gaps open. Swatches are 30 units long, enough to show the different rhythms.
+Like the colours, the tool patterns repeat after four tools. A lone reading between gaps has no plotted
+trace or point marker; its value is available in the recorded readings.
 
 ```text
 --pf-series-t1, --pf-series-t2, --pf-series-t3, --pf-series-chamber, --pf-series-bed

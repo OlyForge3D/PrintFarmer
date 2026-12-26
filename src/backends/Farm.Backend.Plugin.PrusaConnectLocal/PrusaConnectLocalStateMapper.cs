@@ -85,10 +85,10 @@ internal static class PrusaConnectLocalStateMapper
         string? mapped = MapState(rawState);
 
         Dictionary<int, ExtruderTemperature> extruders = [];
-        int toolCount = Math.Clamp(GetInt(state, "/tool_count") ?? 1, 1, 16);
+        int toolCount = PrusaConnectLocalSensors.ToolCount(state);
         for (int i = 0; i < toolCount; i++)
         {
-            double? current = GetDouble(state, $"/tools/{i}/nozzle_temp");
+            double? current = GetDouble(state, PrusaConnectLocalSensors.NozzlePath(i));
             if (current is null)
             {
                 continue;
@@ -117,10 +117,10 @@ internal static class PrusaConnectLocalStateMapper
             X: GetDouble(state, "/axis/x"),
             Y: GetDouble(state, "/axis/y"),
             Z: GetDouble(state, "/axis/z"),
-            HotendTemp: GetDouble(state, "/tools/0/nozzle_temp"),
-            BedTemp: GetDouble(state, "/temperature/bed"),
+            HotendTemp: GetDouble(state, PrusaConnectLocalSensors.NozzlePath(0)),
+            BedTemp: GetDouble(state, PrusaConnectLocalSensors.BedPath),
             HotendTarget: GetDouble(state, "/tools/0/nozzle_target_temp"),
-            BedTarget: GetDouble(state, "/temperature/bed_target"),
+            BedTarget: GetDouble(state, PrusaConnectLocalSensors.BedTargetPath),
             ExtruderTemperatures: extruders.Count > 0 ? extruders : null,
             DetectedExtruderCount: GetInt(state, "/tool_count"),
             PrintTimeLeftSeconds: timeLeft,

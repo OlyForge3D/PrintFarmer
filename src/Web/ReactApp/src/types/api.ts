@@ -529,10 +529,12 @@ export interface PrinterTemperatureHistorySeries {
   temperatures: (number | null)[];
   /** Target °C aligned with `temperatures`; empty when the sensor has no target. */
   targets: (number | null)[];
+  /** Actual observation times for irregular series, aligned with `temperatures`. */
+  sampleTimesUtc?: string[];
 }
 
 /**
- * Recent temperature history the printer itself keeps. Series are right-aligned on
+ * Recent temperature history. Fixed-interval series are right-aligned on
  * `latestSampleAtUtc`; sample `i` of `n` was taken at
  * `latestSampleAtUtc - (n - 1 - i) * sampleIntervalMilliseconds`.
  */
@@ -892,6 +894,8 @@ export enum PrinterBackend {
   SDCP = 'SDCP',
   OctoPrint = 'OctoPrint',
   FlashForge = 'FlashForge',
+  /** Enrolled from Admin > Prusa Connect Local; the edit form cannot select or change it. */
+  PrusaConnectLocal = 'PrusaConnectLocal',
 }
 
 /**
@@ -914,7 +918,8 @@ export type PrinterBackendString =
   | "PrusaLink"
   | "SDCP"
   | "OctoPrint"
-  | "FlashForge";
+  | "FlashForge"
+  | "PrusaConnectLocal";
 export type MotionTypeString = "Cartesian" | "CoreXY" | "Delta" | "Unknown";
 
 export interface PrinterSpoolInfo {

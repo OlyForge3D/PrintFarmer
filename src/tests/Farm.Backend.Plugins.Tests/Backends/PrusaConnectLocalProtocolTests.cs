@@ -213,12 +213,14 @@ public sealed class PrusaConnectLocalProtocolTests
              "evclass":"telemetry","data":{"path":"/temperature/bed","value":60.5}}
             """;
 
-        bool parsed = PrusaConnectLocalTelemetryService.TryParseTelemetry(data, out Guid deviceId, out string path, out JsonElement value);
+        bool parsed = PrusaConnectLocalTelemetryService.TryParseTelemetry(
+            data, out Guid deviceId, out string path, out JsonElement value, out DateTime? observedAt);
 
         parsed.Should().BeTrue();
         deviceId.Should().Be(Guid.Parse(DeviceId));
         path.Should().Be("/temperature/bed");
         value.GetDouble().Should().Be(60.5);
+        observedAt.Should().Be(new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
     }
 
     [Theory]
@@ -230,7 +232,7 @@ public sealed class PrusaConnectLocalProtocolTests
     [InlineData("not json")]
     public void TryParseTelemetry_RejectsUnknownOrMalformedEvents(string data)
     {
-        PrusaConnectLocalTelemetryService.TryParseTelemetry(data, out _, out _, out _).Should().BeFalse();
+        PrusaConnectLocalTelemetryService.TryParseTelemetry(data, out _, out _, out _, out _).Should().BeFalse();
     }
 
     [Theory]

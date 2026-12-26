@@ -31,6 +31,7 @@ const LEGACY_PRINTER_BACKEND_BY_ORDINAL: Record<number, PrinterBackend> = {
   3: PrinterBackend.SDCP,
   4: PrinterBackend.OctoPrint,
   5: PrinterBackend.FlashForge,
+  6: PrinterBackend.PrusaConnectLocal,
 };
 
 const LEGACY_MOTION_TYPE_BY_ORDINAL: Record<number, MotionType> = {
