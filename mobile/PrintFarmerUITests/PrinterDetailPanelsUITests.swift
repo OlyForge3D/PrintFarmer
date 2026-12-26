@@ -483,6 +483,8 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             )
             XCTAssertGreaterThanOrEqual(inventoryFilterButtons.count, 5)
             if size == "largest" {
+                // From large text the row scrolls sideways (#3595), so each chip
+                // is scrolled into it before it is checked.
                 for identifier in [
                     "inventory.filter.all",
                     "inventory.filter.loaded",
@@ -490,9 +492,10 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                     "inventory.filter.material.PLA",
                 ] {
                     let filter = app.buttons[identifier]
-                    XCTAssertTrue(filter.isHittable, "\(identifier) must remain directly reachable at largest text.")
+                    revealInFilters(filter, in: inventoryFilters)
                     XCTAssertGreaterThanOrEqual(filter.frame.minX, inventoryFilters.frame.minX - 1)
                     XCTAssertLessThanOrEqual(filter.frame.maxX, inventoryFilters.frame.maxX + 1)
+                    XCTAssertGreaterThanOrEqual(filter.frame.height, 44, "\(identifier) must keep a 44 pt target.")
                 }
             } else {
                 for index in 0..<inventoryFilterButtons.count {
@@ -503,7 +506,11 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 }
             }
             let moreFilters = app.buttons["inventory.filter.more"]
-            XCTAssertTrue(moreFilters.isHittable, "Additional inventory filters must be reachable without horizontal scrolling.")
+            if size == "largest" {
+                revealInFilters(moreFilters, in: inventoryFilters)
+            } else {
+                XCTAssertTrue(moreFilters.isHittable, "Additional inventory filters must be reachable without horizontal scrolling.")
+            }
             moreFilters.tap()
             let missingNFCFilter = app.buttons["inventory.filter.no-nfc"]
             XCTAssertTrue(missingNFCFilter.waitForExistence(timeout: 5))
@@ -515,7 +522,11 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
                 done.tap()
             }
             let allFilter = app.buttons["inventory.filter.all"]
-            XCTAssertTrue(allFilter.isHittable, "The All filter must remain visible after selecting a secondary filter.")
+            if size == "largest" {
+                revealInFilters(allFilter, in: inventoryFilters)
+            } else {
+                XCTAssertTrue(allFilter.isHittable, "The All filter must remain visible after selecting a secondary filter.")
+            }
             allFilter.tap()
             attachScreen("\(device)-\(size)-filament-inventory")
             farm.tap()
