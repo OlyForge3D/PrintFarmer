@@ -257,7 +257,8 @@ struct SpoolInventoryView: View {
                 : viewModel.showOnlyMissingNFC ? "No NFC filter is active" : ""
         )
         .accessibilityIdentifier("inventory.filter.more")
-        // Outside the size switch, so a text-size change never orphans an open list.
+        // Outside the size switch, so an open list stays bound to `showMoreFilters`
+        // when the text size changes.
         .popover(isPresented: $showMoreFilters) {
             InventoryMoreFiltersList(
                 materials: additionalInventoryMaterials,
