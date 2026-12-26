@@ -96,7 +96,7 @@ export function DispatchRecoveryControl({
                 className="min-h-11"
                 disabled={confirmation.pending}
                 onClick={() => void confirmation.confirm()}
-                aria-label={`Confirm ${name} is printing this queued job`}
+                aria-label={`It’s this print: confirm ${name} is printing this queued job`}
               >
                 {confirmation.pending ? 'Confirming…' : 'It’s this print'}
               </Button>

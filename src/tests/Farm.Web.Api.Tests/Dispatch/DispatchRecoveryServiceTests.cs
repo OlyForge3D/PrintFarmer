@@ -786,6 +786,39 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task ConfirmStartedAsync_NoStartBarrier_ReturnsTheSavedRevisionAsETag()
+    {
+        RecoveryFixture seeded = await SeedIndeterminateClaimAsync(senderSettled: true);
+        long stateRevision;
+        await using (AppDbContext seed = CreateContext())
+        {
+            // An unknown outcome can be recorded without a start barrier on the printer.
+            PrinterDispatchState unbarred = await seed.PrinterDispatchStates.SingleAsync(s => s.PrinterId == seeded.PrinterId);
+            unbarred.PhysicalControlCommandId = null;
+            unbarred.PhysicalControlAttemptId = null;
+            unbarred.PhysicalControlOperation = null;
+            unbarred.PhysicalControlActorSubject = null;
+            unbarred.PhysicalControlStartedAtUtc = null;
+            unbarred.PhysicalControlRequiresReconciliation = false;
+            await seed.SaveChangesAsync();
+            stateRevision = unbarred.Revision;
+        }
+        RecoveryFixture fixture = seeded with { StateRevision = stateRevision };
+        PrinterStatusDto live = Printing("PUG_v4_part.gcode");
+
+        DispatchRecoveryResult first = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), live), fixture, "confirm-unbarred");
+        DispatchRecoveryResult replay = await ConfirmStartedAsync(CreateRecoveryService(CreateContext(), null), fixture, "confirm-unbarred");
+
+        first.StatusCode.Should().Be(StatusCodes.Status200OK);
+        await using AppDbContext verify = CreateContext();
+        PrinterDispatchState saved = await verify.PrinterDispatchStates.AsNoTracking().SingleAsync(s => s.PrinterId == fixture.PrinterId);
+        saved.Revision.Should().Be(stateRevision + 1);
+        first.ETag.Should().Be(RevisionETag.EncodeQuoted(saved.Revision));
+        replay.ETag.Should().Be(first.ETag);
+    }
+
+    [Fact]
     public void Validate_NonIncreasingThresholds_ReturnsFailure()
     {
         DispatchEscalationOptionsValidator validator = new();

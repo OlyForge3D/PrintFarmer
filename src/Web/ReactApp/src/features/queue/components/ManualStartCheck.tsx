@@ -24,15 +24,13 @@ interface ManualStartCheckProps extends StartCheckTarget {
   onResolve: (printerId: string, attemptId: string) => void;
   onStarting?: (job: QueueJobRevisions) => void;
   centered?: boolean;
-  /** Offer "It's this print" on an unconfirmed start. Queue rows only. */
-  offerConfirmStarted?: boolean;
   onSettled: (job: QueueJobRevisions) => void | Promise<boolean>;
 }
 
 /** This component only observes. A late or superseded read cannot launch any command. */
 export function ManualStartCheck({
   jobId, printerId, printerName, attemptId, previousAttemptId, reviewedVersion,
-  indeterminate, onResolve, onStarting, onSettled, centered, offerConfirmStarted = true,
+  indeterminate, onResolve, onStarting, onSettled, centered,
 }: ManualStartCheckProps) {
   const name = startPrinterName(printerName);
   const settle = useEffectEvent(onSettled);
@@ -104,11 +102,16 @@ export function ManualStartCheck({
 
   return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText} centered={centered}
     onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
-    confirmStarted={offerConfirmStarted && claim && (offered || confirmation.failure) ? {
+    confirmStarted={claim && (offered || confirmation.failure) ? {
       offered,
       pending: confirmation.pending,
       failureText: confirmation.failure && confirmStartedFailureText(confirmation.failure, name),
-      onConfirm: () => void confirmation.confirm(),
+      onConfirm: () => void confirmation.confirm().then(confirmed => {
+        if (!confirmed) return;
+        // The start is no longer uncertain; read the job again so the check settles as started.
+        setUncertain(undefined);
+        setCheck(value => value + 1);
+      }),
       onCheckAgain: confirmation.checkAgain,
     } : undefined}
     onCheck={() => { setFailed(false); setPendingText(undefined); setCheck(value => value + 1); }} />;

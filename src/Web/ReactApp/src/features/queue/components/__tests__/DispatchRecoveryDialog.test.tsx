@@ -103,7 +103,7 @@ describe('DispatchRecoveryDialog', () => {
     const { onClose, onReleased } = renderDialog();
 
     expect(await screen.findByText('Voron 2.4 is printing this file.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' }));
+    await user.click(screen.getByRole('button', { name: 'It’s this print: confirm Voron 2.4 is printing this queued job' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(onReleased).toHaveBeenCalledOnce();
@@ -121,7 +121,7 @@ describe('DispatchRecoveryDialog', () => {
     const user = userEvent.setup();
     const { onClose } = renderDialog();
 
-    await user.click(await screen.findByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' }));
+    await user.click(await screen.findByRole('button', { name: 'It’s this print: confirm Voron 2.4 is printing this queued job' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent("Voron 2.4 isn't printing this file now.");
     expect(onClose).not.toHaveBeenCalled();
@@ -133,9 +133,14 @@ describe('DispatchRecoveryDialog', () => {
 
     await user.click(checkAgain);
 
-    const confirm = await screen.findByRole('button', { name: 'Confirm Voron 2.4 is printing this queued job' });
+    const confirm = await screen.findByRole('button', { name: 'It’s this print: confirm Voron 2.4 is printing this queued job' });
     expect(screen.queryByText("Voron 2.4 isn't printing this file now.")).not.toBeInTheDocument();
     expect(confirm).toHaveFocus();
+
+    apiMock.confirmDispatchStarted.mockResolvedValue(undefined);
+    await user.click(confirm);
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(apiMock.confirmDispatchStarted).toHaveBeenCalledTimes(2);
   });
 
   it('shows the approved copy without exposing identifiers', async () => {

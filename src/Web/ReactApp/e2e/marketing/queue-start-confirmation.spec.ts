@@ -34,7 +34,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.setViewportSize(viewport);
     await page.goto('/printQueue');
 
-    const confirm = page.getByRole('button', { name: 'Confirm Cedar is printing this queued job' });
+    const confirm = page.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' });
     await expect(confirm).toBeVisible();
     await expect(page.getByText('Cedar is printing this file.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Resolve Cedar' })).toBeVisible();
@@ -80,7 +80,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.setViewportSize(viewport);
     await page.goto('/printQueue');
 
-    const confirm = page.getByRole('button', { name: 'Confirm Cedar is printing this queued job' });
+    const confirm = page.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' });
     await confirm.click();
     await expect(confirm).toHaveText('Confirming…');
     await expect(confirm).toBeDisabled();
@@ -95,7 +95,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.getByRole('button', { name: 'Resolve Cedar' }).click();
     const dialog = page.getByRole('dialog');
     refusal.release();
-    await dialog.getByRole('button', { name: 'Confirm Cedar is printing this queued job' }).click();
+    await dialog.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' }).click();
     await expect(dialog.getByText("Cedar isn't printing this file now.")).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Check again for Cedar' })).toBeFocused();
     await page.screenshot({ path: testInfo.outputPath(`dialog-refused-${viewport.width}.png`) });
@@ -129,7 +129,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.goto('/printers');
 
     const card = page.locator('article[data-pf-card]').filter({ hasText: 'Atlas' }).first();
-    const confirm = card.getByRole('button', { name: 'Confirm Atlas is printing this queued job' });
+    const confirm = card.getByRole('button', { name: 'It’s this print: confirm Atlas is printing this queued job' });
     await confirm.scrollIntoViewIfNeeded();
     await expect(card.getByText('Atlas is printing this file.')).toBeVisible();
     for (const target of [confirm, card.getByRole('button', { name: 'Resolve Atlas' })]) {
@@ -150,13 +150,62 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(controls.getByText('Atlas is printing this file.')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`focus-banner-${viewport.width}.png`) });
     refusal.release();
-    await controls.getByRole('button', { name: 'Confirm Atlas is printing this queued job' }).click();
+    await controls.getByRole('button', { name: 'It’s this print: confirm Atlas is printing this queued job' }).click();
     await expect(controls.getByRole('button', { name: 'Check again for Atlas' })).toBeFocused();
     // The banner takes its own row in the mobile dock instead of overlapping the printer controls.
     const banner = await controls.locator('[data-recovery-banner]').boundingBox();
     const pause = await controls.getByRole('button', { name: /^Pause/ }).boundingBox();
     expect(banner && pause && (banner.y + banner.height <= pause.y || pause.y + pause.height <= banner.y)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`focus-banner-refused-${viewport.width}.png`) });
+    expect(isolation.violations).toEqual([]);
+  });
+
+  test(`Queue & Start Now confirms an unconfirmed start in place at ${viewport.width}px`, async ({ page, context }, testInfo) => {
+    test.setTimeout(60_000);
+    const isolation = await isolateCapture(context, { printQueue: true, filesLibrary: true, filesLibraryGcode: true });
+    const owner = { printerId: 'demo-3', printerName: 'Cedar', jobId: 'new-plate', dispatchAttemptId: 'new-attempt' };
+    let confirmations = 0;
+    let started = false;
+    await context.route('**/api/job-queue', route => route.request().method() === 'POST'
+      ? route.fulfill({ json: { id: 'new-plate', rowVersion: 'AAAAAAAAAAE=', assignedPrinterId: 'demo-3', assignedPrinterName: 'Cedar' } })
+      : route.fallback());
+    // The start reply never arrives, so the modal checks the job instead.
+    await context.route('**/api/job-queue/new-plate/dispatch', () => { started = true; });
+    await context.route('**/api/job-queue/new-plate', route => route.fulfill({ json: {
+      id: 'new-plate', assignedPrinterId: 'demo-3', status: confirmations ? 'Printing' : 'Starting',
+      rowVersion: confirmations ? 'AAAAAAAAAAM=' : 'AAAAAAAAAAI=', hasPendingBedClear: false,
+      dispatchResult: confirmations
+        ? { attemptId: owner.dispatchAttemptId, outcome: 'Accepted', requiresReconciliation: false }
+        : { attemptId: owner.dispatchAttemptId, outcome: 'Unknown', requiresReconciliation: true },
+    } }));
+    await context.route('**/api/dispatch/demo-3/reconciliation', route => route.fulfill({
+      headers: { etag: '"state-7"' },
+      json: { ...owner, jobName: 'Synthetic calibration bracket', hasIndeterminateClaim: !confirmations, claimRevision: 7,
+        senderSettled: true, recoveryPermission: true, canMarkFinished: true,
+        printingMatchFileName: confirmations ? null : 'calibration-bracket.gcode' },
+    }));
+    await context.route('**/api/dispatch/demo-3/reconciliation/confirm-started', route => {
+      confirmations++;
+      return route.fulfill({ json: { hasIndeterminateClaim: false } });
+    });
+    await page.setViewportSize(viewport);
+    await page.goto('/files');
+
+    await page.getByRole('button', { name: 'Queue for printing', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Queue G-code for Printing' });
+    await dialog.getByRole('button', { name: 'Queue & Start Now', exact: true }).click();
+    const queued = page.getByRole('dialog', { name: 'Job Queued Successfully!' });
+    const confirm = queued.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' });
+    await expect(confirm).toBeVisible({ timeout: 20_000 });
+    expect(started).toBe(true);
+    await expect(queued.getByText('Cedar is printing this file.')).toBeVisible();
+    await expect(queued.getByRole('button', { name: 'Resolve Cedar' })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`queue-gcode-modal-${viewport.width}.png`) });
+
+    await confirm.click();
+    await expect(page.getByRole('dialog', { name: 'Print Started!' }).getByText('Print job dispatched to printer')).toBeVisible();
+    expect(confirmations).toBe(1);
+    await page.screenshot({ path: testInfo.outputPath(`queue-gcode-modal-confirmed-${viewport.width}.png`) });
     expect(isolation.violations).toEqual([]);
   });
 }

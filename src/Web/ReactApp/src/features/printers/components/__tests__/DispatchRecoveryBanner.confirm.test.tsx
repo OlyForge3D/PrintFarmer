@@ -13,7 +13,7 @@ vi.mock('@/services/api', () => ({ apiClient: apiMock }));
 vi.mock('@/features/queue/components/DispatchRecoveryDialog', () => ({ DispatchRecoveryDialog: () => null }));
 
 const PRINTER_ID = 'printer-1';
-const CONFIRM = 'Confirm Cedar is printing this queued job';
+const CONFIRM = 'It’s this print: confirm Cedar is printing this queued job';
 
 function claim(overrides: Partial<DispatchReconciliation> = {}): DispatchReconciliation {
   return {

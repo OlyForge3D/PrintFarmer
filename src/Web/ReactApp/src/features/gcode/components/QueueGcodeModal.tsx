@@ -465,7 +465,6 @@ function QueueGcodeModalContent({ file, printers, requiredModel, isOpen, onClose
                 reviewedVersion={successState.reviewedRowVersion}
                 attemptId={successState.attemptId}
                 centered
-                offerConfirmStarted={false}
                 onSettled={handleSaved}
                 onResolve={(printerId, dispatchAttemptId) => setRecovery({
                   printerId, dispatchAttemptId, jobId: successState.jobId, printerName: successState.printerName,

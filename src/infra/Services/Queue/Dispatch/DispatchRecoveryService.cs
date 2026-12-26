@@ -893,6 +893,10 @@ public sealed class DispatchRecoveryService(
         attempt.UpdatedAtUtc = now;
         ClearStartBarrier(state, attempt.Id);
 
+        // Closing the claim always changes the state, even when no start barrier was set, so the returned ETag matches the saved revision.
+        long nextStateRevision = state.Revision + 1;
+        state.Revision = nextStateRevision;
+
         job.Status = PrintJobStatus.Printing;
         job.UpdatedAt = now;
         db.JobStateHistories.Add(new JobStateHistory
@@ -959,7 +963,6 @@ public sealed class DispatchRecoveryService(
             ct,
             timeProvider: timeProvider);
 
-        long nextStateRevision = state.Revision + 1;
         object resource = BuildResource(printer, state, indeterminate: null, recoveryPermission: true, lastAuditId: journal.Id);
         logger.LogWarning(
             "dispatch_operator_confirmed_started printer={PrinterId} attempt={AttemptId} job={JobId} audit={AuditId} senderSettled={SenderSettled}",

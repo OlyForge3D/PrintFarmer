@@ -124,7 +124,7 @@ export function StartCheckStatus({
                 event.stopPropagation();
                 confirm.onConfirm();
               }}
-              aria-label={`Confirm ${name} is printing this queued job`}>{confirm.pending ? 'Confirming…' : 'It’s this print'}</Button>
+              aria-label={`It’s this print: confirm ${name} is printing this queued job`}>{confirm.pending ? 'Confirming…' : 'It’s this print'}</Button>
           )}
           <Button ref={action} variant="secondary" size="sm" className={`min-h-11 shrink-0${stacked ? ' self-center' : ''}`}
             disabled={confirm?.pending}

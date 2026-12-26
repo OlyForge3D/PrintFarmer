@@ -50,7 +50,7 @@ describe('StartCheckStatus printing confirmation', () => {
     render(<StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()}
       confirmStarted={confirm({ pending: true })} />);
 
-    expect(screen.getByRole('button', { name: 'Confirm Cedar is printing this queued job' })).toHaveTextContent('Confirming…');
+    expect(screen.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' })).toHaveTextContent('Confirming…');
     for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
   });
 
@@ -68,7 +68,7 @@ describe('StartCheckStatus printing confirmation', () => {
       <StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()} confirmStarted={control} />
     );
     const { rerender } = render(row(confirm()));
-    const button = screen.getByRole('button', { name: 'Confirm Cedar is printing this queued job' });
+    const button = screen.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' });
     act(() => button.focus());
 
     rerender(row(confirm({ pending: true })));
