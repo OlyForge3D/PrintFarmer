@@ -991,13 +991,17 @@ public class PrintersService(
                     // Preserve explicit caller changes, but merge every untouched property
                     // from the concurrent database row so retrying does not erase background
                     // telemetry/configuration updates.
+                    HashSet<string> callerModified = entry.Properties
+                        .Where(property => property.IsModified)
+                        .Select(property => property.Metadata.Name)
+                        .ToHashSet(StringComparer.Ordinal);
                     foreach (var property in entry.Properties.Where(property => !property.IsModified))
                     {
                         property.CurrentValue = databaseValues[property.Metadata];
                     }
 
                     entry.OriginalValues.SetValues(databaseValues);
-                    KeepMergedSecretsDecrypted(entry, databaseValues);
+                    KeepMergedSecretsDecrypted(entry, databaseValues, callerModified);
                 }
             }
         }
@@ -1008,10 +1012,12 @@ public class PrintersService(
     /// An untouched secret must not be rewritten: decrypt real ciphertext and treat the plaintext as
     /// original, exactly like a repository load, and leave any other stored value (legacy plaintext,
     /// ciphertext from another key ring) unmodified rather than re-encrypting it (issue #4426).
+    /// Secrets the caller modified stay modified, even when equal to the stored value, so they are encrypted.
     /// </summary>
     private void KeepMergedSecretsDecrypted(
         Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry,
-        Microsoft.EntityFrameworkCore.ChangeTracking.PropertyValues databaseValues)
+        Microsoft.EntityFrameworkCore.ChangeTracking.PropertyValues databaseValues,
+        HashSet<string> callerModified)
     {
         if (entry.Entity is not Printer)
         {
@@ -1022,7 +1028,8 @@ public class PrintersService(
         {
             Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry secret = entry.Property(name);
             string? stored = secret.CurrentValue as string;
-            if (!string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal))
+            if (callerModified.Contains(name)
+                || !string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal))
             {
                 continue;
             }

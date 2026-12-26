@@ -195,6 +195,48 @@ public class PrinterConcurrencyRetryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SaveChangesWithRetryAsync_CallerModifiedLegacyPlaintext_EncryptsSecret()
+    {
+        (Guid mfgId, Guid modelId) = await SeedCatalogAsync();
+        Printer printer = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = "Legacy Secret Printer",
+            ServerUrl = "http://192.168.1.53",
+            BackendPort = 7125,
+            Backend = (int)PrinterBackend.Moonraker,
+            ManufacturerId = mfgId,
+            ModelId = modelId
+        };
+        _dbContext.Printers.Add(printer);
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+        await _dbContext.Printers.Where(p => p.Id == printer.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.ApiKey, "legacy-key"));
+
+        Printer tracked = (await _printersService.FindByIdForTemplateUpdateAsync(printer.Id, CancellationToken.None))!;
+        tracked.Name = "Resaved Legacy Key";
+        tracked.ApiKey = "legacy-key";
+        _dbContext.Entry(tracked).Property(p => p.ApiKey).IsModified = true;
+
+        await using (AsyncServiceScope bgScope = _factory.Services.CreateAsyncScope())
+        {
+            await bgScope.ServiceProvider.GetRequiredService<AppDbContext>().Printers.Where(p => p.Id == printer.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Revision, p => p.Revision + 1));
+        }
+
+        await _printersService.SaveChangesWithRetryAsync(CancellationToken.None);
+
+        await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
+        Printer saved = await verifyScope.ServiceProvider.GetRequiredService<AppDbContext>()
+            .Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id);
+        saved.Name.Should().Be("Resaved Legacy Key");
+        saved.ApiKey.Should().StartWith("CfDJ", "a secret the caller modified is encrypted even if it equals the stored value");
+        verifyScope.ServiceProvider.GetRequiredService<ISensitiveDataProtector>().Unprotect(saved.ApiKey)
+            .Should().Be("legacy-key");
+    }
+
+    [Fact]
     public async Task SaveChangesWithRetryAsync_NoConflict_SavesNormally()
     {
         // Arrange
