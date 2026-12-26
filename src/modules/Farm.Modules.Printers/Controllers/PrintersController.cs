@@ -2170,6 +2170,29 @@ public partial class PrintersController(
             return BadRequest(new { error = $"Cannot enable {provider} monitoring for '{p.Name}'. Enable a linked camera with a configured snapshot URL." });
         }
 
+        // A Prusa Connect Local printer's connection (backend, device URL, ports and server key) is
+        // owned by its enrolled server record, so the generic edit form must not change it. Older
+        // clients have no Prusa Connect Local backend option and echo "Unknown" (issue #4419).
+        bool connectionOwnedByPrusaConnectLocal = p.Backend == (int)PrinterBackend.PrusaConnectLocal;
+        if (!connectionOwnedByPrusaConnectLocal && dto.Backend == PrinterBackend.PrusaConnectLocal)
+        {
+            return BadRequest(new { error = "Prusa Connect Local printers are added by enrolling them from Admin > Prusa Connect Local." });
+        }
+
+        if (connectionOwnedByPrusaConnectLocal)
+        {
+            dto = dto with
+            {
+                Backend = null,
+                ServerUrl = null,
+                ApiKey = null,
+                Username = null,
+                Password = null,
+                BackendPort = null,
+                FrontendPort = null,
+            };
+        }
+
         // Capture decrypted credentials BEFORE any modifications to avoid phantom changes
         // from PopulateCredential's decrypt → EncryptSensitiveFieldsOnTrackedEntities's re-encrypt cycle
         string? originalApiKey = p.ApiKey;
@@ -6110,6 +6133,14 @@ public partial class PrintersController(
                 if (configDict == null)
                 {
                     return BadRequest(new { message = "Invalid configuration format" });
+                }
+
+                // A Prusa Connect Local printer's server key and ports belong to its server record (issue #4419).
+                if (printer.Backend == (int)PrinterBackend.PrusaConnectLocal)
+                {
+                    configDict.Remove("apiKey");
+                    configDict.Remove("backendPort");
+                    configDict.Remove("frontendPort");
                 }
 
                 // Update fields if present in the request

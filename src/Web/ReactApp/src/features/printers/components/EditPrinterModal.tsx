@@ -28,6 +28,12 @@ export interface EditPrinterModalProps {
   onSuccess?: () => void;
 }
 
+const PRUSA_CONNECT_LOCAL_CONNECTION_FIELDS = [
+  'serverUrl', 'originalServerUrl', 'apiKey', 'username', 'password', 'backendPort', 'frontendPort',
+] as const satisfies readonly (keyof UpdatePrinterDto)[];
+
+const PRUSA_CONNECT_LOCAL_MANAGED_HINT = "This printer's connection is managed from Admin > Prusa Connect Local.";
+
 function getBuddyCameraPreview(address?: string) {
   const host = address?.trim();
   if (!host || /[/\\@?#\s]/.test(host)) return null;
@@ -405,6 +411,8 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
     });
   };
 
+  const isPrusaConnectLocal = formData?.backend === PrinterBackend.PrusaConnectLocal;
+
   const validateForm = (): boolean => {
     if (!formData) return false;
     const errors: Record<string, string[]> = {};
@@ -426,6 +434,12 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
         ...formData,
         toolheads: toolheads.length > 0 ? toolheads : undefined,
       };
+      // The server owns a Prusa Connect Local printer's connection, so never send it back.
+      if (isPrusaConnectLocal) {
+        for (const field of PRUSA_CONNECT_LOCAL_CONNECTION_FIELDS) {
+          delete updateData[field];
+        }
+      }
       if (!printerDetails?.rowVersion) {
         throw new Error('Printer revision is unavailable. Refresh and review the printer again.');
       }
@@ -546,7 +560,9 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
           type="button"
           variant="secondary"
           onClick={handleTestConnection}
-          disabled={isTesting || !formData?.serverUrl?.trim()}
+          disabled={isTesting || isPrusaConnectLocal || !formData?.serverUrl?.trim()}
+          title={isPrusaConnectLocal ? PRUSA_CONNECT_LOCAL_MANAGED_HINT : undefined}
+          aria-describedby={isPrusaConnectLocal ? 'edit-printer-pcl-connection-hint' : undefined}
           iconLeft={isTesting ? <LoadingIcon className="w-4 h-4 animate-spin" /> : <WiFiIcon className="w-4 h-4" />}
         >
           {isTesting ? 'Testing...' : 'Test'}
@@ -600,12 +616,23 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                   title="Printer name"
                 />
               </FormField>
-              <FormField label="Backend">
-                <BackendSelector
-                  value={formData.backend}
-                  onChange={(backend) => handleInputChange('backend', backend)}
-                  ariaLabel="Printer backend"
-                />
+              <FormField label="Backend" htmlFor={isPrusaConnectLocal ? 'edit-printer-backend' : undefined}>
+                {isPrusaConnectLocal ? (
+                  <Input
+                    id="edit-printer-backend"
+                    type="text"
+                    value="Prusa Connect Local"
+                    readOnly
+                    title="Managed from Admin > Prusa Connect Local"
+                    aria-describedby="edit-printer-pcl-connection-hint"
+                  />
+                ) : (
+                  <BackendSelector
+                    value={formData.backend}
+                    onChange={(backend) => handleInputChange('backend', backend)}
+                    ariaLabel="Printer backend"
+                  />
+                )}
               </FormField>
             </div>
 
@@ -614,8 +641,10 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               <FormField
                 label="Server URL"
                 htmlFor="printer-server-url"
-                required
+                required={!isPrusaConnectLocal}
                 error={validationErrors.serverUrl?.[0]}
+                helper={isPrusaConnectLocal ? PRUSA_CONNECT_LOCAL_MANAGED_HINT : undefined}
+                helperId={isPrusaConnectLocal ? 'edit-printer-pcl-connection-hint' : undefined}
               >
                 <Input
                   id="printer-server-url"
@@ -623,7 +652,9 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                   value={formData.serverUrl ?? ''}
                   onChange={e => handleInputChange('serverUrl', e.target.value)}
                   placeholder="https://printer.local"
-                  title="Printer server URL"
+                  title={isPrusaConnectLocal ? 'Managed from Admin > Prusa Connect Local' : 'Printer server URL'}
+                  readOnly={isPrusaConnectLocal}
+                  aria-describedby={isPrusaConnectLocal ? 'edit-printer-pcl-connection-hint' : undefined}
                 />
               </FormField>
             </div>
