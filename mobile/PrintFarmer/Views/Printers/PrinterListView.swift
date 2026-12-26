@@ -42,10 +42,11 @@ struct PrinterListView: View {
     @State private var retryTask: Task<Void, Never>?
     @State private var isSearchPresented = false
 
-    private var iPadColumns: [GridItem] {
-        sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
-            ? [GridItem(.adaptive(minimum: 300))]
-            : [GridItem(.flexible())]
+    private var farmGridMetrics: FarmCardGridMetrics {
+        FarmCardGridMetrics(
+            minimumColumnWidth: sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize ? 300 : nil,
+            rowSpacing: 12
+        )
     }
 
     init(
@@ -54,12 +55,7 @@ struct PrinterListView: View {
     ) {
         self.navigationContext = navigationContext
         self.farmViewModel = farmViewModel
-        _viewModel = State(
-            initialValue: PrinterListViewModel(
-                initialPrinters: farmViewModel.printers,
-                pendingReadyPrinterIDs: farmViewModel.pendingReadyPrinterIDs
-            )
-        )
+        _viewModel = State(initialValue: farmViewModel.makeFarmProjection())
     }
 
     var body: some View {
@@ -132,12 +128,13 @@ struct PrinterListView: View {
                     .foregroundStyle(Color.pfWarning)
                 }
                 Group {
-                    // This list is mounted inside the Farm navigation stack and
-                    // reads loading/error state from its canonical Dashboard owner.
-                    if farmViewModel.isLoading && farmViewModel.printers.isEmpty {
+                    // This list is mounted inside the Farm navigation stack and reads loading/error
+                    // state from its canonical Dashboard owner. Fleet emptiness comes from the
+                    // revision-synchronized projection, so live status updates don't re-render it.
+                    if farmViewModel.isLoading && viewModel.printers.isEmpty {
                         ProgressView("Loading printers…")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if let error = farmViewModel.errorMessage, farmViewModel.printers.isEmpty {
+                    } else if let error = farmViewModel.errorMessage, viewModel.printers.isEmpty {
                         ContentUnavailableView {
                             Label("Error", systemImage: "exclamationmark.triangle")
                         } description: {
@@ -224,7 +221,7 @@ struct PrinterListView: View {
                         }
                         .padding(.top, 40)
                     } else {
-                        LazyVGrid(columns: iPadColumns, spacing: 12) {
+                        FarmCardGrid(metrics: farmGridMetrics) {
                             ForEach(viewModel.filteredPrinters) { printer in
                                 NavigationLink(value: AppDestination.printerDetail(id: printer.id)) {
                                     PrinterCardView(
