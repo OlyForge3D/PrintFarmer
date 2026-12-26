@@ -126,9 +126,13 @@ for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844
     await page.getByRole('button', { name: 'View recorded readings' }).click();
     await expect(page.getByRole('row').filter({ hasText: 'Hotend' }).first()).toBeVisible();
     await expect(page.getByRole('row').filter({ hasText: 'Bed' }).first()).toBeVisible();
-    const screenshot = info.outputPath(`focus-pcl-temperature-${viewport.width}.png`);
-    await page.screenshot({ path: screenshot, fullPage: true, style: hideDevelopmentChrome });
-    await info.attach(`focus-pcl-temperature-${viewport.width}`, { path: screenshot, contentType: 'image/png' });
+    await page.getByRole('button', { name: 'Hide recorded readings' }).click();
+    const history = page.getByRole('region', { name: 'Temperature history', exact: true });
+    for (const [name, region] of [['gauges', gauges], ['chart', history]] as const) {
+      const screenshot = info.outputPath(`focus-pcl-${name}-${viewport.width}.png`);
+      await region.screenshot({ path: screenshot, style: hideDevelopmentChrome });
+      await info.attach(`focus-pcl-${name}-${viewport.width}`, { path: screenshot, contentType: 'image/png' });
+    }
   });
 
   test(`Focus omits the unsupported Emergency Stop note at ${viewport.width}px`, async ({ page }, info) => {
