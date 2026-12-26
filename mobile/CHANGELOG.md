@@ -23,6 +23,14 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Filament More filter (#4257)** — At accessibility text sizes (AX1 and
+  larger), More opens a scrolling list instead of a menu, so every extra
+  material and No NFC can be reached in portrait, in landscape and on iPad.
+  Rows toggle in place and say in text when they're selected, No NFC sits in
+  its own group, and Done stays pinned at the bottom. The list is a sheet on
+  iPhone (full screen in landscape) and a popover on iPad. Text sizes up to
+  XXXL keep the menu.
+
 - **QR scanner unavailable message (#3729)** — On devices without barcode
   scanning, the "Scanner Unavailable" message now follows every text size,
   keeps its camera icon at the largest sizes and scrolls instead of being cut

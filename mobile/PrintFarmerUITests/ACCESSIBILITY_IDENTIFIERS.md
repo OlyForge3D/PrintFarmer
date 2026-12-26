@@ -165,3 +165,21 @@ The shipped cases are:
 | Map/Remember Code retry after a definite failure | `mapBarcode.retry` |
 | Map/Remember Code done after an uncertain spool outcome | `mapBarcode.uncertainDone` |
 | Map/Remember Code Skip at accessibility text sizes | `mapBarcode.skip` |
+
+## Filament Inventory Filters
+
+At accessibility text sizes, More opens a list in place of its menu (#4257).
+The list's rows keep the menu choices' identifiers.
+
+| Control | Identifier |
+| --- | --- |
+| Filter row | `inventory.filters` |
+| All | `inventory.filter.all` |
+| Loaded | `inventory.filter.loaded` |
+| Low | `inventory.filter.low` |
+| Material chip, or a material choice in More | `inventory.filter.material.<material>` |
+| No NFC choice in More | `inventory.filter.no-nfc` |
+| More | `inventory.filter.more` |
+| More list at accessibility text sizes | `inventory.filter.more.list` |
+| More list Done, pinned in the footer | `inventory.filter.more.done` |
+| More list footer | `inventory.filter.more.footer` |

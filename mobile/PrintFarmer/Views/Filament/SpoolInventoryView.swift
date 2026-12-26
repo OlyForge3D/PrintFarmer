@@ -17,6 +17,7 @@ struct SpoolInventoryView: View {
     @State private var showBarcodeIntake = false
     @State private var nfcWriteTarget: NFCWriteTarget?
     @State private var activeTasks: [Task<Void, Never>] = []
+    @State private var showMoreFilters = false
 
     var body: some View {
         @Bindable var router = router
@@ -229,6 +230,45 @@ struct SpoolInventoryView: View {
             materialFilter(material)
         }
 
+        moreFilter
+    }
+
+    /// More holds the materials without a chip, then No NFC. A native menu
+    /// cannot show that rows lie below its fold, and at accessibility sizes its
+    /// tall rows hide whole choices there (#4257), so at those sizes More opens
+    /// a scrolling list instead.
+    private var moreFilter: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Button { showMoreFilters = true } label: { moreFilterLabel }
+                    .buttonStyle(.plain)
+            } else {
+                moreFilterMenu
+            }
+        }
+        .accessibilityLabel(
+            viewModel.showOnlyMissingNFC
+                ? "More spool filters, including no NFC"
+                : "More spool filters"
+        )
+        .accessibilityValue(
+            viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true
+                ? "A material filter is active"
+                : viewModel.showOnlyMissingNFC ? "No NFC filter is active" : ""
+        )
+        .accessibilityIdentifier("inventory.filter.more")
+        // Outside the size switch, so an open list stays bound to `showMoreFilters`
+        // when the text size changes.
+        .popover(isPresented: $showMoreFilters) {
+            InventoryMoreFiltersList(
+                materials: additionalInventoryMaterials,
+                viewModel: viewModel,
+                isPresented: $showMoreFilters
+            )
+        }
+    }
+
+    private var moreFilterMenu: some View {
         Menu {
             // Unsectioned: iOS 27.2 drops the identifiers of buttons inside any
             // menu Section, titled or not (#4165, #4337), so each material stays
@@ -256,31 +296,24 @@ struct SpoolInventoryView: View {
             }
             .accessibilityIdentifier("inventory.filter.no-nfc")
         } label: {
-            let activeCount = (viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true ? 1 : 0)
-                + (viewModel.showOnlyMissingNFC ? 1 : 0)
-            Text(activeCount == 0 ? "More" : "More \(activeCount)")
-                .font(.body.weight(.medium))
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(activeCount > 0 ? .white : Color.pfTextPrimary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(
-                    activeCount > 0 ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
-                    in: Capsule()
-                )
+            moreFilterLabel
         }
-        .accessibilityLabel(
-            viewModel.showOnlyMissingNFC
-                ? "More spool filters, including no NFC"
-                : "More spool filters"
-        )
-        .accessibilityValue(
-            viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true
-                ? "A material filter is active"
-                : viewModel.showOnlyMissingNFC ? "No NFC filter is active" : ""
-        )
-        .accessibilityIdentifier("inventory.filter.more")
+    }
+
+    private var moreFilterLabel: some View {
+        let activeCount = (viewModel.selectedMaterial.map(additionalInventoryMaterials.contains) == true ? 1 : 0)
+            + (viewModel.showOnlyMissingNFC ? 1 : 0)
+        return Text(activeCount == 0 ? "More" : "More \(activeCount)")
+            .font(.body.weight(.medium))
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(activeCount > 0 ? .white : Color.pfTextPrimary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(
+                activeCount > 0 ? Color.pfButtonPrimary : Color.pfBackgroundTertiary,
+                in: Capsule()
+            )
     }
 
     private var primaryInventoryMaterials: [String] {

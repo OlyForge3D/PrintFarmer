@@ -70,64 +70,6 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertGreaterThanOrEqual(moreFilters.frame.height, 44)
     }
 
-    /// #4199: iOS 27.2 drops More menu item images at AX5, so the active
-    /// choices must be marked in their visible, spoken titles instead.
-    func testInventoryMoreMenuMarksActiveChoicesInTextAtLargestAccessibilitySize() {
-        relaunchAppForTest(additionalArguments: [
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-        ])
-        let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
-        XCTAssertTrue(filament.exists)
-        filament.tap()
-        let more = app.buttons["inventory.filter.more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 8))
-        let filters = app.descendants(matching: .any)["inventory.filters"]
-        for _ in 0..<3 where more.frame.maxX > filters.frame.maxX {
-            filters.swipeLeft()
-        }
-        XCTAssertTrue(more.isHittable)
-        more.tap()
-
-        let noNFC = app.buttons["inventory.filter.no-nfc"]
-        XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
-        XCTAssertEqual(noNFC.label, "No NFC")
-        XCTAssertFalse(noNFC.isSelected)
-        noNFC.tap()
-
-        more.tap()
-        XCTAssertTrue(noNFC.waitForExistence(timeout: 5))
-        XCTAssertEqual(noNFC.label, "Selected: No NFC")
-        XCTAssertTrue(noNFC.isSelected, "#4256: the active No NFC row must expose the selected trait")
-        XCTAssertEqual(
-            app.buttons.matching(identifier: "inventory.filter.no-nfc").count, 1,
-            "The No NFC choice keeps exactly one accessibility identifier"
-        )
-        attachMoreMenuScreenshot("No NFC selected")
-
-        // ABS is a More menu material on both device families. #4165 keeps its
-        // identifier on iOS 27.2, so query it strictly on both sides of selection.
-        let abs = app.buttons["inventory.filter.material.ABS"]
-        XCTAssertTrue(abs.waitForExistence(timeout: 5), "Overflow materials must remain available")
-        XCTAssertEqual(abs.label, "ABS")
-        XCTAssertFalse(abs.isSelected)
-        abs.tap()
-
-        more.tap()
-        XCTAssertTrue(abs.waitForExistence(timeout: 5), "The active material must keep its identifier")
-        XCTAssertEqual(abs.label, "Selected: ABS", "The active material must be marked in text")
-        XCTAssertTrue(abs.isSelected, "#4256: the active material row must expose the selected trait")
-        XCTAssertEqual(app.buttons.matching(identifier: "inventory.filter.material.ABS").count, 1)
-        XCTAssertEqual(noNFC.label, "Selected: No NFC")
-        attachMoreMenuScreenshot("ABS and No NFC selected")
-    }
-
-    private func attachMoreMenuScreenshot(_ state: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "Issue 4199 More menu AX5 \(state)"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
     func testTapPrinterNavigatesToDetail() {
         openFarm()
         let printerCard = app.buttons["farm-card-\(printerID)"]
@@ -302,20 +244,13 @@ final class PrinterListUITests: PrintFarmerUITestCase {
     /// #4165: at XXXL, the first size that moves PETG behind More on compact
     /// width, every More choice keeps its identifier across selection.
     func testInventoryMoreChoicesKeepIdentifiersAtExtraLargeText() {
-        verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large", selectedPrefix: "")
+        verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large")
     }
 
-    /// #4165: at the largest text size every More choice stays reachable by its
-    /// identifier by scrolling the menu. #4199 marks the selected choice in its title there.
-    func testInventoryMoreChoicesReachableAtLargestText() {
-        verifyMoreChoices(
-            contentSize: "UICTContentSizeCategoryAccessibilityXXXL", capture: "largest", selectedPrefix: "Selected: "
-        )
-    }
-
-    /// Reaches every More choice by its identifier without choosing No NFC, then
-    /// filters the real inventory by one overflow material and clears it again.
-    private func verifyMoreChoices(contentSize: String, capture: String, selectedPrefix: String) {
+    /// Reaches every More menu choice by its identifier without choosing No NFC,
+    /// then filters the real inventory by one overflow material and clears it
+    /// again. Accessibility sizes use the More list instead (#4257).
+    private func verifyMoreChoices(contentSize: String, capture: String) {
         relaunchAppForTest(additionalArguments: ["-UIPreferredContentSizeCategoryName", contentSize])
         let more = openInventoryFilters()
         let filters = app.descendants(matching: .any)["inventory.filters"]
@@ -387,7 +322,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertEqual(
             app.buttons.matching(identifier: "inventory.filter.material.\(target.material)").count, 1
         )
-        XCTAssertEqual(targetRow.label, selectedPrefix + target.material)
+        XCTAssertEqual(targetRow.label, target.material)
         XCTAssertTrue(targetRow.isSelected, "#4256: the active row must expose the selected trait")
         attachInventoryScreen("4165-more-\(capture)-selected")
         targetRow.tap()
@@ -396,7 +331,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         XCTAssertTrue(plaBlack.waitForExistence(timeout: 5), "Deselecting must restore PLA Black")
     }
 
-    private func openInventoryFilters() -> XCUIElement {
+    func openInventoryFilters() -> XCUIElement {
         let filament = shellDestinationButton(tabIdentifier: "tab.filament", timeout: 8)
         XCTAssertTrue(filament.exists, "Filament must be reachable")
         filament.tap()
@@ -412,9 +347,9 @@ final class PrinterListUITests: PrintFarmerUITestCase {
     }
 
     /// Drags the open More menu by one row from a drawn row until `target` is
-    /// drawn inside the menu and hittable. Menu rows report unclipped frames:
-    /// at the largest size No NFC lies below the menu's visible edge yet inside
-    /// the window, so only the menu's clipping containers bound what is drawn.
+    /// drawn inside the menu and hittable. Menu rows report unclipped frames: a
+    /// row below the menu's visible edge can still lie inside the window, so
+    /// only the menu's clipping containers bound what is drawn.
     /// The drag starts on the drawn row nearest the side it moves toward, so it
     /// stays inside the menu. Each call records its checks under the target's
     /// identifier. These helpers check the frame before `isHittable`: for an
@@ -471,7 +406,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
     }
 
     /// Scrolls the filter row toward `element` until it is wholly on screen and hittable.
-    private func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
+    func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
         let window = app.windows.firstMatch.frame
         for _ in 0..<4 where !(window.contains(element.frame) && element.isHittable) {
             if element.frame.minX < window.minX { filters.swipeRight() } else { filters.swipeLeft() }
@@ -520,8 +455,10 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         outside.tap()
     }
 
-    private func attachInventoryScreen(_ name: String) {
-        let attachment = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+    /// Captures the screen, which unlike `app.screenshot()` keeps landscape upright.
+    func attachInventoryScreen(_ name: String) {
+        let screen = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(data: screen.pngRepresentation, uniformTypeIdentifier: "public.png")
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

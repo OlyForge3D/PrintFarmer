@@ -508,6 +508,12 @@ final class PrinterDetailPanelsUITests: PrintFarmerUITestCase {
             let missingNFCFilter = app.buttons["inventory.filter.no-nfc"]
             XCTAssertTrue(missingNFCFilter.waitForExistence(timeout: 5))
             missingNFCFilter.tap()
+            if size == "largest" {
+                // #4257: at accessibility sizes More is a list whose rows toggle in place.
+                let done = app.buttons["inventory.filter.more.done"]
+                XCTAssertTrue(done.waitForExistence(timeout: 5), "The More list must offer Done")
+                done.tap()
+            }
             let allFilter = app.buttons["inventory.filter.all"]
             XCTAssertTrue(allFilter.isHittable, "The All filter must remain visible after selecting a secondary filter.")
             allFilter.tap()
