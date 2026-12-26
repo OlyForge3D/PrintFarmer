@@ -85,6 +85,52 @@ test('a same-file rerun stays separate even when its intermediate frames are bat
 });
 
 for (const viewport of [{ width: 1712, height: 1008 }, { width: 390, height: 844 }]) {
+  test(`Focus shows live PCL heaters and irregular history at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const printer = compactFleet[0];
+    const observedAt = printer.sensors[0].lastUpdated;
+    const now = Date.parse(observedAt);
+    const sampleTimesUtc = [83, 74, 64, 20, 13, 3].map(seconds => new Date(now - seconds * 1_000).toISOString());
+    const series = [
+      { sensorId: 'extruder', displayName: 'Nozzle', kind: 'Nozzle', temperatures: [204, 208, 211, 210, 213, 212], target: 215 },
+      { sensorId: 'bed', displayName: 'Bed', kind: 'Bed', temperatures: [82, 85, 86, 88, 89, 88], target: 90 },
+      { sensorId: 'chamber', displayName: 'Chamber', kind: 'Chamber', temperatures: [30, 32, 33, 39, 40, 42], target: 45 },
+    ];
+    let hub!: Awaited<ReturnType<typeof installPrintersHub>>;
+    await mountCompactFleet(page, async () => { hub = await installPrintersHub(page); });
+    await page.route(`**/api/printers/${printer.id}/temperature-history`, route => route.fulfill({ json: {
+      latestSampleAtUtc: sampleTimesUtc.at(-1), sampleIntervalMilliseconds: 0,
+      series: series.map(item => ({ ...item, sampleTimesUtc, targets: item.temperatures.map(() => item.target) })),
+    } }));
+    await expect.poll(hub.isConnected).toBe(true);
+    await page.getByRole('link', { name: `${printer.name}, Printing. Open printer` }).click();
+    hub.emit('printerupdated', {
+      id: printer.id, isOnline: true, state: printer.state, activeExtruderId: 'extruder',
+      sensors: series.map(item => ({
+        id: item.sensorId, displayName: item.displayName, kind: item.kind, available: true, lastUpdated: observedAt,
+        readings: [
+          { quantity: 'Temperature', value: item.temperatures.at(-1), unit: 'Celsius' },
+          { quantity: 'TargetTemperature', value: item.target, unit: 'Celsius' },
+        ],
+      })),
+    });
+    const gauges = page.getByRole('region', { name: 'Temperatures', exact: true });
+    await expect(gauges.locator('[data-temperature-state="at"]')).toHaveCount(3);
+    await expect(gauges).toContainText('212.0°/215.0');
+    await expect(gauges).toContainText('88.0°/90.0');
+    for (const { sensorId } of series) {
+      const paths = page.locator(`[data-series="${sensorId}"] path`);
+      await expect(paths).toHaveCount(2);
+      await expect(paths.first()).toHaveAttribute('d', /^M.*C/);
+    }
+    await page.getByRole('button', { name: 'View recorded readings' }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'Hotend' }).first()).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'Bed' }).first()).toBeVisible();
+    const screenshot = info.outputPath(`focus-pcl-temperature-${viewport.width}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true, style: hideDevelopmentChrome });
+    await info.attach(`focus-pcl-temperature-${viewport.width}`, { path: screenshot, contentType: 'image/png' });
+  });
+
   test(`Focus omits the unsupported Emergency Stop note at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const requests = await mountCompactFleet(page);

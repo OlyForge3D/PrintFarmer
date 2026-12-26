@@ -32,4 +32,9 @@ public sealed record PrinterTemperatureHistorySeriesDto(
     string DisplayName,
     PrinterSensorKind Kind,
     IReadOnlyList<double?> Temperatures,
-    IReadOnlyList<double?> Targets);
+    IReadOnlyList<double?> Targets)
+{
+    /// <summary>Actual observation times for an irregular series, aligned with temperatures; null for fixed-interval history.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DateTime>? SampleTimesUtc { get; init; }
+}

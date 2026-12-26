@@ -22,7 +22,10 @@ internal sealed record PrusaConnectLocalTelemetryTimings
 
     public TimeSpan TickInterval { get; init; } = TimeSpan.FromSeconds(1);
 
-    public TimeSpan DeviceRefreshInterval { get; init; } = TimeSpan.FromSeconds(30);
+    public TimeSpan DeviceRefreshInterval { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>Job refresh cadence when the printer is not running a job.</summary>
+    public TimeSpan IdleJobRefreshInterval { get; init; } = TimeSpan.FromSeconds(30);
 
     public TimeSpan ActiveJobRefreshInterval { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -73,7 +76,8 @@ public sealed class PrusaConnectLocalTelemetryService(
     IPrinterStatusCacheWriter statusCacheWriter,
     IFilamentCoverageBroadcaster? coverageBroadcaster = null,
     IMutationWatermarkReader? watermarkReader = null,
-    IPrinterCacheInvalidator? printerCacheInvalidator = null) : IHostedService, IDisposable
+    IPrinterCacheInvalidator? printerCacheInvalidator = null,
+    PrusaConnectLocalTemperatureHistory? temperatureHistory = null) : IHostedService, IDisposable
 {
     internal const int OfflineFailureThreshold = 3;
 
@@ -298,6 +302,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                 .Select(printerId => _assignments[printerId]))
             {
                 HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
+                temperatureHistory?.Remove(previous.Key.Origin, previous.DeviceId, previous.Key.Bearer);
             }
 
             foreach (Guid printerId in _assignments.Keys.Where(id => !desiredAssignments.ContainsKey(id)).ToList())
@@ -596,8 +601,14 @@ public sealed class PrusaConnectLocalTelemetryService(
             }
 
             IReadOnlyList<PrinterSensorDto>? sensors = status.IsOnline
-                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange, state.ChamberObservedUtc)
+                ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange,
+                    state.StateObservedStartedUtc, state.TemperaturePatchObservations)
                 : null;
+            if (sensors is not null)
+            {
+                temperatureHistory?.Record(key.Origin, deviceId, key.Bearer, sensors, DateTime.UtcNow);
+            }
+
             Func<string?>? readHomedAxes = status.IsOnline && state.HomingGeneration is { } generation
                 ? () => HomingEvidence.GetHomedAxes(key.Origin, deviceId, generation)
                 : null;
@@ -640,7 +651,7 @@ public sealed class PrusaConnectLocalTelemetryService(
 
     private readonly record struct Assignment(GroupKey Key, Guid DeviceId);
 
-    private readonly record struct TelemetryDelta(Guid DeviceId, string Path, JsonElement Value);
+    private readonly record struct TelemetryDelta(Guid DeviceId, string Path, JsonElement Value, DateTime ReceivedAtUtc);
 
     private sealed class DeviceState(Guid printerId)
     {
@@ -674,11 +685,7 @@ public sealed class PrusaConnectLocalTelemetryService(
         /// </summary>
         public DateTime? StateObservedStartedUtc { get; set; }
 
-        /// <summary>
-        /// When the chamber reading in <see cref="State"/> was last observed: the device GET behind it,
-        /// or a later chamber-temperature delta. Only the chamber sensor uses it.
-        /// </summary>
-        public DateTime? ChamberObservedUtc { get; set; }
+        public Dictionary<string, DateTime> TemperaturePatchObservations { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The capability epoch last read; a change means the printer reconnected.</summary>
         public ulong? CapabilityEpoch { get; set; }
@@ -969,7 +976,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         continue;
                     }
 
-                    _deltas.Writer.TryWrite(new TelemetryDelta(deviceId, path, value));
+                    _deltas.Writer.TryWrite(new TelemetryDelta(deviceId, path, value, DateTime.UtcNow));
                 }
 
                 ServerRetry = parser.Retry;
@@ -991,15 +998,19 @@ public sealed class PrusaConnectLocalTelemetryService(
                 return;
             }
 
+            bool measured = PrusaConnectLocalSensors.IsMeasuredPath(delta.Path, state.State);
+            if (measured && delta.ReceivedAtUtc < state.StateObservedStartedUtc)
+            {
+                return;
+            }
+
             string? previousState = PrusaConnectLocalStateMapper.MapState(
                 PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath));
             state.State[delta.Path] = delta.Value;
             state.Dirty = true;
-            if (delta.Path == PrusaConnectLocalSensors.ChamberPath)
+            if (measured && PrusaConnectLocalStateMapper.GetDouble(state.State, delta.Path) is not null)
             {
-                // A chamber reading is a fresh observation of that sensor only; other cached state keeps its read time.
-                DateTime observed = DateTime.UtcNow;
-                state.ChamberObservedUtc = state.ChamberObservedUtc is { } previous && previous > observed ? previous : observed;
+                state.TemperaturePatchObservations[delta.Path] = delta.ReceivedAtUtc;
             }
 
             if (delta.Path == PrusaConnectLocalStateMapper.StatePath)
@@ -1082,7 +1093,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         PclDevice device = await _pollingApi.GetJsonAsync<PclDevice>(
                             PrusaConnectLocalApi.DeviceUri(_key.Origin, deviceId), _key.Bearer, ct).ConfigureAwait(false);
                         state.StateObservedStartedUtc = fetchStartedUtc;
-                        state.ChamberObservedUtc = fetchStartedUtc;
+                        state.TemperaturePatchObservations.Clear();
                         state.Connected = device.Connected == true;
                         if (!state.Connected ||
                             device.CapabilityEpoch is null ||
@@ -1119,7 +1130,7 @@ public sealed class PrusaConnectLocalTelemetryService(
 
                     bool active = PrusaConnectLocalStateMapper.IsActiveJobState(PrusaConnectLocalStateMapper.MapState(
                         state.State is null ? null : PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath)));
-                    state.NextJobRefreshUtc = now + (active ? _timings.ActiveJobRefreshInterval : _timings.DeviceRefreshInterval);
+                    state.NextJobRefreshUtc = now + (active ? _timings.ActiveJobRefreshInterval : _timings.IdleJobRefreshInterval);
                     if (!streaming && state.NextJobRefreshUtc > state.NextDeviceRefreshUtc)
                     {
                         state.NextJobRefreshUtc = state.NextDeviceRefreshUtc;

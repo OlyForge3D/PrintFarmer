@@ -713,6 +713,63 @@ public sealed class PrusaConnectLocalControlTests
     }
 
     [Fact]
+    public void TemperatureSensors_UseStableToolIdsAndOnlyMeasuredObservations()
+    {
+        var state = new Dictionary<string, JsonElement>
+        {
+            ["/tool_count"] = JsonSerializer.SerializeToElement(2),
+            ["/tools/0/nozzle_temp"] = JsonSerializer.SerializeToElement(91),
+            ["/tools/0/nozzle_target_temp"] = JsonSerializer.SerializeToElement(215),
+            ["/tools/1/nozzle_target_temp"] = JsonSerializer.SerializeToElement(0),
+            ["/temperature/bed"] = JsonSerializer.SerializeToElement(86.6),
+            ["/temperature/bed_target"] = JsonSerializer.SerializeToElement(90),
+        };
+        DateTime snapshot = DateTime.UtcNow.AddSeconds(-2);
+        DateTime bedPatch = snapshot.AddSeconds(1);
+        var sensors = PrusaConnectLocalSensors.Build(state, null, null, null, snapshot,
+            new Dictionary<string, DateTime> { ["/temperature/bed"] = bedPatch });
+
+        PrinterSensorDto nozzle = sensors.Single(s => s.Id == "extruder");
+        nozzle.LastUpdated.Should().Be(snapshot);
+        nozzle.Readings.Select(r => r.Value.Number).Should().BeEquivalentTo(new double?[] { 91, 215 });
+        sensors.Single(s => s.Id == "extruder1").LastUpdated.Should().BeNull("a target alone is not a measurement");
+        sensors.Single(s => s.Kind == PrinterSensorKind.Bed).LastUpdated.Should().Be(bedPatch);
+    }
+
+    [Fact]
+    public void TemperatureHistory_StoresOnlyNewMeasurementsAndExpiresThem()
+    {
+        var history = new PrusaConnectLocalTemperatureHistory();
+        Uri origin = new("https://pcl.example");
+        Guid device = Guid.NewGuid();
+        DateTime now = DateTime.UtcNow;
+        var state = new Dictionary<string, JsonElement>
+        {
+            ["/temperature/bed"] = JsonSerializer.SerializeToElement(82),
+            ["/temperature/bed_target"] = JsonSerializer.SerializeToElement(90),
+        };
+
+        void Record(DateTime at) =>
+            history.Record(origin, device, null, PrusaConnectLocalSensors.Build(state, null, null, null, at), now);
+
+        DateTime first = now.AddSeconds(-45);
+        Record(first);
+        state["/temperature/bed_target"] = JsonSerializer.SerializeToElement(95);
+        Record(first);
+        state["/temperature/bed"] = JsonSerializer.SerializeToElement(86);
+        Record(now);
+
+        PrinterTemperatureHistorySeriesDto bed = history.Read(origin, device, null, now).Series.Should().ContainSingle().Subject;
+        bed.SampleTimesUtc.Should().Equal(first, now);
+        bed.Temperatures.Should().Equal(82, 86);
+        bed.Targets.Should().Equal(90, 95);
+        history.Read(origin, device, "different", now).Series.Should().BeEmpty();
+        history.Read(origin, device, null, now.AddMinutes(31)).Series.Should().BeEmpty();
+        history.Remove(origin, device, null);
+        history.Read(origin, device, null, now).Series.Should().BeEmpty();
+    }
+
+    [Fact]
     public void ChamberSensor_IsAbsent_WhenTheDeviceReportsNoChamber()
     {
         PrusaConnectLocalSensors.Build(
@@ -721,7 +778,7 @@ public sealed class PrusaConnectLocalControlTests
                 null,
                 new PrusaConnectLocalChamberTargetRange(0, 55, 1),
                 DateTime.UtcNow)
-            .Should().BeEmpty();
+            .Should().ContainSingle().Which.Kind.Should().Be(PrinterSensorKind.Bed);
         PrusaConnectLocalSensors.Build(null, PrusaConnectLocalControlFixtures.CoreOneCapabilities, null, new PrusaConnectLocalChamberTargetRange(0, 55, 1), DateTime.UtcNow)
             .Should().BeEmpty();
     }

@@ -61,6 +61,8 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
     /// <inheritdoc />
     public void RegisterAdditionalServices(IServiceCollection services)
     {
+        services.AddSingleton<PrusaConnectLocalTemperatureHistory>();
+
         // The client must use the vetted egress client so every request passes the SSRF policy.
         services.AddScoped<IPrusaConnectLocalClient>(provider =>
         {
@@ -69,7 +71,10 @@ public class PrusaConnectLocalBackendPlugin : IExtendedBackendPlugin
             HttpClient httpClient = CreateVettedHttpClient(provider);
             BackendTimeoutSettings timeouts = provider.GetRequiredService<IOptions<BackendTimeoutSettings>>().Value;
 #pragma warning disable IDISP005 // Ownership transfers to the scoped client, which disposes it.
-            return new PrusaConnectLocalClient(httpClient, logger, ownsHttpClient: true, timeouts);
+            return new PrusaConnectLocalClient(httpClient, logger, ownsHttpClient: true, timeouts)
+            {
+                TemperatureHistory = provider.GetRequiredService<PrusaConnectLocalTemperatureHistory>(),
+            };
 #pragma warning restore IDISP005
         });
 

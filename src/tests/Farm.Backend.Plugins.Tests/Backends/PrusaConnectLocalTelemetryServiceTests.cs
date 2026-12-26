@@ -286,6 +286,11 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         arrivals.Should().ContainSingle("the device is not refreshed again within the test");
         online.Select(s => s.ObservationStartedAtUtc).Distinct().Should().ContainSingle(
             "event-stream deltas republish the cached state without making it look newer");
+        PrinterSensorDto firstBed = online[0].Sensors.Should().ContainSingle(s => s.Kind == PrinterSensorKind.Bed).Subject;
+        PrinterSensorDto laterBed = online.First(s => s.BedTemp == 30.0).Sensors.Should()
+            .ContainSingle(s => s.Kind == PrinterSensorKind.Bed).Subject;
+        laterBed.LastUpdated.Should().BeAfter(firstBed.LastUpdated!.Value);
+        laterBed.Readings.Should().Contain(r => r.Quantity == PrinterSensorQuantity.Temperature && r.Value.Number == 30.0);
     }
 
     [Fact]

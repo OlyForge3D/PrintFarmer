@@ -3,8 +3,7 @@
 namespace Farm.Infrastructure.Services.Printers;
 
 /// <summary>
-/// Opt-in read of the recent temperature history the printer's own firmware or host keeps, so
-/// charts are continuous from the moment a page opens instead of starting empty.
+/// Opt-in read of recent temperature history from a native store or recorded backend observations.
 /// </summary>
 public interface ISupportsTemperatureHistory
 {

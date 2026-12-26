@@ -6,13 +6,12 @@ namespace Farm.Modules.Printers.Controllers;
 public partial class PrintersController
 {
     /// <summary>
-    /// Gets the recent nozzle, bed and chamber temperature history the printer itself keeps (for
-    /// example Moonraker's temperature store, about 20 minutes at one sample per second), so the Focus
-    /// chart is continuous when it opens.
+    /// Gets recent nozzle, bed and chamber temperature history from the backend's native store or
+    /// its recent observations, where supported, so Focus can show readings from before it opened.
     /// </summary>
     /// <param name="id">The unique identifier of the printer.</param>
     /// <param name="ct">Cancellation token for the operation.</param>
-    /// <response code="200">Stored history; empty when the backend keeps none or it cannot be read right now.</response>
+    /// <response code="200">Stored history; empty when none is available.</response>
     /// <response code="404">The printer was not found or is not accessible.</response>
     [HttpGet("{id:guid}/temperature-history")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

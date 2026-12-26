@@ -102,7 +102,7 @@ describe('FocusTemperatureChart', () => {
     expect(container.querySelectorAll('[data-series] path:not([stroke-width="2.8"])')).toHaveLength(0);
     // Each measured trace has its own line pattern, never colour alone; the legend matches it.
     const dashes = ['extruder', 'heater_bed', 'chamber'].map(id => container.querySelector(`[data-series="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null);
-    expect(dashes).toEqual([null, '9 5', '0.1 5.5']);
+    expect(dashes).toEqual([null, '9 5', '18 7']);
     expect(['extruder', 'heater_bed', 'chamber'].map(id => legend.querySelector(`[data-swatch="${id}"] path`)?.getAttribute('stroke-dasharray') ?? null)).toEqual(dashes);
     // Gap bands may dash their edges, but no other path in the plot is dashed.
     expect([...container.querySelectorAll('svg[role="img"] path[stroke-dasharray]')].filter(path => !path.closest('[data-series]'))).toHaveLength(0);
@@ -122,7 +122,7 @@ describe('FocusTemperatureChart', () => {
     const style = (path: Element | null) => [path?.getAttribute('stroke-dasharray') ?? 'solid', path?.getAttribute('stroke-linecap')];
     const traces = sensors.map(({ id }) => style(container.querySelector(`[data-series="${id}"] path`)));
     expect(traces).toEqual([
-      ['solid', 'butt'], ['12 4 2 4', 'butt'], ['4 4', 'butt'], ['12 4 2 4 2 4', 'butt'], ['9 5', 'butt'], ['0.1 5.5', 'round'],
+      ['solid', 'butt'], ['14 4 7 5', 'butt'], ['7 5', 'butt'], ['8 4 14 4', 'butt'], ['9 5', 'butt'], ['18 7', 'butt'],
     ]);
 
     fireEvent.focus(screen.getByRole('slider', { name: 'Readings at a time' }));
@@ -150,7 +150,7 @@ describe('FocusTemperatureChart', () => {
     const t1: ChartSensor = { id: 'extruder1', label: 'T1', kind: 'Nozzle', toolIndex: 1, active: false };
     const sensors = [t1, t5];
     const { container } = chart(buildFocusChart({ sensors, live: run(sensors, { extruder1: [200, 210], extruder5: [190, 210] }) }));
-    expect(container.querySelector('[data-series="extruder5"] path')).toHaveAttribute('stroke-dasharray', '12 4 2 4');
+    expect(container.querySelector('[data-series="extruder5"] path')).toHaveAttribute('stroke-dasharray', '14 4 7 5');
     expect(container.querySelector('[data-series="extruder5"]')).toHaveClass('text-pf-series-t1');
   });
 
