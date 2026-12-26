@@ -56,6 +56,8 @@ namespace Farm.Infrastructure;
 /// <param name="FlowFactorPercent">Observed runtime extrusion override percentage, or null when unknown.</param>
 /// <param name="ShowExternalSpool">Presentation-only preference to show the filament box external spool slot.</param>
 /// <param name="ActiveExtruderId">Physical heater represented by primary hotend telemetry, when known.</param>
+/// <param name="ApiKeyConfigured">Whether an API key is stored; set by printer mutation responses instead of the key itself, otherwise null and omitted.</param>
+/// <param name="PasswordConfigured">Whether a password is stored; set by printer mutation responses instead of the password itself, otherwise null and omitted.</param>
 public record PrinterDto(
     Guid Id,
     string Name,
@@ -106,7 +108,9 @@ public record PrinterDto(
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
-    bool PrintGuardEnabled = false)
+    bool PrintGuardEnabled = false,
+    bool? ApiKeyConfigured = null,
+    bool? PasswordConfigured = null)
 {
     /// <summary>
     /// Credential-free native web URL, with query parameters and fragments removed.
