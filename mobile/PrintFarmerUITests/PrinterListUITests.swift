@@ -405,18 +405,6 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         return frames.reduce(window) { $0.intersection($1) }
     }
 
-    /// Scrolls the filter row toward `element` until it is wholly on screen and hittable.
-    func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
-        let window = app.windows.firstMatch.frame
-        for _ in 0..<4 where !(window.contains(element.frame) && element.isHittable) {
-            if element.frame.minX < window.minX { filters.swipeRight() } else { filters.swipeLeft() }
-        }
-        XCTAssertTrue(
-            window.contains(element.frame) && element.isHittable,
-            "\(element.identifier) must be reachable in the filter row: \(element.frame)"
-        )
-    }
-
     private func waitForMenu(_ choices: [XCUIElement]) -> Bool {
         let deadline = Date().addingTimeInterval(5)
         repeat {

@@ -3006,3 +3006,38 @@ class PrintFarmerUITestCase: XCTestCase {
         }
     }
 }
+
+extension PrintFarmerUITestCase {
+    /// Scrolls a horizontally scrolling filter row, such as Filament's from
+    /// large text (#3595), until `element` is wholly inside the visible row and
+    /// hittable.
+    ///
+    /// Each step drags slowly by about the distance still needed and holds
+    /// before lifting, so the row does not fling past a chip at the edge and
+    /// bounce back to it on the next step.
+    func revealInFilters(_ element: XCUIElement, in filters: XCUIElement) {
+        let window = app.windows.firstMatch.frame
+        func visibleRow() -> CGRect { filters.frame.intersection(window) }
+        func shown() -> Bool {
+            let frame = element.frame
+            let row = visibleRow()
+            return window.contains(frame) && frame.minX >= row.minX - 1 && frame.maxX <= row.maxX + 1
+                && element.isHittable
+        }
+        for _ in 0..<6 where !shown() {
+            let frame = element.frame
+            let row = visibleRow()
+            let towardEnd = frame.midX > row.midX
+            let needed = towardEnd ? frame.maxX - row.maxX : row.minX - frame.minX
+            let distance = min(max(needed + 16, 24), row.width * 0.45)
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: row.midX, dy: row.midY))
+            let end = start.withOffset(CGVector(dx: towardEnd ? -distance : distance, dy: 0))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(
+            shown(),
+            "\(element.identifier) must be reachable in the filter row \(visibleRow()): \(element.frame)"
+        )
+    }
+}
