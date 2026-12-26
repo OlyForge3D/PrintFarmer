@@ -739,6 +739,10 @@ export interface Printer extends
   lastDisconnectedUtc?: string | null;
   motionType?: MotionType;
   homedAxes?: string;
+  /** Set only by printer mutation responses: whether an API key is stored. The key itself is never returned. */
+  apiKeyConfigured?: boolean;
+  /** Set only by printer mutation responses: whether a password is stored. The password itself is never returned. */
+  passwordConfigured?: boolean;
 }
 
 export interface PrinterCameraUrls {

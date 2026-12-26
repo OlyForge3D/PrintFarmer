@@ -42,9 +42,9 @@ public static class ServiceCollectionExtensions
     {
         DatabaseProviderConfiguration dbConfig = DatabaseProviderConfiguration.FromConfiguration(configuration);
 
-        // Register the encryption interceptor as a singleton (it needs ISensitiveDataProtector)
-        // Note: We don't use the interceptor in EF Core because it causes DI lifetime issues.
-        // Instead, encryption is handled at the service layer in PrintersService.
+        // Repository loads decrypt printer credentials in place on tracked entities, so any save
+        // that bypasses AppUnitOfWork would otherwise persist plaintext. The interceptor encrypts
+        // modified printer secrets on every SaveChanges, whatever the caller.
         _ = services.AddSingleton<SensitiveDataEncryptionInterceptor>();
 
         // Register telemetry interceptor for automatic database operation metrics
@@ -54,7 +54,9 @@ public static class ServiceCollectionExtensions
         _ = services.AddDbContext<AppDbContext>((sp, options) =>
         {
             ConfigureAppDbProvider(options, dbConfig);
-            options.AddInterceptors(sp.GetRequiredService<TelemetrySaveChangesInterceptor>());
+            options.AddInterceptors(
+                sp.GetRequiredService<SensitiveDataEncryptionInterceptor>(),
+                sp.GetRequiredService<TelemetrySaveChangesInterceptor>());
         });
 
         // Register a factory that shares the same configuration as AddDbContext.
@@ -63,7 +65,9 @@ public static class ServiceCollectionExtensions
             (sp, options) =>
             {
                 ConfigureAppDbProvider(options, dbConfig);
-                options.AddInterceptors(sp.GetRequiredService<TelemetrySaveChangesInterceptor>());
+                options.AddInterceptors(
+                    sp.GetRequiredService<SensitiveDataEncryptionInterceptor>(),
+                    sp.GetRequiredService<TelemetrySaveChangesInterceptor>());
             },
             ServiceLifetime.Scoped);
 
