@@ -1782,7 +1782,8 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         let petg = app.buttons["inventory.filter.material.PETG"]
         try require(filters)
         let more = app.buttons["inventory.filter.more"]
-        if !petg.exists {
+        let petgIsChip = petg.exists
+        if !petgIsChip {
             try require(more)
             for _ in 0..<4 where !filters.frame.contains(more.frame) {
                 filters.swipeLeft()
@@ -1795,6 +1796,10 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
         }
         try require(petg)
         try tapRequired(petg)
+        if !petgIsChip {
+            // #4257: at accessibility sizes More is a list whose rows toggle in place.
+            try tapRequired(app.buttons["inventory.filter.more.done"])
+        }
         let spool = app.descendants(matching: .any)["inventory.spool.3"]
         let inventory = app.collectionViews["inventory.spoolList"]
         try require(inventory)

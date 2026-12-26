@@ -178,6 +178,7 @@
 		A4C8D9E0123456789ABCD002 /* DisabledControlStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C8D9E0123456789ABCD001 /* DisabledControlStyle.swift */; };
 		A5B292852C205CF923659C29 /* PrinterServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0E4D85A3714214951C6D24 /* PrinterServiceTests.swift */; };
 		A5DAEF79F0E6036756BD6A96 /* SpoolInventoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD9A3AD3F5C5DD33CAF7C6CB /* SpoolInventoryView.swift */; };
+		F4257A00000000000000C002 /* InventoryMoreFiltersList.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4257A00000000000000C001 /* InventoryMoreFiltersList.swift */; };
 		C41650000000000000000004 /* SpoolInventoryRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000003 /* SpoolInventoryRowView.swift */; };
 		C4165000000000000000000C /* UnknownBarcodeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4165000000000000000000B /* UnknownBarcodeView.swift */; };
 		E1F7A8B9C0D1E2F3A4B5C6D8 /* NFCTagLinkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F7A8B9C0D1E2F3A4B5C6D7 /* NFCTagLinkView.swift */; };
@@ -460,6 +461,7 @@
 		F7060002000000000000C012 /* PrintFarmerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C011 /* PrintFarmerUITests.swift */; };
 		F7060002000000000000C022 /* LoginFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C021 /* LoginFlowUITests.swift */; };
 		F7060002000000000000C032 /* PrinterListUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7060002000000000000C031 /* PrinterListUITests.swift */; };
+		F4257A00000000000000C004 /* PrinterListUITests+MoreFiltersList.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4257A00000000000000C003 /* PrinterListUITests+MoreFiltersList.swift */; };
 		C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000001 /* RootTitleAlignmentUITests.swift */; };
 		C41650000000000000000006 /* ContentUnavailableDynamicTypeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */; };
 		C41650000000000000000008 /* QueueRecentFailuresAccessibilityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */; };
@@ -800,6 +802,7 @@
 		C41650000000000000000003 /* SpoolInventoryRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpoolInventoryRowView.swift; sourceTree = "<group>"; };
 		C4165000000000000000000B /* UnknownBarcodeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnknownBarcodeView.swift; sourceTree = "<group>"; };
 		CD9A3AD3F5C5DD33CAF7C6CB /* SpoolInventoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpoolInventoryView.swift; sourceTree = "<group>"; };
+		F4257A00000000000000C001 /* InventoryMoreFiltersList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryMoreFiltersList.swift; sourceTree = "<group>"; };
 		CEDC1F2F6909E556EA2FB598 /* DispatchModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DispatchModels.swift; sourceTree = "<group>"; };
 		819AAA098A0347629E03F9E8 /* PrinterHistoryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterHistoryModels.swift; sourceTree = "<group>"; };
 		CEF704D6157DB730DA925AD5 /* MockPartsInventoryService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MockPartsInventoryService.swift; sourceTree = "<group>"; };
@@ -890,6 +893,7 @@
 		F7060002000000000000C011 /* PrintFarmerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintFarmerUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C021 /* LoginFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginFlowUITests.swift; sourceTree = "<group>"; };
 		F7060002000000000000C031 /* PrinterListUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterListUITests.swift; sourceTree = "<group>"; };
+		F4257A00000000000000C003 /* PrinterListUITests+MoreFiltersList.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "PrinterListUITests+MoreFiltersList.swift"; sourceTree = "<group>"; };
 		C41650000000000000000001 /* RootTitleAlignmentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTitleAlignmentUITests.swift; sourceTree = "<group>"; };
 		C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentUnavailableDynamicTypeUITests.swift; sourceTree = "<group>"; };
 		C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueRecentFailuresAccessibilityUITests.swift; sourceTree = "<group>"; };
@@ -991,6 +995,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				C41650000000000000000003 /* SpoolInventoryRowView.swift */,
 				C4165000000000000000000B /* UnknownBarcodeView.swift */,
 				CD9A3AD3F5C5DD33CAF7C6CB /* SpoolInventoryView.swift */,
+				F4257A00000000000000C001 /* InventoryMoreFiltersList.swift */,
 				0D305E8384A01A3EBE5866CF /* SpoolPickerView.swift */,
 			);
 			path = Filament;
@@ -1682,6 +1687,7 @@ B67CDDC8FEB03EE83C0232BD /* ScanWidgets.swift */ = {isa = PBXFileReference; incl
 				F7060002000000000000C011 /* PrintFarmerUITests.swift */,
 				F7060002000000000000C021 /* LoginFlowUITests.swift */,
 				F7060002000000000000C031 /* PrinterListUITests.swift */,
+				F4257A00000000000000C003 /* PrinterListUITests+MoreFiltersList.swift */,
 				C41650000000000000000001 /* RootTitleAlignmentUITests.swift */,
 				C41650000000000000000005 /* ContentUnavailableDynamicTypeUITests.swift */,
 				C41650000000000000000007 /* QueueRecentFailuresAccessibilityUITests.swift */,
@@ -2150,6 +2156,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				5B82756AC8306EB8A20E68EE /* SpoolServiceProtocol.swift in Sources */,
 				A391E9CBE39F5EAF1A94264D /* SpoolPickerView.swift in Sources */,
 				A5DAEF79F0E6036756BD6A96 /* SpoolInventoryView.swift in Sources */,
+				F4257A00000000000000C002 /* InventoryMoreFiltersList.swift in Sources */,
 				C41650000000000000000004 /* SpoolInventoryRowView.swift in Sources */,
 				C4165000000000000000000C /* UnknownBarcodeView.swift in Sources */,
 				E1F7A8B9C0D1E2F3A4B5C6D8 /* NFCTagLinkView.swift in Sources */,
@@ -2235,6 +2242,7 @@ FA9835EC3313360D4BC13824 /* PrintFarmerScanWidgets */ = {
 				F7060002000000000000C012 /* PrintFarmerUITests.swift in Sources */,
 				F7060002000000000000C022 /* LoginFlowUITests.swift in Sources */,
 				F7060002000000000000C032 /* PrinterListUITests.swift in Sources */,
+				F4257A00000000000000C004 /* PrinterListUITests+MoreFiltersList.swift in Sources */,
 				C41650000000000000000002 /* RootTitleAlignmentUITests.swift in Sources */,
 				C41650000000000000000006 /* ContentUnavailableDynamicTypeUITests.swift in Sources */,
 				C41650000000000000000008 /* QueueRecentFailuresAccessibilityUITests.swift in Sources */,
