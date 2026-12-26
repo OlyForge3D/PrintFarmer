@@ -997,8 +997,40 @@ public class PrintersService(
                     }
 
                     entry.OriginalValues.SetValues(databaseValues);
+                    KeepMergedSecretsDecrypted(entry, databaseValues);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// The merge above copies stored ciphertext into untouched printer secrets (and flags them
+    /// modified). Decrypt them and treat the plaintext as original, exactly like a repository load,
+    /// so the entity never holds ciphertext and unchanged secrets are not re-encrypted (issue #4426).
+    /// </summary>
+    private void KeepMergedSecretsDecrypted(
+        Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry,
+        Microsoft.EntityFrameworkCore.ChangeTracking.PropertyValues databaseValues)
+    {
+        if (entry.Entity is not Printer)
+        {
+            return;
+        }
+
+        foreach (string name in new[] { nameof(Printer.ApiKey), nameof(Printer.Password) })
+        {
+            Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry secret = entry.Property(name);
+            if (secret.CurrentValue is not string stored
+                || !string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal)
+                || !Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(stored, _sensitiveDataProtector))
+            {
+                continue;
+            }
+
+            string? plaintext = _sensitiveDataProtector.Unprotect(stored);
+            secret.CurrentValue = plaintext;
+            secret.OriginalValue = plaintext;
+            secret.IsModified = false;
         }
     }
 

@@ -112,6 +112,10 @@ public class SensitiveDataEncryptionInterceptor : SaveChangesInterceptor
     /// Whether a value is real ciphertext for this key ring. The prefix/length heuristic alone
     /// would let a "CfDJ..." plaintext skip encryption, so the value must also unprotect
     /// (<see cref="ISensitiveDataProtector.Unprotect"/> returns its input when it cannot).
+    /// Ciphertext from a lost or foreign key ring is indistinguishable from such a plaintext, so
+    /// when one is assigned to a modified property it is wrapped again: confidentiality holds and
+    /// the credential was already unusable. The decrypt warning logged on that path is deliberate,
+    /// because it signals an unreadable printer secret.
     /// </summary>
     internal static bool IsProtected(string value, ISensitiveDataProtector protector) =>
         IsAlreadyEncrypted(value)
