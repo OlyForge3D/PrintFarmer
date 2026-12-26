@@ -1132,6 +1132,40 @@ final class Issue3259MockupNormalUITests: PrinterDetailPanelsUITests.Issue3259Mo
         captureApprovedMockupScreens()
     }
 
+    /// #4416: lazily realized Farm cards could stay out of the accessibility tree even after
+    /// scrolling back to them, so the fixture fleet exposes every card before any scroll.
+    func testFarmExposesEveryCardToAccessibilityBeforeScrolling() {
+        assertFarmExposesEveryCard(context: "default text size")
+        app.launchArguments.removeAll {
+            $0 == "-UIPreferredContentSizeCategoryName" || $0 == contentSizeCategory
+        }
+        relaunchAppForTest(additionalArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        assertFarmExposesEveryCard(context: "accessibility text size")
+    }
+
+    private func assertFarmExposesEveryCard(context: String) {
+        let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)
+        XCTAssertTrue(farm.waitForExistence(timeout: 8))
+        farm.tap()
+        XCTAssertTrue(app.scrollViews["farm.printerList"].waitForExistence(timeout: 8))
+        let allFilter = app.buttons["farm.filter.All"]
+        XCTAssertTrue(allFilter.waitForExistence(timeout: 8))
+        let fleetSize = allFilter.label.split(separator: " ").last.flatMap { Int($0) }
+        XCTAssertEqual(fleetSize, 12, "\(context): the All filter must count the fixture fleet")
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "farm-card-"))
+        let everyCard = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "count == %d", fleetSize ?? 12), object: cards
+        )
+        let exposed = XCTWaiter.wait(for: [everyCard], timeout: 8) == .completed
+        XCTAssertTrue(
+            exposed,
+            "\(context): every Farm card must be in the accessibility tree before scrolling; found "
+                + cards.allElementsBoundByIndex.map(\.identifier).joined(separator: ", ")
+        )
+    }
+
     func testLastFarmCardClearsBottomNavigationChrome() {
         let isIPad = UIDevice.current.userInterfaceIdiom == .pad
         let farm = shellDestinationButton(tabIdentifier: "tab.farm", timeout: 8)

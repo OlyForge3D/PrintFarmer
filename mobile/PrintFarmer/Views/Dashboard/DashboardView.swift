@@ -129,11 +129,13 @@ struct DashboardView: View {
     }
 
     private var farmCardsGrid: some View {
-        let columns: [GridItem] = sizeClass == .compact
-            ? [GridItem(.flexible())]
-            : [GridItem(.adaptive(minimum: 320), spacing: 16)]
+        let metrics = FarmCardGridMetrics(
+            minimumColumnWidth: sizeClass == .compact ? nil : 320,
+            columnSpacing: 16,
+            rowSpacing: 16
+        )
         return ScrollView {
-            LazyVGrid(columns: columns, spacing: 16) {
+            FarmCardGrid(cardCount: viewModel.printers.count, metrics: metrics) {
                 ForEach(viewModel.printers.sorted { sortPriority($0) < sortPriority($1) }) { printer in
                     PrinterCardView(
                         printer: printer,

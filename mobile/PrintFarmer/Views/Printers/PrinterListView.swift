@@ -42,10 +42,11 @@ struct PrinterListView: View {
     @State private var retryTask: Task<Void, Never>?
     @State private var isSearchPresented = false
 
-    private var iPadColumns: [GridItem] {
-        sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
-            ? [GridItem(.adaptive(minimum: 300))]
-            : [GridItem(.flexible())]
+    private var farmGridMetrics: FarmCardGridMetrics {
+        FarmCardGridMetrics(
+            minimumColumnWidth: sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize ? 300 : nil,
+            rowSpacing: 12
+        )
     }
 
     init(
@@ -224,7 +225,7 @@ struct PrinterListView: View {
                         }
                         .padding(.top, 40)
                     } else {
-                        LazyVGrid(columns: iPadColumns, spacing: 12) {
+                        FarmCardGrid(cardCount: viewModel.filteredPrinters.count, metrics: farmGridMetrics) {
                             ForEach(viewModel.filteredPrinters) { printer in
                                 NavigationLink(value: AppDestination.printerDetail(id: printer.id)) {
                                     PrinterCardView(
