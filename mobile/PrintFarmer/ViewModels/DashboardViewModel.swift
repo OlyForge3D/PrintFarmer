@@ -6,6 +6,10 @@ final class DashboardViewModel {
     typealias CallbackEnqueuer = @Sendable (
         @escaping @MainActor @Sendable () async -> Void
     ) -> Void
+    /// Starts a live-update cooldown and calls the closure when it ends.
+    typealias LiveUpdateCooldownScheduler = @MainActor @Sendable (
+        @escaping @MainActor @Sendable () -> Void
+    ) -> Void
 
     var printers: [Printer] = []
     var isLoading = false
@@ -82,6 +86,14 @@ final class DashboardViewModel {
     private(set) var lastUpdatedAt: Date?
     private(set) var farmDataRevision: UInt64 = 0
 
+    /// Live status updates arrive for every printer every few seconds, and the Farm builds
+    /// every card (#4416), so they publish a revision at most once per cooldown (250 ms by
+    /// default). The first update publishes at once; others during the cooldown publish
+    /// together when it ends.
+    @ObservationIgnored private let scheduleLiveUpdateCooldown: LiveUpdateCooldownScheduler
+    @ObservationIgnored private var isLiveUpdateCoolingDown = false
+    @ObservationIgnored private var hasUnpublishedLiveUpdate = false
+
     /// True once an authoritative session exists but its record is absent — the
     /// "no cached data yet" state, distinct from a present-but-empty fleet.
     var hasNoCachedData: Bool { farmSource == .absent }
@@ -116,9 +128,16 @@ final class DashboardViewModel {
     init(
         callbackEnqueuer: @escaping CallbackEnqueuer = { operation in
             Task { @MainActor in await operation() }
+        },
+        scheduleLiveUpdateCooldown: @escaping LiveUpdateCooldownScheduler = { endCooldown in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                endCooldown()
+            }
         }
     ) {
         self.callbackEnqueuer = callbackEnqueuer
+        self.scheduleLiveUpdateCooldown = scheduleLiveUpdateCooldown
     }
 
     deinit {
@@ -263,7 +282,24 @@ final class DashboardViewModel {
         if let ht = update.hotendTarget { printers[idx].hotendTarget = ht }
         if let bt = update.bedTarget { printers[idx].bedTarget = bt }
         if let spool = update.spoolInfo { printers[idx].spoolInfo = spool }
+        publishLiveUpdateRevision()
+    }
+
+    private func publishLiveUpdateRevision() {
+        guard !isLiveUpdateCoolingDown else {
+            hasUnpublishedLiveUpdate = true
+            return
+        }
         farmDataRevision &+= 1
+        isLiveUpdateCoolingDown = true
+        scheduleLiveUpdateCooldown { [weak self] in
+            guard let self else { return }
+            self.isLiveUpdateCoolingDown = false
+            if self.hasUnpublishedLiveUpdate {
+                self.hasUnpublishedLiveUpdate = false
+                self.publishLiveUpdateRevision()
+            }
+        }
     }
 
     private func synchronizePrinterSubscriptions(for printers: [Printer]) {
@@ -718,6 +754,12 @@ final class DashboardViewModel {
 
     func synchronizeFarmData(to projection: PrinterListViewModel) {
         projection.setFarmData(printers, pendingReadyPrinterIDs: pendingReadyPrinterIDs)
+    }
+
+    /// Seeds the Farm list from the backing storage, so the view body that creates it does not
+    /// observe the live fleet. Later changes arrive through `farmDataRevision` (#4416).
+    func makeFarmProjection() -> PrinterListViewModel {
+        PrinterListViewModel(initialPrinters: _printers, pendingReadyPrinterIDs: _pendingReadyPrinterIDs)
     }
 
     // MARK: - Snapshot → Printer projection

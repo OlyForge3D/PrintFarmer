@@ -11,6 +11,15 @@ struct PrinterCardRequestID: Equatable {
     let serviceID: ObjectIdentifier?
 }
 
+/// Cards load job media within one viewport of the visible scroll area, a prefetch margin
+/// comparable to lazy realization. Cards outside a scroll view load immediately.
+enum PrinterCardMediaViewport {
+    static func isNear(cardBounds: CGRect, viewport: CGRect?) -> Bool {
+        guard let viewport, !viewport.isEmpty else { return true }
+        return viewport.insetBy(dx: 0, dy: -viewport.height).intersects(cardBounds)
+    }
+}
+
 @MainActor @Observable
 final class PrinterCardMediaModel {
     private static let logger = Logger(subsystem: "com.printfarmer.ios", category: "PrinterCard")

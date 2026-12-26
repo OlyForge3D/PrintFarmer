@@ -90,6 +90,102 @@ final class DashboardViewModelTests: XCTestCase {
         XCTAssertEqual(vm.farmDataRevision, 1)
     }
 
+    /// #4416: the Farm builds every card, so a burst of live updates publishes one Farm
+    /// revision at once and one more when the cooldown ends, while printers update at once.
+    func testLiveUpdateBurstPublishesCoalescedFarmRevisions() async throws {
+        let callbackQueue = ShiftTaskCallbackQueue()
+        let cooldowns = LiveUpdateCooldownRecorder()
+        let printer = try TestData.decodePrinter()
+        let signalR = MockSignalRService()
+        let vm = DashboardViewModel(
+            callbackEnqueuer: callbackQueue.enqueuer,
+            scheduleLiveUpdateCooldown: { cooldowns.pending.append($0) }
+        )
+        vm.printers = [printer]
+        vm.configureSignalR(signalR)
+        await signalR.waitForPrinterSubscriptionCallCount(1)
+
+        func send(progress: Int) async throws {
+            let update = try JSONDecoder().decode(PrinterStatusUpdate.self, from: Data("""
+            {"id":"\(printer.id)","isOnline":true,"progress":\(progress)}
+            """.utf8))
+            signalR.simulatePrinterUpdate(update)
+            await callbackQueue.runNext()
+        }
+
+        for progress in [10, 20, 30] {
+            try await send(progress: progress)
+        }
+        XCTAssertEqual(vm.printers.first?.progress, 0.3)
+        XCTAssertEqual(vm.farmDataRevision, 1, "The first live update publishes at once")
+        XCTAssertEqual(cooldowns.pending.count, 1)
+
+        cooldowns.endNext()
+        XCTAssertEqual(vm.farmDataRevision, 2, "Later updates in the cooldown publish together")
+        XCTAssertEqual(cooldowns.pending.count, 1, "That publish starts another cooldown")
+
+        cooldowns.endNext()
+        XCTAssertEqual(vm.farmDataRevision, 2, "A quiet fleet publishes nothing more")
+        XCTAssertTrue(cooldowns.pending.isEmpty)
+
+        try await send(progress: 40)
+        XCTAssertEqual(vm.farmDataRevision, 3, "The next update after a quiet cooldown publishes at once")
+    }
+
+    /// #4416: the Farm list is seeded and checks fleet emptiness without observing live
+    /// printers, so status updates reach it only through the coalesced revision.
+    func testLiveUpdatesReachTheFarmListOnlyThroughTheRevision() async throws {
+        let callbackQueue = ShiftTaskCallbackQueue()
+        let cooldowns = LiveUpdateCooldownRecorder()
+        let printer = try TestData.decodePrinter()
+        let signalR = MockSignalRService()
+        let vm = DashboardViewModel(
+            callbackEnqueuer: callbackQueue.enqueuer,
+            scheduleLiveUpdateCooldown: { cooldowns.pending.append($0) }
+        )
+        vm.printers = [printer]
+        vm.pendingReadyPrinterIDs = [printer.id]
+        vm.configureSignalR(signalR)
+        await signalR.waitForPrinterSubscriptionCallCount(1)
+
+        let seedChanged = ObservationFlag()
+        let projection = withObservationTracking {
+            vm.makeFarmProjection()
+        } onChange: {
+            seedChanged.fire()
+        }
+        XCTAssertEqual(projection.printers.map(\.id), [printer.id])
+        XCTAssertEqual(projection.pendingReadyPrinterIDs, [printer.id])
+        let emptinessChanged = ObservationFlag()
+        withObservationTracking {
+            _ = projection.printers.isEmpty
+        } onChange: {
+            emptinessChanged.fire()
+        }
+        let revisionChanged = ObservationFlag()
+        withObservationTracking {
+            _ = vm.farmDataRevision
+        } onChange: {
+            revisionChanged.fire()
+        }
+
+        for progress in [10, 20] {
+            let update = try JSONDecoder().decode(PrinterStatusUpdate.self, from: Data("""
+            {"id":"\(printer.id)","isOnline":true,"progress":\(progress)}
+            """.utf8))
+            signalR.simulatePrinterUpdate(update)
+            await callbackQueue.runNext()
+        }
+        XCTAssertEqual(vm.printers.first?.progress, 0.2)
+        XCTAssertFalse(seedChanged.fired, "Seeding the Farm list does not observe live printers")
+        XCTAssertFalse(emptinessChanged.fired, "The Farm list's projection holds until the next revision")
+        XCTAssertTrue(revisionChanged.fired, "Live updates still publish a coalesced revision")
+
+        vm.synchronizeFarmData(to: projection)
+        XCTAssertTrue(emptinessChanged.fired, "The revision sync updates the Farm list")
+        XCTAssertEqual(projection.printers.first?.progress, 0.2)
+    }
+
     func testServerReconfigurationClearsPriorFarmDataUntilNewAuthorityLoads() async throws {
         let priorPrinter = try TestData.decodePrinter()
         mockPrinterService.printersToReturn = [priorPrinter]
@@ -1335,6 +1431,26 @@ final class ConnectionStatusPresentationTests: XCTestCase {
         XCTAssertTrue(ConnectionStatusPresentation.formatConfirmed(now.addingTimeInterval(-7200), now: now, calendar: cal).hasPrefix("at "))
         XCTAssertTrue(ConnectionStatusPresentation.formatConfirmed(now.addingTimeInterval(-172800), now: now, calendar: cal).hasPrefix("on "))
     }
+}
+
+/// Records live-update cooldowns so tests end each one explicitly.
+@MainActor
+private final class LiveUpdateCooldownRecorder {
+    var pending: [@MainActor @Sendable () -> Void] = []
+
+    func endNext() {
+        pending.removeFirst()()
+    }
+}
+
+/// Records an Observation `onChange`, which fires synchronously when a tracked property is set.
+private final class ObservationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var fired: Bool { lock.withLock { value } }
+
+    func fire() { lock.withLock { value = true } }
 }
 
 /// Returns the scripted instants in order, then repeats the last one.
