@@ -2687,9 +2687,6 @@ public class PrintersService(
             HotendTarget: null,
             BedTarget: null,
             Backend: MapBackendEnum(p.Backend),
-            ApiKey: p.ApiKey,
-            Username: p.Username,
-            Password: p.Password,
             OriginalServerUrl: p.OriginalServerUrl,
 
             BackendPort: p.BackendPort,

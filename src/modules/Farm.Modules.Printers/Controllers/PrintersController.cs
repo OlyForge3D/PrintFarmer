@@ -1858,7 +1858,6 @@ public partial class PrintersController(
             HotendTarget: null,
             BedTarget: null,
             Backend: (PrinterBackend)printer.Backend,
-            ApiKey: null,
             OriginalServerUrl: printer.OriginalServerUrl,
             BackendPort: printer.BackendPort,
             FrontendPort: printer.FrontendPort,
@@ -1866,8 +1865,8 @@ public partial class PrintersController(
             FrontendUrl: printer.FrontendUrl,
             RowVersion: EncodeRowVersion(printer.RowVersion),
             ConfigurationRevision: printer.ConfigurationRevision,
-            ApiKeyConfigured: !string.IsNullOrEmpty(printer.ApiKey),
-            PasswordConfigured: !string.IsNullOrEmpty(printer.Password));
+            ApiKeyConfigured: !string.IsNullOrWhiteSpace(printer.ApiKey),
+            PasswordConfigured: !string.IsNullOrWhiteSpace(printer.Password));
         return Ok(dto);
     }
 
@@ -2671,7 +2670,6 @@ public partial class PrintersController(
             HotendTarget: null,
             BedTarget: null,
             Backend: (PrinterBackend)p.Backend,
-            ApiKey: null,
             OriginalServerUrl: p.OriginalServerUrl,
             BackendPort: p.BackendPort,
             FrontendPort: p.FrontendPort,
@@ -2683,8 +2681,8 @@ public partial class PrintersController(
             ConfigurationRevision: p.ConfigurationRevision,
             ShowExternalSpool: p.ShowExternalSpool,
             PrintGuardEnabled: p.PrintGuardEnabled,
-            ApiKeyConfigured: !string.IsNullOrEmpty(p.ApiKey),
-            PasswordConfigured: !string.IsNullOrEmpty(p.Password));
+            ApiKeyConfigured: !string.IsNullOrWhiteSpace(p.ApiKey),
+            PasswordConfigured: !string.IsNullOrWhiteSpace(p.Password));
 
         return Ok(dtoResponse);
     }

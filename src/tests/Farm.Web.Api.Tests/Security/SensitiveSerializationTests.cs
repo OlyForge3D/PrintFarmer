@@ -20,8 +20,7 @@ public sealed class SensitiveSerializationTests
     public void Serialize_PrinterDetail_ExposesOnlySanitizedNativeFrontendUrl(string? address, string? expected)
     {
         var printer = new PrinterDto(
-            Guid.NewGuid(), "printer", Notes: null, IsOnline: true, State: "idle",
-            ApiKey: "private-key", Password: "private-password", FrontendUrl: address);
+            Guid.NewGuid(), "printer", Notes: null, IsOnline: true, State: "idle", FrontendUrl: address);
         string json = JsonSerializer.Serialize(printer, JsonSerializerOptions.Web);
         using JsonDocument document = JsonDocument.Parse(json);
 

@@ -72,6 +72,11 @@ public static class SharedInfrastructureRegistrations
     {
         DatabaseProviderConfiguration dbConfig = DatabaseProviderConfiguration.FromConfiguration(configuration);
 
+        // Deliberately no SensitiveDataEncryptionInterceptor here (unlike the API, issue #4426):
+        // this host's Data Protection key ring below is not shared with the API, so anything it
+        // encrypted would be unreadable there. It cannot decrypt printer secrets either, so repository
+        // loads leave them as unmodified ciphertext and nothing plaintext is written back. Share the
+        // API key ring before adding printer-secret writes to this host.
         services.AddDbContext<AppDbContext>(options =>
         {
             if (dbConfig.IsSqlServer)

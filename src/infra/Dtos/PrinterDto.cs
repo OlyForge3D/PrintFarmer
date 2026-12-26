@@ -27,9 +27,6 @@ namespace Farm.Infrastructure;
 /// <param name="HotendTarget">Target hotend temperature (°C) if heating.</param>
 /// <param name="BedTarget">Target bed temperature (°C) if heating.</param>
 /// <param name="Backend">Printer backend implementation.</param>
-/// <param name="ApiKey">API key / token for the backend if required.</param>
-/// <param name="Username">Username for HTTP Digest authentication (primarily for PrusaLink).</param>
-/// <param name="Password">Password for HTTP Digest authentication (primarily for PrusaLink).</param>
 /// <param name="OriginalServerUrl">Original user-entered URL prior to normalization.</param>
 /// <param name="BackendPort">Backend port number.</param>
 /// <param name="FrontendPort">Frontend port number.</param>
@@ -56,8 +53,8 @@ namespace Farm.Infrastructure;
 /// <param name="FlowFactorPercent">Observed runtime extrusion override percentage, or null when unknown.</param>
 /// <param name="ShowExternalSpool">Presentation-only preference to show the filament box external spool slot.</param>
 /// <param name="ActiveExtruderId">Physical heater represented by primary hotend telemetry, when known.</param>
-/// <param name="ApiKeyConfigured">Whether an API key is stored; set by printer mutation responses instead of the key itself, otherwise null and omitted.</param>
-/// <param name="PasswordConfigured">Whether a password is stored; set by printer mutation responses instead of the password itself, otherwise null and omitted.</param>
+/// <param name="ApiKeyConfigured">Whether an API key is stored; set by printer mutation responses, otherwise null and omitted. Printer secrets are never part of this DTO.</param>
+/// <param name="PasswordConfigured">Whether a password is stored; set by printer mutation responses, otherwise null and omitted.</param>
 public record PrinterDto(
     Guid Id,
     string Name,
@@ -80,9 +77,6 @@ public record PrinterDto(
     double? HotendTarget = null,
     double? BedTarget = null,
     PrinterBackend Backend = PrinterBackend.Moonraker,
-    [property: JsonIgnore] string? ApiKey = null,
-    [property: JsonIgnore] string? Username = null,
-    [property: JsonIgnore] string? Password = null,
     [property: JsonIgnore] string? OriginalServerUrl = null,
     [property: JsonIgnore] int BackendPort = 80,  // NOTE: Default 80 is for HTTP. Actual values: 7125 (Moonraker), 80 (PrusaLink/OctoPrint/SDCP). See PrinterBackendHelpers.GetDefaultPort()
     [property: JsonIgnore] int? FrontendPort = null,
