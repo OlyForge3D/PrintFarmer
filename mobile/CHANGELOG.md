@@ -23,6 +23,12 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Filament filter row (#4418)** — On an iPhone held upright, the Filament
+  filter row now shows one material chip (PLA), so More fits on screen at the
+  default text size instead of being cut off at the edge. PETG moves into More
+  with the other materials. iPhone landscape and full-width iPad keep both the
+  PLA and PETG chips.
+
 - **Filament More filter (#4257)** — At accessibility text sizes (AX1 and
   larger), More opens a scrolling list instead of a menu, so every extra
   material and No NFC can be reached in portrait, in landscape and on iPad.
