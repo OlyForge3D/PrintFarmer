@@ -487,9 +487,11 @@ public sealed class PrinterFileLeaseCoordinator(
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex,
+                    _logger.LogWarning(
+                        ex,
                         "Printer file lease release failed for {PrinterId} after {Attempts} attempt(s); expiry will release ownership",
-                        PrinterId, attempt);
+                        PrinterId,
+                        attempt);
                     return;
                 }
 
