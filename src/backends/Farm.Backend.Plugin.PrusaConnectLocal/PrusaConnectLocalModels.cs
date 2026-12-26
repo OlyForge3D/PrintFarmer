@@ -356,6 +356,8 @@ internal sealed class PclCloudEvent
 
     public string? Subject { get; set; }
 
+    public JsonElement? Time { get; set; }
+
     public JsonElement? Data { get; set; }
 }
 

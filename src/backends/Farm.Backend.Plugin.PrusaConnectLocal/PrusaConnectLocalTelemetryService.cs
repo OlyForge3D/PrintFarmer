@@ -84,6 +84,7 @@ public sealed class PrusaConnectLocalTelemetryService(
     private static readonly PrusaConnectLocalTelemetryTimings DefaultTimings = new();
 
     private readonly ILogger<PrusaConnectLocalTelemetryService> _logger = logger;
+    private readonly PrusaConnectLocalTemperatureHistory? _temperatureHistory = temperatureHistory;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _reloadSignal = new(0, 1);
     private readonly SemaphoreSlim _publishLock = new(1, 1);
@@ -234,7 +235,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             forceOffline.UnionWith(_assignments.Where(a => a.Value.Key == deadKey).Select(a => a.Key));
         }
 
-        Dictionary<GroupKey, Dictionary<Guid, Printer>> desired = [];
+        Dictionary<GroupKey, Dictionary<Guid, DeviceRegistration>> desired = [];
         Dictionary<Guid, Assignment> desiredAssignments = [];
         Dictionary<(Uri Origin, Guid DeviceId), Printer> owners = [];
         foreach (Printer printer in printers.OrderBy(p => p.Id))
@@ -275,20 +276,25 @@ public sealed class PrusaConnectLocalTelemetryService(
             _warnedPrinters.Remove(printer.Id);
             owners[(origin, deviceId)] = printer;
             GroupKey key = new(origin, PrusaConnectLocalClient.Bearer(printer.Credential));
-            if (!desired.TryGetValue(key, out Dictionary<Guid, Printer>? devices))
+            if (!desired.TryGetValue(key, out Dictionary<Guid, DeviceRegistration>? devices))
             {
                 devices = [];
                 desired[key] = devices;
             }
 
-            devices[deviceId] = printer;
-            desiredAssignments[printer.Id] = new Assignment(key, deviceId);
+            Assignment assignment = !forceOffline.Contains(printer.Id) &&
+                _assignments.TryGetValue(printer.Id, out Assignment? previous) &&
+                previous.Key == key && previous.DeviceId == deviceId
+                ? previous
+                : new(key, deviceId);
+            devices[deviceId] = new(printer, assignment);
+            desiredAssignments[printer.Id] = assignment;
         }
 
         foreach ((Guid printerId, Assignment previous) in _assignments)
         {
             // Removed, disabled, invalid, no longer the device owner, or remapped.
-            if (!desiredAssignments.TryGetValue(printerId, out Assignment current) || current != previous)
+            if (!desiredAssignments.TryGetValue(printerId, out Assignment? current) || !ReferenceEquals(current, previous))
             {
                 forceOffline.Add(printerId);
             }
@@ -297,12 +303,13 @@ public sealed class PrusaConnectLocalTelemetryService(
         await _publishLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (Assignment previous in forceOffline
-                .Where(_assignments.ContainsKey)
-                .Select(printerId => _assignments[printerId]))
+            foreach (Guid printerId in forceOffline)
             {
-                HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
-                temperatureHistory?.Remove(previous.Key.Origin, previous.DeviceId, previous.Key.Bearer);
+                if (_assignments.TryGetValue(printerId, out Assignment? previous))
+                {
+                    HomingEvidence.Invalidate(previous.Key.Origin, previous.DeviceId);
+                    _temperatureHistory?.Remove(printerId);
+                }
             }
 
             foreach (Guid printerId in _assignments.Keys.Where(id => !desiredAssignments.ContainsKey(id)).ToList())
@@ -312,6 +319,11 @@ public sealed class PrusaConnectLocalTelemetryService(
 
             foreach ((Guid printerId, Assignment assignment) in desiredAssignments)
             {
+                if (!_assignments.TryGetValue(printerId, out Assignment? previous) || !ReferenceEquals(previous, assignment))
+                {
+                    _temperatureHistory?.Assign(printerId, assignment.Key.Origin, assignment.DeviceId, assignment.Key.Bearer, assignment);
+                }
+
                 _assignments[printerId] = assignment;
                 _reportedOffline.Remove(printerId);
             }
@@ -347,7 +359,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             worker.Dispose();
         }
 
-        foreach ((GroupKey key, Dictionary<Guid, Printer> devices) in desired)
+        foreach ((GroupKey key, Dictionary<Guid, DeviceRegistration> devices) in desired)
         {
             if (_workers.TryGetValue(key, out OriginWorker? existing))
             {
@@ -373,12 +385,14 @@ public sealed class PrusaConnectLocalTelemetryService(
     /// <param name="deviceId">The device the sample belongs to.</param>
     /// <param name="path">The state path.</param>
     /// <param name="value">The new value.</param>
+    /// <param name="observedAtUtc">The source time, when the CloudEvent supplies a valid timestamp.</param>
     /// <returns><c>true</c> when the event is a well-formed telemetry sample.</returns>
-    internal static bool TryParseTelemetry(string data, out Guid deviceId, out string path, out JsonElement value)
+    internal static bool TryParseTelemetry(string data, out Guid deviceId, out string path, out JsonElement value, out DateTime? observedAtUtc)
     {
         deviceId = Guid.Empty;
         path = string.Empty;
         value = default;
+        observedAtUtc = null;
         PclCloudEvent? cloudEvent;
         try
         {
@@ -419,6 +433,11 @@ public sealed class PrusaConnectLocalTelemetryService(
 
         path = samplePath;
         value = sampleValue;
+        if (cloudEvent.Time is { ValueKind: JsonValueKind.String } time && time.TryGetDateTimeOffset(out DateTimeOffset observed))
+        {
+            observedAtUtc = observed.UtcDateTime;
+        }
+
         return true;
     }
 
@@ -575,8 +594,6 @@ public sealed class PrusaConnectLocalTelemetryService(
     }
 
     private async Task PublishAsync(
-        GroupKey key,
-        Guid deviceId,
         Printer printer,
         PrinterCompositeStatus status,
         DeviceState state,
@@ -595,7 +612,7 @@ public sealed class PrusaConnectLocalTelemetryService(
         try
         {
             // A worker may still hold a mapping that reconcile has since removed or reassigned.
-            if (!_assignments.TryGetValue(printerId, out Assignment current) || current != new Assignment(key, deviceId))
+            if (!_assignments.TryGetValue(printerId, out Assignment? current) || !ReferenceEquals(current, state.Assignment))
             {
                 return;
             }
@@ -604,13 +621,8 @@ public sealed class PrusaConnectLocalTelemetryService(
                 ? PrusaConnectLocalSensors.Build(state.State, state.Capabilities, state.Verbs, state.ChamberTargetRange,
                     state.StateObservedStartedUtc, state.TemperaturePatchObservations)
                 : null;
-            if (sensors is not null)
-            {
-                temperatureHistory?.Record(key.Origin, deviceId, key.Bearer, sensors, DateTime.UtcNow);
-            }
-
             Func<string?>? readHomedAxes = status.IsOnline && state.HomingGeneration is { } generation
-                ? () => HomingEvidence.GetHomedAxes(key.Origin, deviceId, generation)
+                ? () => HomingEvidence.GetHomedAxes(current.Key.Origin, current.DeviceId, generation)
                 : null;
             state.LastBroadcastUpdate = await PublishLockedAsync(
                     printerId,
@@ -649,13 +661,17 @@ public sealed class PrusaConnectLocalTelemetryService(
         public override string ToString() => Origin.ToString();
     }
 
-    private readonly record struct Assignment(GroupKey Key, Guid DeviceId);
+    private sealed record Assignment(GroupKey Key, Guid DeviceId);
 
-    private readonly record struct TelemetryDelta(Guid DeviceId, string Path, JsonElement Value, DateTime ReceivedAtUtc);
+    private sealed record DeviceRegistration(Printer Printer, Assignment Assignment);
 
-    private sealed class DeviceState(Guid printerId)
+    private readonly record struct TelemetryDelta(Assignment Assignment, string Path, JsonElement Value, DateTime? ObservedAtUtc);
+
+    private sealed class DeviceState(Guid printerId, Assignment assignment)
     {
         public Guid PrinterId { get; } = printerId;
+
+        public Assignment Assignment { get; } = assignment;
 
         public Dictionary<string, JsonElement>? State { get; set; }
 
@@ -722,10 +738,9 @@ public sealed class PrusaConnectLocalTelemetryService(
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
-                SingleWriter = true,
             });
 
-        private volatile IReadOnlyDictionary<Guid, Printer> _devices;
+        private volatile IReadOnlyDictionary<Guid, DeviceRegistration> _devices;
         private Task? _loop;
         private string? _lastEventId;
         private long _serverRetryTicks = -1;
@@ -735,7 +750,7 @@ public sealed class PrusaConnectLocalTelemetryService(
         public OriginWorker(
             PrusaConnectLocalTelemetryService owner,
             GroupKey key,
-            IReadOnlyDictionary<Guid, Printer> devices,
+            IReadOnlyDictionary<Guid, DeviceRegistration> devices,
             CancellationToken stoppingToken)
         {
             _owner = owner;
@@ -772,7 +787,7 @@ public sealed class PrusaConnectLocalTelemetryService(
 #pragma warning restore VSTHRD003
         }
 
-        public void UpdateDevices(IReadOnlyDictionary<Guid, Printer> devices) => _devices = devices;
+        public void UpdateDevices(IReadOnlyDictionary<Guid, DeviceRegistration> devices) => _devices = devices;
 
         public async Task StopAsync()
         {
@@ -819,6 +834,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             Task? stream = null;
             CancellationTokenSource? streamCts = null;
             int streamFailures = 0;
+            bool hasAttemptedStream = false;
             DateTime nextStreamAttemptUtc = DateTime.MinValue;
             try
             {
@@ -832,7 +848,8 @@ public sealed class PrusaConnectLocalTelemetryService(
                             streamCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                             Interlocked.Exchange(ref _lastStreamActivityTicks, now.Ticks);
                             Volatile.Write(ref _streamDeliveredEvent, 0);
-                            stream = ReadStreamAsync(streamCts.Token);
+                            stream = ReadStreamAsync(hasAttemptedStream, streamCts.Token);
+                            hasAttemptedStream = true;
                         }
 
                         TimeSpan sinceActivity = now - new DateTime(Interlocked.Read(ref _lastStreamActivityTicks), DateTimeKind.Utc);
@@ -942,7 +959,7 @@ public sealed class PrusaConnectLocalTelemetryService(
             }
         }
 
-        private async Task ReadStreamAsync(CancellationToken ct)
+        private async Task ReadStreamAsync(bool reconnecting, CancellationToken ct)
         {
             await Task.Yield();
             using HttpResponseMessage response = await _streamApi.SendGetAsync(
@@ -965,18 +982,24 @@ public sealed class PrusaConnectLocalTelemetryService(
                 PrusaConnectLocalSseParser parser = new();
                 await foreach (PrusaConnectLocalSseEvent sseEvent in parser.ReadEventsAsync(body, ct).ConfigureAwait(false))
                 {
-                    Interlocked.Exchange(ref _lastStreamActivityTicks, DateTime.UtcNow.Ticks);
+                    ct.ThrowIfCancellationRequested();
+                    DateTime receivedAt = DateTime.UtcNow;
+                    Interlocked.Exchange(ref _lastStreamActivityTicks, receivedAt.Ticks);
                     Volatile.Write(ref _streamDeliveredEvent, 1);
                     Volatile.Write(ref _lastEventId, parser.LastEventId);
                     ServerRetry = parser.Retry;
                     if (!string.Equals(sseEvent.EventType, PrusaConnectLocalApi.TelemetryEventType, StringComparison.Ordinal) ||
-                        !TryParseTelemetry(sseEvent.Data, out Guid deviceId, out string path, out JsonElement value) ||
-                        !_devices.ContainsKey(deviceId))
+                        !TryParseTelemetry(sseEvent.Data, out Guid deviceId, out string path, out JsonElement value, out DateTime? observedAt) ||
+                        !_devices.TryGetValue(deviceId, out DeviceRegistration? registration))
                     {
                         continue;
                     }
 
-                    _deltas.Writer.TryWrite(new TelemetryDelta(deviceId, path, value, DateTime.UtcNow));
+                    // Reconnects can deliver backlog without an observation time. Never date it as fresh.
+                    DateTime? measurementTime = observedAt.HasValue
+                        ? (observedAt <= receivedAt ? observedAt : null)
+                        : (reconnecting ? null : receivedAt);
+                    _deltas.Writer.TryWrite(new TelemetryDelta(registration.Assignment, path, value, measurementTime));
                 }
 
                 ServerRetry = parser.Retry;
@@ -985,7 +1008,9 @@ public sealed class PrusaConnectLocalTelemetryService(
 
         private void ApplyDelta(TelemetryDelta delta)
         {
-            if (!_states.TryGetValue(delta.DeviceId, out DeviceState? state) ||
+            Guid deviceId = delta.Assignment.DeviceId;
+            if (!_states.TryGetValue(deviceId, out DeviceState? state) ||
+                !ReferenceEquals(state.Assignment, delta.Assignment) ||
                 state.State is null ||
                 !state.Connected)
             {
@@ -998,8 +1023,10 @@ public sealed class PrusaConnectLocalTelemetryService(
                 return;
             }
 
-            bool measured = PrusaConnectLocalSensors.IsMeasuredPath(delta.Path, state.State);
-            if (measured && delta.ReceivedAtUtc < state.StateObservedStartedUtc)
+            bool temperature = PrusaConnectLocalSensors.IsTemperaturePath(delta.Path, state.State, out bool measured);
+            if (temperature && (delta.ObservedAtUtc is not { } observedAt ||
+                observedAt <= state.StateObservedStartedUtc ||
+                (state.TemperaturePatchObservations.TryGetValue(delta.Path, out DateTime previous) && observedAt <= previous)))
             {
                 return;
             }
@@ -1008,14 +1035,18 @@ public sealed class PrusaConnectLocalTelemetryService(
                 PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath));
             state.State[delta.Path] = delta.Value;
             state.Dirty = true;
-            if (measured && PrusaConnectLocalStateMapper.GetDouble(state.State, delta.Path) is not null)
+            if (temperature && delta.ObservedAtUtc is { } measurementTime)
             {
-                state.TemperaturePatchObservations[delta.Path] = delta.ReceivedAtUtc;
+                state.TemperaturePatchObservations[delta.Path] = measurementTime;
+                if (measured)
+                {
+                    RecordTemperatures(state, delta.Path);
+                }
             }
 
             if (delta.Path == PrusaConnectLocalStateMapper.StatePath)
             {
-                ObserveHoming(delta.DeviceId, state);
+                ObserveHoming(deviceId, state);
                 string? newState = PrusaConnectLocalStateMapper.MapState(
                     PrusaConnectLocalStateMapper.GetString(state.State, PrusaConnectLocalStateMapper.StatePath));
                 if (!string.Equals(previousState, newState, StringComparison.Ordinal))
@@ -1023,6 +1054,16 @@ public sealed class PrusaConnectLocalTelemetryService(
                     // Job details change with activity state; fetch them on the next tick.
                     state.NextJobRefreshUtc = DateTime.MinValue;
                 }
+            }
+        }
+
+        private void RecordTemperatures(DeviceState state, string? measuredPath = null)
+        {
+            if (_owner._temperatureHistory is { } history && state.Connected && state.State is not null)
+            {
+                history.Record(state.PrinterId, state.Assignment, PrusaConnectLocalSensors.Build(
+                    state.State, null, null, null, state.StateObservedStartedUtc, state.TemperaturePatchObservations,
+                    measuredPath), DateTime.UtcNow);
             }
         }
 
@@ -1061,19 +1102,20 @@ public sealed class PrusaConnectLocalTelemetryService(
 
         private async Task RefreshDueDevicesAsync(bool streaming, CancellationToken ct)
         {
-            IReadOnlyDictionary<Guid, Printer> devices = _devices;
+            IReadOnlyDictionary<Guid, DeviceRegistration> devices = _devices;
             foreach (Guid removed in _states.Keys.Where(id => !devices.ContainsKey(id)).ToList())
             {
                 _states.Remove(removed);
             }
 
             DateTime now = DateTime.UtcNow;
-            foreach ((Guid deviceId, Printer printer) in devices)
+            foreach ((Guid deviceId, DeviceRegistration registration) in devices)
             {
-                if (!_states.TryGetValue(deviceId, out DeviceState? state) || state.PrinterId != printer.Id)
+                Printer printer = registration.Printer;
+                if (!_states.TryGetValue(deviceId, out DeviceState? state) || !ReferenceEquals(state.Assignment, registration.Assignment))
                 {
                     // New device, or a different printer now owns it: start from a clean snapshot.
-                    state = new DeviceState(printer.Id);
+                    state = new DeviceState(printer.Id, registration.Assignment);
                     _states[deviceId] = state;
                     _owner.HomingEvidence.Invalidate(_key.Origin, deviceId);
                 }
@@ -1114,6 +1156,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                             : new Dictionary<string, JsonElement>(
                                 device.State.Where(kv => !kv.Key.StartsWith("/network/", StringComparison.Ordinal)),
                                 StringComparer.Ordinal);
+                        RecordTemperatures(state);
                         state.NextDeviceRefreshUtc = now + (streaming ? _timings.DeviceRefreshInterval : _timings.PollingFallbackInterval);
                     }
 
@@ -1211,19 +1254,22 @@ public sealed class PrusaConnectLocalTelemetryService(
 
         private async Task PublishDirtyAsync(CancellationToken ct)
         {
-            IReadOnlyDictionary<Guid, Printer> devices = _devices;
+            IReadOnlyDictionary<Guid, DeviceRegistration> devices = _devices;
             foreach ((Guid deviceId, DeviceState state) in _states)
             {
-                if (devices.TryGetValue(deviceId, out Printer? owner) && owner.Id == state.PrinterId)
-                {
-                    ObserveHoming(deviceId, state);
-                }
-
-                if (!state.Dirty || !devices.TryGetValue(deviceId, out Printer? printer) || printer.Id != state.PrinterId)
+                if (!devices.TryGetValue(deviceId, out DeviceRegistration? registration) ||
+                    !ReferenceEquals(registration.Assignment, state.Assignment))
                 {
                     continue;
                 }
 
+                ObserveHoming(deviceId, state);
+                if (!state.Dirty)
+                {
+                    continue;
+                }
+
+                Printer printer = registration.Printer;
                 state.Dirty = false;
                 try
                 {
@@ -1251,7 +1297,7 @@ public sealed class PrusaConnectLocalTelemetryService(
                         continue;
                     }
 
-                    await _owner.PublishAsync(_key, deviceId, printer, status, state, ct).ConfigureAwait(false);
+                    await _owner.PublishAsync(printer, status, state, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {

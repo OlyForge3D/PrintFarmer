@@ -122,7 +122,7 @@ describe('FocusTemperatureChart', () => {
     const style = (path: Element | null) => [path?.getAttribute('stroke-dasharray') ?? 'solid', path?.getAttribute('stroke-linecap')];
     const traces = sensors.map(({ id }) => style(container.querySelector(`[data-series="${id}"] path`)));
     expect(traces).toEqual([
-      ['solid', 'butt'], ['14 4 7 5', 'butt'], ['7 5', 'butt'], ['8 4 14 4', 'butt'], ['9 5', 'butt'], ['18 7', 'butt'],
+      ['solid', 'butt'], ['14 4 7 5', 'butt'], ['8 13', 'butt'], ['8 4 14 4', 'butt'], ['9 5', 'butt'], ['18 7', 'butt'],
     ]);
 
     fireEvent.focus(screen.getByRole('slider', { name: 'Readings at a time' }));

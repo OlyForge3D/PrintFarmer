@@ -742,7 +742,10 @@ public sealed class PrusaConnectLocalControlTests
         var history = new PrusaConnectLocalTemperatureHistory();
         Uri origin = new("https://pcl.example");
         Guid device = Guid.NewGuid();
-        DateTime now = DateTime.UtcNow;
+        Guid printer = Guid.NewGuid();
+        object assignment = new();
+        history.Assign(printer, origin, device, null, assignment);
+        DateTime now = DateTime.UnixEpoch.AddHours(1);
         var state = new Dictionary<string, JsonElement>
         {
             ["/temperature/bed"] = JsonSerializer.SerializeToElement(82),
@@ -750,23 +753,26 @@ public sealed class PrusaConnectLocalControlTests
         };
 
         void Record(DateTime at) =>
-            history.Record(origin, device, null, PrusaConnectLocalSensors.Build(state, null, null, null, at), now);
+            history.Record(printer, assignment, PrusaConnectLocalSensors.Build(state, null, null, null, at), now);
 
         DateTime first = now.AddSeconds(-45);
         Record(first);
         state["/temperature/bed_target"] = JsonSerializer.SerializeToElement(95);
-        Record(first);
+        Record(first.AddTicks(1));
         state["/temperature/bed"] = JsonSerializer.SerializeToElement(86);
         Record(now);
 
-        PrinterTemperatureHistorySeriesDto bed = history.Read(origin, device, null, now).Series.Should().ContainSingle().Subject;
+        PrinterTemperatureHistorySeriesDto bed = history.Read(printer, origin, device, null, now).Series.Should().ContainSingle().Subject;
         bed.SampleTimesUtc.Should().Equal(first, now);
         bed.Temperatures.Should().Equal(82, 86);
         bed.Targets.Should().Equal(90, 95);
-        history.Read(origin, device, "different", now).Series.Should().BeEmpty();
-        history.Read(origin, device, null, now.AddMinutes(31)).Series.Should().BeEmpty();
-        history.Remove(origin, device, null);
-        history.Read(origin, device, null, now).Series.Should().BeEmpty();
+        history.Read(printer, origin, device, null, now.AddMinutes(31)).Series.Should().BeEmpty();
+        history.Remove(printer);
+        history.Assign(printer, origin, device, "rotated", new object());
+        Record(now);
+        history.Read(printer, origin, device, null, now).Series.Should().BeEmpty();
+        history.Read(printer, origin, device, "rotated", now).Series.Should().BeEmpty(
+            "a publish from the previous assignment cannot populate the replacement");
     }
 
     [Fact]

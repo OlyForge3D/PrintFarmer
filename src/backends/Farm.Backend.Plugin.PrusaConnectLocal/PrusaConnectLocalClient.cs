@@ -85,12 +85,16 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient, 
 
     /// <inheritdoc />
     public Task<PrinterTemperatureHistoryDto> GetTemperatureHistoryAsync(
-        string baseUrl, PrinterCredential? credential, CancellationToken ct = default)
+        Printer printer, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        (Uri origin, Guid device) = ParseOrThrow(baseUrl);
-        return Task.FromResult(TemperatureHistory?.Read(origin, device, Bearer(credential), DateTime.UtcNow)
-            ?? PrinterTemperatureHistoryDto.Empty);
+        if (TemperatureHistory is not { } history || !printer.IsEnabled)
+        {
+            return Task.FromResult(PrinterTemperatureHistoryDto.Empty);
+        }
+
+        (Uri origin, Guid device) = ParseOrThrow(printer.BackendUrl);
+        return Task.FromResult(history.Read(printer.Id, origin, device, Bearer(printer.Credential), DateTime.UtcNow));
     }
 
     /// <inheritdoc />

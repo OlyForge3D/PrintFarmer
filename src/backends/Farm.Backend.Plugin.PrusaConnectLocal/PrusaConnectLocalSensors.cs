@@ -23,15 +23,19 @@ internal static class PrusaConnectLocalSensors
 
     internal static string NozzlePath(int tool) => $"/tools/{tool}/nozzle_temp";
 
-    internal static bool IsMeasuredPath(string path, IReadOnlyDictionary<string, JsonElement> state)
+    internal static string NozzleTargetPath(int tool) => $"/tools/{tool}/nozzle_target_temp";
+
+    internal static bool IsTemperaturePath(string path, IReadOnlyDictionary<string, JsonElement> state, out bool measured)
     {
-        if (path is BedPath or ChamberPath)
+        measured = path is BedPath or ChamberPath;
+        if (measured || path is BedTargetPath or ChamberTargetPath)
         {
             return true;
         }
 
         if (!path.StartsWith("/tools/", StringComparison.Ordinal) ||
-            !path.EndsWith("/nozzle_temp", StringComparison.Ordinal))
+            !(path.EndsWith("/nozzle_temp", StringComparison.Ordinal) ||
+              path.EndsWith("/nozzle_target_temp", StringComparison.Ordinal)))
         {
             return false;
         }
@@ -40,6 +44,12 @@ internal static class PrusaConnectLocalSensors
         for (int tool = 0; tool < count; tool++)
         {
             if (path == NozzlePath(tool))
+            {
+                measured = true;
+                return true;
+            }
+
+            if (path == NozzleTargetPath(tool))
             {
                 return true;
             }
@@ -96,6 +106,7 @@ internal static class PrusaConnectLocalSensors
     /// <param name="targetRange">The chamber target range from the live descriptor; null withholds the writable target.</param>
     /// <param name="observedAtUtc">When the state read was issued, dating the measured temperature.</param>
     /// <param name="patchObservations">Newer observation times for individual measured state paths.</param>
+    /// <param name="onlyMeasuredPath">When set, maps only the sensor observed by that patch.</param>
     /// <returns>The normalized sensor list.</returns>
     internal static IReadOnlyList<PrinterSensorDto> Build(
         IReadOnlyDictionary<string, JsonElement>? state,
@@ -103,7 +114,8 @@ internal static class PrusaConnectLocalSensors
         IEnumerable<string?>? callerVerbs,
         PrusaConnectLocalChamberTargetRange? targetRange,
         DateTime? observedAtUtc,
-        IReadOnlyDictionary<string, DateTime>? patchObservations = null)
+        IReadOnlyDictionary<string, DateTime>? patchObservations = null,
+        string? onlyMeasuredPath = null)
     {
         if (state is null)
         {
@@ -119,7 +131,7 @@ internal static class PrusaConnectLocalSensors
                 toolCount == 1 ? "Nozzle" : $"Nozzle {tool + 1}",
                 PrinterSensorKind.Nozzle,
                 NozzlePath(tool),
-                $"/tools/{tool}/nozzle_target_temp");
+                NozzleTargetPath(tool));
         }
 
         AddSensor("bed", "Bed", PrinterSensorKind.Bed, BedPath, BedTargetPath);
@@ -128,6 +140,11 @@ internal static class PrusaConnectLocalSensors
 
         void AddSensor(string id, string name, PrinterSensorKind kind, string measuredPath, string targetPath)
         {
+            if (onlyMeasuredPath is not null && onlyMeasuredPath != measuredPath)
+            {
+                return;
+            }
+
             double? temperature = PrusaConnectLocalStateMapper.GetDouble(state, measuredPath);
             double? target = PrusaConnectLocalStateMapper.GetDouble(state, targetPath);
             if (temperature is null && target is null)

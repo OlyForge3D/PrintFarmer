@@ -19,13 +19,13 @@ public sealed class PrintersServiceTemperatureHistoryTests
         [new PrinterTemperatureHistorySeriesDto("heater_bed", "Bed", PrinterSensorKind.Bed, [60d], [])]);
 
     [Fact]
-    public async Task GetTemperatureHistoryAsync_CapableBackend_ReturnsStoredHistoryUsingThePrintersCredential()
+    public async Task GetTemperatureHistoryAsync_CapableBackend_ReceivesTheRequestedPrinterRecord()
     {
         await using AppDbContext db = CreateDbContext();
         Printer printer = CreatePrinter();
         var backend = new Mock<IBackendClient>();
         backend.As<ISupportsTemperatureHistory>()
-            .Setup(client => client.GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, It.IsAny<CancellationToken>()))
+            .Setup(client => client.GetTemperatureHistoryAsync(printer, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Stored);
 
         PrinterTemperatureHistoryDto? result = await CreateService(db, printer, backend.Object)
@@ -53,7 +53,7 @@ public sealed class PrintersServiceTemperatureHistoryTests
         Printer printer = CreatePrinter();
         var backend = new Mock<IBackendClient>();
         backend.As<ISupportsTemperatureHistory>()
-            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<Printer>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("connection refused"));
 
         PrinterTemperatureHistoryDto? result = await CreateService(db, printer, backend.Object)
@@ -69,7 +69,7 @@ public sealed class PrintersServiceTemperatureHistoryTests
         Printer printer = CreatePrinter();
         var backend = new Mock<IBackendClient>();
         backend.As<ISupportsTemperatureHistory>()
-            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<Printer>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new TaskCanceledException("the printer did not answer", new TimeoutException()));
 
         PrinterTemperatureHistoryDto? result = await CreateService(db, printer, backend.Object)
@@ -86,7 +86,7 @@ public sealed class PrintersServiceTemperatureHistoryTests
         using var cts = new CancellationTokenSource();
         var backend = new Mock<IBackendClient>();
         backend.As<ISupportsTemperatureHistory>()
-            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<string>(), It.IsAny<PrinterCredential?>(), It.IsAny<CancellationToken>()))
+            .Setup(client => client.GetTemperatureHistoryAsync(It.IsAny<Printer>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
                 cts.Cancel();

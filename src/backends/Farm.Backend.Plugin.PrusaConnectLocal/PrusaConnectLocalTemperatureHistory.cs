@@ -9,17 +9,23 @@ public sealed class PrusaConnectLocalTemperatureHistory
     private static readonly TimeSpan Retention = TimeSpan.FromMinutes(30);
     private const int MaxSamplesPerSeries = 1_800;
     private readonly Lock _gate = new();
-    private readonly Dictionary<(Uri Origin, Guid Device, string? Bearer), Dictionary<string, Series>> _devices = [];
+    private readonly Dictionary<Guid, PrinterTrace> _printers = [];
 
-    internal void Record(Uri origin, Guid device, string? bearer, IReadOnlyList<PrinterSensorDto> sensors, DateTime now)
+    internal void Assign(Guid printerId, Uri origin, Guid device, string? bearer, object assignment)
     {
         lock (_gate)
         {
-            var key = (origin, device, bearer);
-            if (!_devices.TryGetValue(key, out var series))
+            _printers[printerId] = new(origin, device, bearer, assignment);
+        }
+    }
+
+    internal void Record(Guid printerId, object assignment, IReadOnlyList<PrinterSensorDto> sensors, DateTime now)
+    {
+        lock (_gate)
+        {
+            if (!_printers.TryGetValue(printerId, out PrinterTrace? printer) || !ReferenceEquals(printer.Assignment, assignment))
             {
-                series = new(StringComparer.Ordinal);
-                _devices.Add(key, series);
+                return;
             }
 
             foreach (PrinterSensorDto sensor in sensors)
@@ -30,10 +36,12 @@ public sealed class PrusaConnectLocalTemperatureHistory
                     continue;
                 }
 
-                if (!series.TryGetValue(sensor.Id, out Series? trace))
+                // The chart compares timestamps at JavaScript's millisecond resolution.
+                at = new DateTime(at.Ticks - (at.Ticks % TimeSpan.TicksPerMillisecond), DateTimeKind.Utc);
+                if (!printer.Series.TryGetValue(sensor.Id, out Series? trace))
                 {
                     trace = new(sensor.DisplayName, sensor.Kind);
-                    series.Add(sensor.Id, trace);
+                    printer.Series.Add(sensor.Id, trace);
                 }
 
                 if (at <= trace.Latest)
@@ -53,18 +61,19 @@ public sealed class PrusaConnectLocalTemperatureHistory
         }
     }
 
-    internal PrinterTemperatureHistoryDto Read(Uri origin, Guid device, string? bearer, DateTime now)
+    internal PrinterTemperatureHistoryDto Read(Guid printerId, Uri origin, Guid device, string? bearer, DateTime now)
     {
         lock (_gate)
         {
-            if (!_devices.TryGetValue((origin, device, bearer), out var series))
+            if (!_printers.TryGetValue(printerId, out PrinterTrace? printer) ||
+                printer.Origin != origin || printer.Device != device || printer.Bearer != bearer)
             {
                 return PrinterTemperatureHistoryDto.Empty;
             }
 
             List<PrinterTemperatureHistorySeriesDto> snapshots = [];
             DateTime latest = DateTime.MinValue;
-            foreach ((string id, Series trace) in series)
+            foreach ((string id, Series trace) in printer.Series)
             {
                 Sample[] samples = trace.Samples.Where(sample => sample.At >= now - Retention).ToArray();
                 if (samples.Length == 0)
@@ -88,12 +97,17 @@ public sealed class PrusaConnectLocalTemperatureHistory
         }
     }
 
-    internal void Remove(Uri origin, Guid device, string? bearer)
+    internal void Remove(Guid printerId)
     {
         lock (_gate)
         {
-            _devices.Remove((origin, device, bearer));
+            _printers.Remove(printerId);
         }
+    }
+
+    private sealed record PrinterTrace(Uri Origin, Guid Device, string? Bearer, object Assignment)
+    {
+        internal Dictionary<string, Series> Series { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed record Series(string Name, PrinterSensorKind Kind)

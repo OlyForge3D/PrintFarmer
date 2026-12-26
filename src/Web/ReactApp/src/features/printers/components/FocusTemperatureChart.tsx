@@ -24,7 +24,7 @@ function tone(series: ChartSeries) {
 // Each series also has its own line pattern, so it never depends on colour alone (WCAG 1.4.1): several theme
 // palettes put Bed and Chamber, or tools, within a hue a colour-blind reader cannot tell apart. Like the colours,
 // patterns repeat after four tools.
-const dashByTool = [undefined, '14 4 7 5', '7 5', '8 4 14 4'];
+const dashByTool = [undefined, '14 4 7 5', '8 13', '8 4 14 4'];
 
 function seriesDash(series: ChartSeries) {
   if (series.kind === 'Bed') return '9 5';

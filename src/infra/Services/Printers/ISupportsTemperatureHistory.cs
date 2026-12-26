@@ -12,7 +12,6 @@ public interface ISupportsTemperatureHistory
     /// when the printer keeps none, and throws for transport failures so callers never mistake an outage for no history.
     /// </summary>
     Task<PrinterTemperatureHistoryDto> GetTemperatureHistoryAsync(
-        string baseUrl,
-        PrinterCredential? credential,
+        Printer printer,
         CancellationToken ct = default);
 }
