@@ -151,6 +151,50 @@ public class PrinterConcurrencyRetryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SaveChangesWithRetryAsync_UnreadableStoredApiKey_LeavesSecretUntouched()
+    {
+        (Guid mfgId, Guid modelId) = await SeedCatalogAsync();
+        Printer printer = new()
+        {
+            Id = Guid.NewGuid(),
+            Name = "Unreadable Secret Printer",
+            ServerUrl = "http://192.168.1.52",
+            BackendPort = 7125,
+            Backend = (int)PrinterBackend.Moonraker,
+            ManufacturerId = mfgId,
+            ModelId = modelId
+        };
+        _dbContext.Printers.Add(printer);
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        Printer tracked = (await _printersService.FindByIdForTemplateUpdateAsync(printer.Id, CancellationToken.None))!;
+        tracked.Name = "Renamed With Unreadable Key";
+
+        // A concurrent writer stores ciphertext from another key ring: it looks protected but
+        // cannot be decrypted here, so re-encrypting it on retry would rewrite an untouched secret.
+        string unreadable = "CfDJ8" + new string('A', 120);
+        await using (AsyncServiceScope bgScope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext bgDb = bgScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await bgDb.Printers.Where(p => p.Id == printer.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.ApiKey, unreadable)
+                    .SetProperty(p => p.Notes, "Background status update")
+                    .SetProperty(p => p.Revision, p => p.Revision + 1));
+        }
+
+        await _printersService.SaveChangesWithRetryAsync(CancellationToken.None);
+
+        await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
+        Printer saved = await verifyScope.ServiceProvider.GetRequiredService<AppDbContext>()
+            .Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id);
+        saved.Name.Should().Be("Renamed With Unreadable Key");
+        saved.Notes.Should().Be("Background status update");
+        saved.ApiKey.Should().Be(unreadable, "a retry must not rewrite a secret the caller never touched");
+    }
+
+    [Fact]
     public async Task SaveChangesWithRetryAsync_NoConflict_SavesNormally()
     {
         // Arrange

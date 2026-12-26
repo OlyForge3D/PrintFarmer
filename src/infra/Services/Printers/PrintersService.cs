@@ -1004,9 +1004,10 @@ public class PrintersService(
     }
 
     /// <summary>
-    /// The merge above copies stored ciphertext into untouched printer secrets (and flags them
-    /// modified). Decrypt them and treat the plaintext as original, exactly like a repository load,
-    /// so the entity never holds ciphertext and unchanged secrets are not re-encrypted (issue #4426).
+    /// The merge above copies stored values into untouched printer secrets and flags them modified.
+    /// An untouched secret must not be rewritten: decrypt real ciphertext and treat the plaintext as
+    /// original, exactly like a repository load, and leave any other stored value (legacy plaintext,
+    /// ciphertext from another key ring) unmodified rather than re-encrypting it (issue #4426).
     /// </summary>
     private void KeepMergedSecretsDecrypted(
         Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry,
@@ -1020,16 +1021,18 @@ public class PrintersService(
         foreach (string name in new[] { nameof(Printer.ApiKey), nameof(Printer.Password) })
         {
             Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry secret = entry.Property(name);
-            if (secret.CurrentValue is not string stored
-                || !string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal)
-                || !Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(stored, _sensitiveDataProtector))
+            string? stored = secret.CurrentValue as string;
+            if (!string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            string? plaintext = _sensitiveDataProtector.Unprotect(stored);
-            secret.CurrentValue = plaintext;
-            secret.OriginalValue = plaintext;
+            string? value = stored is not null
+                && Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(stored, _sensitiveDataProtector)
+                    ? _sensitiveDataProtector.Unprotect(stored)
+                    : stored;
+            secret.CurrentValue = value;
+            secret.OriginalValue = value;
             secret.IsModified = false;
         }
     }
