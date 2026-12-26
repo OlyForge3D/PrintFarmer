@@ -100,6 +100,57 @@ final class FarmCardGridTests: XCTestCase {
         XCTAssertTrue(thumbnails.ids.contains(printers[39].id), "Scrolling near a card starts its media")
     }
 
+    /// An in-flight ETA poll must stop when its card leaves the prefetch margin and start
+    /// again when the card returns, so off-screen cards never keep polling.
+    func test_cardsCancelAndRestartETAPollingAtTheViewportMargin() async throws {
+        let printers = try (0..<40).map { _ in try Self.printingPrinter() }
+        let polls = StatusPollRecorder()
+        let service = MockPrinterService()
+        service.statusHandler = { id in
+            polls.start(id)
+            do {
+                try await Task.sleep(for: .seconds(3600))
+            } catch {
+                polls.cancel(id)
+                throw error
+            }
+            throw NetworkError.notFound
+        }
+        let viewportHeight: CGFloat = 600
+        let host = UIHostingController(
+            rootView: ScrollView {
+                FarmCardGrid(metrics: FarmCardGridMetrics(minimumColumnWidth: nil, rowSpacing: 12)) {
+                    ForEach(printers) { PrinterCardView(printer: $0, printerService: service) }
+                }
+            }
+            .frame(width: 370, height: viewportHeight)
+            .transaction { $0.disablesAnimations = true }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 370, height: viewportHeight))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let first = printers[0].id
+        try await settle(host, until: { polls.active(first) == 1 }, observed: { polls.events })
+        XCTAssertEqual(polls.active(first), 1, "A visible card polls its ETA")
+        XCTAssertEqual(polls.starts(first), 1, "First render starts one poll, not a cancelled duplicate")
+        let initialStarts = polls.starts(first)
+
+        let scrollView = try XCTUnwrap(Self.scrollView(in: host.view))
+        scrollView.setContentOffset(
+            CGPoint(x: 0, y: scrollView.contentSize.height - scrollView.bounds.height), animated: false
+        )
+        try await settle(host, until: { polls.active(first) == 0 }, observed: { polls.events })
+        XCTAssertEqual(polls.active(first), 0, "Leaving the prefetch margin cancels the active poll")
+        XCTAssertEqual(polls.starts(first), initialStarts, "Polling stays stopped while the card is far away")
+
+        scrollView.setContentOffset(.zero, animated: false)
+        try await settle(host, until: { polls.active(first) == 1 }, observed: { polls.events })
+        XCTAssertEqual(polls.active(first), 1, "Returning to the viewport restarts polling")
+        XCTAssertEqual(polls.starts(first), initialStarts + 1, "Re-entry starts exactly one new poll")
+    }
+
     private enum GridKind {
         case eager(FarmCardGridMetrics)
         case lazy([GridItem], rowSpacing: CGFloat)
@@ -200,4 +251,24 @@ private final class RequestRecorder: @unchecked Sendable {
     func record(_ id: UUID) {
         lock.withLock { _ = recorded.insert(id) }
     }
+}
+
+private final class StatusPollRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started: [UUID: Int] = [:]
+    private var cancelled: [UUID: Int] = [:]
+
+    var events: Int {
+        lock.withLock { started.values.reduce(0, +) + cancelled.values.reduce(0, +) }
+    }
+
+    func starts(_ id: UUID) -> Int { lock.withLock { started[id, default: 0] } }
+
+    func active(_ id: UUID) -> Int {
+        lock.withLock { started[id, default: 0] - cancelled[id, default: 0] }
+    }
+
+    func start(_ id: UUID) { lock.withLock { started[id, default: 0] += 1 } }
+
+    func cancel(_ id: UUID) { lock.withLock { cancelled[id, default: 0] += 1 } }
 }

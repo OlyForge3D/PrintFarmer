@@ -10,7 +10,9 @@ struct PrinterCardView: View {
     var printerService: (any PrinterServiceProtocol)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var media = PrinterCardMediaModel()
-    @State private var isNearViewport = false
+    /// Starts true: the first geometry update arrives before the card appears, so flipping a
+    /// nearby card from false would start its media task twice. Far cards turn false first.
+    @State private var isNearViewport = true
 
     private var presentation: PrinterCardPresentation {
         PrinterCardPresentation(
