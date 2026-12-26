@@ -1298,8 +1298,8 @@ several toolheads, become almost the same hue in every theme. Each series theref
 pattern, drawn on the trace and repeated in its legend and tooltip swatch: T0 solid, T1 long then shorter
 dashes, T2 widely spaced dashes, T3 shorter then long dashes, Bed more closely spaced dashes, Chamber the
 longest dashes. Flat ends keep the gaps open. Swatches are 30 units long, enough to show the different rhythms.
-Like the colours, the tool patterns repeat after four tools. A lone reading between gaps is a point marker,
-not a dotted line, and is named in the tooltip and recorded readings.
+Like the colours, the tool patterns repeat after four tools. A lone reading between gaps has no plotted
+trace or point marker; its value is available in the recorded readings.
 
 ```text
 --pf-series-t1, --pf-series-t2, --pf-series-t3, --pf-series-chamber, --pf-series-bed
