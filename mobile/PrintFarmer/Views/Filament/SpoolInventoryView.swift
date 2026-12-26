@@ -12,6 +12,7 @@ struct SpoolInventoryView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var viewModel = SpoolInventoryViewModel()
     @State private var showAddSpool = false
     @State private var showBarcodeIntake = false
@@ -316,13 +317,18 @@ struct SpoolInventoryView: View {
             )
     }
 
+    /// The row keeps a chip for PLA, then PETG, then other materials.
     private var primaryInventoryMaterials: [String] {
         let preferred = ["PLA", "PETG"].compactMap { material in
             viewModel.availableMaterials.first {
                 $0.localizedCaseInsensitiveCompare(material) == .orderedSame
             }
         }
-        let visibleCount = horizontalSizeClass == .compact && dynamicTypeSize >= .xxxLarge ? 1 : 2
+        let visibleCount = InventoryFilterRow.materialChipCount(
+            horizontalSizeClass: horizontalSizeClass,
+            verticalSizeClass: verticalSizeClass,
+            dynamicTypeSize: dynamicTypeSize
+        )
         return Array((preferred + viewModel.availableMaterials.filter { material in
             !preferred.contains { $0.localizedCaseInsensitiveCompare(material) == .orderedSame }
         }).prefix(visibleCount))
@@ -533,5 +539,20 @@ struct SpoolInventoryView: View {
 enum InventoryMenuChoice {
     static func title(_ name: String, isSelected: Bool, accessibilityTextSize: Bool) -> String {
         isSelected && accessibilityTextSize ? "Selected: \(name)" : name
+    }
+}
+
+/// How many material chips the Filament filter row shows before More. A
+/// compact-width, regular-height row (an iPhone held upright) keeps one, so More
+/// fits beside it at the default text size (#4418), as does any compact-width
+/// row from XXXL up. Regular width and iPhone landscape keep two.
+enum InventoryFilterRow {
+    static func materialChipCount(
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        verticalSizeClass: UserInterfaceSizeClass?,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Int {
+        guard horizontalSizeClass == .compact else { return 2 }
+        return verticalSizeClass == .regular || dynamicTypeSize >= .xxxLarge ? 1 : 2
     }
 }

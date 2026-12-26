@@ -136,11 +136,22 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         let all = app.buttons["inventory.filter.all"]
         assertChip(all, selected: true, "All")
 
-        // PLA and PETG keep direct chips at this size on every width.
+        // #4418: an upright iPhone keeps only PLA so More fits beside it;
+        // regular width keeps PLA and PETG.
+        let sizeClass = app.windows.firstMatch.horizontalSizeClass
+        XCTAssertNotEqual(sizeClass, .unspecified, "The window must report its width class")
+        let petgIsChip = sizeClass == .regular
         XCTAssertTrue(app.buttons["inventory.filter.material.PLA"].exists, "PLA keeps its chip at the default size")
-        XCTAssertTrue(app.buttons["inventory.filter.material.PETG"].exists, "PETG keeps its chip at the default size")
+        XCTAssertEqual(
+            app.buttons["inventory.filter.material.PETG"].exists, petgIsChip,
+            "PETG must \(petgIsChip ? "keep its chip" : "move behind More") at the default size on \(sizeClass) width"
+        )
+        XCTAssertLessThanOrEqual(
+            more.frame.maxX, filters.frame.maxX + 0.5,
+            "More must fit the row at the default size without scrolling: \(more.frame) in \(filters.frame)"
+        )
         attachInventoryScreen("4165-chips-default")
-        let overflow = ["ABS", "ASA", "TPU"]
+        let overflow = petgIsChip ? ["ABS", "ASA", "TPU"] : ["ABS", "ASA", "PETG", "TPU"]
         let rows = overflow.map { app.buttons["inventory.filter.material.\($0)"] }
         let noNFC = app.buttons["inventory.filter.no-nfc"]
         revealInFilters(more, in: filters)
@@ -241,8 +252,8 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         }
     }
 
-    /// #4165: at XXXL, the first size that moves PETG behind More on compact
-    /// width, every More choice keeps its identifier across selection.
+    /// #4165: at XXXL, the largest size before More becomes a list, every More
+    /// choice keeps its identifier across selection.
     func testInventoryMoreChoicesKeepIdentifiersAtExtraLargeText() {
         verifyMoreChoices(contentSize: "UICTContentSizeCategoryXXXL", capture: "extra-large")
     }
@@ -255,7 +266,7 @@ final class PrinterListUITests: PrintFarmerUITestCase {
         let more = openInventoryFilters()
         let filters = app.descendants(matching: .any)["inventory.filters"]
         XCTAssertTrue(filters.exists, "The filter row must render")
-        // Compact width moves PETG behind More from XXXL up; regular width keeps its chip.
+        // Compact width moves PETG behind More (#4418); regular width keeps its chip.
         let sizeClass = app.windows.firstMatch.horizontalSizeClass
         XCTAssertNotEqual(sizeClass, .unspecified, "The window must report its width class")
         let petgIsChip = sizeClass == .regular
