@@ -133,6 +133,61 @@ public sealed class PrintersControllerPrusaConnectLocalUpdateTests : IAsyncLifet
     }
 
     [Fact]
+    public async Task UpdatePrinter_PrusaConnectLocalModelChange_PreservesConnection()
+    {
+        string deviceUrl = $"{Origin}/api/v1/devices/{Guid.NewGuid():D}";
+        Guid printerId = await SeedPrusaConnectLocalPrinterAsync(deviceUrl);
+        Printer before = await LoadAsync(printerId);
+        Guid otherModelId = Guid.NewGuid();
+        await using (AsyncServiceScope scope = _factory.Services.CreateAsyncScope())
+        {
+            AppDbContext db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.PrinterModels.Add(new PrinterModel { Id = otherModelId, Name = $"Pcl-Other-Model-{otherModelId:N}", ManufacturerId = before.ManufacturerId });
+            await db.SaveChangesAsync();
+        }
+
+        using HttpResponseMessage get = await _client!.GetAsync($"/api/printers/{printerId}");
+        get.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/printers/{printerId}")
+        {
+            Content = JsonContent.Create(new UpdatePrinterDto(ModelId: otherModelId, Backend: PrinterBackend.Unknown)),
+        };
+        request.Headers.IfMatch.ParseAdd(get.Headers.ETag!.Tag);
+        using HttpResponseMessage response = await _client.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        Printer saved = await LoadAsync(printerId);
+        saved.ModelId.Should().Be(otherModelId);
+        saved.Backend.Should().Be((int)PrinterBackend.PrusaConnectLocal);
+        saved.ServerUrl.Should().Be(deviceUrl);
+        saved.BackendPort.Should().Be(before.BackendPort);
+        saved.FrontendPort.Should().Be(before.FrontendPort);
+    }
+
+    [Fact]
+    public async Task UpdatePrinterConfig_PrusaConnectLocal_IgnoresServerKeyAndPorts()
+    {
+        string deviceUrl = $"{Origin}/api/v1/devices/{Guid.NewGuid():D}";
+        Guid printerId = await SeedPrusaConnectLocalPrinterAsync(deviceUrl);
+        Printer before = await LoadAsync(printerId);
+        using HttpResponseMessage get = await _client!.GetAsync($"/api/printers/{printerId}");
+        get.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/printers/{printerId}/config")
+        {
+            Content = JsonContent.Create(new { name = "col1-config", apiKey = "stale-key", backendPort = 80, frontendPort = 80 }),
+        };
+        request.Headers.IfMatch.ParseAdd(get.Headers.ETag!.Tag);
+        using HttpResponseMessage response = await _client.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        Printer saved = await LoadAsync(printerId);
+        saved.Name.Should().Be("col1-config");
+        saved.BackendPort.Should().Be(before.BackendPort);
+        saved.FrontendPort.Should().Be(before.FrontendPort);
+        AssertStoredEncrypted(saved.ApiKey, ServerApiKey);
+    }
+
+    [Fact]
     public async Task UpdatePrinter_OtherBackendCannotBeSwitchedToPrusaConnectLocal()
     {
         Guid printerId = await SeedPrinterAsync(PrinterBackend.PrusaLink, "http://prusalink.local", "http://prusalink.local");

@@ -32,6 +32,8 @@ const PRUSA_CONNECT_LOCAL_CONNECTION_FIELDS = [
   'serverUrl', 'originalServerUrl', 'apiKey', 'username', 'password', 'backendPort', 'frontendPort',
 ] as const satisfies readonly (keyof UpdatePrinterDto)[];
 
+const PRUSA_CONNECT_LOCAL_MANAGED_HINT = "This printer's connection is managed from Admin > Prusa Connect Local.";
+
 function getBuddyCameraPreview(address?: string) {
   const host = address?.trim();
   if (!host || /[/\\@?#\s]/.test(host)) return null;
@@ -559,6 +561,8 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
           variant="secondary"
           onClick={handleTestConnection}
           disabled={isTesting || isPrusaConnectLocal || !formData?.serverUrl?.trim()}
+          title={isPrusaConnectLocal ? PRUSA_CONNECT_LOCAL_MANAGED_HINT : undefined}
+          aria-describedby={isPrusaConnectLocal ? 'edit-printer-pcl-connection-hint' : undefined}
           iconLeft={isTesting ? <LoadingIcon className="w-4 h-4 animate-spin" /> : <WiFiIcon className="w-4 h-4" />}
         >
           {isTesting ? 'Testing...' : 'Test'}
@@ -620,6 +624,7 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                     value="Prusa Connect Local"
                     readOnly
                     title="Managed from Admin > Prusa Connect Local"
+                    aria-describedby="edit-printer-pcl-connection-hint"
                   />
                 ) : (
                   <BackendSelector
@@ -636,8 +641,10 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
               <FormField
                 label="Server URL"
                 htmlFor="printer-server-url"
-                required
+                required={!isPrusaConnectLocal}
                 error={validationErrors.serverUrl?.[0]}
+                helper={isPrusaConnectLocal ? PRUSA_CONNECT_LOCAL_MANAGED_HINT : undefined}
+                helperId={isPrusaConnectLocal ? 'edit-printer-pcl-connection-hint' : undefined}
               >
                 <Input
                   id="printer-server-url"
@@ -651,11 +658,6 @@ export function EditPrinterModal({ printerId, isOpen, onClose, onSuccess }: Edit
                 />
               </FormField>
             </div>
-            {isPrusaConnectLocal && (
-              <p id="edit-printer-pcl-connection-hint" className="text-sm text-gray-600 dark:text-gray-400">
-                This printer&apos;s connection is managed from Admin &gt; Prusa Connect Local.
-              </p>
-            )}
 
             {/* Moonraker/FlashForge port fields */}
             {(formData.backend === PrinterBackend.Moonraker || formData.backend === PrinterBackend.FlashForge) && (

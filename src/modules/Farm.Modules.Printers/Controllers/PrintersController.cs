@@ -6135,6 +6135,14 @@ public partial class PrintersController(
                     return BadRequest(new { message = "Invalid configuration format" });
                 }
 
+                // A Prusa Connect Local printer's server key and ports belong to its server record (issue #4419).
+                if (printer.Backend == (int)PrinterBackend.PrusaConnectLocal)
+                {
+                    configDict.Remove("apiKey");
+                    configDict.Remove("backendPort");
+                    configDict.Remove("frontendPort");
+                }
+
                 // Update fields if present in the request
                 if (configDict.TryGetValue("name", out object? nameVal) && nameVal != null)
                 {

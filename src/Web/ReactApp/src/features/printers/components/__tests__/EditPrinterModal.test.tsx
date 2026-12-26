@@ -461,6 +461,7 @@ describe('EditPrinterModal', () => {
     expect(screen.queryByRole('combobox', { name: 'Printer backend' })).not.toBeInTheDocument();
     expect(screen.getByLabelText(/server url/i)).toHaveAttribute('readonly');
     expect(screen.getByRole('button', { name: 'Test' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Test' })).toHaveAccessibleDescription(/managed from Admin > Prusa Connect Local/);
 
     await user.click(screen.getByLabelText(/enable obico monitoring for this printer/i));
     await user.click(screen.getByLabelText(/enable printguard monitoring for this printer/i));
