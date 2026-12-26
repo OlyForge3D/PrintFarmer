@@ -3,6 +3,8 @@
 // </copyright>
 
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using Farm.Backend.Plugin.PrusaConnectLocal;
@@ -48,6 +50,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
     private readonly ConcurrentQueue<PrinterStatusDto> _published = new();
     private readonly ConcurrentQueue<PrinterStatusUpdate> _broadcasts = new();
+    private readonly PrusaConnectLocalTemperatureHistory _temperatureHistory = new();
     private readonly ManualTimeProvider _clock = new();
     private readonly PrusaConnectLocalHomingEvidence _homing;
     private DeviceReply _reply = new(Connected: true, State: "IDLE", Epoch: 1, Unreachable: false);
@@ -138,6 +141,116 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ResumedStream_DoesNotMakeUntimedOrOlderTemperaturesLookCurrent()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE"));
+        Pipe firstStream = new();
+        _handler.Events = request => request.Headers.Contains("Last-Event-ID")
+            ? EventStream(new StallingEventStream(Encoding.UTF8.GetBytes(
+                Delta(43, "/temperature/bed", "98") +
+                Delta(44, "/temperature/bed", "99", DateTime.UtcNow.AddMinutes(-1)) +
+                Delta(45, "/temperature/bed_target", "100") +
+                Delta(46, "/tools/1/nozzle_temp", "215") +
+                Delta(47, "/tool_count", "2") +
+                Delta(48, "/state", "\"PRINTING\""))))
+            : EventStream(firstStream.Reader.AsStream());
+
+        await firstStream.Writer.WriteAsync("id: 42\nevent: unrelated\ndata: {}\n\n"u8.ToArray());
+        await StartAsync(FastTimings with { DeviceRefreshInterval = TimeSpan.FromSeconds(5) });
+        await WaitUntilAsync(() => OnlineSequence(printer.Id).Contains(true));
+        await firstStream.Writer.CompleteAsync();
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.RawActivityState == "PRINTING"));
+
+        _handler.EventRequests.Should().Contain("42");
+        _published.Where(s => s.Id == printer.Id && s.IsOnline).Should().OnlyContain(s => s.BedTemp == 24 && s.BedTarget == null);
+        PrinterStatusDto replay = _published.Last(s => s.Id == printer.Id && s.RawActivityState == "PRINTING");
+        replay.DetectedExtruderCount.Should().Be(2);
+        replay.Sensors.Should().NotContain(s => s.Id == "extruder1", "a tool-count change cannot promote an untimed replay");
+        (await ReadHistoryAsync(printer)).Series.Single().Temperatures.Should().OnlyContain(value => value == 24);
+    }
+
+    [Fact]
+    public async Task MeasurementOverlappingPoll_DoesNotReplaceTheSnapshotOrEnterHistory()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        TaskCompletionSource pollStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releasePoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int deviceReads = 0;
+        _handler.DeviceAsync = async (id, ct) =>
+        {
+            int read = Interlocked.Increment(ref deviceReads);
+            if (read == 2)
+            {
+                pollStarted.SetResult();
+                await releasePoll.Task.WaitAsync(ct);
+            }
+
+            return Json(DeviceJson(id, connected: true, "IDLE", read == 1 ? 24 : 35));
+        };
+        Pipe events = new();
+        _handler.Events = _ => EventStream(events.Reader.AsStream());
+        await using Stream writer = events.Writer.AsStream();
+        await StartAsync(FastTimings with
+        {
+            DeviceRefreshInterval = TimeSpan.FromSeconds(1),
+            PollingFallbackInterval = TimeSpan.FromSeconds(1),
+        });
+        await pollStarted.Task.WaitAsync(WaitTimeout);
+        DateTime afterRequest = DateTime.UtcNow.AddMilliseconds(1);
+        await WaitUntilAsync(() => DateTime.UtcNow >= afterRequest);
+        await writer.WriteAsync(Encoding.UTF8.GetBytes(Delta(1, "/temperature/bed", "30", DateTime.UtcNow) +
+            Delta(2, "/state", "\"PRINTING\"")));
+        releasePoll.SetResult();
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.RawActivityState == "PRINTING"));
+
+        PrinterTemperatureHistorySeriesDto bed = (await ReadHistoryAsync(printer)).Series.Single();
+        bed.Temperatures.Take(2).Should().Equal(24, 35);
+        bed.Temperatures.Should().NotContain(30);
+        _published.Last(s => s.Id == printer.Id && s.RawActivityState == "PRINTING").BedTemp.Should().Be(35);
+    }
+
+    [Fact]
+    public async Task MeasurementQueuedBeforeDuePoll_IsRetainedBeforeTheNewSnapshotWinsLive()
+    {
+        Printer printer = CreatePrinter(1, DeviceA);
+        _printers = [printer];
+        int deviceReads = 0;
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE",
+            Interlocked.Increment(ref deviceReads) == 1 ? 24 : 35));
+        TaskCompletionSource jobStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseJob = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releasePatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _handler.Jobs = async ct =>
+        {
+            jobStarted.TrySetResult();
+            await releaseJob.Task.WaitAsync(ct);
+            return Json("""{"last":null}""");
+        };
+        StallingEventStream stream = new(Encoding.UTF8.GetBytes(Delta(1, "/temperature/bed", "30")), releasePatch.Task);
+        _handler.Events = _ => EventStream(stream);
+
+        await StartAsync(FastTimings with { DeviceRefreshInterval = TimeSpan.Zero, PollingFallbackInterval = TimeSpan.Zero });
+        await jobStarted.Task.WaitAsync(WaitTimeout);
+        DateTime nextMillisecond = DateTime.UtcNow.AddMilliseconds(1);
+        await WaitUntilAsync(() => DateTime.UtcNow >= nextMillisecond);
+        DateTime earliest = DateTime.UtcNow;
+        releasePatch.SetResult();
+        await stream.Stalled.WaitAsync(WaitTimeout);
+        DateTime latest = DateTime.UtcNow;
+        releaseJob.SetResult();
+        await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.BedTemp == 35));
+
+        PrinterTemperatureHistorySeriesDto bed = (await ReadHistoryAsync(printer)).Series.Single();
+        bed.Temperatures.Take(3).Should().Equal(24, 30, 35);
+        bed.SampleTimesUtc![1].Should().BeOnOrAfter(earliest.AddMilliseconds(-1)).And.BeOnOrBefore(latest);
+        bed.SampleTimesUtc[2].Should().BeOnOrAfter(latest.AddMilliseconds(-1));
+        _published.Where(s => s.Id == printer.Id).Should().NotContain(s => s.BedTemp == 30);
+    }
+
+    [Fact]
     public async Task ImmediatelyFailingEventStream_ReconnectBackoffGrowsToCap()
     {
         Printer printer = CreatePrinter(1, DeviceA);
@@ -216,6 +329,32 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task StoredTemperatures_RequireTheEnabledAssignedPrinterRecordAndCurrentDeviceAndCredential()
+    {
+        Printer owner = CreatePrinter(1, DeviceA);
+        Printer duplicate = CreatePrinter(2, DeviceA);
+        _printers = [owner, duplicate];
+        _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "IDLE"));
+        await StartAsync(FastTimings);
+        await WaitUntilAsync(() => OnlineSequence(owner.Id).Contains(true) && OnlineSequence(duplicate.Id).Count > 0);
+
+        (await ReadHistoryAsync(owner)).Series.Should().NotBeEmpty();
+        (await ReadHistoryAsync(duplicate)).Series.Should().BeEmpty("an identical device URL and credential do not transfer access");
+        Printer disabled = CreatePrinter(1, DeviceA);
+        disabled.IsEnabled = false;
+        (await ReadHistoryAsync(disabled)).Series.Should().BeEmpty("the current record is disabled even before reconcile");
+        (await ReadHistoryAsync(CreatePrinter(1, DeviceB))).Series.Should().BeEmpty("the current record has been remapped");
+        Printer rotated = CreatePrinter(1, DeviceA);
+        rotated.Credential = PrinterCredential.FromApiKey("synthetic-new-key");
+        (await ReadHistoryAsync(rotated)).Series.Should().BeEmpty("the new credential cannot read old samples");
+
+        _printers = [disabled, duplicate];
+        await WaitUntilAsync(() => OnlineSequence(duplicate.Id).Contains(true));
+        (await ReadHistoryAsync(owner)).Series.Should().BeEmpty("reconciliation removes the former owner's record");
+        (await ReadHistoryAsync(duplicate)).Series.Should().NotBeEmpty("the newly assigned owner collects fresh samples");
+    }
+
+    [Fact]
     public async Task RemovedPrinter_IsPublishedOfflineAfterBeingOnline()
     {
         Printer printer = CreatePrinter(1, DeviceA);
@@ -286,6 +425,11 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         arrivals.Should().ContainSingle("the device is not refreshed again within the test");
         online.Select(s => s.ObservationStartedAtUtc).Distinct().Should().ContainSingle(
             "event-stream deltas republish the cached state without making it look newer");
+        PrinterSensorDto firstBed = online[0].Sensors.Should().ContainSingle(s => s.Kind == PrinterSensorKind.Bed).Subject;
+        PrinterSensorDto laterBed = online.First(s => s.BedTemp == 30.0).Sensors.Should()
+            .ContainSingle(s => s.Kind == PrinterSensorKind.Bed).Subject;
+        laterBed.LastUpdated.Should().BeAfter(firstBed.LastUpdated!.Value);
+        laterBed.Readings.Should().Contain(r => r.Quantity == PrinterSensorQuantity.Temperature && r.Value.Number == 30.0);
     }
 
     [Fact]
@@ -551,10 +695,17 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         Backend = (int)PrinterBackend.PrusaConnectLocal,
     };
 
-    private static string DeviceJson(string id, bool connected, string state) =>
+    private static string DeviceJson(string id, bool connected, string state, int bed = 24) =>
         $$$"""
-        {"kind":"printer","id":"{{{id}}}","connected":{{{(connected ? "true" : "false")}}},"state":{"/state":"{{{state}}}","/temperature/bed":24.0}}
+        {"kind":"printer","id":"{{{id}}}","connected":{{{(connected ? "true" : "false")}}},"state":{"/state":"{{{state}}}","/temperature/bed":{{{bed}}}}}
         """;
+
+    private static string Delta(int id, string path, string value, DateTime? observedAt = null)
+    {
+        string time = observedAt is { } at ? $",\"time\":\"{at:O}\"" : "";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"id: {id}\nevent: com.prusa.connect.device.telemetry.sampled\ndata: {{\"type\":\"com.prusa.connect.device.telemetry.sampled\",\"subject\":\"device:{DeviceA}\"{time},\"data\":{{\"path\":\"{path}\",\"value\":{value}}}}}\n\n");
+    }
 
     private static string ChamberDeviceJson(string id, string[] capabilities, string[]? callerVerbs) =>
         System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -575,6 +726,25 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage EventStream(Stream stream) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(stream)
+            {
+                Headers = { ContentType = new("text/event-stream") },
+            },
+        };
+
+    private async Task<PrinterTemperatureHistoryDto> ReadHistoryAsync(Printer printer)
+    {
+        using HttpClient http = new(_handler, disposeHandler: false);
+        using PrusaConnectLocalClient client = new(http, NullLogger<PrusaConnectLocalClient>.Instance)
+        {
+            TemperatureHistory = _temperatureHistory,
+        };
+        return await client.GetTemperatureHistoryAsync(printer);
+    }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -639,7 +809,8 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
             scopeFactory.Object,
             httpClientFactory.Object,
             NullLogger<PrusaConnectLocalTelemetryService>.Instance,
-            cacheWriter.Object)
+            cacheWriter.Object,
+            temperatureHistory: _temperatureHistory)
         {
             Timings = timings,
             StreamReconnectScheduled = reconnectScheduled,
@@ -655,6 +826,11 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         public Func<string, HttpRequestMessage, HttpResponseMessage> Device { get; set; } =
             (_, _) => new HttpResponseMessage(HttpStatusCode.NotFound);
+
+        public Func<string, CancellationToken, Task<HttpResponseMessage>>? DeviceAsync { get; set; }
+
+        public Func<CancellationToken, Task<HttpResponseMessage>> Jobs { get; set; } =
+            _ => Task.FromResult(Json("""{"last":null}"""));
 
         /// <summary>Gets or sets the capability descriptor responder; by default the endpoint is missing.</summary>
         public Func<string, HttpResponseMessage> Capabilities { get; set; } =
@@ -688,7 +864,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
             if (path.EndsWith("/jobs", StringComparison.Ordinal))
             {
-                return Task.FromResult(Json("""{"last":null}"""));
+                return Jobs(cancellationToken);
             }
 
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
@@ -701,17 +877,22 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
             string deviceId = path[(path.LastIndexOf('/') + 1)..];
             _deviceRequests.AddOrUpdate(deviceId, 1, (_, count) => count + 1);
-            return Task.FromResult(Device(deviceId, request));
+            return DeviceAsync is { } device
+                ? device(deviceId, cancellationToken)
+                : Task.FromResult(Device(deviceId, request));
         }
     }
 
     /// <summary>An event stream that sends a prefix and then never produces another byte.</summary>
-    private sealed class StallingEventStream(byte[] prefix) : Stream
+    private sealed class StallingEventStream(byte[] prefix, Task? ready = null) : Stream
     {
         private readonly TaskCompletionSource _cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _stalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _offset;
 
         public Task Cancelled => _cancelled.Task;
+
+        public Task Stalled => _stalled.Task;
 
         public override bool CanRead => true;
 
@@ -727,6 +908,11 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
         {
             if (_offset < prefix.Length)
             {
+                if (ready is not null)
+                {
+                    await ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 int count = Math.Min(buffer.Length, prefix.Length - _offset);
                 prefix.AsMemory(_offset, count).CopyTo(buffer);
                 _offset += count;
@@ -735,6 +921,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
             try
             {
+                _stalled.TrySetResult();
                 await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)

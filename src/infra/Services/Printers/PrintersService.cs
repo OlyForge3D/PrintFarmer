@@ -4490,7 +4490,7 @@ public class PrintersService(
 
         try
         {
-            return await history.GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, ct).ConfigureAwait(false);
+            return await history.GetTemperatureHistoryAsync(printer, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

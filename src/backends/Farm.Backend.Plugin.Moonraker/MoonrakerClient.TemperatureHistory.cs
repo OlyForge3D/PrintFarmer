@@ -8,6 +8,11 @@ namespace Farm.Backend.Plugin.Moonraker;
 public partial class MoonrakerClient : ISupportsTemperatureHistory
 {
     /// <inheritdoc />
+    Task<PrinterTemperatureHistoryDto> ISupportsTemperatureHistory.GetTemperatureHistoryAsync(
+        Printer printer, CancellationToken ct) =>
+        GetTemperatureHistoryAsync(printer.BackendUrl, printer.Credential, ct);
+
+    /// <summary>Reads the printer's native temperature store.</summary>
     public async Task<PrinterTemperatureHistoryDto> GetTemperatureHistoryAsync(
         string baseUrl,
         PrinterCredential? credential,

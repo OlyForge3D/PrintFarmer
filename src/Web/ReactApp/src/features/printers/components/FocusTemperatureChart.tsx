@@ -23,24 +23,20 @@ function tone(series: ChartSeries) {
 
 // Each series also has its own line pattern, so it never depends on colour alone (WCAG 1.4.1): several theme
 // palettes put Bed and Chamber, or tools, within a hue a colour-blind reader cannot tell apart. Like the colours,
-// patterns repeat after four tools. Only Chamber's dots use round caps; on dashes they would close the gaps.
-const dashByTool = [undefined, '12 4 2 4', '4 4', '12 4 2 4 2 4'];
+// patterns repeat after four tools.
+const dashByTool = [undefined, '14 4 7 5', '8 13', '8 4 14 4'];
 
 function seriesDash(series: ChartSeries) {
   if (series.kind === 'Bed') return '9 5';
-  if (series.kind === 'Chamber') return '0.1 5.5';
+  if (series.kind === 'Chamber') return '18 7';
   return dashByTool[(series.toolIndex ?? 0) % dashByTool.length];
-}
-
-function seriesCap(series: ChartSeries) {
-  return series.kind === 'Chamber' ? 'round' : 'butt';
 }
 
 /** 30 units long, so the legend and tooltip both show where T1's and T3's patterns differ. */
 function Swatch({ series }: { series: ChartSeries }) {
   return (
     <svg aria-hidden="true" data-swatch={series.id} viewBox="0 0 32 10" width="32" height="10" className={`${tone(series)} shrink-0`}>
-      <path d="M1 5H31" stroke="currentColor" strokeWidth="2.4" strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} fill="none" />
+      <path d="M1 5H31" stroke="currentColor" strokeWidth="2.4" strokeLinecap="butt" strokeDasharray={seriesDash(series)} fill="none" />
     </svg>
   );
 }
@@ -312,7 +308,7 @@ function Plot({ model, live, width, reference }: { model: FocusChartModel; live:
           <g key={series.id} data-series={series.id} className={tone(series)}>
             {series.measured.filter(run => run.length > 1).map(run => (
               <path key={run[0].at} d={line(run)} fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinejoin="round"
-                strokeLinecap={seriesCap(series)} strokeDasharray={seriesDash(series)} />
+                strokeLinecap="butt" strokeDasharray={seriesDash(series)} />
             ))}
           </g>
         ))}

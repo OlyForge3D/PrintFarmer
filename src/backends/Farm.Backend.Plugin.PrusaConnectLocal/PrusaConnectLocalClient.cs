@@ -29,7 +29,7 @@ namespace Farm.Backend.Plugin.PrusaConnectLocal;
 /// reconciliation and orphan recovery never treat it as an authoritative source.
 /// </para>
 /// </remarks>
-public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
+public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient, ISupportsTemperatureHistory
 {
     /// <summary>Maximum thumbnail size accepted.</summary>
     internal const int MaxThumbnailBytes = 10 * 1024 * 1024;
@@ -80,6 +80,22 @@ public sealed partial class PrusaConnectLocalClient : IPrusaConnectLocalClient
 
     /// <inheritdoc />
     public PrinterControlCapabilities ControlCapabilities { get; } = new();
+
+    internal PrusaConnectLocalTemperatureHistory? TemperatureHistory { get; init; }
+
+    /// <inheritdoc />
+    public Task<PrinterTemperatureHistoryDto> GetTemperatureHistoryAsync(
+        Printer printer, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (TemperatureHistory is not { } history || !printer.IsEnabled)
+        {
+            return Task.FromResult(PrinterTemperatureHistoryDto.Empty);
+        }
+
+        (Uri origin, Guid device) = ParseOrThrow(printer.BackendUrl);
+        return Task.FromResult(history.Read(printer.Id, origin, device, Bearer(printer.Credential), DateTime.UtcNow));
+    }
 
     /// <inheritdoc />
     public async Task<PrusaConnectLocalDeviceList> ListDevicesAsync(

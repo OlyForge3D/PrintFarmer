@@ -108,6 +108,27 @@ describe('buildFocusChart', () => {
     expect(chart.start).toBe(chart.end - 30 * 60_000);
   });
 
+  it('uses actual irregular timestamps, preserving the 30-second boundary and aligned targets', () => {
+    const times = [t0, t0 + 30_000, t0 + 60_001, t0 + 61_501];
+    const history = stored(4, 'extruder', [215, 215, 0, null]);
+    history.sampleIntervalMilliseconds = 0;
+    history.latestSampleAtUtc = new Date(times[3]).toISOString();
+    history.series[0].sampleTimesUtc = times.map(at => new Date(at).toISOString());
+    const model = buildFocusChart({ sensors: [nozzle], stored: history, live: [] });
+    expect(model.series[0].measured.map(run => run.map(point => point.at))).toEqual([times.slice(0, 2), times.slice(2)]);
+    expect(model.gaps).toEqual([{ start: times[1], end: times[2], offline: false }]);
+    expect(listReadings(model.series).map(row => [row.at, row.target])).toEqual([
+      [times[3], null], [times[2], 0], [times[1], 215], [times[0], 215],
+    ]);
+  });
+
+  it('rejects misaligned timestamps instead of inventing fixed-interval readings', () => {
+    const history = stored(3);
+    history.series[0].sampleTimesUtc = [new Date(t0).toISOString()];
+    const model = buildFocusChart({ sensors: [nozzle], stored: history, live: [sample('extruder', t0, 91)] });
+    expect(listReadings(model.series).map(row => row.temperature)).toEqual([91]);
+  });
+
   it('never bridges a gap, and labels it offline only when a disconnect was reported inside it', () => {
     const before = Array.from({ length: 11 }, (_, i) => i * 1_000);
     const after = Array.from({ length: 11 }, (_, i) => 190_000 + i * 1_000);

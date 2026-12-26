@@ -22,6 +22,27 @@ function sensor(overrides: Partial<PrinterSensor> = {}): PrinterSensor {
 }
 
 describe('printer temperature telemetry', () => {
+  it('uses the measured PCL nozzle and bed observations to show live targets', () => {
+    const measured = getPrinterTemperatureTelemetry({
+      hotendTemp: 91, hotendTarget: 215, bedTemp: 86.6, bedTarget: 90,
+      sensors: [
+        sensor({ id: 'extruder', readings: [
+          { quantity: 'Temperature', value: 91, unit: 'Celsius' },
+          { quantity: 'TargetTemperature', value: 215, unit: 'Celsius' },
+        ] }),
+        sensor({ id: 'bed', kind: 'Bed', displayName: 'Bed', readings: [
+          { quantity: 'Temperature', value: 86.6, unit: 'Celsius' },
+          { quantity: 'TargetTemperature', value: 90, unit: 'Celsius' },
+        ] }),
+      ],
+    }, 1_001_000);
+
+    expect(measured.slice(0, 2)).toMatchObject([
+      { current: 91, target: 215, state: 'heating' },
+      { current: 86.6, target: 90, state: 'heating' },
+    ]);
+  });
+
   it('marks old timestamped readings stale and hides values from unavailable sensors', () => {
     const now = 1_000_000 + 31_000;
     const readings = getPrinterTemperatureTelemetry({

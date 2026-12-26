@@ -102,13 +102,19 @@ export function selectChartSensors(
 
 function storedPoints(history: PrinterTemperatureHistory | undefined, sensorId: string): ChartPoint[] {
   const series = history?.series.find(item => item.sensorId === sensorId);
+  if (!series) return [];
   const latestAt = Date.parse(history?.latestSampleAtUtc ?? '');
   const interval = history?.sampleIntervalMilliseconds ?? 0;
-  if (!series || !Number.isFinite(latestAt) || !(interval > 0)) return [];
   const count = series.temperatures.length;
   const aligned = series.targets.length === count;
+  const times = series.sampleTimesUtc?.map(time => Date.parse(time));
+  if (times) {
+    if (times.length !== count || times.some((time, i) => !Number.isFinite(time) || (i > 0 && time <= times[i - 1]))) return [];
+  } else if (!Number.isFinite(latestAt) || !(interval > 0)) {
+    return [];
+  }
   return series.temperatures.map((temperature, index) => ({
-    at: latestAt - (count - 1 - index) * interval,
+    at: times?.[index] ?? latestAt - (count - 1 - index) * interval,
     temperature: finite(temperature),
     target: aligned ? finite(series.targets[index]) : null,
     startsSegment: index === 0,

@@ -695,9 +695,11 @@ report backend acceptance, not verified cooling or physical completion.
 ### `GET /api/printers/{id}/temperature-history`
 
 Requires View access to the printer (`404` otherwise). Returns the recent nozzle,
-bed and chamber history the printer keeps itself, so the Focus chart is
-continuous when it opens. Moonraker supplies `server.temperature_store` (about 20
-minutes at one sample per second). Backends that keep no history, or a printer
+bed and chamber history available before Focus opens. Moonraker supplies
+`server.temperature_store` (about 20 minutes at one sample per second).
+For Prusa Connect Local, PrintFarmer keeps up to 30 minutes and 1,800 observations
+per sensor in memory. This history starts empty after an API restart.
+Backends that keep no history, or a printer
 whose store cannot be read right now, return the empty result below, never an
 error. Responses are not cached.
 
@@ -717,11 +719,18 @@ error. Responses are not cached.
 }
 ```
 
-Each series is right-aligned on `latestSampleAtUtc`: sample `i` of `n` was taken
+Fixed-interval series are right-aligned on `latestSampleAtUtc`: sample `i` of `n` was taken
 `(n - 1 - i) * sampleIntervalMilliseconds` before it. `temperatures` and `targets`
 are oldest first; `null` marks a moment the printer recorded no value, and
 `targets` is empty for a sensor without one. `sensorId` and `displayName` match
-the live `sensors` entries. With no history the result is
+the live `sensors` entries. Irregular series instead include `sampleTimesUtc`,
+an array of actual UTC timestamps aligned with `temperatures`. Their
+`sampleIntervalMilliseconds` is `0`, and `latestSampleAtUtc` is the newest
+observation across all series. Missing intervals are not filled in.
+Prusa Connect Local keeps up to 30 minutes in memory for the active printer assignment.
+Temperature events replayed after reconnect without a source time, or whose timing cannot be ordered
+after a completed device read, do not refresh this history. Periodic device reads still supply observations.
+With no history the result is
 `{"latestSampleAtUtc": null, "sampleIntervalMilliseconds": 0, "series": []}`.
 
 ## API Contract and Calibration Capabilities
