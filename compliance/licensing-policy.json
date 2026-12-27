@@ -323,14 +323,14 @@
         "path": "src/tests/Farm.Web.Api.Tests/Security/SensitiveSerializationTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "2b37ca011dc0baf5ac3ceff7569d873e97e370f6c6cfa28ebfdc8fba20ed280a",
-        "contentSha256": "ee7ecfebddd1847a2bd0238990f9e280461cad5c93960ee1868e4f2587e1db0c",
+        "contentSha256": "50acba17a95dd4ddaad1fd3c0159bb2b8077930d5e7bc9edcfc22366d299782c",
         "reason": "Synthetic printer URL tests removal of embedded credentials from computed URLs."
       },
       {
         "path": "src/tests/Farm.Web.Api.Tests/Security/SensitiveSerializationTests.cs",
         "pattern": "https?://[^\\s/:]+:[^\\s/@]+@",
         "matchSha256": "d0059160055f82d5aa8ab0f2a5d89dafc805f11758bda3b2c134534b9631c81b",
-        "contentSha256": "ee7ecfebddd1847a2bd0238990f9e280461cad5c93960ee1868e4f2587e1db0c",
+        "contentSha256": "50acba17a95dd4ddaad1fd3c0159bb2b8077930d5e7bc9edcfc22366d299782c",
         "reason": "Synthetic HTTPS printer URL tests canonical detail serialization strips embedded credentials."
       },
       {
