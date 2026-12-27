@@ -380,7 +380,9 @@ public sealed class SensitiveSerializationTests
         Type type,
         IReadOnlyDictionary<string, string> sensitiveValues)
     {
-        System.Reflection.ConstructorInfo constructor = type.GetConstructors().Single();
+        // Skip hidden binary-compatibility overloads (e.g. PrinterDto's pre-#4426 constructor).
+        System.Reflection.ConstructorInfo constructor = type.GetConstructors()
+            .Single(ctor => ctor.GetCustomAttributes(typeof(System.ComponentModel.EditorBrowsableAttribute), false).Length == 0);
         object?[] arguments = constructor.GetParameters()
             .Select(parameter =>
             {

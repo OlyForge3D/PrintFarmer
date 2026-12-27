@@ -197,6 +197,39 @@ public sealed class PrinterSecretPersistenceTests : IDisposable
     private Task<Guid> SeedEncryptedPrinterAsync() =>
         SeedPrinterAsync(Protector.Protect(ApiKey), Protector.Protect(Password));
 
+    [Fact]
+    public void IsProtected_ProtectorReturnsNullOnFailure_TreatsCiphertextLookalikeAsPlaintext()
+    {
+        string lookalike = "CfDJ8" + new string('A', 120);
+        var protector = new Mock<ISensitiveDataProtector>();
+        protector.Setup(p => p.Unprotect(It.IsAny<string?>())).Returns((string?)null);
+
+        Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(lookalike, protector.Object)
+            .Should().BeFalse("ISensitiveDataProtector documents null on decryption failure");
+    }
+
+    [Fact]
+    public void PrinterDto_KeepsPreviousConstructorSignatureForPrebuiltPlugins()
+    {
+        Type[] previous = typeof(Farm.Infrastructure.PrinterDto).GetConstructors()
+            .Select(ctor => ctor.GetParameters())
+            .Single(parameters => parameters.Any(parameter => parameter.Name == "apiKey"))
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        previous.Should().HaveCount(50);
+        object?[] args = previous.Select(type => type.IsValueType ? Activator.CreateInstance(type) : null).ToArray();
+        args[0] = Guid.NewGuid();
+        args[1] = "plugin";
+        args[21] = "secret-key";
+        args[23] = "secret-password";
+        var dto = (Farm.Infrastructure.PrinterDto)typeof(Farm.Infrastructure.PrinterDto).GetConstructor(previous)!.Invoke(args);
+
+        dto.Name.Should().Be("plugin");
+        dto.ApiKeyConfigured.Should().BeNull("credential arguments are discarded");
+        System.Text.Json.JsonSerializer.Serialize(dto).Should().NotContain("secret-");
+    }
+
     private async Task<Guid> SeedPrinterAsync(string? apiKey, string? password)
     {
         await using AsyncServiceScope scope = _services.CreateAsyncScope();
@@ -234,8 +267,10 @@ public sealed class PrinterSecretPersistenceTests : IDisposable
     {
         Printer stored = await LoadStoredAsync(printerId);
 
-        stored.ApiKey.Should().StartWith("CfDJ", "printer API keys must never be persisted in plaintext");
-        stored.Password.Should().StartWith("CfDJ", "printer passwords must never be persisted in plaintext");
+        stored.ApiKey.Should().StartWith("CfDJ", "printer API keys must never be persisted in plaintext")
+            .And.NotBe(expectedApiKey, "a CfDJ-looking plaintext must not be stored unchanged");
+        stored.Password.Should().StartWith("CfDJ", "printer passwords must never be persisted in plaintext")
+            .And.NotBe(expectedPassword);
         Protector.Unprotect(stored.ApiKey).Should().Be(expectedApiKey, "the secret is encrypted exactly once");
         Protector.Unprotect(stored.Password).Should().Be(expectedPassword);
     }

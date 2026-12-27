@@ -107,6 +107,39 @@ public record PrinterDto(
     bool? PasswordConfigured = null)
 {
     /// <summary>
+    /// Binary-compatibility constructor with the pre-#4426 signature, for backend plugins built against
+    /// it and loaded from <c>BackendPlugins:PluginsPath</c>. The credential arguments are discarded:
+    /// printer secrets are never part of this DTO. It has no optional parameters so it cannot make
+    /// source calls ambiguous; new code uses the primary constructor.
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Binary compatibility: credential arguments are intentionally discarded.")]
+    public PrinterDto(
+        Guid id, string name, string? notes, bool isOnline, string? state,
+        string? manufacturerName, string? modelName, double? progress, string? jobName, string? fileName,
+        string? thumbnailUrl, string? cameraStreamUrl, string? cameraSnapshotUrl,
+        double? x, double? y, double? z, double? hotendTemp, double? bedTemp, double? hotendTarget, double? bedTarget,
+        PrinterBackend backend, string? apiKey, string? username, string? password,
+        string? originalServerUrl, int backendPort, int? frontendPort, PrinterSpoolInfoDto? spoolInfo,
+        string? backendUrl, string? frontendUrl, LocationSummaryDto? location,
+        bool obicoEnabled, bool hasCatalogUpdate, bool useModelDispatchDefaults,
+        CameraAccessMode cameraAccessMode, CameraStreamFormat cameraStreamFormat, CameraSnapshotStrategy cameraSnapshotStrategy,
+        string? rowVersion, long configurationRevision, string? currentJobThumbnailUrl, string? thumbnailCacheIdentity,
+        int? currentLayer, int? totalLayers, double? fanSpeedPercent, double? liveZOffsetMm,
+        bool showExternalSpool, string? activeExtruderId, double? speedFactorPercent, double? flowFactorPercent,
+        bool printGuardEnabled)
+        : this(
+            id, name, notes, isOnline, state, manufacturerName, modelName, progress, jobName, fileName,
+            thumbnailUrl, cameraStreamUrl, cameraSnapshotUrl, x, y, z, hotendTemp, bedTemp, hotendTarget, bedTarget,
+            backend, originalServerUrl, backendPort, frontendPort, spoolInfo, backendUrl, frontendUrl, location,
+            obicoEnabled, hasCatalogUpdate, useModelDispatchDefaults, cameraAccessMode, cameraStreamFormat, cameraSnapshotStrategy,
+            rowVersion, configurationRevision, currentJobThumbnailUrl, thumbnailCacheIdentity,
+            currentLayer, totalLayers, fanSpeedPercent, liveZOffsetMm, showExternalSpool, activeExtruderId,
+            speedFactorPercent, flowFactorPercent, printGuardEnabled)
+    {
+    }
+
+    /// <summary>
     /// Credential-free native web URL, with query parameters and fragments removed.
     /// </summary>
     [JsonPropertyName("frontendUrl")]
