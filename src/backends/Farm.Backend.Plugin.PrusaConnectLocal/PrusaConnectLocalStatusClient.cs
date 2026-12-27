@@ -81,8 +81,6 @@ public sealed class PrusaConnectLocalStatusClient : IPrinterStatusClient, IManag
 
         try
         {
-            // Captured before the live read so ActiveJobElapsedSeconds can only make a job look older.
-            DateTime observationStartedAtUtc = DateTime.UtcNow;
             PrinterCompositeStatus status = await ReadStatusAsync(printer, ct).ConfigureAwait(false);
             return new PrinterStatusDto(
                 Id: printer.Id,
@@ -109,8 +107,6 @@ public sealed class PrusaConnectLocalStatusClient : IPrinterStatusClient, IManag
                 RawActivityState = status.RawActivityState,
                 FileName = status.JobFileName ?? PrinterStatusDto.ExtractFileName(status.JobName),
                 Sensors = status.Sensors ?? [],
-                ObservationStartedAtUtc = observationStartedAtUtc,
-                ActiveJobElapsedSeconds = status.ActiveJobElapsedSeconds,
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

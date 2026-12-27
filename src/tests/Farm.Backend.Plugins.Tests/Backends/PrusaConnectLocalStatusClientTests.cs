@@ -136,8 +136,10 @@ public sealed class PrusaConnectLocalStatusClientTests
     }
 
     [Fact]
-    public async Task GetPrinterStatusAsync_ActivePrint_ReportsElapsedFromAPreReadObservation_ForQueueReconciliation()
+    public async Task GetPrinterStatusAsync_ActivePrint_LeavesElapsedUnset_BecauseStartedMayBeDiscoveryTime()
     {
+        // PCL's job "started" may record when the server first saw the print, not when it began, so
+        // it can't prove an uncertain start. Operators confirm those instead.
         DateTimeOffset started = DateTimeOffset.UtcNow.AddMinutes(-20);
         using var handler = new Handler(_ => Json(Device(connected: true, "PRINTING")))
         {
@@ -149,16 +151,11 @@ public sealed class PrusaConnectLocalStatusClientTests
         };
         using var http = new HttpClient(handler);
         PrusaConnectLocalStatusClient statusClient = CreateStatusClient(http);
-        DateTime beforeRead = DateTime.UtcNow;
 
         PrinterStatusDto status = await statusClient.GetPrinterStatusAsync(CreatePrinter(), CancellationToken.None);
 
         status.FileName.Should().Be("part.gcode");
-        status.ObservationStartedAtUtc.Should().NotBeNull().And.BeOnOrAfter(beforeRead);
-        status.ActiveJobElapsedSeconds.Should().NotBeNull("reconciliation reads this live status, not the telemetry cache");
-        DateTime estimatedStart = status.ObservationStartedAtUtc!.Value.AddSeconds(-status.ActiveJobElapsedSeconds!.Value);
-        estimatedStart.Should().BeOnOrBefore(started.UtcDateTime, "the estimate may only make the print look older")
-            .And.BeCloseTo(started.UtcDateTime, TimeSpan.FromSeconds(30));
+        status.ActiveJobElapsedSeconds.Should().BeNull("reconciliation must not credit a start from unverified provenance");
     }
 
     [Fact]

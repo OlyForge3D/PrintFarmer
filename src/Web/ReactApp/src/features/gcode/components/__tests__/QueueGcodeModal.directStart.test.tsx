@@ -242,6 +242,73 @@ describe('QueueGcodeModal start print (issue #3947)', () => {
     }
   });
 
+  it('settles as started when an unconfirmed start is resolved elsewhere', async () => {
+    api.dispatchPrintQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    api.getQueueJob.mockResolvedValueOnce({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Unknown', requiresReconciliation: true },
+    }).mockResolvedValue({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Printing', rowVersion: 'rv-3',
+      dispatchResult: { attemptId: 'first', outcome: 'Accepted' },
+    });
+    api.getDispatchReconciliation.mockResolvedValue({ etag: '"state-7"', reconciliation: {
+      printerId: 'printer-1', printerName: 'Printer 1', hasIndeterminateClaim: true, jobId: 'job-1',
+      dispatchAttemptId: 'first', claimRevision: 4, recoveryPermission: true, printingMatchFileName: null,
+    } });
+    await act(async () => { render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>); });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByRole('button', { name: 'Resolve Printer 1' })).toBeInTheDocument();
+
+      // Automatic reconciliation accepts the attempt; the saved job, not the claim snapshot, decides.
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      expect(screen.getByText('Print job dispatched to printer')).toBeInTheDocument();
+      expect(api.confirmDispatchStarted).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Resolve disabled while a confirmation is in flight even if the offer lapses', async () => {
+    api.dispatchPrintQueueJob.mockReturnValueOnce(new Promise(() => {}));
+    api.getQueueJob.mockResolvedValue({
+      id: 'job-1', assignedPrinterId: 'printer-1', status: 'Starting', rowVersion: 'rv-2',
+      dispatchResult: { attemptId: 'first', outcome: 'Unknown', requiresReconciliation: true },
+    });
+    const offer = (printingMatchFileName: string | null) => ({ etag: '"state-7"', reconciliation: {
+      printerId: 'printer-1', printerName: 'Printer 1', hasIndeterminateClaim: true, jobId: 'job-1',
+      dispatchAttemptId: 'first', claimRevision: 4, recoveryPermission: true, printingMatchFileName,
+    } });
+    api.getDispatchReconciliation.mockResolvedValueOnce(offer('benchy.gcode')).mockResolvedValueOnce(offer('benchy.gcode'))
+      .mockResolvedValue(offer(null));
+    api.confirmDispatchStarted.mockReturnValue(new Promise(() => {}));
+    await act(async () => { render(<QueryClientProvider client={new QueryClient()}><QueueGcodeModal file={file} isOpen onClose={vi.fn()} /></QueryClientProvider>); });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Queue & Start Now' }));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      // Click partway through the poll interval so the next poll lands while the request is pending.
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'It’s this print: confirm Printer 1 is printing this queued job' })));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+
+      // The reconciliation poll now reports no match while the request is still pending.
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(api.getDispatchReconciliation.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+      expect(screen.getByRole('button', { name: 'Confirming…' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Resolve Printer 1' })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows a backend rejection sentence as is, without the error code', async () => {
       const sentence = 'Upload to Printer 1 failed: the printer reports no writable storage. ' +
         'Check that its USB drive is inserted and writable, then start the job again.';

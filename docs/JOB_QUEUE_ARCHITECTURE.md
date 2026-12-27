@@ -658,9 +658,10 @@ The durable read and write contract is a printer-scoped reconciliation resource:
   are finalized so they are never replayed, and the queue audit records
   `operator_confirmed_active`. The journal entry uses assertion version 5
   (`activePrintConfirmed: true` in the audit DTO). The automatic reconciler
-  still credits a same-name active job only with elapsed-time proof; the Prusa
-  Connect Local live status read now supplies that proof (job elapsed time and
-  a pre-read observation timestamp), as Moonraker's already did.
+  still credits a same-name active job only with elapsed-time proof. Prusa
+  Connect Local publishes no elapsed time: its job `started` may record when
+  the server first saw the print rather than when it began, so it can't prove
+  an uncertain start. Operators resolve those starts with this confirmation.
 - `GET /api/dispatch/{printerId}/reconciliation/audit/{auditId}` returns the
   authorized, redacted immutable recovery-evidence record, including
   `auditId`, `printerId`, `jobId`, `dispatchAttemptId`, `claimRevision`,

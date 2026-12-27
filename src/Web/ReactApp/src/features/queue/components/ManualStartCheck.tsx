@@ -74,13 +74,18 @@ export function ManualStartCheck({
           expected.current = attempt.attemptId;
           starting(saved);
           if (attempt.outcome === 'Unknown' && attempt.requiresReconciliation) {
-            setUncertain({ printer: saved.assignedPrinterId, attempt: attempt.attemptId });
+            const unresolved = { printer: saved.assignedPrinterId, attempt: attempt.attemptId };
+            setUncertain(prior => prior?.printer === unresolved.printer && prior.attempt === unresolved.attempt ? prior : unresolved);
+            // Keep reading the saved job: automatic reconciliation or another operator may still resolve it.
+            timer = setTimeout(read, PENDING_POLL_MS);
             return;
           }
+          setUncertain(undefined);
           setPendingText('Starting');
           timer = setTimeout(read, PENDING_POLL_MS);
           return;
         }
+        setUncertain(undefined);
         if (saved.rowVersion === reviewedVersion &&
             (!['Queued', 'Assigned'].includes(saved.status) || saved.hasPendingBedClear !== false ||
              (attempt && (attempt.attemptId !== previousAttemptId || attempt.requiresReconciliation || attempt.outcome === 'InProgress')))) {
@@ -102,8 +107,9 @@ export function ManualStartCheck({
 
   return <StartCheckStatus printerName={name} failed={failed} pendingText={pendingText} centered={centered}
     onResolve={claim ? () => onResolve(claim.printer, claim.attempt) : undefined}
-    confirmStarted={claim && (offered || confirmation.failure) ? {
-      offered,
+    // A confirmation in flight keeps its control even if the offer lapses, so Resolve stays disabled until it settles.
+    confirmStarted={claim && (offered || confirmation.pending || confirmation.failure) ? {
+      offered: offered || confirmation.pending,
       pending: confirmation.pending,
       failureText: confirmation.failure && confirmStartedFailureText(confirmation.failure, name),
       onConfirm: () => void confirmation.confirm().then(confirmed => {

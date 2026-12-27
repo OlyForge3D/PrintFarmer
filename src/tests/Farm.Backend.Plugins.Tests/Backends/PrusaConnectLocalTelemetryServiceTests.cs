@@ -393,8 +393,9 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task ActivePrint_PublishesElapsedSinceTheServerFirstSawIt_ForQueueReconciliation()
+    public async Task ActivePrint_DoesNotPublishElapsed_BecauseStartedMayBeDiscoveryTime()
     {
+        // PCL's job "started" may record when the server first saw the print, not when it began.
         Printer printer = CreatePrinter(1, DeviceA);
         _printers = [printer];
         _handler.Device = (id, _) => Json(DeviceJson(id, connected: true, "PRINTING"));
@@ -409,10 +410,7 @@ public sealed class PrusaConnectLocalTelemetryServiceTests : IAsyncDisposable
 
         await WaitUntilAsync(() => _published.Any(s => s.Id == printer.Id && s.IsOnline && s.FileName == "part.gcode"));
         PrinterStatusDto status = _published.First(s => s.Id == printer.Id && s.IsOnline && s.FileName == "part.gcode");
-        status.ActiveJobElapsedSeconds.Should().NotBeNull("reconciliation cannot credit an uncertain start without it");
-        DateTime estimatedStart = status.ObservationStartedAtUtc!.Value.AddSeconds(-status.ActiveJobElapsedSeconds!.Value);
-        estimatedStart.Should().BeOnOrBefore(started.UtcDateTime, "the estimate may only make the print look older")
-            .And.BeCloseTo(started.UtcDateTime, TimeSpan.FromSeconds(30));
+        status.ActiveJobElapsedSeconds.Should().BeNull("reconciliation must not credit a start from unverified provenance");
     }
 
     [Fact]
