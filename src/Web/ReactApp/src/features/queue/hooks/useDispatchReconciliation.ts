@@ -7,6 +7,8 @@ import type {
 } from '@/types/api';
 
 const RECONCILIATION_STALE_TIME_MS = 30_000;
+// While a start stays unconfirmed, re-read so a matching print that appears later is offered.
+const UNRESOLVED_CLAIM_POLL_MS = 10_000;
 const STARTING_STATE: AutoDispatchEffectiveState = 'Starting';
 
 export const dispatchReconciliationQueryKey = (printerId: string) =>
@@ -28,6 +30,7 @@ export function useDispatchReconciliation(
     networkMode: 'always',
     enabled: enabled && !!printerId && freshnessKey !== null,
     staleTime: RECONCILIATION_STALE_TIME_MS,
+    refetchInterval: query => query.state.data?.reconciliation.hasIndeterminateClaim ? UNRESOLVED_CLAIM_POLL_MS : false,
     retry: false,
   });
 }

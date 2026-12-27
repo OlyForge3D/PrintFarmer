@@ -1496,7 +1496,7 @@ public sealed class QueueReconciliationService(
         return false;
     }
 
-    private static bool IsActiveState(string? state) =>
+    internal static bool IsActiveState(string? state) =>
         !string.IsNullOrWhiteSpace(state) &&
         state.Trim() is var normalized &&
         (normalized.Equals("printing", StringComparison.OrdinalIgnoreCase) ||

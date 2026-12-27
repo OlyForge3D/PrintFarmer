@@ -87,6 +87,54 @@ public class DispatchRecoveryController(
         return ToResult(result);
     }
 
+    /// <summary>
+    /// Records the operator's confirmation that the printer is running this unconfirmed start and,
+    /// when a fresh status read shows the claimed file printing, advances the job to Printing.
+    /// Requires <c>If-Match</c> (state revision) and <c>Idempotency-Key</c>.
+    /// </summary>
+    [HttpPost("{printerId:guid}/reconciliation/confirm-started")]
+    [RequirePermission(PrintFarmerPermissions.Queue.Reconcile)]
+    public async Task<IActionResult> ConfirmStartedAsync(
+        Guid printerId,
+        [FromBody] DispatchConfirmStartedRequest? request,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKeyHeader,
+        CancellationToken ct)
+    {
+        if (!await resourceAuthorization.CanAccessPrinterAsync(User, printerId, PrinterGroupAccessLevel.Manage, ct))
+        {
+            return NotFoundError("printer_not_found");
+        }
+
+        if (!TryReadRevision(out long expectedRevision, out _, out IActionResult? etagError))
+        {
+            return etagError!;
+        }
+
+        if (!TryReadIdempotencyKey(idempotencyKeyHeader, out string idempotencyKey, out IActionResult? keyError))
+        {
+            return keyError!;
+        }
+
+        string actor;
+        try
+        {
+            actor = QueueActorIdentity.Resolve(User);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "actor_unresolved" });
+        }
+
+        return ToResult(await recoveryService.ConfirmStartedAsync(
+            printerId,
+            actor,
+            expectedRevision,
+            idempotencyKey,
+            request ?? new DispatchConfirmStartedRequest(),
+            HttpContext.TraceIdentifier,
+            ct));
+    }
+
     /// <summary>Returns one redacted immutable recovery-evidence record.</summary>
     [HttpGet("{printerId:guid}/reconciliation/audit/{auditId:guid}")]
     [RequirePermission(PrintFarmerPermissions.Queue.Read)]

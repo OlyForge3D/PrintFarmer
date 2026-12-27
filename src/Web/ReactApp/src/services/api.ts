@@ -3049,6 +3049,30 @@ export class ApiClient {
   }
 
   /**
+   * Record the operator's confirmation that the printer is running the claim's print.
+   * The server re-reads the printer and refuses unless that file is printing.
+   */
+  async confirmDispatchStarted(
+    printerId: string,
+    etag: string,
+    idempotencyKey: string,
+    request: import("@/types/api").DispatchConfirmStartedRequest
+  ): Promise<void> {
+    if (!etag.trim()) {
+      throw new Error("The reviewed printer does not have an ETag");
+    }
+    await this.client.post(
+      `/dispatch/${encodeURIComponent(printerId)}/reconciliation/confirm-started`,
+      request,
+      {
+        timeout: MANUAL_START_WAIT_MS,
+        allowAuthReplay: false,
+        headers: { "If-Match": etag, "Idempotency-Key": idempotencyKey },
+      }
+    );
+  }
+
+  /**
    * Delete a print queue job from the queue.
    * Cannot delete jobs that are currently printing.
    */

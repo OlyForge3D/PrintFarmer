@@ -136,6 +136,29 @@ public sealed class PrusaConnectLocalStatusClientTests
     }
 
     [Fact]
+    public async Task GetPrinterStatusAsync_ActivePrint_LeavesElapsedUnset_BecauseStartedMayBeDiscoveryTime()
+    {
+        // PCL's job "started" may record when the server first saw the print, not when it began, so
+        // it can't prove an uncertain start. Operators confirm those instead.
+        DateTimeOffset started = DateTimeOffset.UtcNow.AddMinutes(-20);
+        using var handler = new Handler(_ => Json(Device(connected: true, "PRINTING")))
+        {
+            JobsJson = $$"""
+                {"current":{"id":"0199e3a4-5bb5-7aac-8a2c-9c3982e6373f","device_id":"11111111-2222-4333-8444-555555555555",
+                 "device_job_id":"41","path":"/usb/part.gcode","display_name":"part.gcode","state":"PRINTING","progress":37,
+                 "started":"{{started:O}}"},"last":null}
+                """,
+        };
+        using var http = new HttpClient(handler);
+        PrusaConnectLocalStatusClient statusClient = CreateStatusClient(http);
+
+        PrinterStatusDto status = await statusClient.GetPrinterStatusAsync(CreatePrinter(), CancellationToken.None);
+
+        status.FileName.Should().Be("part.gcode");
+        status.ActiveJobElapsedSeconds.Should().BeNull("reconciliation must not credit a start from unverified provenance");
+    }
+
+    [Fact]
     public async Task GetPrinterDtoAsync_DisconnectedDevice_IsOfflineWithBackendIdentity()
     {
         using var handler = new Handler(_ => Json(Device(connected: false, "PRINTING")));
@@ -183,6 +206,8 @@ public sealed class PrusaConnectLocalStatusClientTests
 
         public List<HttpMethod> Methods { get; } = [];
 
+        public string JobsJson { get; init; } = """{"last":null}""";
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Authorizations.Add(request.Headers.Authorization?.ToString());
@@ -191,7 +216,7 @@ public sealed class PrusaConnectLocalStatusClientTests
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent("""{"last":null}""", Encoding.UTF8, "application/json"),
+                    Content = new StringContent(JobsJson, Encoding.UTF8, "application/json"),
                 });
             }
 
