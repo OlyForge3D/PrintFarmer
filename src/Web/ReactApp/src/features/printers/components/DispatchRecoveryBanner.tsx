@@ -75,7 +75,7 @@ export function DispatchRecoveryControl({
         </div>
       )}
       {variant === 'banner' && claim && (
-        <div ref={focusHolder} tabIndex={-1} data-recovery-banner className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5 outline-none">
+        <div ref={focusHolder} tabIndex={-1} data-recovery-banner className="rounded-lg border border-pf-warning/30 bg-pf-warning/10 p-2.5 focus-ring">
           {/* Each announcement mounts as its own live region. */}
           <p key={confirmation.failure ? 'failure' : 'status'} role="alert" className="mb-2 text-xs font-medium text-pf-warning">
             {confirmation.failure ? confirmStartedFailureText(confirmation.failure, name)
@@ -96,7 +96,7 @@ export function DispatchRecoveryControl({
                 className="min-h-11"
                 disabled={confirmation.pending}
                 onClick={() => void confirmation.confirm()}
-                aria-label={`It’s this print: confirm ${name} is printing this queued job`}
+                aria-label={confirmation.pending ? undefined : `It’s this print: confirm ${name} is printing this queued job`}
               >
                 {confirmation.pending ? 'Confirming…' : 'It’s this print'}
               </Button>

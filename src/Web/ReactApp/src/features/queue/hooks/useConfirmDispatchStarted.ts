@@ -62,15 +62,16 @@ export function useConfirmDispatchStarted(printerId: string | undefined, dispatc
     lock.current = true;
     setPending(true);
     setFailure(undefined);
-    const wait = manualStartDeadline();
     try {
-      const { reconciliation, etag } = await wait(() => apiClient.getDispatchReconciliation(printerId));
+      // The read and the confirmation each get a full budget; the server's own printer read is
+      // bounded well under it, so the UI never reports failure for a decision still being made.
+      const { reconciliation, etag } = await manualStartDeadline()(() => apiClient.getDispatchReconciliation(printerId));
       if (!canConfirmStarted(reconciliation, printerId, dispatchAttemptId) || reconciliation.claimRevision == null) {
         setFailure('not_printing');
         return false;
       }
 
-      await wait(() => apiClient.confirmDispatchStarted(printerId, etag, generateUUID(), {
+      await manualStartDeadline()(() => apiClient.confirmDispatchStarted(printerId, etag, generateUUID(), {
         dispatchAttemptId,
         claimRevision: reconciliation.claimRevision!,
       }));

@@ -160,8 +160,11 @@ public sealed class DispatchRecoveryService(
     private const int OriginalPrinterFinishedCopyAssertionVersion = 4;
     private const int ActivePrintAssertionVersion = 5;
 
-    /// <summary>Upper bound for the fresh status read behind an operator start confirmation.</summary>
-    internal static readonly TimeSpan ConfirmStatusTimeout = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// Upper bound for the fresh status read behind an operator start confirmation. Kept well under
+    /// the browser's per-request budget so the snapshot and commit finish before the UI gives up.
+    /// </summary>
+    internal static readonly TimeSpan ConfirmStatusTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Maximum operator note length.</summary>
     public const int MaxNoteLength = 1000;
@@ -175,6 +178,7 @@ public sealed class DispatchRecoveryService(
         "rejected_sender_isolation_required";
 
     public const string TransitionRejectedNotPrintingMatch = "rejected_not_printing_match";
+    public const string TransitionRejectedPrinterChanged = "rejected_printer_changed";
 
     private const string RecoverRoute = "POST /api/dispatch/{printerId}/reconciliation/recover";
     private const string ConfirmStartedRoute = "POST /api/dispatch/{printerId}/reconciliation/confirm-started";
@@ -215,7 +219,7 @@ public sealed class DispatchRecoveryService(
             : null;
         Guid? lastAuditId = await LatestAcceptedAuditIdAsync(printerId, ct);
         bool recoverable = IsIndeterminate(state, attempt) || IsDisconnectedOwner(printer, state, attempt);
-        string? printingMatch = recoverable && IsIndeterminate(state, attempt) && !IsDisconnectedOwner(printer, state, attempt)
+        string? printingMatch = CanOfferConfirmStarted(printer, state, attempt)
             ? PrintingMatchFileName(statusCache?.GetStatus(printerId), attempt!)
             : null;
         object body = BuildResource(printer, state, recoverable ? attempt : null, recoveryPermission, lastAuditId, printingMatch);
@@ -358,7 +362,9 @@ public sealed class DispatchRecoveryService(
             return replay;
         }
 
-        // Read the printer outside the lock; the decision below re-checks every fence.
+        // Read the printer outside the lock; the decision below re-checks every fence. The endpoint
+        // is captured first so the decision can prove this read reached the claimed printer.
+        string? probedEndpointHash = (await ControlPrinterSnapshot.ReadAsync(db, printerId, ct))?.EndpointHash;
         PrinterStatusDto? status = null;
         if (printersService is not null)
         {
@@ -381,7 +387,7 @@ public sealed class DispatchRecoveryService(
         try
         {
             return await DecideConfirmStartedAsync(
-                printerId, actorSubject, expectedStateRevision, attemptId, claimRevision, status,
+                printerId, actorSubject, expectedStateRevision, attemptId, claimRevision, status, probedEndpointHash,
                 clientReportedAtUtc, correlationId, scopeHash, fingerprint, ct);
         }
         catch (DbUpdateConcurrencyException ex)
@@ -776,6 +782,7 @@ public sealed class DispatchRecoveryService(
         Guid attemptId,
         long claimRevision,
         PrinterStatusDto? status,
+        string? probedEndpointHash,
         DateTime? clientReportedAtUtc,
         string? correlationId,
         string scopeHash,
@@ -819,8 +826,7 @@ public sealed class DispatchRecoveryService(
 
         PrintJob? job = attempt?.PrintJob;
         if (printer is null || state is null || attempt is null || !owned ||
-            !IsIndeterminate(state, attempt) || IsDisconnectedOwner(printer, state, attempt) ||
-            job is not { Status: PrintJobStatus.Starting } || job.AssignedPrinterId != printerId)
+            !IsConfirmableStart(printer, state, attempt) || job is null)
         {
             return await CommitDecisionAsync(
                 transaction,
@@ -846,9 +852,40 @@ public sealed class DispatchRecoveryService(
                 ct);
         }
 
-        // An unsettled sender is acceptable here: the printer is already busy with this file, so a
-        // late start cannot begin a second print. A command still being processed is not.
+        // The status read must have reached the printer this start was sent to. A replacement printing
+        // the same filename is not evidence about the original.
+        string currentEndpointHash = ControlPrinterSnapshot.FromPrinter(printer).EndpointHash;
+        if (attempt.PrinterEndpointHashAtClaim is null ||
+            !string.Equals(attempt.PrinterEndpointHashAtClaim, currentEndpointHash, StringComparison.Ordinal) ||
+            !string.Equals(probedEndpointHash, currentEndpointHash, StringComparison.Ordinal))
+        {
+            return await CommitDecisionAsync(
+                transaction,
+                journal,
+                TransitionRejectedPrinterChanged,
+                409,
+                StateETag(state),
+                new { error = TransitionRejectedPrinterChanged, detail = "The printer's connection changed since this start was sent.", recoveryAuditId = journal.Id },
+                evidence: new { endpointChanged = true },
+                ct);
+        }
+
+        // A start that has not settled could still arrive after the matching print finishes and begin
+        // another copy without a bed-clear check, so its fence stays until settlement. Direct
+        // Cancel/Abort senders are checked as disconnected-owner recovery does.
         string? liveSender = await FindLiveSenderAsync(state, attempt, ct);
+        if (liveSender is null &&
+            (PrinterDirectControl.HasLiveSender(printerId) ||
+             await BackendControlCommandConsumerService.HasRecentSenderAsync(db, attempt, now, ct)))
+        {
+            liveSender = "direct_control_in_flight";
+        }
+
+        if (liveSender is null && attempt.BackendSenderSettledAtUtc is null)
+        {
+            liveSender = "start_sender_unsettled";
+        }
+
         if (liveSender is not null)
         {
             return await CommitDecisionAsync(
@@ -1150,6 +1187,17 @@ public sealed class DispatchRecoveryService(
         !new ControlPrinterSnapshot(printer.Name, printer.ConfigurationRevision,
             ControlPrinterSnapshot.Fingerprint(printer.Backend, printer.BackendPort, printer.ServerUrl), printer.Revision)
             .MatchesTerminalSource(attempt);
+
+    /// <summary>The claim is an unconfirmed start of a queued job on this printer, the only case an operator may confirm.</summary>
+    private static bool IsConfirmableStart(Printer printer, PrinterDispatchState state, QueueDispatchAttempt attempt) =>
+        IsIndeterminate(state, attempt) && !IsDisconnectedOwner(printer, state, attempt) &&
+        attempt.PrintJob is { Status: PrintJobStatus.Starting } job && job.AssignedPrinterId == printer.Id;
+
+    /// <summary>Offers confirmation only when the POST's static fences would pass, so the UI never shows a dead action.</summary>
+    private static bool CanOfferConfirmStarted(Printer printer, PrinterDispatchState? state, QueueDispatchAttempt? attempt) =>
+        state is not null && attempt is not null && attempt.PrinterId == printer.Id &&
+        IsConfirmableStart(printer, state, attempt) && attempt.BackendSenderSettledAtUtc is not null &&
+        string.Equals(attempt.PrinterEndpointHashAtClaim, ControlPrinterSnapshot.FromPrinter(printer).EndpointHash, StringComparison.Ordinal);
 
     internal static bool IsIndeterminate(PrinterDispatchState? state, QueueDispatchAttempt? attempt) =>
         state is not null &&

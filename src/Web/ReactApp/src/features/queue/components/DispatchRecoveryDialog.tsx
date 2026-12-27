@@ -289,7 +289,7 @@ export function DispatchRecoveryDialog({
   const footer = (
     <div className="flex flex-wrap justify-end gap-2 [&_button]:min-h-11">
       <span className="sr-only" role="status">{pendingText}</span>
-      <Button variant="secondary" onClick={onClose} disabled={submitting}>
+      <Button variant="secondary" onClick={onClose} disabled={submitting || confirmation.pending}>
         {resolved ? 'Done' : heldQueued || releaseConfirmed ? 'Close' : 'Keep waiting'}
       </Button>
       {hasClaim && canRecover && canMarkFinished && (
@@ -384,7 +384,7 @@ export function DispatchRecoveryDialog({
     body = (
       <div className="space-y-3 [&_label]:min-h-11 [&_label]:w-full">
         {(offerConfirm || confirmation.failure) && (
-          <div ref={confirmHolder} tabIndex={-1} className="space-y-2 outline-none">
+          <div ref={confirmHolder} tabIndex={-1} className="space-y-2 focus-ring">
             {confirmation.failure ? (
               // Mounted fresh so the refusal is announced.
               <div key="failure" role="alert" className="space-y-2">
@@ -404,7 +404,7 @@ export function DispatchRecoveryDialog({
                 className="min-h-11"
                 disabled={confirmation.pending || submitting}
                 onClick={() => void confirmStarted()}
-                aria-label={`It’s this print: confirm ${name} is printing this queued job`}
+                aria-label={confirmation.pending ? undefined : `It’s this print: confirm ${name} is printing this queued job`}
               >
                 {confirmation.pending ? 'Confirming…' : 'It’s this print'}
               </Button>
@@ -450,7 +450,7 @@ export function DispatchRecoveryDialog({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={title} size="md" footer={footer} isDisabled={submitting || confirmation.pending}>
-      <div data-start-check-focus tabIndex={-1} className="outline-none">{body}</div>
+      <div data-start-check-focus tabIndex={-1} className="focus-ring">{body}</div>
     </Modal>
   );
 }

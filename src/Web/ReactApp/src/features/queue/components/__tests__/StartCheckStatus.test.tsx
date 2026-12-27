@@ -50,7 +50,8 @@ describe('StartCheckStatus printing confirmation', () => {
     render(<StartCheckStatus printerName="Cedar" failed={false} onCheck={vi.fn()} onResolve={vi.fn()}
       confirmStarted={confirm({ pending: true })} />);
 
-    expect(screen.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' })).toHaveTextContent('Confirming…');
+    // The accessible name follows the visible label while pending, so voice control still matches it.
+    expect(screen.getByRole('button', { name: 'Confirming…' })).toBeDisabled();
     for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
   });
 

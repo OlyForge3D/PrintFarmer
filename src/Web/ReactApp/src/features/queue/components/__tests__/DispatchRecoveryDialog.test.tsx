@@ -143,6 +143,25 @@ describe('DispatchRecoveryDialog', () => {
     expect(apiMock.confirmDispatchStarted).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the dialog from being dismissed while a confirmation is in flight', async () => {
+    apiMock.getDispatchReconciliation.mockResolvedValue({
+      reconciliation: reconciliation({ printingMatchFileName: 'plate.gcode' }), etag: '"rev-7"',
+    });
+    let settle!: () => void;
+    apiMock.confirmDispatchStarted.mockReturnValue(new Promise<void>(resolve => { settle = resolve; }));
+    const user = userEvent.setup();
+    const { onClose } = renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'It’s this print: confirm Voron 2.4 is printing this queued job' }));
+
+    expect(await screen.findByRole('button', { name: 'Confirming…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Keep waiting' })).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    settle();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it('shows the approved copy without exposing identifiers', async () => {
     renderDialog();
 
