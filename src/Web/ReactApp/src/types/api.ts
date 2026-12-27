@@ -739,6 +739,10 @@ export interface Printer extends
   lastDisconnectedUtc?: string | null;
   motionType?: MotionType;
   homedAxes?: string;
+  /** Set only by printer mutation responses: whether a usable (non-blank) API key is configured. The key itself is never returned. */
+  apiKeyConfigured?: boolean;
+  /** Set only by printer mutation responses: whether a usable (non-blank) password is configured; for PrusaLink this falls back to the API key, as in printer details. The password itself is never returned. */
+  passwordConfigured?: boolean;
 }
 
 export interface PrinterCameraUrls {

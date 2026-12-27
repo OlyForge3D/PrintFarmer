@@ -991,16 +991,69 @@ public class PrintersService(
                     // Preserve explicit caller changes, but merge every untouched property
                     // from the concurrent database row so retrying does not erase background
                     // telemetry/configuration updates.
+                    HashSet<string> callerModified = entry.Properties
+                        .Where(property => property.IsModified)
+                        .Select(property => property.Metadata.Name)
+                        .ToHashSet(StringComparer.Ordinal);
                     foreach (var property in entry.Properties.Where(property => !property.IsModified))
                     {
                         property.CurrentValue = databaseValues[property.Metadata];
                     }
 
                     entry.OriginalValues.SetValues(databaseValues);
+                    KeepMergedSecretsDecrypted(entry, databaseValues, callerModified);
                 }
             }
         }
     }
+
+    /// <summary>
+    /// The merge above copies stored values into untouched printer secrets and flags them modified.
+    /// An untouched secret must not be rewritten: decrypt real ciphertext and treat the plaintext as
+    /// original, exactly like a repository load, and leave any other stored value (legacy plaintext,
+    /// ciphertext from another key ring) unmodified rather than re-encrypting it (issue #4426).
+    /// Secrets the caller modified stay modified, even when equal to the stored value, so they are encrypted.
+    /// </summary>
+    private void KeepMergedSecretsDecrypted(
+        Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry,
+        Microsoft.EntityFrameworkCore.ChangeTracking.PropertyValues databaseValues,
+        HashSet<string> callerModified)
+    {
+        if (entry.Entity is not Printer printer)
+        {
+            return;
+        }
+
+        foreach (string name in new[] { nameof(Printer.ApiKey), nameof(Printer.Password) })
+        {
+            Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry secret = entry.Property(name);
+            string? stored = secret.CurrentValue as string;
+            if (callerModified.Contains(name)
+                || !string.Equals(stored, databaseValues[name] as string, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string? value = PlaintextOf(stored);
+            secret.CurrentValue = value;
+            secret.OriginalValue = value;
+            secret.IsModified = false;
+        }
+
+        // A repository load builds Credential from the decrypted secrets; rebuild it so a merged
+        // rotation (or username change) does not leave backend calls authenticating with stale values.
+        if (printer.Credential is not null)
+        {
+            printer.Credential = PrinterCredential.FromAll(
+                PlaintextOf(printer.ApiKey), printer.Username, PlaintextOf(printer.Password));
+        }
+    }
+
+    private string? PlaintextOf(string? value) =>
+        value is not null
+        && Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(value, _sensitiveDataProtector)
+            ? _sensitiveDataProtector.Unprotect(value)
+            : value;
 
     public async Task<PrinterDto[]> GetAllWithStatusDtosAsync(CancellationToken ct)
     {
@@ -2687,9 +2740,6 @@ public class PrintersService(
             HotendTarget: null,
             BedTarget: null,
             Backend: MapBackendEnum(p.Backend),
-            ApiKey: p.ApiKey,
-            Username: p.Username,
-            Password: p.Password,
             OriginalServerUrl: p.OriginalServerUrl,
 
             BackendPort: p.BackendPort,

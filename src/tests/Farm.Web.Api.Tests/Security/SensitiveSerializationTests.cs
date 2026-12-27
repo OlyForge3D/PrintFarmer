@@ -20,8 +20,7 @@ public sealed class SensitiveSerializationTests
     public void Serialize_PrinterDetail_ExposesOnlySanitizedNativeFrontendUrl(string? address, string? expected)
     {
         var printer = new PrinterDto(
-            Guid.NewGuid(), "printer", Notes: null, IsOnline: true, State: "idle",
-            ApiKey: "private-key", Password: "private-password", FrontendUrl: address);
+            Guid.NewGuid(), "printer", Notes: null, IsOnline: true, State: "idle", FrontendUrl: address);
         string json = JsonSerializer.Serialize(printer, JsonSerializerOptions.Web);
         using JsonDocument document = JsonDocument.Parse(json);
 
@@ -381,7 +380,9 @@ public sealed class SensitiveSerializationTests
         Type type,
         IReadOnlyDictionary<string, string> sensitiveValues)
     {
-        System.Reflection.ConstructorInfo constructor = type.GetConstructors().Single();
+        // Skip hidden binary-compatibility overloads (e.g. PrinterDto's pre-#4426 constructor).
+        System.Reflection.ConstructorInfo constructor = type.GetConstructors()
+            .Single(ctor => ctor.GetCustomAttributes(typeof(System.ComponentModel.EditorBrowsableAttribute), false).Length == 0);
         object?[] arguments = constructor.GetParameters()
             .Select(parameter =>
             {

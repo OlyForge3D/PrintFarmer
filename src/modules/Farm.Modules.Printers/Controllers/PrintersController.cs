@@ -1811,6 +1811,7 @@ public partial class PrintersController(
         }
 
         printer.InMaintenance = inMaintenance;
+        (bool apiKeyConfigured, bool passwordConfigured) = GetConfiguredSecretFlags(printer);
         try
         {
             await _printersService.SaveChangesAsync(ct);
@@ -1858,14 +1859,15 @@ public partial class PrintersController(
             HotendTarget: null,
             BedTarget: null,
             Backend: (PrinterBackend)printer.Backend,
-            ApiKey: printer.ApiKey,
             OriginalServerUrl: printer.OriginalServerUrl,
             BackendPort: printer.BackendPort,
             FrontendPort: printer.FrontendPort,
             BackendUrl: printer.BackendUrl,
             FrontendUrl: printer.FrontendUrl,
             RowVersion: EncodeRowVersion(printer.RowVersion),
-            ConfigurationRevision: printer.ConfigurationRevision);
+            ConfigurationRevision: printer.ConfigurationRevision,
+            ApiKeyConfigured: apiKeyConfigured,
+            PasswordConfigured: passwordConfigured);
         return Ok(dto);
     }
 
@@ -2621,6 +2623,9 @@ public partial class PrintersController(
         // capability derivation before the unit of work commits.
         _ = PerToolAttributionCapability.Refresh(p);
 
+        // Saving encrypts modified secrets in place, so read the configured flags from plaintext first.
+        (bool apiKeyConfigured, bool passwordConfigured) = GetConfiguredSecretFlags(p);
+
         // The endpoint is revision-guarded (BindPrinterIfMatch above). A concurrency
         // conflict must surface as a typed 412 to honor the If-Match contract rather than
         // silently retrying, so callers can refetch and re-issue against the new revision.
@@ -2669,7 +2674,6 @@ public partial class PrintersController(
             HotendTarget: null,
             BedTarget: null,
             Backend: (PrinterBackend)p.Backend,
-            ApiKey: p.ApiKey,
             OriginalServerUrl: p.OriginalServerUrl,
             BackendPort: p.BackendPort,
             FrontendPort: p.FrontendPort,
@@ -2680,9 +2684,24 @@ public partial class PrintersController(
             RowVersion: EncodeRowVersion(p.RowVersion),
             ConfigurationRevision: p.ConfigurationRevision,
             ShowExternalSpool: p.ShowExternalSpool,
-            PrintGuardEnabled: p.PrintGuardEnabled);
+            PrintGuardEnabled: p.PrintGuardEnabled,
+            ApiKeyConfigured: apiKeyConfigured,
+            PasswordConfigured: passwordConfigured);
 
         return Ok(dtoResponse);
+    }
+
+    /// <summary>
+    /// Whether a printer has an API key and an effective password, matching the details endpoint:
+    /// legacy PrusaLink printers store the password in <see cref="Printer.ApiKey"/>. Call before
+    /// saving, because a save encrypts modified secrets in place.
+    /// </summary>
+    private static (bool ApiKeyConfigured, bool PasswordConfigured) GetConfiguredSecretFlags(Printer printer)
+    {
+        bool apiKeyConfigured = !string.IsNullOrWhiteSpace(printer.ApiKey);
+        bool passwordConfigured = !string.IsNullOrWhiteSpace(printer.Password)
+            || ((PrinterBackend)printer.Backend == PrinterBackend.PrusaLink && apiKeyConfigured);
+        return (apiKeyConfigured, passwordConfigured);
     }
 
     /// <summary>

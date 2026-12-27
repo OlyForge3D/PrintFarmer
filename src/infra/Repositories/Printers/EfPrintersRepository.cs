@@ -1,4 +1,5 @@
 ﻿using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Data.Interceptors;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Security;
@@ -447,12 +448,54 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     /// </summary>
     private void PopulateCredential(Printer p)
     {
+        string? storedPassword = p.Password;
+        string? storedApiKey = p.ApiKey;
+
         // Decrypt sensitive fields directly on the entity for editing/display
-        p.Password = DecryptIfNeeded(p.Password);
-        p.ApiKey = DecryptIfNeeded(p.ApiKey);
+        p.Password = DecryptIfNeeded(storedPassword);
+        p.ApiKey = DecryptIfNeeded(storedApiKey);
+        KeepDecryptedSecretsUnmodified(p, storedApiKey, storedPassword);
 
         // Build the PrinterCredential with all available auth properties
         p.Credential = PrinterCredential.FromAll(p.ApiKey, p.Username, p.Password);
+    }
+
+    /// <summary>
+    /// In-place decryption must not look like an edit: otherwise every later save of a tracked
+    /// printer re-encrypts its unchanged secrets (fresh ciphertext, revision bump, file-index
+    /// fingerprint reset). Treats the decrypted plaintext as the original value, so only a real
+    /// change is encrypted and written (issue #4426).
+    /// </summary>
+    private void KeepDecryptedSecretsUnmodified(Printer p, string? storedApiKey, string? storedPassword)
+    {
+        if (string.Equals(storedApiKey, p.ApiKey, StringComparison.Ordinal)
+            && string.Equals(storedPassword, p.Password, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        EntityEntry<Printer> entry = _db.Entry(p);
+        if (entry.State is EntityState.Detached or EntityState.Added)
+        {
+            return;
+        }
+
+        KeepUnmodified(entry.Property(x => x.ApiKey), storedApiKey);
+        KeepUnmodified(entry.Property(x => x.Password), storedPassword);
+    }
+
+    private static void KeepUnmodified(PropertyEntry<Printer, string?> property, string? stored)
+    {
+        // A pending change (stored value differs from the database original) stays modified so
+        // it is still encrypted and written.
+        if (string.Equals(property.CurrentValue, stored, StringComparison.Ordinal)
+            || !string.Equals(property.OriginalValue, stored, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        property.OriginalValue = property.CurrentValue;
+        property.IsModified = false;
     }
 
     /// <summary>
@@ -481,25 +524,32 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
     }
 
     /// <summary>
-    /// Encrypts sensitive fields (ApiKey, Password) on all tracked Printer entities
-    /// that are being added or modified. Call this before SaveChangesAsync.
+    /// Encrypts sensitive fields (ApiKey, Password) that were added or modified on tracked
+    /// Printer entities. Call this before SaveChangesAsync. Unchanged secrets are left alone:
+    /// they are already ciphertext in the database, and legacy plaintext rows are encrypted by
+    /// SensitiveDataBackfillService.
     /// This is the encryption counterpart to PopulateCredential/DecryptIfNeeded.
     /// </summary>
     public void EncryptSensitiveFieldsOnTrackedEntities()
     {
-        // Find all tracked Printer entities that have been Added or Modified
-        var trackedPrinters = _db.ChangeTracker.Entries<Printer>()
+        List<EntityEntry<Printer>> trackedPrinters = _db.ChangeTracker.Entries<Printer>()
             .Where(e => e.State == EntityState.Added || e.State == EntityState.Modified)
-            .Select(e => e.Entity)
             .ToList();
 
-        foreach (Printer printer in trackedPrinters)
+        foreach (EntityEntry<Printer> entry in trackedPrinters)
         {
-            // Encrypt ApiKey if present and not already encrypted
-            printer.ApiKey = EncryptIfNeeded(printer.ApiKey);
+            Printer printer = entry.Entity;
+            bool added = entry.State == EntityState.Added;
 
-            // Encrypt Password if present and not already encrypted
-            printer.Password = EncryptIfNeeded(printer.Password);
+            if (added || entry.Property(p => p.ApiKey).IsModified)
+            {
+                printer.ApiKey = EncryptIfNeeded(printer.ApiKey);
+            }
+
+            if (added || entry.Property(p => p.Password).IsModified)
+            {
+                printer.Password = EncryptIfNeeded(printer.Password);
+            }
         }
     }
 
@@ -514,8 +564,8 @@ public class EfPrintersRepository(AppDbContext db, ISensitiveDataProtector sensi
             return value;
         }
 
-        // Check if already encrypted - Data Protection API base64 values start with "CfDJ" and are typically long
-        if (IsLikelyEncrypted(value))
+        // Already real ciphertext for this key ring; a "CfDJ..." plaintext is still encrypted.
+        if (SensitiveDataEncryptionInterceptor.IsProtected(value, _sensitiveDataProtector))
         {
             return value;
         }

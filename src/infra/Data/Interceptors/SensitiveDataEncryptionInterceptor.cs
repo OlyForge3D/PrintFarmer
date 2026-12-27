@@ -63,7 +63,7 @@ public class SensitiveDataEncryptionInterceptor : SaveChangesInterceptor
 
             // Encrypt ApiKey if it was modified or added
             if ((entry.State == EntityState.Added || entry.Property(p => p.ApiKey).IsModified) &&
-                !string.IsNullOrEmpty(printer.ApiKey) && !IsAlreadyEncrypted(printer.ApiKey))
+                !string.IsNullOrEmpty(printer.ApiKey) && !IsProtected(printer.ApiKey, _protector))
             {
                 printer.ApiKey = _protector.Protect(printer.ApiKey);
                 _logger.LogDebug("Encrypted ApiKey for printer {PrinterId}", printer.Id);
@@ -71,7 +71,7 @@ public class SensitiveDataEncryptionInterceptor : SaveChangesInterceptor
 
             // Encrypt Password if it was modified or added
             if ((entry.State == EntityState.Added || entry.Property(p => p.Password).IsModified) &&
-                !string.IsNullOrEmpty(printer.Password) && !IsAlreadyEncrypted(printer.Password))
+                !string.IsNullOrEmpty(printer.Password) && !IsProtected(printer.Password, _protector))
             {
                 printer.Password = _protector.Protect(printer.Password);
                 _logger.LogDebug("Encrypted Password for printer {PrinterId}", printer.Id);
@@ -89,7 +89,7 @@ public class SensitiveDataEncryptionInterceptor : SaveChangesInterceptor
             var webhook = entry.Entity;
 
             if ((entry.State == EntityState.Added || entry.Property(w => w.Secret).IsModified) &&
-                !string.IsNullOrEmpty(webhook.Secret) && !IsAlreadyEncrypted(webhook.Secret))
+                !string.IsNullOrEmpty(webhook.Secret) && !IsProtected(webhook.Secret, _protector))
             {
                 webhook.Secret = _protector.Protect(webhook.Secret);
                 _logger.LogDebug("Encrypted Secret for webhook {WebhookId}", webhook.Id);
@@ -107,4 +107,19 @@ public class SensitiveDataEncryptionInterceptor : SaveChangesInterceptor
         // It's also significantly longer than typical plaintext passwords/API keys
         return value.Length > 100 && value.StartsWith("CfDJ", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Whether a value is real ciphertext for this key ring. The prefix/length heuristic alone
+    /// would let a "CfDJ..." plaintext skip encryption, so the value must also unprotect to a
+    /// different, non-null value (<see cref="ISensitiveDataProtector.Unprotect"/> may return null or,
+    /// in the default implementation, its input when it cannot decrypt).
+    /// Ciphertext from a lost or foreign key ring is indistinguishable from such a plaintext, so
+    /// when one is assigned to a modified property it is wrapped again: confidentiality holds and
+    /// the credential was already unusable. The decrypt warning logged on that path is deliberate,
+    /// because it signals an unreadable printer secret.
+    /// </summary>
+    internal static bool IsProtected(string value, ISensitiveDataProtector protector) =>
+        IsAlreadyEncrypted(value)
+        && protector.Unprotect(value) is { } plaintext
+        && !string.Equals(plaintext, value, StringComparison.Ordinal);
 }

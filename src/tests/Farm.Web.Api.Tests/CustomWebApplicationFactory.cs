@@ -1,5 +1,6 @@
 ﻿using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
+using Farm.Infrastructure.Data.Interceptors;
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Authentication;
 using Farm.Infrastructure.Services.Interfaces;
@@ -129,7 +130,8 @@ public class CustomWebApplicationFactory : HostFixture<Program>
                 services.Remove(descriptor);
             }
 
-            // Register in-memory SQLite database
+            // Register in-memory SQLite database. Keep the production printer-secret encryption
+            // interceptor so integration tests see the same post-save entity state (issue #4426).
             services.AddDbContext<AppDbContext>(options =>
             {
                 options.UseSqlite(
@@ -137,12 +139,14 @@ public class CustomWebApplicationFactory : HostFixture<Program>
                     sqlite => sqlite.MigrationsAssembly("Farm.Migrations.Sqlite"));
             });
 
-            // Re-register DbContextFactory with the test SQLite connection (same pattern as production)
-            DbContextOptionsBuilder<AppDbContext> optionsBuilder = new DbContextOptionsBuilder<AppDbContext>();
-            optionsBuilder.UseSqlite(
-                ConnectionString,
-                sqlite => sqlite.MigrationsAssembly("Farm.Migrations.Sqlite"));
-            services.AddSingleton(optionsBuilder.Options);
+            // Re-register DbContextFactory with the test SQLite connection (same pattern as production).
+            // These singleton options also back the scoped AppDbContext registered above.
+            services.AddSingleton(sp => new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(
+                    ConnectionString,
+                    sqlite => sqlite.MigrationsAssembly("Farm.Migrations.Sqlite"))
+                .AddInterceptors(sp.GetRequiredService<SensitiveDataEncryptionInterceptor>())
+                .Options);
             services.AddDbContextFactory<AppDbContext>();
 
             // Ensure database is created after all services are registered

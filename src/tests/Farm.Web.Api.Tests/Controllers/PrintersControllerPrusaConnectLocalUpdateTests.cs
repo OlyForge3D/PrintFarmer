@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using System.Text.Json;
 using Farm.Infrastructure;
 using Farm.Infrastructure.Data;
 using Farm.Infrastructure.Domain;
@@ -107,7 +108,48 @@ public sealed class PrintersControllerPrusaConnectLocalUpdateTests : IAsyncLifet
         using HttpResponseMessage response = await _client.SendAsync(request);
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
+        string responseJson = await response.Content.ReadAsStringAsync();
+        responseJson.Should().NotContain("rotated-key").And.NotContain(ServerApiKey).And.NotContain("CfDJ");
+        using (JsonDocument body = JsonDocument.Parse(responseJson))
+        {
+            body.RootElement.TryGetProperty("apiKey", out _).Should().BeFalse();
+            body.RootElement.TryGetProperty("password", out _).Should().BeFalse();
+            body.RootElement.GetProperty("apiKeyConfigured").GetBoolean().Should().BeTrue();
+            body.RootElement.GetProperty("passwordConfigured").GetBoolean()
+                .Should().BeTrue("a legacy PrusaLink printer uses its API key as the password, as /details reports");
+        }
+
+        using HttpResponseMessage details = await _client.GetAsync($"/api/printers/{printerId}/details");
+        details.EnsureSuccessStatusCode();
+        using (JsonDocument detailsBody = JsonDocument.Parse(await details.Content.ReadAsStringAsync()))
+        {
+            detailsBody.RootElement.GetProperty("passwordConfigured").GetBoolean().Should().BeTrue();
+        }
+
         AssertStoredEncrypted((await LoadAsync(printerId)).ApiKey, "rotated-key");
+    }
+
+    [Fact]
+    public async Task UpdatePrinter_WhitespacePassword_ReportsNotConfiguredLikeDetails()
+    {
+        Guid printerId = await SeedPrinterAsync(PrinterBackend.Moonraker, "http://moonraker.local", "http://moonraker.local");
+        using HttpResponseMessage get = await _client!.GetAsync($"/api/printers/{printerId}");
+        get.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/printers/{printerId}")
+        {
+            Content = JsonContent.Create(new UpdatePrinterDto(Password: "   ")),
+        };
+        request.Headers.IfMatch.ParseAdd(get.Headers.ETag!.Tag);
+        using HttpResponseMessage response = await _client.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        using JsonDocument body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("passwordConfigured").GetBoolean()
+            .Should().BeFalse("the flag is read from plaintext before the save encrypts it");
+        using HttpResponseMessage details = await _client.GetAsync($"/api/printers/{printerId}/details");
+        details.EnsureSuccessStatusCode();
+        using JsonDocument detailsBody = JsonDocument.Parse(await details.Content.ReadAsStringAsync());
+        detailsBody.RootElement.GetProperty("passwordConfigured").GetBoolean().Should().BeFalse();
     }
 
     [Fact]

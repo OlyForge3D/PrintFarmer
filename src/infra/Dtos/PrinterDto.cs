@@ -27,9 +27,6 @@ namespace Farm.Infrastructure;
 /// <param name="HotendTarget">Target hotend temperature (°C) if heating.</param>
 /// <param name="BedTarget">Target bed temperature (°C) if heating.</param>
 /// <param name="Backend">Printer backend implementation.</param>
-/// <param name="ApiKey">API key / token for the backend if required.</param>
-/// <param name="Username">Username for HTTP Digest authentication (primarily for PrusaLink).</param>
-/// <param name="Password">Password for HTTP Digest authentication (primarily for PrusaLink).</param>
 /// <param name="OriginalServerUrl">Original user-entered URL prior to normalization.</param>
 /// <param name="BackendPort">Backend port number.</param>
 /// <param name="FrontendPort">Frontend port number.</param>
@@ -56,6 +53,8 @@ namespace Farm.Infrastructure;
 /// <param name="FlowFactorPercent">Observed runtime extrusion override percentage, or null when unknown.</param>
 /// <param name="ShowExternalSpool">Presentation-only preference to show the filament box external spool slot.</param>
 /// <param name="ActiveExtruderId">Physical heater represented by primary hotend telemetry, when known.</param>
+/// <param name="ApiKeyConfigured">Whether an API key is stored; set by printer mutation responses, otherwise null and omitted. Printer secrets are never part of this DTO.</param>
+/// <param name="PasswordConfigured">Whether a password is stored; set by printer mutation responses, otherwise null and omitted.</param>
 public record PrinterDto(
     Guid Id,
     string Name,
@@ -78,9 +77,6 @@ public record PrinterDto(
     double? HotendTarget = null,
     double? BedTarget = null,
     PrinterBackend Backend = PrinterBackend.Moonraker,
-    [property: JsonIgnore] string? ApiKey = null,
-    [property: JsonIgnore] string? Username = null,
-    [property: JsonIgnore] string? Password = null,
     [property: JsonIgnore] string? OriginalServerUrl = null,
     [property: JsonIgnore] int BackendPort = 80,  // NOTE: Default 80 is for HTTP. Actual values: 7125 (Moonraker), 80 (PrusaLink/OctoPrint/SDCP). See PrinterBackendHelpers.GetDefaultPort()
     [property: JsonIgnore] int? FrontendPort = null,
@@ -106,8 +102,51 @@ public record PrinterDto(
     string? ActiveExtruderId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? SpeedFactorPercent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? FlowFactorPercent = null,
-    bool PrintGuardEnabled = false)
+    bool PrintGuardEnabled = false,
+    bool? ApiKeyConfigured = null,
+    bool? PasswordConfigured = null)
 {
+    /// <summary>
+    /// Binary-compatibility constructor with the pre-#4426 signature, for backend plugins built against
+    /// it and loaded from <c>BackendPlugins:PluginsPath</c>. The credential arguments are discarded:
+    /// printer secrets are never part of this DTO. It has no optional parameters so it cannot make
+    /// source calls ambiguous; new code uses the primary constructor.
+    /// </summary>
+    /// <remarks>
+    /// Only construction stays compatible. The removed <c>ApiKey</c>/<c>Username</c>/<c>Password</c>
+    /// properties and the old <c>Deconstruct</c> are deliberately not restored, so a prebuilt plugin
+    /// that reads, sets or deconstructs them must be rebuilt; restoring them would put credential
+    /// members back on a DTO that must never carry secrets. This type is serialize-only: the ignored
+    /// <c>FrontendUrl</c> parameter shares its JSON name with the computed <c>ClientFrontendUrl</c>,
+    /// which already prevented System.Text.Json deserialization before this overload existed.
+    /// </remarks>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Binary compatibility: credential arguments are intentionally discarded.")]
+    public PrinterDto(
+        Guid id, string name, string? notes, bool isOnline, string? state,
+        string? manufacturerName, string? modelName, double? progress, string? jobName, string? fileName,
+        string? thumbnailUrl, string? cameraStreamUrl, string? cameraSnapshotUrl,
+        double? x, double? y, double? z, double? hotendTemp, double? bedTemp, double? hotendTarget, double? bedTarget,
+        PrinterBackend backend, string? apiKey, string? username, string? password,
+        string? originalServerUrl, int backendPort, int? frontendPort, PrinterSpoolInfoDto? spoolInfo,
+        string? backendUrl, string? frontendUrl, LocationSummaryDto? location,
+        bool obicoEnabled, bool hasCatalogUpdate, bool useModelDispatchDefaults,
+        CameraAccessMode cameraAccessMode, CameraStreamFormat cameraStreamFormat, CameraSnapshotStrategy cameraSnapshotStrategy,
+        string? rowVersion, long configurationRevision, string? currentJobThumbnailUrl, string? thumbnailCacheIdentity,
+        int? currentLayer, int? totalLayers, double? fanSpeedPercent, double? liveZOffsetMm,
+        bool showExternalSpool, string? activeExtruderId, double? speedFactorPercent, double? flowFactorPercent,
+        bool printGuardEnabled)
+        : this(
+            id, name, notes, isOnline, state, manufacturerName, modelName, progress, jobName, fileName,
+            thumbnailUrl, cameraStreamUrl, cameraSnapshotUrl, x, y, z, hotendTemp, bedTemp, hotendTarget, bedTarget,
+            backend, originalServerUrl, backendPort, frontendPort, spoolInfo, backendUrl, frontendUrl, location,
+            obicoEnabled, hasCatalogUpdate, useModelDispatchDefaults, cameraAccessMode, cameraStreamFormat, cameraSnapshotStrategy,
+            rowVersion, configurationRevision, currentJobThumbnailUrl, thumbnailCacheIdentity,
+            currentLayer, totalLayers, fanSpeedPercent, liveZOffsetMm, showExternalSpool, activeExtruderId,
+            speedFactorPercent, flowFactorPercent, printGuardEnabled)
+    {
+    }
+
     /// <summary>
     /// Credential-free native web URL, with query parameters and fragments removed.
     /// </summary>
