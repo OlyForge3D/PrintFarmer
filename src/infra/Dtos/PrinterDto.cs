@@ -112,6 +112,13 @@ public record PrinterDto(
     /// printer secrets are never part of this DTO. It has no optional parameters so it cannot make
     /// source calls ambiguous; new code uses the primary constructor.
     /// </summary>
+    /// <remarks>
+    /// Only construction stays compatible. The removed <c>ApiKey</c>/<c>Username</c>/<c>Password</c>
+    /// properties and the old <c>Deconstruct</c> are deliberately not restored, so a prebuilt plugin
+    /// that reads, sets or deconstructs them must be rebuilt. With two public constructors,
+    /// System.Text.Json cannot deserialize this type; nothing does today, and adding that would
+    /// need an explicit <c>[JsonConstructor]</c> constructor.
+    /// </remarks>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Binary compatibility: credential arguments are intentionally discarded.")]
     public PrinterDto(
