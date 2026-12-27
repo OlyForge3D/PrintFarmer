@@ -141,6 +141,7 @@ public class PrinterConcurrencyRetryTests : IAsyncLifetime
         await _printersService.SaveChangesWithRetryAsync(CancellationToken.None);
 
         tracked.ApiKey.Should().Be("rotated-key", "the retried entity keeps secrets decrypted like a repository load");
+        tracked.Credential!.ApiKey.Should().Be("rotated-key", "backend calls must not authenticate with the pre-rotation key");
         await using AsyncServiceScope verifyScope = _factory.Services.CreateAsyncScope();
         Printer saved = await verifyScope.ServiceProvider.GetRequiredService<AppDbContext>()
             .Printers.AsNoTracking().SingleAsync(p => p.Id == printer.Id);

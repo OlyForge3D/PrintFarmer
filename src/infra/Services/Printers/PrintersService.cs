@@ -1019,7 +1019,7 @@ public class PrintersService(
         Microsoft.EntityFrameworkCore.ChangeTracking.PropertyValues databaseValues,
         HashSet<string> callerModified)
     {
-        if (entry.Entity is not Printer)
+        if (entry.Entity is not Printer printer)
         {
             return;
         }
@@ -1034,15 +1034,26 @@ public class PrintersService(
                 continue;
             }
 
-            string? value = stored is not null
-                && Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(stored, _sensitiveDataProtector)
-                    ? _sensitiveDataProtector.Unprotect(stored)
-                    : stored;
+            string? value = PlaintextOf(stored);
             secret.CurrentValue = value;
             secret.OriginalValue = value;
             secret.IsModified = false;
         }
+
+        // A repository load builds Credential from the decrypted secrets; rebuild it so a merged
+        // rotation (or username change) does not leave backend calls authenticating with stale values.
+        if (printer.Credential is not null)
+        {
+            printer.Credential = PrinterCredential.FromAll(
+                PlaintextOf(printer.ApiKey), printer.Username, PlaintextOf(printer.Password));
+        }
     }
+
+    private string? PlaintextOf(string? value) =>
+        value is not null
+        && Farm.Infrastructure.Data.Interceptors.SensitiveDataEncryptionInterceptor.IsProtected(value, _sensitiveDataProtector)
+            ? _sensitiveDataProtector.Unprotect(value)
+            : value;
 
     public async Task<PrinterDto[]> GetAllWithStatusDtosAsync(CancellationToken ct)
     {
