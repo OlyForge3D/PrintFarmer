@@ -115,9 +115,10 @@ public record PrinterDto(
     /// <remarks>
     /// Only construction stays compatible. The removed <c>ApiKey</c>/<c>Username</c>/<c>Password</c>
     /// properties and the old <c>Deconstruct</c> are deliberately not restored, so a prebuilt plugin
-    /// that reads, sets or deconstructs them must be rebuilt. With two public constructors,
-    /// System.Text.Json cannot deserialize this type; nothing does today, and adding that would
-    /// need an explicit <c>[JsonConstructor]</c> constructor.
+    /// that reads, sets or deconstructs them must be rebuilt; restoring them would put credential
+    /// members back on a DTO that must never carry secrets. This type is serialize-only: the ignored
+    /// <c>FrontendUrl</c> parameter shares its JSON name with the computed <c>ClientFrontendUrl</c>,
+    /// which already prevented System.Text.Json deserialization before this overload existed.
     /// </remarks>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Binary compatibility: credential arguments are intentionally discarded.")]
