@@ -231,7 +231,7 @@ jobs:
         run: node scripts/ci/publish-release.mjs verify
       - name: Obtain approved publisher token after verification
         id: publisher
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           owner: OlyForge3D
           repositories: PrintFarmer
