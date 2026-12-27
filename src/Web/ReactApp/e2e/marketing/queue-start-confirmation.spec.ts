@@ -82,8 +82,9 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
 
     const confirm = page.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' });
     await confirm.click();
-    await expect(confirm).toHaveText('Confirming…');
-    await expect(confirm).toBeDisabled();
+    // While pending, the accessible name is the visible label.
+    const pending = page.getByRole('button', { name: 'Confirming…' });
+    await expect(pending).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Resolve Cedar' })).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath(`queue-row-pending-${viewport.width}.png`) });
     refusal.release();
@@ -97,8 +98,12 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
 
     await page.getByRole('button', { name: 'Resolve Cedar' }).click();
     const dialog = page.getByRole('dialog');
-    refusal.release();
     await dialog.getByRole('button', { name: 'It’s this print: confirm Cedar is printing this queued job' }).click();
+    // The dialog can't be dismissed while the confirmation is in flight.
+    await expect(dialog.getByRole('button', { name: 'Confirming…' })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'Keep waiting' })).toBeDisabled();
+    await page.screenshot({ path: testInfo.outputPath(`dialog-pending-${viewport.width}.png`) });
+    refusal.release();
     await expect(dialog.getByText("Cedar isn't printing this file now.")).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Check again for Cedar' })).toBeFocused();
     await page.screenshot({ path: testInfo.outputPath(`dialog-refused-${viewport.width}.png`) });
@@ -139,8 +144,15 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       expect((await target.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     }
     await card.screenshot({ path: testInfo.outputPath(`card-banner-${viewport.width}.png`) });
+    // Keyboard focus moved onto the card and onto the banner shows the focus ring.
+    await page.keyboard.press('Shift');
+    await card.focus();
+    await expect(card).toBeFocused();
+    await card.screenshot({ path: testInfo.outputPath(`card-focus-visible-${viewport.width}.png`) });
+    await card.locator('[data-recovery-banner]').focus();
+    await card.screenshot({ path: testInfo.outputPath(`card-banner-focus-visible-${viewport.width}.png`) });
     await confirm.click();
-    await expect(confirm).toHaveText('Confirming…');
+    await expect(card.getByRole('button', { name: 'Confirming…' })).toBeDisabled();
     await card.screenshot({ path: testInfo.outputPath(`card-banner-pending-${viewport.width}.png`) });
     refusal.release();
     const checkAgain = card.getByRole('button', { name: 'Check again for Atlas' });
@@ -152,6 +164,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     const controls = page.getByRole('group', { name: 'Primary printer controls' });
     await expect(controls.getByText('Atlas is printing this file.')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`focus-banner-${viewport.width}.png`) });
+    await page.keyboard.press('Shift');
+    await controls.focus();
+    await expect(controls).toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath(`focus-group-focus-visible-${viewport.width}.png`) });
     refusal.release();
     await controls.getByRole('button', { name: 'It’s this print: confirm Atlas is printing this queued job' }).click();
     await expect(controls.getByRole('button', { name: 'Check again for Atlas' })).toBeFocused();

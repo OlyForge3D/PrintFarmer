@@ -829,6 +829,36 @@ public sealed class DispatchRecoveryServiceTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
+    public async Task ConfirmStartedAsync_EndpointChangedAndRestoredDuringTheRead_Rejects()
+    {
+        RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true);
+        var printers = new Mock<IPrintersService>();
+        printers.Setup(p => p.GetStatusDtoAsync(fixture.PrinterId, It.IsAny<CancellationToken>()))
+            .Returns(async (Guid id, CancellationToken _) =>
+            {
+                // The read reaches a replacement; the endpoint is put back before the decision.
+                await using AppDbContext edit = CreateContext();
+                Printer printer = await edit.Printers.SingleAsync(p => p.Id == id);
+                string original = printer.ServerUrl;
+                printer.ServerUrl = "http://replacement-printer.local";
+                await edit.SaveChangesAsync();
+                printer.ServerUrl = original;
+                await edit.SaveChangesAsync();
+                return Printing("PUG_v4_part.gcode") with { Id = id };
+            });
+        var sut = new DispatchRecoveryService(
+            CreateContext(), new DbOutboxSequenceAllocator(), Options.Create(new DispatchEscalationOptions()), _clock,
+            NullLogger<DispatchRecoveryService>.Instance, printers.Object, CachedStatus(null));
+
+        DispatchRecoveryResult result = await ConfirmStartedAsync(sut, fixture, "confirm-flap");
+
+        result.StatusCode.Should().Be(StatusCodes.Status409Conflict);
+        JsonError(result).Should().Be(DispatchRecoveryService.TransitionRejectedPrinterChanged);
+        await AssertClaimUnchangedAsync(fixture);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
     public async Task GetReconciliationAsync_AdHocStartWithoutQueuedJob_DoesNotOfferConfirmation()
     {
         RecoveryFixture fixture = await SeedIndeterminateClaimAsync(senderSettled: true);

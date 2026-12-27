@@ -364,7 +364,7 @@ public sealed class DispatchRecoveryService(
 
         // Read the printer outside the lock; the decision below re-checks every fence. The endpoint
         // is captured first so the decision can prove this read reached the claimed printer.
-        string? probedEndpointHash = (await ControlPrinterSnapshot.ReadAsync(db, printerId, ct))?.EndpointHash;
+        ControlPrinterSnapshot? probe = await ControlPrinterSnapshot.ReadAsync(db, printerId, ct);
         PrinterStatusDto? status = null;
         if (printersService is not null)
         {
@@ -387,7 +387,7 @@ public sealed class DispatchRecoveryService(
         try
         {
             return await DecideConfirmStartedAsync(
-                printerId, actorSubject, expectedStateRevision, attemptId, claimRevision, status, probedEndpointHash,
+                printerId, actorSubject, expectedStateRevision, attemptId, claimRevision, status, probe,
                 clientReportedAtUtc, correlationId, scopeHash, fingerprint, ct);
         }
         catch (DbUpdateConcurrencyException ex)
@@ -782,7 +782,7 @@ public sealed class DispatchRecoveryService(
         Guid attemptId,
         long claimRevision,
         PrinterStatusDto? status,
-        string? probedEndpointHash,
+        ControlPrinterSnapshot? probe,
         DateTime? clientReportedAtUtc,
         string? correlationId,
         string scopeHash,
@@ -853,11 +853,14 @@ public sealed class DispatchRecoveryService(
         }
 
         // The status read must have reached the printer this start was sent to. A replacement printing
-        // the same filename is not evidence about the original.
-        string currentEndpointHash = ControlPrinterSnapshot.FromPrinter(printer).EndpointHash;
+        // the same filename is not evidence about the original. The row revision also catches an
+        // endpoint that changed and changed back while the read was in flight.
+        ControlPrinterSnapshot current = ControlPrinterSnapshot.FromPrinter(printer);
+        string currentEndpointHash = current.EndpointHash;
         if (attempt.PrinterEndpointHashAtClaim is null ||
             !string.Equals(attempt.PrinterEndpointHashAtClaim, currentEndpointHash, StringComparison.Ordinal) ||
-            !string.Equals(probedEndpointHash, currentEndpointHash, StringComparison.Ordinal))
+            probe is null || probe.Revision != current.Revision ||
+            !string.Equals(probe.EndpointHash, currentEndpointHash, StringComparison.Ordinal))
         {
             return await CommitDecisionAsync(
                 transaction,
