@@ -197,6 +197,9 @@ public class PrinterConcurrencyRetryTests : IAsyncLifetime
     [Fact]
     public async Task SaveChangesWithRetryAsync_CallerModifiedLegacyPlaintext_EncryptsSecret()
     {
+        // Behaviour guard, not a reproduction: today the interceptor encrypts the caller-modified
+        // secret in place before the conflict, so this passes even without the callerModified skip.
+        // It pins the outcome in case encryption ordering changes (issue #4426).
         (Guid mfgId, Guid modelId) = await SeedCatalogAsync();
         Printer printer = new()
         {
