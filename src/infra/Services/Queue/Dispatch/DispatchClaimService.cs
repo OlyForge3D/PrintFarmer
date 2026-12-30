@@ -219,13 +219,15 @@ public sealed class DispatchClaimService(
             telemetryFreshnessLimit);
         DispatchClaimResult? postPrintBusyGate = null;
         string? bedClearRejectionReason = null;
-        if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+        DateTime claimNowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        bool busyComplete = telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
+            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State);
+        if (busyComplete &&
             await PrinterBedClearConfirmation.FindValidAsync(
                 _db,
                 request.PrinterId,
                 snapshot,
-                _timeProvider.GetUtcNow().UtcDateTime,
+                claimNowUtc,
                 ct) is BedClearEvaluation confirmation)
         {
             // A printer that reports "Complete" may still have the finished print on the bed. It
@@ -239,22 +241,32 @@ public sealed class DispatchClaimService(
                 confirmation.Id);
             telemetryGate = null;
         }
-        else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" })
+        else if (busyComplete)
         {
-            bedClearRejectionReason = await LogBedClearConfirmationRejectedAsync(
-                printer,
-                request,
+            bedClearRejectionReason = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+                _db,
+                _logger,
+                request.PrinterId,
                 snapshot,
+                claimNowUtc,
+                BedClearConfirmationDiagnostics.DispatchClaimContext,
+                request.JobId,
+                request.StartPathKind,
+                logOnlyOnChange: false,
                 ct);
         }
+        else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" })
+        {
+            bedClearRejectionReason = BedClearRejectionReasons.NotComplete;
+        }
 
-        if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+        if (busyComplete &&
+            telemetryGate is not null &&
             IsJobAcknowledgementCandidateForPostPrint(
-                snapshot,
+                snapshot!,
                 dispatchState,
                 request,
-                _timeProvider.GetUtcNow().UtcDateTime))
+                claimNowUtc))
         {
             // Without a printer-level confirmation, a finished print is dispatchable only by
             // consuming this job's operator bed-clear acknowledgement, recorded within the current
@@ -1759,48 +1771,6 @@ public sealed class DispatchClaimService(
 
     private static bool IsExplicitlyIdle(string? state) =>
         DispatchTelemetryStates.IsExplicitlyIdle(state);
-
-    /// <summary>
-    /// Diagnostics only: records why a busy-telemetry claim did not use the printer-level
-    /// bed-clear confirmation, so a later per-job prompt can be traced to the failing fence.
-    /// </summary>
-    private async Task<string> LogBedClearConfirmationRejectedAsync(
-        Printer printer,
-        DispatchClaimRequest request,
-        PrinterStatusSnapshot? snapshot,
-        CancellationToken ct)
-    {
-        DateTime utcNow = _timeProvider.GetUtcNow().UtcDateTime;
-        BedClearConfirmationDiagnosis diagnosis = await PrinterBedClearConfirmation.DiagnoseRejectionAsync(
-            _db,
-            request.PrinterId,
-            snapshot,
-            utcNow,
-            ct);
-        string? modelName = await _db.PrinterModels
-            .AsNoTracking()
-            .Where(model => model.Id == printer.ModelId)
-            .Select(model => model.Name)
-            .FirstOrDefaultAsync(ct);
-        _logger.LogInformation(
-            "BedClearConfirmationRejected {BedClearRejectionReason} for printer {PrinterId} ({PrinterName}, backend {PrinterBackend}, model {PrinterModel}) job {JobId} via {StartPathKind}: state {ObservedState}, epoch started {EpochStartedAtUtc:O}, confirmation {ConfirmationId} acknowledged {ConfirmationAcknowledgedAtUtc:O} (age {ConfirmationAgeSeconds}s) bound to job {ConfirmedAfterPrintJobId}, latest terminal job {LatestTerminalJobId} ended {LatestTerminalEndedAtUtc:O}",
-            diagnosis.ReasonCode,
-            request.PrinterId,
-            printer.Name,
-            (PrinterBackend)printer.Backend,
-            modelName,
-            request.JobId,
-            request.StartPathKind,
-            diagnosis.ObservedState,
-            diagnosis.EpochStartedAtUtc,
-            diagnosis.ConfirmationId,
-            diagnosis.ConfirmationAcknowledgedAtUtc,
-            diagnosis.ConfirmationAge(utcNow)?.TotalSeconds,
-            diagnosis.ConfirmedAfterPrintJobId,
-            diagnosis.LatestTerminalJobId,
-            diagnosis.LatestTerminalEndedAtUtc);
-        return diagnosis.ReasonCode;
-    }
 
     private static bool IsJobAcknowledgementCandidateForPostPrint(
         PrinterStatusSnapshot snapshot,

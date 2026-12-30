@@ -3,8 +3,11 @@ using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.Printers;
 using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
+using Farm.Infrastructure.Tests.Services.Printers;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Farm.Infrastructure.Tests.Services.Queue;
 
@@ -214,6 +217,180 @@ public sealed class PrinterBedClearConfirmationDiagnosticsTests : IDisposable
             printerId,
             Snapshot(printerId, _now.AddMinutes(-25)),
             BedClearRejectionReasons.WrongSubject);
+    }
+
+    [Fact]
+    public async Task FutureConfirmation_IsDiagnosed()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid print = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(5), print);
+
+        await AssertRejectedAsync(
+            printerId,
+            Snapshot(printerId, _now.AddMinutes(-25)),
+            BedClearRejectionReasons.FutureConfirmation);
+    }
+
+    [Fact]
+    public async Task BindingDriftWithEpochReset_ReportsBindingDriftFirst()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid bound = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        _ = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-25));
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(-20), bound);
+
+        await AssertRejectedAsync(
+            printerId,
+            Snapshot(printerId, _now.AddMinutes(-5)),
+            BedClearRejectionReasons.TerminalBindingDrift);
+    }
+
+    [Fact]
+    public async Task OlderValidConfirmation_StillAuthorizes_WhenNewerOneIsInvalid()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid print = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(-20), print);
+        await SeedConfirmationAsync(printerId, "system:recovery", _now.AddMinutes(-10), print);
+
+        BedClearEvaluation? valid = await FindValidAsync(printerId, Snapshot(printerId, _now.AddMinutes(-25)));
+
+        valid.Should().NotBeNull();
+        valid!.AcknowledgedBySubject.Should().Be(Operator);
+    }
+
+    [Fact]
+    public async Task DiagnosingAValidConfirmation_IsUnclassified()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid print = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(-20), print);
+
+        BedClearConfirmationDiagnosis diagnosis = await PrinterBedClearConfirmation.DiagnoseRejectionAsync(
+            _db,
+            printerId,
+            Snapshot(printerId, _now.AddMinutes(-25)),
+            _now,
+            CancellationToken.None);
+
+        diagnosis.ReasonCode.Should().Be(BedClearRejectionReasons.Unclassified);
+    }
+
+    [Fact]
+    public async Task DiagnoseAndLog_LogsPrinterBackendModelAndConfirmationTimes()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid print = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(-20), print);
+        DateTime epoch = _now.AddMinutes(-5);
+        var jobId = Guid.NewGuid();
+        var logger = new CapturingLogger<PrinterBedClearConfirmationDiagnosticsTests>();
+
+        string reason = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+            _db,
+            logger,
+            printerId,
+            Snapshot(printerId, epoch),
+            _now,
+            BedClearConfirmationDiagnostics.DispatchClaimContext,
+            jobId,
+            "manual",
+            logOnlyOnChange: false,
+            CancellationToken.None);
+
+        reason.Should().Be(BedClearRejectionReasons.EpochReset);
+        CapturedLogEntry entry = logger.Entries.Single();
+        entry.Level.Should().Be(LogLevel.Information);
+        entry.Fields["BedClearRejectionReason"].Should().Be(BedClearRejectionReasons.EpochReset);
+        entry.Fields["PrinterId"].Should().Be(printerId);
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.PrusaLink);
+        entry.Fields["PrinterModel"].Should().Be("Diagnostics Model");
+        entry.Fields["JobId"].Should().Be(jobId);
+        entry.Fields["StartPathKind"].Should().Be("manual");
+        entry.Fields["DiagnosticContext"].Should().Be(BedClearConfirmationDiagnostics.DispatchClaimContext);
+        entry.Fields["EpochStartedAtUtc"].Should().Be(epoch);
+        entry.Fields["ConfirmationAcknowledgedAtUtc"].Should().Be(_now.AddMinutes(-20));
+        entry.Fields["ConfirmationAgeSeconds"].Should().Be(1200d);
+    }
+
+    [Fact]
+    public async Task DiagnoseAndLog_PolledPath_LogsOnlyWhenDiagnosisChanges()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        Guid print = await SeedTerminalPrintAsync(printerId, _now.AddMinutes(-30));
+        var logger = new CapturingLogger<PrinterBedClearConfirmationDiagnosticsTests>();
+
+        Task<string> DiagnoseAsync(DateTime epoch) => BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+            _db,
+            logger,
+            printerId,
+            Snapshot(printerId, epoch),
+            _now,
+            BedClearConfirmationDiagnostics.BedClearStatusContext,
+            jobId: null,
+            startPathKind: null,
+            logOnlyOnChange: true,
+            CancellationToken.None);
+
+        (await DiagnoseAsync(_now.AddMinutes(-25))).Should().Be(BedClearRejectionReasons.NoneRecorded);
+        (await DiagnoseAsync(_now.AddMinutes(-25))).Should().Be(BedClearRejectionReasons.NoneRecorded);
+        await SeedConfirmationAsync(printerId, Operator, _now.AddMinutes(-20), print);
+        (await DiagnoseAsync(_now.AddMinutes(-5))).Should().Be(BedClearRejectionReasons.EpochReset);
+        (await DiagnoseAsync(_now.AddMinutes(-5))).Should().Be(BedClearRejectionReasons.EpochReset);
+
+        logger.Entries.Select(entry => entry.Fields["BedClearRejectionReason"]).Should().Equal(
+            BedClearRejectionReasons.NoneRecorded,
+            BedClearRejectionReasons.EpochReset);
+    }
+
+    [Fact]
+    public async Task DiagnoseAndLog_DiagnosisFailure_ReturnsDiagnosisFailedWithoutThrowing()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        AppDbContext broken;
+        using (broken = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options))
+        {
+        }
+
+        var logger = new CapturingLogger<PrinterBedClearConfirmationDiagnosticsTests>();
+
+        string reason = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+            broken,
+            logger,
+            printerId,
+            Snapshot(printerId, _now.AddMinutes(-25)),
+            _now,
+            BedClearConfirmationDiagnostics.DispatchClaimContext,
+            Guid.NewGuid(),
+            "manual",
+            logOnlyOnChange: false,
+            CancellationToken.None);
+
+        reason.Should().Be(BedClearRejectionReasons.DiagnosisFailed);
+        logger.Entries.Single().Level.Should().Be(LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task DiagnoseAndLog_Cancelled_Rethrows()
+    {
+        Guid printerId = await SeedPrinterAsync();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        Func<Task> act = async () => await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+            _db,
+            NullLogger.Instance,
+            printerId,
+            Snapshot(printerId, _now.AddMinutes(-25)),
+            _now,
+            BedClearConfirmationDiagnostics.DispatchClaimContext,
+            Guid.NewGuid(),
+            "manual",
+            logOnlyOnChange: false,
+            cancelled.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     private async Task<BedClearConfirmationDiagnosis> AssertRejectedAsync(

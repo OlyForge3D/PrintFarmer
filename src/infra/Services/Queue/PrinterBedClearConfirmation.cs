@@ -184,8 +184,7 @@ public static class PrinterBedClearConfirmation
             .AsNoTracking()
             .Where(evaluation =>
                 evaluation.PrinterId == printerId &&
-                evaluation.ConfirmsPrinterBedClear &&
-                evaluation.AcknowledgedAtUtc <= utcNow)
+                evaluation.ConfirmsPrinterBedClear)
             .OrderByDescending(evaluation => evaluation.AcknowledgedAtUtc)
             .Select(evaluation => new
             {
@@ -214,6 +213,12 @@ public static class PrinterBedClearConfirmation
             ConfirmedAfterPrintJobId = confirmation.ConfirmedAfterPrintJobId,
         };
         DateTime acknowledgedAtUtc = confirmation.AcknowledgedAtUtc;
+
+        // A future acknowledgement (clock skew) is never valid and would otherwise be misreported.
+        if (acknowledgedAtUtc > utcNow)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.FutureConfirmation };
+        }
 
         if (latest is { } terminal && terminal.EndedAtUtc >= acknowledgedAtUtc)
         {
@@ -300,8 +305,14 @@ public static class BedClearRejectionReasons
     /// <summary>The confirmation was not recorded by a human operator.</summary>
     public const string WrongSubject = "wrong_subject";
 
+    /// <summary>The most recent confirmation is acknowledged after the evaluation time.</summary>
+    public const string FutureConfirmation = "future_confirmation";
+
     /// <summary>No individual fence explains the rejection.</summary>
     public const string Unclassified = "unclassified";
+
+    /// <summary>Diagnosis itself failed; validity was decided independently.</summary>
+    public const string DiagnosisFailed = "diagnosis_failed";
 }
 
 /// <summary>Diagnostic detail explaining why a printer-level bed-clear confirmation was not applied.</summary>

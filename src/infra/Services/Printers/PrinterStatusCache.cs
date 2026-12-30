@@ -10,8 +10,11 @@ namespace Farm.Infrastructure.Services.Printers;
 /// <summary>Stable causes naming why a printer's telemetry state epoch restarted.</summary>
 public static class StateEpochResetCauses
 {
-    /// <summary>No earlier observation with an epoch exists, for example after API start.</summary>
+    /// <summary>No earlier observation exists, for example after API start.</summary>
     public const string NoSnapshot = "no_snapshot";
+
+    /// <summary>An earlier observation exists but carries no epoch.</summary>
+    public const string NoPreviousEpoch = "no_previous_epoch";
 
     /// <summary>The printer's online status changed.</summary>
     public const string OfflineFlap = "offline_flap";
@@ -186,16 +189,21 @@ public class PrinterStatusCache :
     // Camera discovery on printer connect (issue #3328). Optional for the same reason.
     private readonly Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? _cameraSyncTrigger;
 
+    // Bed-clear epoch reset diagnostics. Optional for the same reason.
+    private readonly IPrinterStateEpochResetSink? _epochResetSink;
+
     public PrinterStatusCache(
         ILogger<PrinterStatusCache> logger,
         IDiagnosticChannelService diagnostics,
         IAttentionBroadcaster? attentionBroadcaster = null,
-        Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null)
+        Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
+        IPrinterStateEpochResetSink? epochResetSink = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _attentionBroadcaster = attentionBroadcaster;
         _cameraSyncTrigger = cameraSyncTrigger;
+        _epochResetSink = epochResetSink;
     }
 
     public PrinterStatusDto? GetStatus(Guid printerId)
@@ -447,9 +455,14 @@ public class PrinterStatusCache :
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
-        if (previous?.StateEpochStartedAtUtc is not DateTime previousEpoch)
+        if (previous is null)
         {
             return (observedAtUtc, StateEpochResetCauses.NoSnapshot);
+        }
+
+        if (previous.StateEpochStartedAtUtc is not DateTime previousEpoch)
+        {
+            return (observedAtUtc, StateEpochResetCauses.NoPreviousEpoch);
         }
 
         string? cause = previous.Status.IsOnline != normalized.IsOnline
@@ -478,10 +491,11 @@ public class PrinterStatusCache :
              PrinterBedClearConfirmation.IsCompleteState(previous?.Status.State)))
         {
             // Diagnostics for post-print bed-clear confirmations, which are fenced by this epoch.
-            _logger.LogInformation(
-                "PrinterStateEpochReset {StateEpochResetCause} for printer {PrinterId}: online {PreviousOnline} -> {NewOnline}, state '{PreviousState}' -> '{NewState}', raw '{PreviousRawState}' -> '{NewRawState}', file '{PreviousFileName}' -> '{NewFileName}', gap {ObservationGapSeconds}s, previous epoch {PreviousEpochStartedAtUtc:O}",
-                cause,
+            // The sink only enqueues (non-blocking), so publishing under the cache lock is safe.
+            var reset = new PrinterStateEpochResetEvent(
                 printerId,
+                cause,
+                observedAtUtc,
                 previous?.Status.IsOnline,
                 normalized.IsOnline,
                 previous?.Status.State,
@@ -492,6 +506,17 @@ public class PrinterStatusCache :
                 normalized.FileName,
                 previous is null ? null : (observedAtUtc - previous.UpdatedAtUtc).TotalSeconds,
                 previous?.StateEpochStartedAtUtc);
+            if (_epochResetSink is not null)
+            {
+                _epochResetSink.Publish(reset);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "PrinterStateEpochReset {StateEpochResetCause} for printer {PrinterId}",
+                    cause,
+                    printerId);
+            }
         }
 
         return epochStartedAtUtc;

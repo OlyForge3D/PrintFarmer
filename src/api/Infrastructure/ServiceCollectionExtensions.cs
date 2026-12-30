@@ -655,6 +655,11 @@ public static class ServiceCollectionExtensions
         _ = services.AddScoped<Farm.Infrastructure.Services.Printers.ManagedSpoolProviderHelper>();
 
         // Register the printer status cache (singleton in Infrastructure - shared across all layers)
+        _ = services.AddSingleton<Farm.Infrastructure.Services.Printers.PrinterStateEpochResetLogger>();
+        _ = services.AddSingleton<Farm.Infrastructure.Services.Printers.IPrinterStateEpochResetSink>(
+            sp => sp.GetRequiredService<Farm.Infrastructure.Services.Printers.PrinterStateEpochResetLogger>());
+        _ = services.AddHostedService(
+            sp => sp.GetRequiredService<Farm.Infrastructure.Services.Printers.PrinterStateEpochResetLogger>());
         _ = services.AddSingleton<Farm.Infrastructure.Services.Printers.PrinterStatusCache>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Printers.PrinterMonitoringService>();
         _ = services.AddScoped<Farm.Infrastructure.Services.Printers.IPrinterMonitoringReader>(

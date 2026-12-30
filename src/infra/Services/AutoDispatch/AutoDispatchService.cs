@@ -1369,13 +1369,34 @@ public class AutoDispatchService(
         return ToBedClearStatus(printerId, confirmation, dispatchInitiated: false);
     }
 
-    private Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
+    private async Task<BedClearEvaluation?> FindCurrentBedClearAsync(Guid printerId, CancellationToken ct)
     {
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
-        return IsFreshCompleteSnapshot(snapshot, now)
-            ? PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct)
-            : Task.FromResult<BedClearEvaluation?>(null);
+        if (!IsFreshCompleteSnapshot(snapshot, now))
+        {
+            return null;
+        }
+
+        BedClearEvaluation? confirmation =
+            await PrinterBedClearConfirmation.FindValidAsync(db, printerId, snapshot, now, ct);
+        if (confirmation is null)
+        {
+            // Polled path: logged only when the printer's diagnosis changes.
+            _ = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+                db,
+                logger,
+                printerId,
+                snapshot,
+                now,
+                BedClearConfirmationDiagnostics.BedClearStatusContext,
+                jobId: null,
+                startPathKind: null,
+                logOnlyOnChange: true,
+                ct);
+        }
+
+        return confirmation;
     }
 
     private static bool IsFreshCompleteSnapshot(PrinterStatusSnapshot? snapshot, DateTime utcNow)
