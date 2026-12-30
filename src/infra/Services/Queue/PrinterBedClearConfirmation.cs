@@ -143,4 +143,187 @@ public static class PrinterBedClearConfirmation
             IsOperatorSubject(evaluation.AcknowledgedBySubject) &&
             (latest is null || evaluation.AcknowledgedAtUtc > latest.Value.EndedAtUtc));
     }
+
+    /// <summary>
+    /// Diagnostics only: names the fence that keeps the printer's most recent bed-clear
+    /// confirmation from authorizing dispatch. Never changes validity; call it only after
+    /// <see cref="FindValidAsync"/> returned <see langword="null"/>.
+    /// </summary>
+    public static async Task<BedClearConfirmationDiagnosis> DiagnoseRejectionAsync(
+        AppDbContext db,
+        Guid printerId,
+        PrinterStatusSnapshot? snapshot,
+        DateTime utcNow,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        string? observedState = snapshot?.Status.State;
+        DateTime? epochStartedAtUtc = snapshot?.StateEpochStartedAtUtc;
+        if (snapshot is null)
+        {
+            return new BedClearConfirmationDiagnosis(BedClearRejectionReasons.NoSnapshot, observedState, epochStartedAtUtc);
+        }
+
+        if (!snapshot.Status.IsOnline)
+        {
+            return new BedClearConfirmationDiagnosis(BedClearRejectionReasons.PrinterOffline, observedState, epochStartedAtUtc);
+        }
+
+        if (!IsCompleteState(snapshot.Status.State))
+        {
+            return new BedClearConfirmationDiagnosis(BedClearRejectionReasons.NotComplete, observedState, epochStartedAtUtc);
+        }
+
+        if (epochStartedAtUtc is not DateTime epochStart || epochStart > utcNow)
+        {
+            return new BedClearConfirmationDiagnosis(BedClearRejectionReasons.NoEpoch, observedState, epochStartedAtUtc);
+        }
+
+        (Guid JobId, DateTime EndedAtUtc)? latest = await FindLatestTerminalPrintAsync(db, printerId, ct);
+        var confirmation = await db.BedClearEvaluations
+            .AsNoTracking()
+            .Where(evaluation =>
+                evaluation.PrinterId == printerId &&
+                evaluation.ConfirmsPrinterBedClear &&
+                evaluation.AcknowledgedAtUtc <= utcNow)
+            .OrderByDescending(evaluation => evaluation.AcknowledgedAtUtc)
+            .Select(evaluation => new
+            {
+                evaluation.Id,
+                evaluation.AcknowledgedAtUtc,
+                evaluation.AcknowledgedBySubject,
+                evaluation.ConfirmedAfterPrintJobId,
+            })
+            .FirstOrDefaultAsync(ct);
+
+        var diagnosis = new BedClearConfirmationDiagnosis(
+            BedClearRejectionReasons.NoneRecorded,
+            observedState,
+            epochStartedAtUtc,
+            LatestTerminalJobId: latest?.JobId,
+            LatestTerminalEndedAtUtc: latest?.EndedAtUtc);
+        if (confirmation is null)
+        {
+            return diagnosis;
+        }
+
+        diagnosis = diagnosis with
+        {
+            ConfirmationId = confirmation.Id,
+            ConfirmationAcknowledgedAtUtc = confirmation.AcknowledgedAtUtc,
+            ConfirmedAfterPrintJobId = confirmation.ConfirmedAfterPrintJobId,
+        };
+        DateTime acknowledgedAtUtc = confirmation.AcknowledgedAtUtc;
+
+        if (latest is { } terminal && terminal.EndedAtUtc >= acknowledgedAtUtc)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.NewerTerminalPrint };
+        }
+
+        if (confirmation.ConfirmedAfterPrintJobId != latest?.JobId)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.TerminalBindingDrift };
+        }
+
+        if (acknowledgedAtUtc < epochStart)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.EpochReset };
+        }
+
+        bool recoveredAfter = await db.DispatchRecoveryJournalEntries
+            .AsNoTracking()
+            .AnyAsync(
+                entry =>
+                    entry.PrinterId == printerId &&
+                    entry.Transition == DispatchRecoveryService.TransitionAccepted &&
+                    entry.ServerRecordedAtUtc >= acknowledgedAtUtc,
+                ct);
+        if (recoveredAfter)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.Recovery };
+        }
+
+        bool invalidatedAfter = await db.PrinterDispatchStates
+            .AsNoTracking()
+            .AnyAsync(
+                state =>
+                    state.PrinterId == printerId &&
+                    state.LastBedClearInvalidationAtUtc >= acknowledgedAtUtc,
+                ct);
+        if (invalidatedAfter)
+        {
+            return diagnosis with { ReasonCode = BedClearRejectionReasons.Invalidated };
+        }
+
+        return diagnosis with
+        {
+            ReasonCode = IsOperatorSubject(confirmation.AcknowledgedBySubject)
+                ? BedClearRejectionReasons.Unclassified
+                : BedClearRejectionReasons.WrongSubject,
+        };
+    }
+}
+
+/// <summary>Stable reason codes naming why a printer-level bed-clear confirmation was not applied.</summary>
+public static class BedClearRejectionReasons
+{
+    /// <summary>No telemetry snapshot exists for the printer.</summary>
+    public const string NoSnapshot = "no_snapshot";
+
+    /// <summary>Telemetry reports the printer offline.</summary>
+    public const string PrinterOffline = "printer_offline";
+
+    /// <summary>Telemetry is not in the <c>Complete</c> state, so the confirmation is never consulted.</summary>
+    public const string NotComplete = "not_complete";
+
+    /// <summary>The snapshot carries no usable state epoch.</summary>
+    public const string NoEpoch = "no_epoch";
+
+    /// <summary>No printer-level confirmation has been recorded.</summary>
+    public const string NoneRecorded = "none_recorded";
+
+    /// <summary>A terminal print ended at or after the confirmation, so a new confirmation is required.</summary>
+    public const string NewerTerminalPrint = "newer_terminal_print";
+
+    /// <summary>The confirmation names a print other than the latest terminal print, without a newer print ending.</summary>
+    public const string TerminalBindingDrift = "terminal_binding_drift";
+
+    /// <summary>The confirmation predates the current telemetry state epoch.</summary>
+    public const string EpochReset = "epoch_reset";
+
+    /// <summary>An accepted dispatch recovery was recorded at or after the confirmation.</summary>
+    public const string Recovery = "recovery";
+
+    /// <summary>The printer's bed-clear state was invalidated at or after the confirmation.</summary>
+    public const string Invalidated = "invalidated";
+
+    /// <summary>The confirmation was not recorded by a human operator.</summary>
+    public const string WrongSubject = "wrong_subject";
+
+    /// <summary>No individual fence explains the rejection.</summary>
+    public const string Unclassified = "unclassified";
+}
+
+/// <summary>Diagnostic detail explaining why a printer-level bed-clear confirmation was not applied.</summary>
+/// <param name="ReasonCode">One of <see cref="BedClearRejectionReasons"/>.</param>
+/// <param name="ObservedState">Telemetry state at evaluation.</param>
+/// <param name="EpochStartedAtUtc">Current telemetry state epoch start.</param>
+/// <param name="ConfirmationId">Most recent printer-level confirmation, when one exists.</param>
+/// <param name="ConfirmationAcknowledgedAtUtc">When that confirmation was acknowledged.</param>
+/// <param name="ConfirmedAfterPrintJobId">Terminal print that confirmation was bound to.</param>
+/// <param name="LatestTerminalJobId">Printer's current latest terminal print.</param>
+/// <param name="LatestTerminalEndedAtUtc">End time used to order that print.</param>
+public sealed record BedClearConfirmationDiagnosis(
+    string ReasonCode,
+    string? ObservedState,
+    DateTime? EpochStartedAtUtc,
+    Guid? ConfirmationId = null,
+    DateTime? ConfirmationAcknowledgedAtUtc = null,
+    Guid? ConfirmedAfterPrintJobId = null,
+    Guid? LatestTerminalJobId = null,
+    DateTime? LatestTerminalEndedAtUtc = null)
+{
+    /// <summary>Age of the confirmation at <paramref name="utcNow"/>, or <see langword="null"/>.</summary>
+    public TimeSpan? ConfirmationAge(DateTime utcNow) =>
+        ConfirmationAcknowledgedAtUtc is DateTime acknowledgedAtUtc ? utcNow - acknowledgedAtUtc : null;
 }

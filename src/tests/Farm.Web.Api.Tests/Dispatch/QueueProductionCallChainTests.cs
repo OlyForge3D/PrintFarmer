@@ -12569,6 +12569,13 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
         result.Success.Should().BeFalse();
         result.ErrorCode.Should().Be("printer_busy_telemetry");
+        await using AppDbContext verify = CreateContext();
+        QueueOperationAudit denial = await verify.QueueOperationAudits
+            .SingleAsync(audit => audit.PrintJobId == fixture.JobId && audit.Outcome == QueueAuditOutcomes.Denied);
+        denial.ReasonCode.Should().Be("printer_busy_telemetry", "the denial code clients rely on is unchanged");
+        using System.Text.Json.JsonDocument detail = System.Text.Json.JsonDocument.Parse(denial.DetailJson!);
+        detail.RootElement.GetProperty("bedClearRejectionReason").GetString()
+            .Should().Be(BedClearRejectionReasons.EpochReset);
     }
 
     [Fact]
@@ -12852,6 +12859,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         QueueOperationAudit denial = await verify.QueueOperationAudits
             .SingleAsync(audit => audit.PrintJobId == fixture.JobId && audit.Outcome == QueueAuditOutcomes.Denied);
         denial.ReasonCode.Should().Be("printer_busy_telemetry");
+        using (System.Text.Json.JsonDocument detail = System.Text.Json.JsonDocument.Parse(denial.DetailJson!))
+        {
+            detail.RootElement.GetProperty("bedClearRejectionReason").GetString()
+                .Should().NotBeNullOrEmpty("a post-print busy denial records why the printer-level confirmation was not used");
+        }
+
         PrinterDispatchState dispatchState = await verify.PrinterDispatchStates
             .SingleAsync(state => state.PrinterId == fixture.PrinterId);
         dispatchState.AcknowledgedJobId.Should().Be(
