@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import notify
 
 @MainActor
 final class OperatorShellUITests: QueueUITestBase {
@@ -363,6 +364,15 @@ final class OperatorShellUITests: QueueUITestBase {
         XCTAssertTrue(card.waitForExistence(timeout: 8))
         XCTAssertTrue(card.label.contains("47% complete, Loading ETA,"), card.label)
         XCTAssertFalse(card.label.contains("ETA unavailable"), card.label)
+
+        // The held status answers with 1,320 s left at the fixture clock (10:03 UTC).
+        notify_post("com.olyforge3d.printfarmer.uitesting.release-printer-status")
+        let reported = NSPredicate(
+            format: "label CONTAINS %@ AND NOT (label CONTAINS %@) AND NOT (label CONTAINS %@)",
+            "47% complete, 22m left · Done 10:03", "Loading ETA", "ETA unavailable"
+        )
+        let arrived = expectation(for: reported, evaluatedWith: card)
+        XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, card.label)
     }
 
     func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {
