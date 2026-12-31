@@ -739,6 +739,20 @@ public sealed class BedClearAcknowledgementService(
             throw;
         }
 
+        // Committed: log before any later step that observes cancellation can skip the line.
+        if (priorPrinterConfirmation is not null)
+        {
+            await BedClearConfirmationDiagnostics.LogRedundantPromptAsync(
+                _db,
+                _logger,
+                request.PrinterId,
+                request.JobId,
+                BedClearConfirmationDiagnostics.AcknowledgeContext,
+                priorPrinterConfirmation,
+                snapshot,
+                _timeProvider.GetUtcNow().UtcDateTime);
+        }
+
         // Shadow evidence must never participate in the dispatch-critical transaction.
         bool hasCamera = await BedClearCameraLinks.AnyOrAssumeLinkedAsync(
             _db,
@@ -779,19 +793,6 @@ public sealed class BedClearAcknowledgementService(
             "Job={JobId} Printer={PrinterId} Actor={Actor} Command={CommandId}",
             request.JobId, request.PrinterId, request.ActorSubject,
             startCommand.Id);
-
-        if (priorPrinterConfirmation is not null)
-        {
-            await BedClearConfirmationDiagnostics.LogRedundantPromptAsync(
-                _db,
-                _logger,
-                request.PrinterId,
-                request.JobId,
-                BedClearConfirmationDiagnostics.AcknowledgeContext,
-                priorPrinterConfirmation,
-                snapshot,
-                _timeProvider.GetUtcNow().UtcDateTime);
-        }
 
         return new AcknowledgeBedClearResult(
             BedClearAckOutcome.Accepted,
