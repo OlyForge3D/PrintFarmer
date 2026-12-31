@@ -406,6 +406,21 @@ public sealed class PrinterBedClearConfirmationDiagnosticsTests : IDisposable
             _now,
             CancellationToken.None);
         diagnosis.ReasonCode.Should().Be(expectedReason);
+
+        var logger = new CapturingLogger<PrinterBedClearConfirmationDiagnosticsTests>();
+        string logged = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+            _db,
+            logger,
+            printerId,
+            snapshot,
+            _now,
+            BedClearConfirmationDiagnostics.DispatchClaimContext,
+            Guid.NewGuid(),
+            "manual",
+            logOnlyOnChange: false,
+            CancellationToken.None);
+        logged.Should().Be(expectedReason);
+        logger.Entries.Single().Fields["BedClearRejectionReason"].Should().Be(expectedReason);
         return diagnosis;
     }
 

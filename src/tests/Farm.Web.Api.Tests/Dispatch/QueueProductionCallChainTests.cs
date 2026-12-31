@@ -12562,8 +12562,12 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         Guid previousPrint = await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-30));
         await SeedBedClearEvaluationAsync(seed, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-20), previousPrint);
 
+        var logger = new BedClearClaimLogger();
         await using AppDbContext ctx = CreateContext();
-        DispatchClaimResult result = await CreateClaim(ctx, CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)))
+        DispatchClaimResult result = await CreateClaim(
+                ctx,
+                CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)),
+                logger: logger)
             .AcquireClaimAsync(new DispatchClaimRequest(
                 fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
 
@@ -12576,6 +12580,41 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         using System.Text.Json.JsonDocument detail = System.Text.Json.JsonDocument.Parse(denial.DetailJson!);
         detail.RootElement.GetProperty("bedClearRejectionReason").GetString()
             .Should().Be(BedClearRejectionReasons.EpochReset);
+        IReadOnlyDictionary<string, object?> fields = logger.Rejections.Single();
+        fields["BedClearRejectionReason"].Should().Be(BedClearRejectionReasons.EpochReset);
+        fields["PrinterId"].Should().Be(fixture.PrinterId);
+        fields["JobId"].Should().Be(fixture.JobId);
+        fields["DiagnosticContext"].Should().Be(BedClearConfirmationDiagnostics.DispatchClaimContext);
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task CompleteTelemetry_DiagnosisFailure_KeepsBusyDenialAndAuditsFailure()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        Guid previousPrint = await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-30));
+        await SeedBedClearEvaluationAsync(seed, fixture, "operator-1", DateTime.UtcNow.AddMinutes(-20), previousPrint);
+        var logger = new BedClearClaimLogger { ThrowOnRejection = true };
+
+        await using AppDbContext ctx = CreateContext();
+        DispatchClaimResult result = await CreateClaim(
+                ctx,
+                CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-5)),
+                logger: logger)
+            .AcquireClaimAsync(new DispatchClaimRequest(
+                fixture.JobId, fixture.PrinterId, "operator-1", "Manual", null, null, null));
+
+        result.Success.Should().BeFalse();
+        result.ErrorCode.Should().Be("printer_busy_telemetry", "a diagnostics failure never changes the claim outcome");
+        logger.DiagnosisFailures.Should().Be(1);
+        await using AppDbContext verify = CreateContext();
+        QueueOperationAudit denial = await verify.QueueOperationAudits
+            .SingleAsync(audit => audit.PrintJobId == fixture.JobId && audit.Outcome == QueueAuditOutcomes.Denied);
+        denial.ReasonCode.Should().Be("printer_busy_telemetry");
+        using System.Text.Json.JsonDocument detail = System.Text.Json.JsonDocument.Parse(denial.DetailJson!);
+        detail.RootElement.GetProperty("bedClearRejectionReason").GetString()
+            .Should().Be(BedClearRejectionReasons.DiagnosisFailed);
     }
 
     [Fact]
@@ -18264,16 +18303,63 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         AppDbContext db,
         IPrinterStatusSnapshotReader reader,
         IPrinterTelemetryFreshnessPolicy? telemetryFreshnessPolicy = null,
-        TimeProvider? timeProvider = null) =>
+        TimeProvider? timeProvider = null,
+        ILogger<DispatchClaimService>? logger = null) =>
         new(
             db,
             reader,
             new DbOutboxSequenceAllocator(),
-            NullLogger<DispatchClaimService>.Instance,
+            logger ?? NullLogger<DispatchClaimService>.Instance,
             telemetryFreshnessPolicy ??
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier(),
             timeProvider: timeProvider);
+
+    /// <summary>Captures bed-clear rejection logs; can fail them to simulate a diagnosis failure.</summary>
+    private sealed class BedClearClaimLogger : ILogger<DispatchClaimService>
+    {
+        private readonly List<IReadOnlyDictionary<string, object?>> _rejections = [];
+
+        public bool ThrowOnRejection { get; init; }
+
+        public int DiagnosisFailures { get; private set; }
+
+        public IReadOnlyList<IReadOnlyDictionary<string, object?>> Rejections => _rejections;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            string message = formatter(state, exception);
+            if (message.StartsWith("BedClearConfirmationDiagnosisFailed", StringComparison.Ordinal))
+            {
+                DiagnosisFailures++;
+                return;
+            }
+
+            if (!message.StartsWith("BedClearConfirmationRejected", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (ThrowOnRejection)
+            {
+                throw new InvalidOperationException("Simulated diagnostics failure.");
+            }
+
+            _rejections.Add(state is IEnumerable<KeyValuePair<string, object?>> values
+                ? values.ToDictionary(pair => pair.Key, pair => pair.Value)
+                : new Dictionary<string, object?>());
+        }
+    }
 
     private static JobQueueService CreateQueueService(AppDbContext db) =>
         new(

@@ -37,11 +37,12 @@ public interface IPrinterStateEpochResetSink
 
 /// <summary>
 /// Diagnostics only: logs post-print state-epoch resets with printer backend and model, off the
-/// telemetry path. Rate-limited per printer and cause; the queue is bounded and drops the oldest.
+/// telemetry path. Repeats of an identical transition (printer, cause, online and state before
+/// and after) are rate-limited; the queue is bounded and drops the oldest.
 /// </summary>
 public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterStateEpochResetSink
 {
-    /// <summary>Minimum interval between logs for one printer and cause.</summary>
+    /// <summary>Minimum interval between logs of one identical transition.</summary>
     public static readonly TimeSpan RateLimitWindow = TimeSpan.FromMinutes(5);
 
     private static readonly TimeSpan MetadataCacheLifetime = TimeSpan.FromMinutes(5);
@@ -54,7 +55,7 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
         });
 
     private readonly Lock _rateLock = new();
-    private readonly Dictionary<(Guid PrinterId, string Cause), (DateTime LoggedAtUtc, int Suppressed)> _rate = new();
+    private readonly Dictionary<ResetRateKey, (DateTime LoggedAtUtc, int Suppressed)> _rate = new();
     private readonly Dictionary<Guid, (string? Name, PrinterBackend? Backend, string? Model, DateTime LoadedAtUtc)> _metadata = new();
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<PrinterStateEpochResetLogger> _logger;
@@ -78,7 +79,15 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
         int suppressed;
         lock (_rateLock)
         {
-            (Guid, string) key = (reset.PrinterId, reset.Cause);
+            // Keyed on the whole transition so a distinct reset (for example leaving Complete just
+            // after entering it) is never hidden behind an earlier reset with the same cause.
+            var key = new ResetRateKey(
+                reset.PrinterId,
+                reset.Cause,
+                reset.PreviousOnline,
+                reset.NewOnline,
+                reset.PreviousState?.Trim().ToUpperInvariant(),
+                reset.NewState?.Trim().ToUpperInvariant());
             if (_rate.TryGetValue(key, out var entry) && utcNow - entry.LoggedAtUtc < RateLimitWindow)
             {
                 _rate[key] = (entry.LoggedAtUtc, entry.Suppressed + 1);
@@ -194,4 +203,12 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
             return (null, null, null);
         }
     }
+
+    private readonly record struct ResetRateKey(
+        Guid PrinterId,
+        string Cause,
+        bool? PreviousOnline,
+        bool NewOnline,
+        string? PreviousState,
+        string? NewState);
 }

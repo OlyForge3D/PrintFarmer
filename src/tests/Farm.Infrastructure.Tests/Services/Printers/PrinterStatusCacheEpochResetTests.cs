@@ -170,6 +170,34 @@ public sealed class PrinterStatusCacheEpochResetTests
     }
 
     [Fact]
+    public void ResetLogger_LeavingCompleteRightAfterEnteringIt_IsNotSuppressed()
+    {
+        var time = new ManualTimeProvider(PreviousObservedAtUtc);
+        using var resetLogger = new PrinterStateEpochResetLogger(
+            new Mock<IServiceScopeFactory>().Object,
+            NullLogger<PrinterStateEpochResetLogger>.Instance,
+            time);
+        PrinterStatusCache cache = CreateCache(resetLogger);
+        var printerId = Guid.NewGuid();
+
+        cache.UpdateStatus(new PrinterStatusDto(printerId, true, "Printing", JobName: "part.gcode"));
+        cache.UpdateStatus(new PrinterStatusDto(printerId, true, "Complete", JobName: "part.gcode"));
+        cache.UpdateStatus(new PrinterStatusDto(printerId, true, "Idle", JobName: "part.gcode"));
+        cache.UpdateStatus(new PrinterStatusDto(printerId, true, "Complete", JobName: "part.gcode"));
+
+        var drained = new List<PrinterStateEpochResetEvent>();
+        while (resetLogger.TryDequeue(out PrinterStateEpochResetEvent reset, out _))
+        {
+            drained.Add(reset);
+        }
+
+        drained.Select(reset => (reset.Cause, reset.PreviousState, reset.NewState)).Should().Equal(
+            (StateEpochResetCauses.StateTextChange, "Printing", "Complete"),
+            (StateEpochResetCauses.StateTextChange, "Complete", "Idle"),
+            (StateEpochResetCauses.StateTextChange, "Idle", "Complete"));
+    }
+
+    [Fact]
     public async Task ResetLogger_LogsCauseWithPrinterBackendAndModel()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");
