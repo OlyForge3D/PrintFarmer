@@ -37,8 +37,8 @@ public interface IPrinterStateEpochResetSink
 
 /// <summary>
 /// Diagnostics only: logs post-print state-epoch resets with printer backend and model, off the
-/// telemetry path. Repeats of an identical transition (printer, cause, online and state before
-/// and after) are rate-limited; the queue is bounded and drops the oldest.
+/// telemetry path. Repeats of an identical transition (printer, cause, online, state and file
+/// before and after) are rate-limited; the queue is bounded and drops the oldest.
 /// </summary>
 public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterStateEpochResetSink
 {
@@ -46,6 +46,8 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
     public static readonly TimeSpan RateLimitWindow = TimeSpan.FromMinutes(5);
 
     private static readonly TimeSpan MetadataCacheLifetime = TimeSpan.FromMinutes(5);
+
+    private const int MaxRateEntries = 1024;
 
     private readonly Channel<(PrinterStateEpochResetEvent Reset, int Suppressed)> _queue =
         Channel.CreateBounded<(PrinterStateEpochResetEvent, int)>(new BoundedChannelOptions(256)
@@ -80,14 +82,17 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
         lock (_rateLock)
         {
             // Keyed on the whole transition so a distinct reset (for example leaving Complete just
-            // after entering it) is never hidden behind an earlier reset with the same cause.
+            // after entering it, or a different file) is never hidden behind an earlier reset with
+            // the same cause.
             var key = new ResetRateKey(
                 reset.PrinterId,
                 reset.Cause,
                 reset.PreviousOnline,
                 reset.NewOnline,
                 reset.PreviousState?.Trim().ToUpperInvariant(),
-                reset.NewState?.Trim().ToUpperInvariant());
+                reset.NewState?.Trim().ToUpperInvariant(),
+                reset.PreviousFileName,
+                reset.NewFileName);
             if (_rate.TryGetValue(key, out var entry) && utcNow - entry.LoggedAtUtc < RateLimitWindow)
             {
                 _rate[key] = (entry.LoggedAtUtc, entry.Suppressed + 1);
@@ -95,6 +100,18 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
             }
 
             suppressed = entry.Suppressed;
+            if (_rate.Count >= MaxRateEntries)
+            {
+                // File names make keys per print; drop expired windows to stay bounded.
+                foreach (ResetRateKey expired in _rate
+                    .Where(pair => utcNow - pair.Value.LoggedAtUtc >= RateLimitWindow)
+                    .Select(pair => pair.Key)
+                    .ToList())
+                {
+                    _ = _rate.Remove(expired);
+                }
+            }
+
             _rate[key] = (utcNow, 0);
         }
 
@@ -210,5 +227,7 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
         bool? PreviousOnline,
         bool NewOnline,
         string? PreviousState,
-        string? NewState);
+        string? NewState,
+        string? PreviousFileName,
+        string? NewFileName);
 }

@@ -170,6 +170,29 @@ public sealed class PrinterStatusCacheEpochResetTests
     }
 
     [Fact]
+    public void ResetLogger_DistinctFileChanges_AreAllLogged_IdenticalRepeatIsSuppressed()
+    {
+        var time = new ManualTimeProvider(PreviousObservedAtUtc);
+        using var resetLogger = new PrinterStateEpochResetLogger(
+            new Mock<IServiceScopeFactory>().Object,
+            NullLogger<PrinterStateEpochResetLogger>.Instance,
+            time);
+        var printerId = Guid.NewGuid();
+
+        resetLogger.Publish(FileChange(printerId, "a.gcode", "b.gcode"));
+        resetLogger.Publish(FileChange(printerId, "b.gcode", "c.gcode"));
+        resetLogger.Publish(FileChange(printerId, "b.gcode", "c.gcode"));
+
+        var drained = new List<(string? From, string? To)>();
+        while (resetLogger.TryDequeue(out PrinterStateEpochResetEvent reset, out _))
+        {
+            drained.Add((reset.PreviousFileName, reset.NewFileName));
+        }
+
+        drained.Should().Equal(("a.gcode", "b.gcode"), ("b.gcode", "c.gcode"));
+    }
+
+    [Fact]
     public void ResetLogger_LeavingCompleteRightAfterEnteringIt_IsNotSuppressed()
     {
         var time = new ManualTimeProvider(PreviousObservedAtUtc);
@@ -243,6 +266,9 @@ public sealed class PrinterStatusCacheEpochResetTests
         fields["ObservationGapSeconds"].Should().Be(121d);
         fields["SuppressedResetCount"].Should().Be(3);
     }
+
+    private static PrinterStateEpochResetEvent FileChange(Guid printerId, string from, string to) =>
+        Reset(printerId, StateEpochResetCauses.FileNameChange) with { PreviousFileName = from, NewFileName = to };
 
     private static PrinterStateEpochResetEvent Reset(Guid printerId, string cause) =>
         new(
