@@ -170,6 +170,33 @@ public sealed class PrinterStatusCacheEpochResetTests
     }
 
     [Fact]
+    public void ResetLogger_ManyUniqueTransitionsWithinWindow_StayWithinHardCap()
+    {
+        var time = new ManualTimeProvider(PreviousObservedAtUtc);
+        using var resetLogger = new PrinterStateEpochResetLogger(
+            new Mock<IServiceScopeFactory>().Object,
+            NullLogger<PrinterStateEpochResetLogger>.Instance,
+            time);
+        var printerId = Guid.NewGuid();
+        int total = PrinterStateEpochResetLogger.MaxRateEntries + 100;
+
+        for (int index = 0; index < total; index++)
+        {
+            time.Now = PreviousObservedAtUtc.AddMilliseconds(index);
+            resetLogger.Publish(FileChange(printerId, $"{index}.gcode", $"{index + 1}.gcode"));
+        }
+
+        resetLogger.RateEntryCount.Should().Be(PrinterStateEpochResetLogger.MaxRateEntries);
+        PrinterStateEpochResetEvent? last = null;
+        while (resetLogger.TryDequeue(out PrinterStateEpochResetEvent reset, out _))
+        {
+            last = reset;
+        }
+
+        last!.NewFileName.Should().Be($"{total}.gcode", "new distinct transitions are still logged at the cap");
+    }
+
+    [Fact]
     public void ResetLogger_DistinctFileChanges_AreAllLogged_IdenticalRepeatIsSuppressed()
     {
         var time = new ManualTimeProvider(PreviousObservedAtUtc);

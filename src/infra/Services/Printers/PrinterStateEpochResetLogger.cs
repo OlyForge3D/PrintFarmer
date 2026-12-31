@@ -47,7 +47,7 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
 
     private static readonly TimeSpan MetadataCacheLifetime = TimeSpan.FromMinutes(5);
 
-    private const int MaxRateEntries = 1024;
+    internal const int MaxRateEntries = 1024;
 
     private readonly Channel<(PrinterStateEpochResetEvent Reset, int Suppressed)> _queue =
         Channel.CreateBounded<(PrinterStateEpochResetEvent, int)>(new BoundedChannelOptions(256)
@@ -110,6 +110,12 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
                 {
                     _ = _rate.Remove(expired);
                 }
+
+                if (_rate.Count >= MaxRateEntries)
+                {
+                    // Hard cap: evict the oldest window so a new transition is still logged.
+                    _ = _rate.Remove(_rate.MinBy(pair => pair.Value.LoggedAtUtc).Key);
+                }
             }
 
             _rate[key] = (utcNow, 0);
@@ -141,6 +147,18 @@ public sealed class PrinterStateEpochResetLogger : BackgroundService, IPrinterSt
             reset.PreviousEpochStartedAtUtc,
             reset.ObservedAtUtc,
             suppressed);
+    }
+
+    /// <summary>Number of tracked rate-limit windows; exposed for tests.</summary>
+    internal int RateEntryCount
+    {
+        get
+        {
+            lock (_rateLock)
+            {
+                return _rate.Count;
+            }
+        }
     }
 
     /// <summary>Returns the next queued reset, if any; exposed for tests.</summary>
