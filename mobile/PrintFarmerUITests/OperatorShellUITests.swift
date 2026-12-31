@@ -346,6 +346,8 @@ final class OperatorShellUITests: QueueUITestBase {
             XCTAssertGreaterThanOrEqual(row.minX, bar.minX, layout)
             XCTAssertLessThanOrEqual(row.maxX, bar.maxX, layout)
             XCTAssertGreaterThan(row.width, bar.width * 0.8, "The three tabs must span the bar: \(layout)")
+            // Landscape safe areas inset the bar, but it must never shrink to fit fixed-width tabs.
+            XCTAssertGreaterThan(bar.width, app.frame.width * 0.75, "The bar must span the window \(app.frame): \(layout)")
             try app.performAccessibilityAudit(for: .all) { issue in
                 !(issue.element?.identifier.hasPrefix("tab.") ?? false)
             }
