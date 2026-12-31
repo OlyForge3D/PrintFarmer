@@ -376,6 +376,8 @@ public sealed class BedClearAcknowledgementService(
         }
 
         DateTime? observedEpochStartedAtUtc = snapshot.StateEpochStartedAtUtc;
+        BedClearEvaluation? priorPrinterConfirmation =
+            await FindPriorPrinterConfirmationForDiagnosticsAsync(request, snapshot, ct);
 
         // =========================================================================
         // Shared filament gate — same rules as the claim. It never rejects a job (issue #3947),
@@ -778,6 +780,20 @@ public sealed class BedClearAcknowledgementService(
             request.JobId, request.PrinterId, request.ActorSubject,
             startCommand.Id);
 
+        if (priorPrinterConfirmation is not null)
+        {
+            await BedClearConfirmationDiagnostics.LogRedundantPromptAsync(
+                _db,
+                _logger,
+                request.PrinterId,
+                request.JobId,
+                BedClearConfirmationDiagnostics.AcknowledgeContext,
+                priorPrinterConfirmation,
+                snapshot,
+                _timeProvider.GetUtcNow().UtcDateTime,
+                ct);
+        }
+
         return new AcknowledgeBedClearResult(
             BedClearAckOutcome.Accepted,
             job.RowVersion,
@@ -786,6 +802,45 @@ public sealed class BedClearAcknowledgementService(
             commandRecord.Id,
             BedClearCommandCorrelation.HashIdempotencyKey(
                 commandRecord.IdempotencyKey));
+    }
+
+    /// <summary>
+    /// Diagnostics only: the printer-level confirmation that was already valid before this
+    /// per-job acknowledgement, which makes the per-job prompt redundant. Never throws except
+    /// for caller cancellation, and never affects the acknowledgement.
+    /// </summary>
+    private async Task<BedClearEvaluation?> FindPriorPrinterConfirmationForDiagnosticsAsync(
+        AcknowledgeBedClearRequest request,
+        PrinterStatusSnapshot snapshot,
+        CancellationToken ct)
+    {
+        if (!PrinterBedClearConfirmation.IsCompleteState(snapshot.Status.State))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await PrinterBedClearConfirmation.FindValidAsync(
+                _db,
+                request.PrinterId,
+                snapshot,
+                _timeProvider.GetUtcNow().UtcDateTime,
+                ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "BedClearRedundantPrompt check failed for printer {PrinterId} job {JobId}",
+                request.PrinterId,
+                request.JobId);
+            return null;
+        }
     }
 
     /// <inheritdoc />
