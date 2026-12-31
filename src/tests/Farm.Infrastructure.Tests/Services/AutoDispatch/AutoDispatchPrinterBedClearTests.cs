@@ -2,11 +2,14 @@
 using Farm.Infrastructure.Domain;
 using Farm.Infrastructure.Services.AutoDispatch;
 using Farm.Infrastructure.Services.Printers;
+using Farm.Infrastructure.Services.Queue;
 using Farm.Infrastructure.Services.Queue.Dispatch;
 using Farm.Infrastructure.Services.SignalR;
+using Farm.Infrastructure.Tests.Services.Printers;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -99,6 +102,27 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         SetSnapshot(printer.Id, online: true, state: "Complete", epochStartedAtUtc: DateTime.UtcNow.AddSeconds(1));
 
         (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Status_RejectedConfirmation_LogsReasonOncePerChange()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        var logger = new CapturingLogger<AutoDispatchService>();
+        AutoDispatchService service = CreateService(logger: logger);
+        await service.MarkPrinterBedClearAsync(printer.Id, Operator);
+        await Task.Delay(TimeSpan.FromMilliseconds(20));
+        SetSnapshot(printer.Id, online: true, state: "Complete", epochStartedAtUtc: DateTime.UtcNow);
+
+        (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().BeFalse();
+        (await service.GetPrinterBedClearStatusAsync(printer.Id)).Confirmed.Should().BeFalse();
+
+        CapturedLogEntry rejection = logger.Entries
+            .Single(entry => entry.Message.StartsWith("BedClearConfirmationRejected", StringComparison.Ordinal));
+        rejection.Fields["BedClearRejectionReason"].Should().Be(BedClearRejectionReasons.EpochReset);
+        rejection.Fields["PrinterId"].Should().Be(printer.Id);
+        rejection.Fields["DiagnosticContext"].Should().Be(BedClearConfirmationDiagnostics.BedClearStatusContext);
     }
 
     [Theory]
@@ -398,7 +422,9 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         return job;
     }
 
-    private AutoDispatchService CreateService(Mock<IClientProxy>? proxy = null)
+    private AutoDispatchService CreateService(
+        Mock<IClientProxy>? proxy = null,
+        ILogger<AutoDispatchService>? logger = null)
     {
         proxy ??= new Mock<IClientProxy>();
         proxy.Setup(value => value.SendCoreAsync(
@@ -413,7 +439,7 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         return new AutoDispatchService(
             _db,
             hub.Object,
-            NullLogger<AutoDispatchService>.Instance,
+            logger ?? NullLogger<AutoDispatchService>.Instance,
             statusReader: _status.Object);
     }
 

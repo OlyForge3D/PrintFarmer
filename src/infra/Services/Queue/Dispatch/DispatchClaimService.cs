@@ -218,13 +218,16 @@ public sealed class DispatchClaimService(
             request.PrinterId,
             telemetryFreshnessLimit);
         DispatchClaimResult? postPrintBusyGate = null;
-        if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
+        string? bedClearRejectionReason = null;
+        DateTime claimNowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        bool busyComplete = telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
+            PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State);
+        if (busyComplete &&
             await PrinterBedClearConfirmation.FindValidAsync(
                 _db,
                 request.PrinterId,
                 snapshot,
-                _timeProvider.GetUtcNow().UtcDateTime,
+                claimNowUtc,
                 ct) is BedClearEvaluation confirmation)
         {
             // A printer that reports "Complete" may still have the finished print on the bed. It
@@ -238,13 +241,32 @@ public sealed class DispatchClaimService(
                 confirmation.Id);
             telemetryGate = null;
         }
-        else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" } &&
-                 PrinterBedClearConfirmation.IsCompleteState(snapshot!.Status.State) &&
-                 IsJobAcknowledgementCandidateForPostPrint(
-                     snapshot,
-                     dispatchState,
-                     request,
-                     _timeProvider.GetUtcNow().UtcDateTime))
+        else if (busyComplete)
+        {
+            bedClearRejectionReason = await BedClearConfirmationDiagnostics.DiagnoseAndLogAsync(
+                _db,
+                _logger,
+                request.PrinterId,
+                snapshot,
+                claimNowUtc,
+                BedClearConfirmationDiagnostics.DispatchClaimContext,
+                request.JobId,
+                request.StartPathKind,
+                logOnlyOnChange: false,
+                ct);
+        }
+        else if (telemetryGate is { ErrorCode: "printer_busy_telemetry" })
+        {
+            bedClearRejectionReason = BedClearRejectionReasons.NotComplete;
+        }
+
+        if (busyComplete &&
+            telemetryGate is not null &&
+            IsJobAcknowledgementCandidateForPostPrint(
+                snapshot!,
+                dispatchState,
+                request,
+                claimNowUtc))
         {
             // Without a printer-level confirmation, a finished print is dispatchable only by
             // consuming this job's operator bed-clear acknowledgement, recorded within the current
@@ -258,7 +280,7 @@ public sealed class DispatchClaimService(
 
         if (telemetryGate is not null)
         {
-            await WriteDeniedAuditAsync(request, telemetryGate, job, dispatchState, ct);
+            await WriteDeniedAuditAsync(request, telemetryGate, job, dispatchState, ct, bedClearRejectionReason);
             return telemetryGate;
         }
 
@@ -289,7 +311,13 @@ public sealed class DispatchClaimService(
                     request.PrinterId,
                     request.JobId,
                     acknowledgementFailure.ErrorCode);
-                await WriteDeniedAuditAsync(request, postPrintBusyGate, job, dispatchState, ct);
+                await WriteDeniedAuditAsync(
+                    request,
+                    postPrintBusyGate,
+                    job,
+                    dispatchState,
+                    ct,
+                    bedClearRejectionReason);
                 return postPrintBusyGate;
             }
         }
@@ -341,7 +369,8 @@ public sealed class DispatchClaimService(
                     missingCommand,
                     job,
                     dispatchState,
-                    ct);
+                    ct,
+                    postPrintBusyGate is null ? null : bedClearRejectionReason);
                 return missingCommand;
             }
         }
@@ -1970,7 +1999,8 @@ public sealed class DispatchClaimService(
         DispatchClaimResult denial,
         PrintJob job,
         PrinterDispatchState dispatchState,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? bedClearRejectionReason = null)
     {
         JobBlockedReasonCode? blockedReason = job.JobKind == JobKind.FilamentCalibration
             ? DispatchSafetyGates.MapBlockedReason(denial.ErrorCode)
@@ -1985,6 +2015,10 @@ public sealed class DispatchClaimService(
             });
         }
 
+        string jobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard);
+        object auditDetail = bedClearRejectionReason is null
+            ? new { startPathKind = request.StartPathKind, jobKind }
+            : new { startPathKind = request.StartPathKind, jobKind, bedClearRejectionReason };
         _ = QueueAuditWriter.Add(
             _db,
             request.ActorSubject,
@@ -1998,11 +2032,7 @@ public sealed class DispatchClaimService(
             jobRowVersion: job.RowVersion,
             dispatchStateRowVersion: dispatchState.RowVersion,
             idempotencyKey: request.AcknowledgementIdempotencyKey,
-            detail: new
-            {
-                startPathKind = request.StartPathKind,
-                jobKind = job.JobKind?.ToString() ?? nameof(JobKind.Standard),
-            },
+            detail: auditDetail,
             timeProvider: _timeProvider);
 
         try

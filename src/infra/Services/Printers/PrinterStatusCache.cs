@@ -2,9 +2,35 @@
 using Farm.Infrastructure.Dtos.Attention;
 using Farm.Infrastructure.Services.Attention;
 using Farm.Infrastructure.Services.Diagnostics;
+using Farm.Infrastructure.Services.Queue;
 using Microsoft.Extensions.Logging;
 
 namespace Farm.Infrastructure.Services.Printers;
+
+/// <summary>Stable causes naming why a printer's telemetry state epoch restarted.</summary>
+public static class StateEpochResetCauses
+{
+    /// <summary>No earlier observation exists, for example after API start.</summary>
+    public const string NoSnapshot = "no_snapshot";
+
+    /// <summary>An earlier observation exists but carries no epoch.</summary>
+    public const string NoPreviousEpoch = "no_previous_epoch";
+
+    /// <summary>The printer's online status changed.</summary>
+    public const string OfflineFlap = "offline_flap";
+
+    /// <summary>The normalized state text changed.</summary>
+    public const string StateTextChange = "state_text_change";
+
+    /// <summary>The reported file name changed.</summary>
+    public const string FileNameChange = "file_name_change";
+
+    /// <summary>The observation is older than the previous one.</summary>
+    public const string OutOfOrder = "out_of_order";
+
+    /// <summary>The gap since the previous observation exceeded the freshness limit.</summary>
+    public const string PollGap = "poll_gap";
+}
 
 /// <summary>
 /// Shared interface for reading printer status cache.
@@ -163,16 +189,21 @@ public class PrinterStatusCache :
     // Camera discovery on printer connect (issue #3328). Optional for the same reason.
     private readonly Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? _cameraSyncTrigger;
 
+    // Bed-clear epoch reset diagnostics. Optional for the same reason.
+    private readonly IPrinterStateEpochResetSink? _epochResetSink;
+
     public PrinterStatusCache(
         ILogger<PrinterStatusCache> logger,
         IDiagnosticChannelService diagnostics,
         IAttentionBroadcaster? attentionBroadcaster = null,
-        Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null)
+        Farm.Infrastructure.Services.Cameras.IPrinterCameraSyncTrigger? cameraSyncTrigger = null,
+        IPrinterStateEpochResetSink? epochResetSink = null)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         _attentionBroadcaster = attentionBroadcaster;
         _cameraSyncTrigger = cameraSyncTrigger;
+        _epochResetSink = epochResetSink;
     }
 
     public PrinterStatusDto? GetStatus(Guid printerId)
@@ -249,7 +280,7 @@ public class PrinterStatusCache :
                 SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                 OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                 HasActivePrintAtDisconnect(status, existingSnapshot),
-                StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                NextStateEpoch(status.Id, normalized, existingSnapshot, observedAtUtc),
                 evidence.State,
                 evidence.ObservedAtUtc,
                 evidence.JobName,
@@ -296,7 +327,7 @@ public class PrinterStatusCache :
                     SensorsObservedAt(status, existingSnapshot, observedAtUtc),
                     OnlineObservationStartedAt(status, existingSnapshot, observedAtUtc),
                     HasActivePrintAtDisconnect(status, existingSnapshot),
-                    StateEpochStartedAt(normalized, existingSnapshot, observedAtUtc),
+                    NextStateEpoch(status.Id, normalized, existingSnapshot, observedAtUtc),
                     evidence.State,
                     evidence.ObservedAtUtc,
                     evidence.JobName,
@@ -416,24 +447,79 @@ public class PrinterStatusCache :
     /// prior observation exists, online status, state, or file changes, or when the gap since the
     /// previous observation exceeds <see cref="PrinterStatusFreshness.MaximumAge"/>, so evidence
     /// recorded before the reset (for example an operator bed-clear confirmation) cannot be
-    /// applied to a state that may have changed unobserved.
+    /// applied to a state that may have changed unobserved. Also returns the first condition
+    /// that reset it; the reset cause is diagnostics only and never changes the epoch value.
     /// </summary>
-    private static DateTime StateEpochStartedAt(
+    internal static (DateTime EpochStartedAtUtc, string? ResetCause) StateEpochTransition(
         PrinterStatusDto normalized,
         PrinterStatusCacheSnapshot? previous,
         DateTime observedAtUtc)
     {
-        if (previous?.StateEpochStartedAtUtc is not DateTime previousEpoch
-            || previous.Status.IsOnline != normalized.IsOnline
-            || !string.Equals(previous.Status.State?.Trim(), normalized.State?.Trim(), StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(previous.Status.FileName, normalized.FileName, StringComparison.Ordinal)
-            || observedAtUtc < previous.UpdatedAtUtc
-            || observedAtUtc - previous.UpdatedAtUtc > PrinterStatusFreshness.MaximumAge)
+        if (previous is null)
         {
-            return observedAtUtc;
+            return (observedAtUtc, StateEpochResetCauses.NoSnapshot);
         }
 
-        return previousEpoch;
+        if (previous.StateEpochStartedAtUtc is not DateTime previousEpoch)
+        {
+            return (observedAtUtc, StateEpochResetCauses.NoPreviousEpoch);
+        }
+
+        string? cause = previous.Status.IsOnline != normalized.IsOnline
+            ? StateEpochResetCauses.OfflineFlap
+            : !string.Equals(previous.Status.State?.Trim(), normalized.State?.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? StateEpochResetCauses.StateTextChange
+                : !string.Equals(previous.Status.FileName, normalized.FileName, StringComparison.Ordinal)
+                    ? StateEpochResetCauses.FileNameChange
+                    : observedAtUtc < previous.UpdatedAtUtc
+                        ? StateEpochResetCauses.OutOfOrder
+                        : observedAtUtc - previous.UpdatedAtUtc > PrinterStatusFreshness.MaximumAge
+                            ? StateEpochResetCauses.PollGap
+                            : null;
+        return cause is null ? (previousEpoch, null) : (observedAtUtc, cause);
+    }
+
+    private DateTime NextStateEpoch(
+        Guid printerId,
+        PrinterStatusDto normalized,
+        PrinterStatusCacheSnapshot? previous,
+        DateTime observedAtUtc)
+    {
+        (DateTime epochStartedAtUtc, string? cause) = StateEpochTransition(normalized, previous, observedAtUtc);
+        if (cause is not null &&
+            (PrinterBedClearConfirmation.IsCompleteState(normalized.State) ||
+             PrinterBedClearConfirmation.IsCompleteState(previous?.Status.State)))
+        {
+            // Diagnostics for post-print bed-clear confirmations, which are fenced by this epoch.
+            // The sink only enqueues (non-blocking), so publishing under the cache lock is safe.
+            var reset = new PrinterStateEpochResetEvent(
+                printerId,
+                cause,
+                observedAtUtc,
+                previous?.Status.IsOnline,
+                normalized.IsOnline,
+                previous?.Status.State,
+                normalized.State,
+                previous?.Status.RawActivityState,
+                normalized.RawActivityState,
+                previous?.Status.FileName,
+                normalized.FileName,
+                previous is null ? null : (observedAtUtc - previous.UpdatedAtUtc).TotalSeconds,
+                previous?.StateEpochStartedAtUtc);
+            if (_epochResetSink is not null)
+            {
+                _epochResetSink.Publish(reset);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "PrinterStateEpochReset {StateEpochResetCause} for printer {PrinterId}",
+                    cause,
+                    printerId);
+            }
+        }
+
+        return epochStartedAtUtc;
     }
 
     private static bool HasActivePrintAtDisconnect(PrinterStatusDto status, PrinterStatusCacheSnapshot? previous) =>
