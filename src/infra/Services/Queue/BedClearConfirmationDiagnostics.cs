@@ -119,7 +119,8 @@ public static class BedClearConfirmationDiagnostics
 
     /// <summary>
     /// Diagnostics only: logs one printer-level "Mark bed clear" request and its outcome
-    /// (<see cref="BedClearMarkOutcomes"/>). Never throws except for caller cancellation.
+    /// (<see cref="BedClearMarkOutcomes"/>). Never throws and ignores request cancellation, so
+    /// the line is written even after the caller has gone and never replaces the outcome.
     /// </summary>
     public static async Task LogMarkRequestAsync(
         AppDbContext db,
@@ -130,14 +131,13 @@ public static class BedClearConfirmationDiagnostics
         string? reason,
         PrinterStatusSnapshot? snapshot,
         DateTime utcNow,
-        BedClearEvaluation? confirmation,
-        CancellationToken ct)
+        BedClearEvaluation? confirmation)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(logger);
+        (string? name, PrinterBackend? backend, string? model) = await PrinterMetadataAsync(db, logger, printerId);
         try
         {
-            (string? name, PrinterBackend? backend, string? model) = await PrinterMetadataAsync(db, printerId, ct);
             DateTime? observedAtUtc = snapshot?.ObservedAtUtc ?? snapshot?.LastSeenAtUtc;
             logger.LogInformation(
                 "BedClearMarkRequest {BedClearMarkOutcome} {BedClearMarkReason} for printer {PrinterId} ({PrinterName}, backend {PrinterBackend}, model {PrinterModel}) by {ActorSubject}: online {Online}, state {ObservedState}, telemetry age {TelemetryAgeSeconds}s, epoch started {EpochStartedAtUtc:O}, confirmation {ConfirmationId} bound to job {ConfirmedAfterPrintJobId}",
@@ -155,10 +155,6 @@ public static class BedClearConfirmationDiagnostics
                 confirmation?.Id,
                 confirmation?.ConfirmedAfterPrintJobId);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "BedClearMarkRequest logging failed for printer {PrinterId}", printerId);
@@ -167,8 +163,8 @@ public static class BedClearConfirmationDiagnostics
 
     /// <summary>
     /// Diagnostics only: logs that an operator answered a per-job bed-clear prompt although a
-    /// valid printer-level confirmation already authorized the printer. Never throws except for
-    /// caller cancellation.
+    /// valid printer-level confirmation already authorized the printer. Best effort: never throws
+    /// and ignores request cancellation, so it cannot change an acknowledgement already committed.
     /// </summary>
     public static async Task LogRedundantPromptAsync(
         AppDbContext db,
@@ -178,17 +174,16 @@ public static class BedClearConfirmationDiagnostics
         string context,
         BedClearEvaluation existingConfirmation,
         PrinterStatusSnapshot? snapshot,
-        DateTime utcNow,
-        CancellationToken ct)
+        DateTime utcNow)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(existingConfirmation);
+        (string? name, PrinterBackend? backend, string? model) = await PrinterMetadataAsync(db, logger, printerId);
         try
         {
-            (string? name, PrinterBackend? backend, string? model) = await PrinterMetadataAsync(db, printerId, ct);
             logger.LogInformation(
-                "BedClearRedundantPrompt {BedClearPromptReason} for printer {PrinterId} ({PrinterName}, backend {PrinterBackend}, model {PrinterModel}) job {JobId} in {DiagnosticContext}: existing confirmation {ConfirmationId} acknowledged {ConfirmationAcknowledgedAtUtc:O} (age {ConfirmationAgeSeconds}s) bound to job {ConfirmedAfterPrintJobId}, state {ObservedState}, epoch started {EpochStartedAtUtc:O}",
+                "BedClearRedundantPrompt {BedClearPromptReason} for printer {PrinterId} ({PrinterName}, backend {PrinterBackend}, model {PrinterModel}) job {JobId} in {DiagnosticContext}: existing confirmation {ConfirmationId} from {ConfirmationSource} (job {ConfirmationPrintJobId}) by {ConfirmationActorSubject} acknowledged {ConfirmationAcknowledgedAtUtc:O} (age {ConfirmationAgeSeconds}s) bound to job {ConfirmedAfterPrintJobId}, state {ObservedState}, epoch started {EpochStartedAtUtc:O}",
                 RedundantPromptReason,
                 printerId,
                 name,
@@ -197,15 +192,14 @@ public static class BedClearConfirmationDiagnostics
                 jobId,
                 context,
                 existingConfirmation.Id,
+                existingConfirmation.PrintJobId is null ? MarkBedClearSource : JobAcknowledgementSource,
+                existingConfirmation.PrintJobId,
+                existingConfirmation.AcknowledgedBySubject,
                 existingConfirmation.AcknowledgedAtUtc,
                 (utcNow - existingConfirmation.AcknowledgedAtUtc).TotalSeconds,
                 existingConfirmation.ConfirmedAfterPrintJobId,
                 snapshot?.Status.State,
                 snapshot?.StateEpochStartedAtUtc);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception ex)
         {
@@ -219,22 +213,37 @@ public static class BedClearConfirmationDiagnostics
     /// <summary>Context for a per-job bed-clear acknowledgement request.</summary>
     public const string AcknowledgeContext = "acknowledge";
 
+    /// <summary>Source of a confirmation recorded by the printer-level "Mark bed clear" action.</summary>
+    public const string MarkBedClearSource = "mark_bed_clear";
+
+    /// <summary>Source of a confirmation recorded by an earlier per-job acknowledgement.</summary>
+    public const string JobAcknowledgementSource = "job_acknowledgement";
+
     private static async Task<(string? Name, PrinterBackend? Backend, string? Model)> PrinterMetadataAsync(
         AppDbContext db,
-        Guid printerId,
-        CancellationToken ct)
+        ILogger logger,
+        Guid printerId)
     {
-        var printer = await db.Printers
-            .AsNoTracking()
-            .Where(candidate => candidate.Id == printerId)
-            .Select(candidate => new
-            {
-                candidate.Name,
-                candidate.Backend,
-                ModelName = candidate.Model != null ? candidate.Model.Name : null,
-            })
-            .FirstOrDefaultAsync(ct);
-        return printer is null ? (null, null, null) : (printer.Name, (PrinterBackend)printer.Backend, printer.ModelName);
+        try
+        {
+            // Not linked to the request token: a disconnected caller must not suppress the line.
+            var printer = await db.Printers
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == printerId)
+                .Select(candidate => new
+                {
+                    candidate.Name,
+                    candidate.Backend,
+                    ModelName = candidate.Model != null ? candidate.Model.Name : null,
+                })
+                .FirstOrDefaultAsync(CancellationToken.None);
+            return printer is null ? (null, null, null) : (printer.Name, (PrinterBackend)printer.Backend, printer.ModelName);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Bed-clear diagnostics could not read printer {PrinterId} metadata", printerId);
+            return (null, null, null);
+        }
     }
 }
 
@@ -247,8 +256,11 @@ public static class BedClearMarkOutcomes
     /// <summary>The request was rejected by a precondition.</summary>
     public const string Rejected = "rejected";
 
-    /// <summary>The request failed unexpectedly.</summary>
+    /// <summary>The request failed unexpectedly, including revision conflicts (HTTP 409).</summary>
     public const string Failed = "failed";
+
+    /// <summary>The caller cancelled the request before it completed.</summary>
+    public const string Cancelled = "cancelled";
 }
 
 /// <summary>Reasons a printer-level "Mark bed clear" request was rejected.</summary>

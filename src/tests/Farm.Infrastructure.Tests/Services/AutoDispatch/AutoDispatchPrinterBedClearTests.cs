@@ -416,10 +416,15 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
     }
 
     [Fact]
-    public async Task Mark_RejectedTelemetry_LogsReasonAndKeepsException()
+    public async Task Mark_RejectedTelemetry_LogsEvaluatedSnapshotAndKeepsException()
     {
         Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
-        SetSnapshot(printer.Id, online: true, state: "Printing");
+        DateTime now = DateTime.UtcNow;
+        // Telemetry turns Complete right after the request evaluated it: the log must show what
+        // decided the rejection, not a later read.
+        _status.SetupSequence(reader => reader.GetStatusSnapshot(printer.Id))
+            .Returns(new PrinterStatusSnapshot(new PrinterStatusDto(printer.Id, true, "Printing"), now, now, "test", now.AddMinutes(-5)))
+            .Returns(new PrinterStatusSnapshot(new PrinterStatusDto(printer.Id, true, "Complete"), now, now, "test", now));
         var logger = new CapturingLogger<AutoDispatchService>();
 
         await FluentActions.Invoking(() => CreateService(logger: logger).MarkPrinterBedClearAsync(printer.Id, Operator))
@@ -508,6 +513,70 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         entry.Fields["BedClearMarkReason"].Should().Be(nameof(TimeoutException));
         entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
         (await _db.BedClearEvaluations.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Mark_CancelledAfterRecording_KeepsResultAndLogsRecorded()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        using var cancellation = new CancellationTokenSource();
+        var logger = new CancelOnMessageLogger("[AutoDispatchReadyGate] Operator", cancellation);
+
+        PrinterBedClearStatusDto marked = await CreateService(logger: logger)
+            .MarkPrinterBedClearAsync(printer.Id, Operator, cancellation.Token);
+
+        cancellation.IsCancellationRequested.Should().BeTrue();
+        marked.Confirmed.Should().BeTrue();
+        CapturedLogEntry entry = SingleMarkRequest(logger.Inner);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Recorded);
+        entry.Fields["PrinterModel"].Should().Be("Bed Clear Model");
+        entry.Fields["ConfirmationId"].Should().Be(marked.ConfirmationId);
+    }
+
+    [Fact]
+    public async Task Mark_CallerCancelled_LogsCancelledAndRethrows()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        var logger = new CapturingLogger<AutoDispatchService>();
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger)
+                .MarkPrinterBedClearAsync(printer.Id, Operator, cancellation.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Cancelled);
+        entry.Fields["BedClearMarkReason"].Should().BeNull();
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
+    }
+
+    /// <summary>Cancels a token when a matching message is logged, then records like <see cref="CapturingLogger{T}"/>.</summary>
+    private sealed class CancelOnMessageLogger(string messagePrefix, CancellationTokenSource cancellation)
+        : ILogger<AutoDispatchService>
+    {
+        public CapturingLogger<AutoDispatchService> Inner { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Inner.Log(logLevel, eventId, state, exception, formatter);
+            if (formatter(state, exception).StartsWith(messagePrefix, StringComparison.Ordinal))
+            {
+                cancellation.Cancel();
+            }
+        }
     }
 
     private static CapturedLogEntry SingleMarkRequest(CapturingLogger<AutoDispatchService> logger) =>

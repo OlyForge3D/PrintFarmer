@@ -790,8 +790,7 @@ public sealed class BedClearAcknowledgementService(
                 BedClearConfirmationDiagnostics.AcknowledgeContext,
                 priorPrinterConfirmation,
                 snapshot,
-                _timeProvider.GetUtcNow().UtcDateTime,
-                ct);
+                _timeProvider.GetUtcNow().UtcDateTime);
         }
 
         return new AcknowledgeBedClearResult(

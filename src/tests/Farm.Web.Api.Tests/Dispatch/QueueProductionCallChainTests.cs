@@ -13071,6 +13071,8 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         fields.Should().ContainKey("PrinterModel");
         fields["ConfirmationId"].Should().Be(existingConfirmationId);
         fields["ConfirmedAfterPrintJobId"].Should().Be(previousPrint);
+        fields["ConfirmationSource"].Should().Be(BedClearConfirmationDiagnostics.MarkBedClearSource);
+        fields["ConfirmationActorSubject"].Should().Be("operator-2");
     }
 
     [Fact]

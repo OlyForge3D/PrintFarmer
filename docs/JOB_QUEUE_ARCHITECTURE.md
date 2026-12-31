@@ -342,16 +342,21 @@ typed `auto_dispatch_disabled` response redirects an ordinary confirmation to
 the same printer-level action. With auto-dispatch on, the ready workflow is
 unchanged.
 
-Diagnostics only (issue #4437): every "Mark bed clear" request logs one
-`BedClearMarkRequest` line with its outcome (`recorded`, `rejected` with
+Diagnostics only (issue #4437): every "Mark bed clear" request that reaches
+the service (after permission and printer-access checks) logs one
+`BedClearMarkRequest` line with its outcome (`recorded`; `rejected` with
 `printer_not_found`, `not_operator`, `job_occupies_printer` or
-`telemetry_not_fresh_complete`, or `failed` with the exception type) plus the
-printer's backend, model and observed telemetry. An accepted per-job
-bed-clear acknowledgement while a valid printer-level confirmation already
-existed logs `BedClearRedundantPrompt` (`redundant_prompt`) with the existing
-confirmation, printer, backend and model. The check runs at acknowledgement
-time, because the acknowledgement's own sample then becomes the newest valid
-confirmation that a later claim sees. These logs never change outcomes.
+`telemetry_not_fresh_complete`; `cancelled` when the caller disconnects; or
+`failed` with the exception type, which includes revision conflicts returned
+as HTTP 409) plus the printer's backend, model and the telemetry that decided
+the outcome. An accepted per-job bed-clear acknowledgement while a valid
+printer-level confirmation already existed logs `BedClearRedundantPrompt`
+(`redundant_prompt`) with the existing confirmation, its source
+(`mark_bed_clear` or an earlier `job_acknowledgement`), printer, backend and
+model. The check runs at acknowledgement time, because the acknowledgement's
+own sample then becomes the newest valid confirmation that a later claim sees.
+It is best effort: a confirmation committed while the acknowledgement is being
+validated is not reported. These logs never change outcomes.
 Calibration confirmations set `requireAutoDispatchEnabled: true` on the
 exact-job acknowledgement request. The server checks the current flag and
 fences its revision in the same transaction as the start command. Explicit
