@@ -1251,14 +1251,93 @@ public class AutoDispatchService(
         string actorSubject,
         CancellationToken ct = default)
     {
+        var trace = new MarkBedClearTrace();
+        try
+        {
+            return await MarkPrinterBedClearCoreAsync(printerId, actorSubject, trace, ct);
+        }
+        catch (Exception exception) when (!trace.Logged)
+        {
+            bool cancelled = exception is OperationCanceledException && ct.IsCancellationRequested;
+            await LogMarkRequestAsync(
+                printerId,
+                actorSubject,
+                cancelled ? BedClearMarkOutcomes.Cancelled : BedClearMarkOutcomes.Failed,
+                cancelled ? null : exception.GetType().Name,
+                confirmation: null,
+                trace);
+            throw;
+        }
+    }
+
+    /// <summary>Diagnostics only: whether the current Mark bed clear request was already logged.</summary>
+    private sealed class MarkBedClearTrace
+    {
+        public bool Logged { get; set; }
+
+        /// <summary>Whether the request has read the telemetry snapshot that decided its outcome.</summary>
+        public bool SnapshotRead { get; set; }
+
+        public PrinterStatusSnapshot? Snapshot { get; set; }
+    }
+
+    private async Task LogMarkRequestAsync(
+        Guid printerId,
+        string? actorSubject,
+        string outcome,
+        string? reason,
+        BedClearEvaluation? confirmation,
+        MarkBedClearTrace trace)
+    {
+        trace.Logged = true;
+        PrinterStatusSnapshot? snapshot = trace.Snapshot;
+        if (!trace.SnapshotRead)
+        {
+            try
+            {
+                snapshot = statusReader?.GetStatusSnapshot(printerId);
+            }
+            catch (Exception exception)
+            {
+                // Diagnostics must never replace the request's own outcome or exception.
+                logger.LogWarning(exception, "BedClearMarkRequest status read failed for printer {PrinterId}", printerId);
+                snapshot = null;
+            }
+        }
+
+        await BedClearConfirmationDiagnostics.LogMarkRequestAsync(
+            db,
+            logger,
+            printerId,
+            actorSubject,
+            outcome,
+            reason,
+            snapshot,
+            _timeProvider.GetUtcNow().UtcDateTime,
+            confirmation);
+    }
+
+    private async Task<PrinterBedClearStatusDto> MarkPrinterBedClearCoreAsync(
+        Guid printerId,
+        string actorSubject,
+        MarkBedClearTrace trace,
+        CancellationToken ct)
+    {
         DateTime acknowledgedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        Printer printer = await db.Printers
+        Printer? printer = await db.Printers
             .Include(p => p.DispatchState)
-            .FirstOrDefaultAsync(p => p.Id == printerId, ct)
-            ?? throw new KeyNotFoundException($"Printer {printerId} not found");
+            .FirstOrDefaultAsync(p => p.Id == printerId, ct);
+        if (printer is null)
+        {
+            await LogMarkRequestAsync(
+                printerId, actorSubject, BedClearMarkOutcomes.Rejected, BedClearMarkReasons.PrinterNotFound, null, trace);
+            throw new KeyNotFoundException($"Printer {printerId} not found");
+        }
 
         if (!PrinterBedClearConfirmation.IsOperatorSubject(actorSubject))
         {
+            await LogMarkRequestAsync(
+                printerId, actorSubject, BedClearMarkOutcomes.Rejected, BedClearMarkReasons.NotOperator, null, trace);
             throw new InvalidOperationException(
                 "Only an operator can confirm that a printer bed is clear.");
         }
@@ -1268,14 +1347,20 @@ public class AutoDispatchService(
             .AnyAsync(j => j.AssignedPrinterId == printerId, ct);
         if (hasOccupyingJob)
         {
+            await LogMarkRequestAsync(
+                printerId, actorSubject, BedClearMarkOutcomes.Rejected, BedClearMarkReasons.JobOccupiesPrinter, null, trace);
             throw new InvalidOperationException(
                 $"Cannot mark the bed clear while a job occupies printer {printer.Name}.");
         }
 
         DateTime now = _timeProvider.GetUtcNow().UtcDateTime;
         PrinterStatusSnapshot? snapshot = statusReader?.GetStatusSnapshot(printerId);
+        trace.Snapshot = snapshot;
+        trace.SnapshotRead = true;
         if (!IsFreshCompleteSnapshot(snapshot, now))
         {
+            await LogMarkRequestAsync(
+                printerId, actorSubject, BedClearMarkOutcomes.Rejected, BedClearMarkReasons.TelemetryNotFreshComplete, null, trace);
             throw new InvalidOperationException(
                 $"Printer {printer.Name} must be online with fresh telemetry reporting Complete to mark the bed clear.");
         }
@@ -1334,6 +1419,8 @@ public class AutoDispatchService(
             actorSubject,
             printerId,
             confirmation.ConfirmedAfterPrintJobId);
+        await LogMarkRequestAsync(
+            printerId, actorSubject, BedClearMarkOutcomes.Recorded, null, confirmation, trace);
 
         if (clearedReadyPrompt)
         {

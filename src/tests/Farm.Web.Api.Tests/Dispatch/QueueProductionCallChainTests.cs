@@ -13009,6 +13009,120 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
         result.Outcome.Should().Be(expected, result.ErrorDetail);
     }
 
+    [Theory]
+    [Trait("Category", "DbHeavy")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BedClearAcknowledgement_ExistingPrinterConfirmation_LogsRedundantPromptOnly(bool priorConfirmation)
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        Guid previousPrint = await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        if (priorConfirmation)
+        {
+            await SeedBedClearEvaluationAsync(seed, fixture, "operator-2", DateTime.UtcNow.AddMinutes(-1), previousPrint);
+        }
+
+        await using AppDbContext context = CreateContext();
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        Guid? existingConfirmationId = priorConfirmation
+            ? (await context.BedClearEvaluations.SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId)).Id
+            : null;
+        var logger = new StructuredLogCapture<BedClearAcknowledgementService>();
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-9)),
+            logger,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "post-print-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.Accepted, result.ErrorDetail);
+        IReadOnlyDictionary<string, object?>[] redundant = logger.Entries
+            .Where(entry => entry.Message.StartsWith("BedClearRedundantPrompt ", StringComparison.Ordinal))
+            .Select(entry => entry.Fields)
+            .ToArray();
+        if (!priorConfirmation)
+        {
+            redundant.Should().BeEmpty();
+            return;
+        }
+
+        IReadOnlyDictionary<string, object?> fields = redundant.Should().ContainSingle().Subject;
+        fields["BedClearPromptReason"].Should().Be(BedClearConfirmationDiagnostics.RedundantPromptReason);
+        fields["DiagnosticContext"].Should().Be(BedClearConfirmationDiagnostics.AcknowledgeContext);
+        fields["PrinterId"].Should().Be(fixture.PrinterId);
+        fields["JobId"].Should().Be(fixture.JobId);
+        fields["PrinterName"].Should().Be(printer.Name);
+        fields["PrinterBackend"].Should().Be((PrinterBackend)printer.Backend);
+        fields.Should().ContainKey("PrinterModel");
+        fields["ConfirmationId"].Should().Be(existingConfirmationId);
+        fields["ConfirmedAfterPrintJobId"].Should().Be(previousPrint);
+        fields["ConfirmationSource"].Should().Be(BedClearConfirmationDiagnostics.MarkBedClearSource);
+        fields["ConfirmationActorSubject"].Should().Be("operator-2");
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_CancelledAfterCommit_StillLogsRedundantPrompt()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        Guid previousPrint = await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        await SeedBedClearEvaluationAsync(seed, fixture, "operator-2", DateTime.UtcNow.AddMinutes(-1), previousPrint);
+
+        using var cancellation = new CancellationTokenSource();
+        await using AppDbContext context = CreateContext(new CancelOnCommitInterceptor(cancellation));
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        var logger = new StructuredLogCapture<BedClearAcknowledgementService>();
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-9)),
+            logger,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        // The client disconnects as the acknowledgement commits. Later shadow-evidence steps
+        // already observed cancellation before this change; the diagnostic must still be written.
+        await FluentActions.Invoking(() => acknowledgement.AcknowledgeAsync(
+                new AcknowledgeBedClearRequest(
+                    fixture.JobId,
+                    fixture.PrinterId,
+                    "operator-1",
+                    "post-print-ack",
+                    dispatchState.RowVersion,
+                    printer.ConfigurationRevision,
+                    job.RowVersion),
+                cancellation.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        cancellation.IsCancellationRequested.Should().BeTrue();
+        await using AppDbContext verify = CreateContext();
+        (await verify.PrinterDispatchStates.AsNoTracking()
+                .SingleAsync(candidate => candidate.PrinterId == fixture.PrinterId))
+            .AcknowledgedJobId.Should().Be(fixture.JobId);
+        logger.Entries
+            .Count(entry => entry.Message.StartsWith("BedClearRedundantPrompt ", StringComparison.Ordinal))
+            .Should().Be(1);
+    }
+
     [Fact]
     [Trait("Category", "DbHeavy")]
     public async Task BedClearAcknowledgement_PostPrintEpochChangesDuringValidation_RejectsAsBusy()
@@ -18314,6 +18428,45 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier(),
             timeProvider: timeProvider);
+
+    /// <summary>Cancels a token as soon as a transaction commits.</summary>
+    private sealed class CancelOnCommitInterceptor(CancellationTokenSource cancellation) : DbTransactionInterceptor
+    {
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            cancellation.Cancel();
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Captures log messages with their structured fields.</summary>
+    private sealed class StructuredLogCapture<T> : ILogger<T>
+    {
+        private readonly List<(string Message, IReadOnlyDictionary<string, object?> Fields)> _entries = [];
+
+        public IReadOnlyList<(string Message, IReadOnlyDictionary<string, object?> Fields)> Entries => _entries;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Dictionary<string, object?> fields = state is IEnumerable<KeyValuePair<string, object?>> values
+                ? values.ToDictionary(pair => pair.Key, pair => pair.Value)
+                : [];
+            _entries.Add((formatter(state, exception), fields));
+        }
+    }
 
     /// <summary>Captures bed-clear rejection logs; can fail them to simulate a diagnosis failure.</summary>
     private sealed class BedClearClaimLogger : ILogger<DispatchClaimService>

@@ -393,6 +393,195 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
             .Should().ThrowAsync<KeyNotFoundException>();
     }
 
+    [Fact]
+    public async Task Mark_Recorded_LogsRequestWithPrinterBackendAndModel()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        PrinterBedClearStatusDto marked = await CreateService(logger: logger)
+            .MarkPrinterBedClearAsync(printer.Id, Operator);
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Level.Should().Be(LogLevel.Information);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Recorded);
+        entry.Fields["BedClearMarkReason"].Should().BeNull();
+        entry.Fields["PrinterId"].Should().Be(printer.Id);
+        entry.Fields["PrinterName"].Should().Be(printer.Name);
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
+        entry.Fields["PrinterModel"].Should().Be("Bed Clear Model");
+        entry.Fields["ActorSubject"].Should().Be(Operator);
+        entry.Fields["ConfirmationId"].Should().Be(marked.ConfirmationId);
+    }
+
+    [Fact]
+    public async Task Mark_RejectedTelemetry_LogsEvaluatedSnapshotAndKeepsException()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        DateTime now = DateTime.UtcNow;
+        // Telemetry turns Complete right after the request evaluated it: the log must show what
+        // decided the rejection, not a later read.
+        _status.SetupSequence(reader => reader.GetStatusSnapshot(printer.Id))
+            .Returns(new PrinterStatusSnapshot(new PrinterStatusDto(printer.Id, true, "Printing"), now, now, "test", now.AddMinutes(-5)))
+            .Returns(new PrinterStatusSnapshot(new PrinterStatusDto(printer.Id, true, "Complete"), now, now, "test", now));
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger).MarkPrinterBedClearAsync(printer.Id, Operator))
+            .Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*fresh telemetry reporting Complete*");
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Rejected);
+        entry.Fields["BedClearMarkReason"].Should().Be(BedClearMarkReasons.TelemetryNotFreshComplete);
+        entry.Fields["ObservedState"].Should().Be("Printing");
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
+        entry.Fields["PrinterModel"].Should().Be("Bed Clear Model");
+        entry.Fields["ConfirmationId"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Mark_RejectedSystemActor_LogsNotOperator()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger)
+                .MarkPrinterBedClearAsync(printer.Id, "system:auto-dispatch"))
+            .Should().ThrowAsync<InvalidOperationException>();
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Rejected);
+        entry.Fields["BedClearMarkReason"].Should().Be(BedClearMarkReasons.NotOperator);
+        entry.Fields["ActorSubject"].Should().Be("system:auto-dispatch");
+    }
+
+    [Fact]
+    public async Task Mark_RejectedOccupyingJob_LogsJobOccupiesPrinter()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        _db.PrintJobs.Add(new PrintJob
+        {
+            Id = Guid.NewGuid(),
+            Name = "printing-job",
+            AssignedPrinterId = printer.Id,
+            Status = PrintJobStatus.Printing,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger).MarkPrinterBedClearAsync(printer.Id, Operator))
+            .Should().ThrowAsync<InvalidOperationException>();
+
+        SingleMarkRequest(logger).Fields["BedClearMarkReason"].Should().Be(BedClearMarkReasons.JobOccupiesPrinter);
+    }
+
+    [Fact]
+    public async Task Mark_UnknownPrinter_LogsPrinterNotFound()
+    {
+        Guid printerId = Guid.NewGuid();
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger).MarkPrinterBedClearAsync(printerId, Operator))
+            .Should().ThrowAsync<KeyNotFoundException>();
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Rejected);
+        entry.Fields["BedClearMarkReason"].Should().Be(BedClearMarkReasons.PrinterNotFound);
+        entry.Fields["PrinterId"].Should().Be(printerId);
+        entry.Fields["PrinterBackend"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Mark_UnexpectedFailure_LogsFailedAndRethrowsOriginalException()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        _status.Setup(reader => reader.GetStatusSnapshot(printer.Id))
+            .Throws(new TimeoutException("status cache unavailable"));
+        var logger = new CapturingLogger<AutoDispatchService>();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger).MarkPrinterBedClearAsync(printer.Id, Operator))
+            .Should().ThrowAsync<TimeoutException>()
+            .WithMessage("status cache unavailable");
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Failed);
+        entry.Fields["BedClearMarkReason"].Should().Be(nameof(TimeoutException));
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
+        (await _db.BedClearEvaluations.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Mark_CancelledAfterRecording_KeepsResultAndLogsRecorded()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        using var cancellation = new CancellationTokenSource();
+        var logger = new CancelOnMessageLogger("[AutoDispatchReadyGate] Operator", cancellation);
+
+        PrinterBedClearStatusDto marked = await CreateService(logger: logger)
+            .MarkPrinterBedClearAsync(printer.Id, Operator, cancellation.Token);
+
+        cancellation.IsCancellationRequested.Should().BeTrue();
+        marked.Confirmed.Should().BeTrue();
+        CapturedLogEntry entry = SingleMarkRequest(logger.Inner);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Recorded);
+        entry.Fields["PrinterModel"].Should().Be("Bed Clear Model");
+        entry.Fields["ConfirmationId"].Should().Be(marked.ConfirmationId);
+    }
+
+    [Fact]
+    public async Task Mark_CallerCancelled_LogsCancelledAndRethrows()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: true);
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        var logger = new CapturingLogger<AutoDispatchService>();
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await FluentActions.Invoking(() => CreateService(logger: logger)
+                .MarkPrinterBedClearAsync(printer.Id, Operator, cancellation.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Cancelled);
+        entry.Fields["BedClearMarkReason"].Should().BeNull();
+        entry.Fields["PrinterBackend"].Should().Be(PrinterBackend.Moonraker);
+    }
+
+    /// <summary>Cancels a token when a matching message is logged, then records like <see cref="CapturingLogger{T}"/>.</summary>
+    private sealed class CancelOnMessageLogger(string messagePrefix, CancellationTokenSource cancellation)
+        : ILogger<AutoDispatchService>
+    {
+        public CapturingLogger<AutoDispatchService> Inner { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Inner.Log(logLevel, eventId, state, exception, formatter);
+            if (formatter(state, exception).StartsWith(messagePrefix, StringComparison.Ordinal))
+            {
+                cancellation.Cancel();
+            }
+        }
+    }
+
+    private static CapturedLogEntry SingleMarkRequest(CapturingLogger<AutoDispatchService> logger) =>
+        logger.Entries.Single(entry => entry.Fields.ContainsKey("BedClearMarkOutcome"));
+
     private void SetSnapshot(Guid printerId, bool online, string state, DateTime? epochStartedAtUtc = null)
     {
         DateTime now = DateTime.UtcNow;
