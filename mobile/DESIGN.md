@@ -137,6 +137,15 @@ appropriate. Preserve the system back gesture, safe-area behavior and
 VoiceOver labels. Product navigation and scope are specified in
 [`PRODUCT.md`](PRODUCT.md); do not add a competing analytical shell.
 
+At accessibility text sizes the compact tab bar shows its three tabs as
+icons only, each a fixed third of the bar, so every tab stays on screen.
+The selected tab adds an outlined capsule, like a selected filter chip,
+so selection never relies on the icon's color alone. Keep its stroke at
+3:1 or more against the bar. Each tab keeps its title as its VoiceOver
+label and shows it in the Large Content Viewer on a long press. As with
+custom controls generally, lifting the finger after that long press does
+not select the tab; a tap does. Smaller sizes keep the icon and caption.
+
 ### Sheet dismissal at accessibility sizes
 
 New and updated sheets use one of two patterns at accessibility text sizes:

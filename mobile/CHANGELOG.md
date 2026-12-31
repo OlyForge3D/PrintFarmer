@@ -23,6 +23,19 @@ All notable changes to PrintFarmer iOS will be documented in this file.
 
 ### Fixed
 
+- **Tab bar at accessibility sizes (#4435)** — At accessibility text sizes
+  (AX1 and larger) the iPhone tab bar shows Farm, Queue and Filament as icons,
+  each a third of the bar, so all three stay on screen instead of scrolling and
+  cutting off Filament. The selected tab has an outlined highlight, and a long
+  press shows the tab's name in the Large Content Viewer. VoiceOver still reads
+  each tab's name. Smaller text sizes are unchanged.
+
+- **Farm card ETA while loading (#4435)** — A printing Farm card now says
+  "Loading ETA…" until its first status arrives, instead of "ETA unavailable".
+  "ETA unavailable" is now shown only when PrintFarmer can't get an estimate. A
+  card that scrolls well out of view also drops its old ETA, so it never shows
+  an out-of-date time when you scroll back to it.
+
 - **Filament filter row (#4418)** — On an iPhone held upright, the Filament
   filter row now shows one material chip (PLA), so More fits on screen at the
   default text size instead of being cut off at the edge. PETG moves into More

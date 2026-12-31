@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import notify
 
 @MainActor
 final class OperatorShellUITests: QueueUITestBase {
@@ -304,6 +305,74 @@ final class OperatorShellUITests: QueueUITestBase {
                 if orientation == .landscapeLeft { capture("landscape-rotation") }
             }
         }
+    }
+
+    func testCompactTabsStayOnScreenAndSelectableAtLargestText() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let titles = ["tab.farm": "Farm", "tab.queue": "Queue", "tab.filament": "Filament"]
+        let shell = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier IN %@", ["navigation.tabBar", "sidebar.farm"])
+        ).firstMatch
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertEqual(app.frame.width > app.frame.height, orientation == .landscapeLeft)
+            XCTAssertTrue(shell.waitForExistence(timeout: 8))
+            // A regular-width landscape iPhone shows the sidebar instead of the tab bar.
+            guard shell.identifier == "navigation.tabBar" else { continue }
+            // Filament first: the old scrolling bar pushed Farm off-screen once it was selected (#4435).
+            for selectedID in ["tab.filament", "tab.queue", "tab.farm"] {
+                app.buttons[selectedID].tap()
+                XCTAssertTrue(app.buttons[selectedID].wait(for: \.isSelected, toEqual: true, timeout: 5), selectedID)
+                for (id, title) in titles {
+                    let tab = app.buttons[id]
+                    let context = "\(id) with \(selectedID) selected in \(orientation.rawValue): \(tab.frame)"
+                    XCTAssertEqual(tab.label, title, context)
+                    XCTAssertTrue(tab.isHittable, context)
+                    XCTAssertGreaterThanOrEqual(tab.frame.minX, app.frame.minX, context)
+                    XCTAssertLessThanOrEqual(tab.frame.maxX, app.frame.maxX, context)
+                }
+            }
+            let bar = shell.frame
+            let frames = ["tab.farm", "tab.queue", "tab.filament"].map { app.buttons[$0].frame }
+            let row = frames.dropFirst().reduce(frames[0]) { $0.union($1) }
+            let layout = "\(frames) in \(bar)"
+            for (leading, trailing) in zip(frames, frames.dropFirst()) {
+                XCTAssertEqual(leading.width, trailing.width, accuracy: 1, "Tabs must be equal thirds: \(layout)")
+                XCTAssertEqual(leading.maxX, trailing.minX, accuracy: 1, "Tabs must be contiguous: \(layout)")
+            }
+            XCTAssertGreaterThanOrEqual(row.minX, bar.minX, layout)
+            XCTAssertLessThanOrEqual(row.maxX, bar.maxX, layout)
+            XCTAssertGreaterThan(row.width, bar.width * 0.8, "The three tabs must span the bar: \(layout)")
+            // Landscape safe areas inset the bar, but it must never shrink to fit fixed-width tabs.
+            XCTAssertGreaterThan(bar.width, app.frame.width * 0.75, "The bar must span the window \(app.frame): \(layout)")
+            try app.performAccessibilityAudit(for: .all) { issue in
+                !(issue.element?.identifier.hasPrefix("tab.") ?? false)
+            }
+        }
+    }
+
+    func testFarmCardSaysItsETAIsLoadingUntilStatusArrives() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-hold-printer-status"
+        ])
+        let card = app.buttons["farm-card-32590000-0000-0000-0000-000000000003"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertTrue(card.label.contains("47% complete, Loading ETA,"), card.label)
+        XCTAssertFalse(card.label.contains("ETA unavailable"), card.label)
+
+        // The held status answers with 1,320 s left at the fixture clock (10:03 UTC).
+        notify_post("com.olyforge3d.printfarmer.uitesting.release-printer-status")
+        let reported = NSPredicate(
+            format: "label CONTAINS %@ AND NOT (label CONTAINS %@) AND NOT (label CONTAINS %@)",
+            "47% complete, 22m left · Done 10:03", "Loading ETA", "ETA unavailable"
+        )
+        let arrived = expectation(for: reported, evaluatedWith: card)
+        XCTAssertEqual(XCTWaiter.wait(for: [arrived], timeout: 10), .completed, card.label)
     }
 
     func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {

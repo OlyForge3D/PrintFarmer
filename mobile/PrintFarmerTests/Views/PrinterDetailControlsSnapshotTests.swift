@@ -213,7 +213,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         let printer = try TestData.decodePrinter()
         let presentation = PrinterCardPresentation(
             printer: printer, isPendingReady: false, attentionCount: 2,
-            failureReason: "Spaghetti detected", printTimeLeftSeconds: 8100
+            failureReason: "Spaghetti detected", eta: .remaining(8100)
         )
         XCTAssertEqual(presentation.stateLabel, "Failure suspected")
         XCTAssertTrue(presentation.accessibilityLabel.contains("benchy.gcode"))
@@ -230,7 +230,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         var printer = try TestData.decodePrinter()
         func presentation(_ seconds: Double?) -> PrinterCardPresentation {
             PrinterCardPresentation(printer: printer, isPendingReady: false,
-                                    attentionCount: nil, failureReason: nil, printTimeLeftSeconds: seconds)
+                                    attentionCount: nil, failureReason: nil, eta: seconds.map(PrinterCardETA.remaining) ?? .unavailable)
         }
         XCTAssertEqual(presentation(nil).etaLabel, "ETA unavailable")
         XCTAssertEqual(presentation(.nan).etaLabel, "ETA unavailable")
@@ -249,18 +249,18 @@ final class PrinterCardSnapshotTests: XCTestCase {
             .replacingOccurrences(of: "\"isOnline\": false", with: "\"isOnline\": true")
         let maintenance = PrinterCardPresentation(
             printer: try TestData.decodePrinter(from: maintenanceJSON), isPendingReady: false,
-            attentionCount: nil, failureReason: nil, printTimeLeftSeconds: nil)
+            attentionCount: nil, failureReason: nil, eta: .unavailable)
         XCTAssertEqual(maintenance.jobLabel, "In maintenance")
         printer.isOnline = false
         let offlineBed = PrinterCardPresentation(printer: printer, isPendingReady: true,
-                                                attentionCount: 1, failureReason: nil, printTimeLeftSeconds: nil)
+                                                attentionCount: 1, failureReason: nil, eta: .unavailable)
         XCTAssertEqual(offlineBed.stateLabel, "Offline")
         XCTAssertEqual(offlineBed.jobLabel, "Offline")
         XCTAssertFalse(offlineBed.accessibilityLabel.contains("Ready to harvest"))
         XCTAssertFalse(offlineBed.accessibilityLabel.contains("Bed clear"))
         printer.isOnline = true
         let bed = PrinterCardPresentation(printer: printer, isPendingReady: true,
-                                         attentionCount: 1, failureReason: nil, printTimeLeftSeconds: nil)
+                                         attentionCount: 1, failureReason: nil, eta: .unavailable)
         XCTAssertEqual(bed.stateLabel, "Bed clear?")
         XCTAssertEqual(bed.jobLabel, "Ready to harvest")
     }
@@ -273,7 +273,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         printer.fileName = nil
         for reason in [nil, "Spaghetti detected"] as [String?] {
             let card = PrinterCardPresentation(printer: printer, isPendingReady: false, attentionCount: nil,
-                                               failureReason: reason, printTimeLeftSeconds: nil)
+                                               failureReason: reason, eta: .unavailable)
             XCTAssertEqual(card.jobLabel, "Error")
             XCTAssertFalse(card.accessibilityLabel.contains("Ready to seed"))
         }
@@ -288,7 +288,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
             printer.state = state
             printer.jobName = "part.gcode"
             return PrinterCardPresentation(printer: printer, isPendingReady: false, attentionCount: nil,
-                                           failureReason: nil, printTimeLeftSeconds: nil)
+                                           failureReason: nil, eta: .unavailable)
         }
         let errorMaintenance = try card(state: "error", inMaintenance: true)
         XCTAssertEqual(errorMaintenance.stateLabel, "Maintenance")
@@ -309,7 +309,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         printer.hotendTemp = nil
         printer.bedTemp = nil
         let label = PrinterCardPresentation(printer: printer, isPendingReady: false, attentionCount: nil,
-                                            failureReason: nil, printTimeLeftSeconds: nil).accessibilityLabel
+                                            failureReason: nil, eta: .unavailable).accessibilityLabel
         XCTAssertTrue(label.contains("Nozzle not reported"))
         XCTAssertTrue(label.contains("Bed not reported"))
         XCTAssertFalse(label.contains("Nozzle unavailable"))
@@ -327,7 +327,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
             isPendingReady: true,
             attentionCount: 1,
             failureReason: nil,
-            printTimeLeftSeconds: 1_320
+            eta: .remaining(1_320)
         )
 
         XCTAssertEqual(presentation.stateLabel, "Bed clear?")
@@ -351,7 +351,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
             isPendingReady: false,
             attentionCount: 1,
             failureReason: failure,
-            printTimeLeftSeconds: 9_660
+            eta: .remaining(9_660)
         )
         XCTAssertFalse(withETA.isActiveJob)
         XCTAssertTrue(withETA.showsJobProgress)
@@ -367,10 +367,148 @@ final class PrinterCardSnapshotTests: XCTestCase {
             isPendingReady: false,
             attentionCount: 1,
             failureReason: failure,
-            printTimeLeftSeconds: nil
+            eta: .unavailable
         )
         XCTAssertEqual(withoutETA.etaLabel, "ETA unavailable")
         XCTAssertTrue(withoutETA.accessibilityLabel.contains("ETA unavailable"))
+    }
+
+    func testLoadingETAIsNotPresentedAsUnavailable() throws {
+        var printer = try TestData.decodePrinter()
+        printer.state = "printing"
+        printer.progress = 0.47
+        printer.jobName = "clip_holder_x4.gcode"
+        func card(_ eta: PrinterCardETA, pendingReady: Bool = false) -> PrinterCardPresentation {
+            PrinterCardPresentation(printer: printer, isPendingReady: pendingReady, attentionCount: nil,
+                                    failureReason: nil, eta: eta)
+        }
+
+        let loading = card(.loading)
+        XCTAssertEqual(loading.etaLabel, "Loading ETA…")
+        XCTAssertTrue(loading.accessibilityLabel.contains("47% complete, Loading ETA,"))
+        XCTAssertFalse(loading.accessibilityLabel.contains("…"))
+        XCTAssertFalse(loading.accessibilityLabel.contains("ETA unavailable"))
+
+        XCTAssertEqual(card(.unavailable).etaLabel, "ETA unavailable")
+        XCTAssertTrue(card(.unavailable).accessibilityLabel.contains("ETA unavailable"))
+        XCTAssertEqual(card(.remaining(.infinity)).etaLabel, "ETA unavailable")
+        XCTAssertTrue(card(.remaining(1_320)).accessibilityLabel.contains("22m left"))
+
+        let harvest = card(.loading, pendingReady: true)
+        XCTAssertFalse(harvest.canShowJobETA)
+        XCTAssertFalse(harvest.accessibilityLabel.contains("ETA"))
+    }
+
+    private func printingRequest(service: MockPrinterService?) -> PrinterCardRequestID {
+        PrinterCardRequestID(
+            printerID: TestData.testUUID, path: nil,
+            jobName: "benchy", state: "printing", isFailureSuspected: false,
+            serviceID: service.map { ObjectIdentifier($0) }
+        )
+    }
+
+    private nonisolated static func status(
+        _ id: UUID, jobName: String = "benchy", secondsLeft: Double? = 120
+    ) -> PrinterStatusDetail {
+        PrinterStatusDetail(
+            id: id, isOnline: true, state: "printing", progress: 0.5,
+            jobName: jobName, thumbnailUrl: nil,
+            cameraStreamUrl: nil, cameraSnapshotUrl: nil,
+            x: nil, y: nil, z: nil, hotendTemp: nil, bedTemp: nil,
+            hotendTarget: nil, bedTarget: nil, spoolInfo: nil, mmuStatus: nil,
+            printTimeLeftSeconds: secondsLeft
+        )
+    }
+
+    /// Loads until the first status response settles, then stops polling.
+    private func settledETA(
+        _ request: PrinterCardRequestID, service: MockPrinterService?
+    ) async -> PrinterCardETA {
+        let model = PrinterCardMediaModel()
+        let load = Task { await model.load(request: request, service: service) }
+        defer { load.cancel() }
+        let deadline = Date().addingTimeInterval(2)
+        while model.eta == .loading, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return model.eta(for: request)
+    }
+
+    func testCardETAIsLoadingUntilItsFirstStatusResponse() async {
+        let service = MockPrinterService()
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        service.statusHandler = { id in
+            await barrier.arriveAndWait()
+            return PrinterCardSnapshotTests.status(id)
+        }
+        let request = printingRequest(service: service)
+        let model = PrinterCardMediaModel()
+        XCTAssertEqual(model.eta(for: request), .loading)
+
+        let load = Task { await model.load(request: request, service: service) }
+        defer { load.cancel() }
+        await barrier.waitUntilArrived()
+        XCTAssertEqual(model.eta(for: request), .loading)
+
+        let published = expectation(description: "ETA published")
+        withObservationTracking { _ = model.eta } onChange: { published.fulfill() }
+        barrier.release()
+        await fulfillment(of: [published], timeout: 2)
+        XCTAssertEqual(model.eta(for: request), .remaining(120))
+    }
+
+    func testSettledCardETAIsUnavailableWhenStatusCannotSupplyOne() async {
+        let missing = MockPrinterService()
+        missing.statusHandler = { id in PrinterCardSnapshotTests.status(id, secondsLeft: nil) }
+        let missingETA = await settledETA(printingRequest(service: missing), service: missing)
+        XCTAssertEqual(missingETA, .unavailable)
+
+        let otherJob = MockPrinterService()
+        otherJob.statusHandler = { id in PrinterCardSnapshotTests.status(id, jobName: "replacement") }
+        let mismatchETA = await settledETA(printingRequest(service: otherJob), service: otherJob)
+        XCTAssertEqual(mismatchETA, .unavailable)
+
+        let failing = MockPrinterService()
+        failing.statusHandler = { _ in throw NetworkError.notFound }
+        let failedETA = await settledETA(printingRequest(service: failing), service: failing)
+        XCTAssertEqual(failedETA, .unavailable)
+
+        let noServiceETA = await settledETA(printingRequest(service: nil), service: nil)
+        XCTAssertEqual(noServiceETA, .unavailable)
+
+        let idle = MockPrinterService()
+        let idleRequest = PrinterCardRequestID(
+            printerID: TestData.testUUID, path: nil, jobName: nil, state: "idle",
+            isFailureSuspected: false, serviceID: ObjectIdentifier(idle)
+        )
+        let idleETA = await settledETA(idleRequest, service: idle)
+        XCTAssertEqual(idleETA, .unavailable)
+        XCTAssertTrue(idle.statusRequestedIDs.isEmpty)
+    }
+
+    func testSuspendedCardForgetsStaleETAAndRejectsLateResponses() async {
+        let service = MockPrinterService()
+        let request = printingRequest(service: service)
+        let model = PrinterCardMediaModel()
+        await seedRenderedETA(model: model, request: request, service: service)
+        model.suspendETA()
+        XCTAssertEqual(model.eta(for: request), .loading, "An off-screen card must not keep a stale ETA")
+
+        let barrier = AsyncBarrier()
+        defer { barrier.close() }
+        service.statusHandler = { id in
+            await barrier.arriveAndWait()
+            return PrinterCardSnapshotTests.status(id, secondsLeft: 60)
+        }
+        let poll = Task { await model.load(request: request, service: service) }
+        await barrier.waitUntilArrived()
+        model.suspendETA()
+        XCTAssertEqual(model.eta(for: request), .loading)
+
+        barrier.release()
+        await poll.value
+        XCTAssertEqual(model.eta(for: request), .loading, "A response after suspension must not publish")
     }
 
     func testLateThumbnailFromOldRevisionCannotReplaceNewCard() async throws {
@@ -397,7 +535,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await task.value
         XCTAssertEqual(model.request, new)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .unavailable, "An idle card has no job ETA to load")
         model.cancel()
         XCTAssertEqual(model.request, new)
     }
@@ -423,7 +561,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await statusBarrier.waitUntilArrived()
         let published = expectation(description: "Non-nil ETA published")
         withObservationTracking {
-            _ = model.printTimeLeftSeconds
+            _ = model.eta
         } onChange: {
             published.fulfill()
         }
@@ -431,7 +569,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await fulfillment(of: [published], timeout: 2)
         load.cancel()
         await load.value
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
+        XCTAssertEqual(model.eta, .remaining(120))
     }
 
     func testDisappearanceCancellationDoesNotInvalidateRenderedCardMedia() async throws {
@@ -453,7 +591,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         withObservationTracking {
             _ = model.request
             _ = model.image
-            _ = model.printTimeLeftSeconds
+            _ = model.eta
         } onChange: {
             XCTFail("Disappearance cancellation must not invalidate a placed lazy row")
         }
@@ -462,8 +600,8 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, request)
         XCTAssertTrue(model.image === renderedImage)
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
-        XCTAssertEqual(model.printTimeLeftSeconds(for: request), 120)
+        XCTAssertEqual(model.eta, .remaining(120))
+        XCTAssertEqual(model.eta(for: request), .remaining(120))
     }
 
     func testDisappearanceCancellationRejectsLateThumbnailAndETA() async throws {
@@ -511,7 +649,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, request)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .loading)
     }
 
     func testNewLoadClearsCancelledMediaBeforeReplacementResponse() async throws {
@@ -530,7 +668,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         )
         await seedRenderedETA(model: model, request: request, service: service)
         XCTAssertNotNil(model.image)
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
+        XCTAssertEqual(model.eta, .remaining(120))
         model.cancel()
 
         let thumbnailBarrier = AsyncBarrier()
@@ -566,7 +704,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, replacement)
         XCTAssertNil(model.image, "Old thumbnail must clear before replacement responds")
-        XCTAssertNil(model.printTimeLeftSeconds, "Old ETA must clear before replacement responds")
+        XCTAssertEqual(model.eta, .loading, "Old ETA must clear before replacement responds")
 
         model.cancel()
         thumbnailBarrier.release()
@@ -575,7 +713,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, replacement)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .loading)
     }
 
     func testRetainedETAIsOnlyPresentedForCurrentRequest() async {
@@ -588,7 +726,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         let model = PrinterCardMediaModel()
         await seedRenderedETA(model: model, request: request, service: service)
         model.cancel()
-        XCTAssertEqual(model.printTimeLeftSeconds(for: request), 120)
+        XCTAssertEqual(model.eta(for: request), .remaining(120))
 
         let changedJob = PrinterCardRequestID(
             printerID: request.printerID, path: nil,
@@ -600,9 +738,9 @@ final class PrinterCardSnapshotTests: XCTestCase {
             jobName: request.jobName, state: request.state, isFailureSuspected: false,
             serviceID: nil
         )
-        XCTAssertNil(model.printTimeLeftSeconds(for: changedJob))
-        XCTAssertNil(model.printTimeLeftSeconds(for: changedService))
-        XCTAssertEqual(model.printTimeLeftSeconds, 120, "Qualifying ETA must not mutate retained media")
+        XCTAssertEqual(model.eta(for: changedJob), .loading)
+        XCTAssertEqual(model.eta(for: changedService), .loading)
+        XCTAssertEqual(model.eta, .remaining(120), "Qualifying ETA must not mutate retained media")
     }
 
     func testAuthenticatedThumbnailIsDecodedAndDownsampledForCurrentRevision() async throws {

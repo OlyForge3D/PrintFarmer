@@ -18,7 +18,8 @@ struct PrinterCardView: View {
         PrinterCardPresentation(
             printer: printer, isPendingReady: isPendingReady,
             attentionCount: attentionCount, failureReason: failureReason,
-            printTimeLeftSeconds: media.printTimeLeftSeconds(for: requestID)
+            // A cached card never fetches status, so it must not claim to be loading.
+            eta: isReadOnly || printerService == nil ? .unavailable : media.eta(for: requestID)
         )
     }
 
@@ -120,7 +121,10 @@ struct PrinterCardView: View {
             )
         } action: { isNearViewport = $0 }
         .task(id: mediaRequest) {
-            guard let mediaRequest else { return }
+            guard let mediaRequest else {
+                media.suspendETA()
+                return
+            }
             await media.load(request: mediaRequest, service: isReadOnly ? nil : printerService)
         }
         .onDisappear { media.cancel() }
@@ -221,7 +225,7 @@ struct PrinterCardPresentation {
     let isPendingReady: Bool
     let attentionCount: Int?
     let failureReason: String?
-    let printTimeLeftSeconds: Double?
+    let eta: PrinterCardETA
 
     var isActiveJob: Bool {
         printer.isOnline && ["printing", "paused"].contains(printer.state?.lowercased() ?? "")
@@ -302,14 +306,23 @@ struct PrinterCardPresentation {
     }
 
     var etaLabel: String {
-        guard canShowJobETA, let seconds = printTimeLeftSeconds,
-              seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else {
+        guard canShowJobETA else { return "ETA unavailable" }
+        switch eta {
+        case .loading:
+            return "Loading ETA…"
+        case .unavailable:
             return "ETA unavailable"
+        case .remaining(let seconds):
+            guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "ETA unavailable" }
+            if printer.state?.lowercased() == "paused" {
+                return "\(seconds.durationFormatted) left · Paused"
+            }
+            return "\(seconds.durationFormatted) left · Done \(seconds.etaFormatted)"
         }
-        if printer.state?.lowercased() == "paused" {
-            return "\(seconds.durationFormatted) left · Paused"
-        }
-        return "\(seconds.durationFormatted) left · Done \(seconds.etaFormatted)"
+    }
+
+    var etaAccessibilityLabel: String {
+        canShowJobETA && eta == .loading ? "Loading ETA" : etaLabel
     }
 
     var accessibilityLabel: String {
@@ -318,7 +331,7 @@ struct PrinterCardPresentation {
             if showsJobProgress {
                 parts.append(isActiveJob ? progressLabel + " complete" : progressLabel + " progress at failure")
             }
-            parts.append(etaLabel)
+            parts.append(etaAccessibilityLabel)
         }
         parts.append("Nozzle \(printer.hotendTemp.map(\.temperatureFormatted) ?? "not reported")")
         parts.append("Bed \(printer.bedTemp.map(\.temperatureFormatted) ?? "not reported")")

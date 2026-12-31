@@ -1615,12 +1615,22 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
     func testAddSpoolAtLargestText() throws {
         try relaunchProfile(theme: "dark", contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try openFilament()
-        let destination = app.buttons["sidebar.filament"].exists
-            ? app.buttons["sidebar.filament"] : app.buttons["tab.filament"]
-        let destinationText = destination.staticTexts["Filament"]
-        XCTAssertTrue(destinationText.exists)
-        XCTAssertGreaterThan(destinationText.frame.width, 120, "Filament must not wrap mid-word")
-        XCTAssertLessThanOrEqual(destinationText.frame.maxX, app.windows.firstMatch.frame.maxX, "Selected destination must be fully visible")
+        let window = app.windows.firstMatch.frame
+        let sidebar = app.buttons["sidebar.filament"]
+        if sidebar.exists {
+            let destinationText = sidebar.staticTexts["Filament"]
+            XCTAssertTrue(destinationText.exists)
+            XCTAssertGreaterThan(destinationText.frame.width, 120, "Filament must not wrap mid-word")
+            XCTAssertLessThanOrEqual(destinationText.frame.maxX, window.maxX, "Selected destination must be fully visible")
+        } else {
+            // Accessibility-size tabs show icons only; the button still names its destination (#4435).
+            let tab = app.buttons["tab.filament"]
+            XCTAssertEqual(tab.label, "Filament")
+            XCTAssertTrue(tab.isSelected)
+            XCTAssertTrue(tab.isHittable)
+            XCTAssertGreaterThanOrEqual(tab.frame.minX, window.minX, "Selected destination must be fully visible")
+            XCTAssertLessThanOrEqual(tab.frame.maxX, window.maxX, "Selected destination must be fully visible")
+        }
         try require(app.buttons["inventory.filter.all"])
         XCTAssertTrue(app.buttons["inventory.filter.all"].isHittable)
         let filters = app.descendants(matching: .any)["inventory.filters"]
@@ -1676,10 +1686,18 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             let destination = shellDestinationButton(tabIdentifier: "tab.\(name)", timeout: 10)
             destination.tap()
             XCTAssertTrue(destination.isSelected, "\(name) must remain reachable")
-            let text = destination.staticTexts[name.capitalized]
-            XCTAssertTrue(text.exists)
-            XCTAssertGreaterThanOrEqual(text.frame.minX, app.windows.firstMatch.frame.minX)
-            XCTAssertLessThanOrEqual(text.frame.maxX, app.windows.firstMatch.frame.maxX)
+            let visible: XCUIElement
+            let sidebar = app.buttons["sidebar.\(name)"]
+            if sidebar.exists {
+                visible = sidebar.staticTexts[name.capitalized]
+                XCTAssertTrue(visible.exists)
+            } else {
+                // Accessibility-size tabs show icons only; the button names its destination (#4435).
+                XCTAssertEqual(destination.label, name.capitalized)
+                visible = destination
+            }
+            XCTAssertGreaterThanOrEqual(visible.frame.minX, app.windows.firstMatch.frame.minX)
+            XCTAssertLessThanOrEqual(visible.frame.maxX, app.windows.firstMatch.frame.maxX)
         }
     }
 

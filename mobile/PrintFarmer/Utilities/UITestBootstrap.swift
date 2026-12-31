@@ -1295,6 +1295,21 @@ enum UITestBootstrap {
         private static let printerID = DemoData.prusaMK4_1_ID.uuidString.lowercased()
         private static let lock = NSLock()
         nonisolated(unsafe) private static var fixtureState: FixtureState?
+        /// Posted by `OperatorShellUITests` to answer the status requests that
+        /// `--uitesting-hold-printer-status` holds (#4435).
+        private static let printerStatusReleaseName = "com.olyforge3d.printfarmer.uitesting.release-printer-status"
+        nonisolated(unsafe) private static var printerStatusReleaseToken: Int32 = NOTIFY_TOKEN_INVALID
+        nonisolated(unsafe) private static var printerStatusReleased = false
+        nonisolated(unsafe) private static var heldPrinterStatus: [HeldRequest] = []
+
+        private struct HeldRequest {
+            let request: Issue3259VisualAcceptanceURLProtocol
+            let thread: Thread
+            let modes: [String]
+        }
+
+        /// Guarded by `lock`; a released request cancelled before it answers stays silent.
+        private var isStopped = false
 
         @MainActor
         static func install(_ fixture: Issue3259VisualAcceptanceFixture) {
@@ -1768,6 +1783,9 @@ enum UITestBootstrap {
                     queueStatsData: queueStatsData,
                     userData: userData
                 )
+                if CommandLine.arguments.contains("--uitesting-hold-printer-status") {
+                    registerPrinterStatusReleaseLocked()
+                }
                 lock.unlock()
             } catch {
                 preconditionFailure("The authenticated visual-acceptance API fixture could not be encoded: \(error)")
@@ -1793,6 +1811,24 @@ enum UITestBootstrap {
                CommandLine.arguments.contains("--uitesting-hold-queue-rerun") {
                 return
             }
+            // Leaves Farm cards waiting for their first status response until the
+            // UI test posts the release notification (#4435).
+            if request.httpMethod == "GET", url.path.hasPrefix("/api/printers/"), url.path.hasSuffix("/status"),
+               CommandLine.arguments.contains("--uitesting-hold-printer-status"), Self.holdPrinterStatus(self) {
+                return
+            }
+            respond()
+        }
+
+        @objc private func respond() {
+            Self.lock.lock()
+            let stopped = isStopped
+            Self.lock.unlock()
+            guard !stopped else { return }
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
             let (statusCode, contentType, body) = Self.response(for: request)
             guard let response = HTTPURLResponse(
                 url: url,
@@ -1808,7 +1844,45 @@ enum UITestBootstrap {
             client?.urlProtocolDidFinishLoading(self)
         }
 
-        override func stopLoading() {}
+        override func stopLoading() {
+            Self.lock.lock()
+            isStopped = true
+            Self.heldPrinterStatus.removeAll { $0.request === self }
+            Self.lock.unlock()
+        }
+
+        /// Registered when the fixture installs, before any card loads, so an
+        /// early release is not lost. Callers hold `lock`.
+        private static func registerPrinterStatusReleaseLocked() {
+            guard printerStatusReleaseToken == NOTIFY_TOKEN_INVALID else { return }
+            notify_register_dispatch(printerStatusReleaseName, &printerStatusReleaseToken, .global()) { _ in
+                releasePrinterStatus()
+            }
+        }
+
+        /// Returns false once the test has released status, so later requests answer at once.
+        private static func holdPrinterStatus(_ request: Issue3259VisualAcceptanceURLProtocol) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !printerStatusReleased else { return false }
+            registerPrinterStatusReleaseLocked()
+            // URLProtocol clients expect callbacks on the loading thread and run loop mode.
+            var modes = [RunLoop.Mode.default.rawValue]
+            if let mode = RunLoop.current.currentMode, mode != .default { modes.append(mode.rawValue) }
+            heldPrinterStatus.append(HeldRequest(request: request, thread: .current, modes: modes))
+            return true
+        }
+
+        private static func releasePrinterStatus() {
+            lock.lock()
+            printerStatusReleased = true
+            let held = heldPrinterStatus
+            heldPrinterStatus = []
+            lock.unlock()
+            for item in held {
+                item.request.perform(#selector(respond), on: item.thread, with: nil, waitUntilDone: false, modes: item.modes)
+            }
+        }
 
         private static func response(for request: URLRequest) -> (Int, String, Data) {
             lock.lock()
