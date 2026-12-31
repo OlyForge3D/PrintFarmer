@@ -1308,6 +1308,9 @@ enum UITestBootstrap {
             let modes: [String]
         }
 
+        /// Guarded by `lock`; a released request cancelled before it answers stays silent.
+        private var isStopped = false
+
         @MainActor
         static func install(_ fixture: Issue3259VisualAcceptanceFixture) {
             do {
@@ -1780,6 +1783,9 @@ enum UITestBootstrap {
                     queueStatsData: queueStatsData,
                     userData: userData
                 )
+                if CommandLine.arguments.contains("--uitesting-hold-printer-status") {
+                    registerPrinterStatusReleaseLocked()
+                }
                 lock.unlock()
             } catch {
                 preconditionFailure("The authenticated visual-acceptance API fixture could not be encoded: \(error)")
@@ -1815,6 +1821,10 @@ enum UITestBootstrap {
         }
 
         @objc private func respond() {
+            Self.lock.lock()
+            let stopped = isStopped
+            Self.lock.unlock()
+            guard !stopped else { return }
             guard let url = request.url else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
@@ -1836,8 +1846,18 @@ enum UITestBootstrap {
 
         override func stopLoading() {
             Self.lock.lock()
+            isStopped = true
             Self.heldPrinterStatus.removeAll { $0.request === self }
             Self.lock.unlock()
+        }
+
+        /// Registered when the fixture installs, before any card loads, so an
+        /// early release is not lost. Callers hold `lock`.
+        private static func registerPrinterStatusReleaseLocked() {
+            guard printerStatusReleaseToken == NOTIFY_TOKEN_INVALID else { return }
+            notify_register_dispatch(printerStatusReleaseName, &printerStatusReleaseToken, .global()) { _ in
+                releasePrinterStatus()
+            }
         }
 
         /// Returns false once the test has released status, so later requests answer at once.
@@ -1845,11 +1865,7 @@ enum UITestBootstrap {
             lock.lock()
             defer { lock.unlock() }
             guard !printerStatusReleased else { return false }
-            if printerStatusReleaseToken == NOTIFY_TOKEN_INVALID {
-                notify_register_dispatch(printerStatusReleaseName, &printerStatusReleaseToken, .global()) { _ in
-                    releasePrinterStatus()
-                }
-            }
+            registerPrinterStatusReleaseLocked()
             // URLProtocol clients expect callbacks on the loading thread and run loop mode.
             var modes = [RunLoop.Mode.default.rawValue]
             if let mode = RunLoop.current.currentMode, mode != .default { modes.append(mode.rawValue) }
