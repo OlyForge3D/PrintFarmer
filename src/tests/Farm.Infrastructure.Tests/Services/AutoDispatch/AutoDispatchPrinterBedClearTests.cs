@@ -579,6 +579,32 @@ public sealed class AutoDispatchPrinterBedClearTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Mark_FailureAfterRecording_LogsRecordedOnlyAndKeepsException()
+    {
+        Printer printer = await SeedPrinterAsync(autoDispatchEnabled: false);
+        printer.DispatchState!.AutoDispatchState = AutoDispatchState.PendingReady;
+        await _db.SaveChangesAsync();
+        SetSnapshot(printer.Id, online: true, state: "Complete");
+        Mock<IClientProxy> proxy = new();
+        var logger = new CapturingLogger<AutoDispatchService>();
+        AutoDispatchService service = CreateService(proxy, logger);
+        // Retiring the leftover ready prompt broadcasts after the confirmation is committed.
+        proxy.Setup(value => value.SendCoreAsync(
+                It.IsAny<string>(),
+                It.IsAny<object?[]>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("hub unavailable"));
+
+        await FluentActions.Invoking(() => service.MarkPrinterBedClearAsync(printer.Id, Operator))
+            .Should().ThrowAsync<IOException>()
+            .WithMessage("hub unavailable");
+
+        CapturedLogEntry entry = SingleMarkRequest(logger);
+        entry.Fields["BedClearMarkOutcome"].Should().Be(BedClearMarkOutcomes.Recorded);
+        entry.Fields["ConfirmationId"].Should().Be((await _db.BedClearEvaluations.SingleAsync()).Id);
+    }
+
     private static CapturedLogEntry SingleMarkRequest(CapturingLogger<AutoDispatchService> logger) =>
         logger.Entries.Single(entry => entry.Fields.ContainsKey("BedClearMarkOutcome"));
 
