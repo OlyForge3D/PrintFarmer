@@ -335,6 +335,17 @@ final class OperatorShellUITests: QueueUITestBase {
                     XCTAssertLessThanOrEqual(tab.frame.maxX, app.frame.maxX, context)
                 }
             }
+            let bar = shell.frame
+            let frames = ["tab.farm", "tab.queue", "tab.filament"].map { app.buttons[$0].frame }
+            let row = frames.dropFirst().reduce(frames[0]) { $0.union($1) }
+            let layout = "\(frames) in \(bar)"
+            for (leading, trailing) in zip(frames, frames.dropFirst()) {
+                XCTAssertEqual(leading.width, trailing.width, accuracy: 1, "Tabs must be equal thirds: \(layout)")
+                XCTAssertEqual(leading.maxX, trailing.minX, accuracy: 1, "Tabs must be contiguous: \(layout)")
+            }
+            XCTAssertGreaterThanOrEqual(row.minX, bar.minX, layout)
+            XCTAssertLessThanOrEqual(row.maxX, bar.maxX, layout)
+            XCTAssertGreaterThan(row.width, bar.width * 0.8, "The three tabs must span the bar: \(layout)")
             try app.performAccessibilityAudit(for: .all) { issue in
                 !(issue.element?.identifier.hasPrefix("tab.") ?? false)
             }

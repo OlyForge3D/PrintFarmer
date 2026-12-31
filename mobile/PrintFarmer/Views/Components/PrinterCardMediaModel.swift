@@ -37,10 +37,6 @@ final class PrinterCardMediaModel {
     private(set) var eta: PrinterCardETA = .loading
     @ObservationIgnored private var revision = UUID()
 
-    var printTimeLeftSeconds: Double? {
-        if case .remaining(let seconds) = eta { seconds } else { nil }
-    }
-
     func cancel() {
         // Lazy-row disappearance must not invalidate the layout it is removing.
         revision = UUID()
@@ -54,10 +50,6 @@ final class PrinterCardMediaModel {
 
     func eta(for request: PrinterCardRequestID) -> PrinterCardETA {
         self.request == request ? eta : .loading
-    }
-
-    func printTimeLeftSeconds(for request: PrinterCardRequestID) -> Double? {
-        self.request == request ? printTimeLeftSeconds : nil
     }
 
     func load(request: PrinterCardRequestID, service: (any PrinterServiceProtocol)?) async {

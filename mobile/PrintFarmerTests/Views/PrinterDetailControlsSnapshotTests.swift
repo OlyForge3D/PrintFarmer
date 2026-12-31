@@ -535,7 +535,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await task.value
         XCTAssertEqual(model.request, new)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .unavailable, "An idle card has no job ETA to load")
         model.cancel()
         XCTAssertEqual(model.request, new)
     }
@@ -561,7 +561,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await statusBarrier.waitUntilArrived()
         let published = expectation(description: "Non-nil ETA published")
         withObservationTracking {
-            _ = model.printTimeLeftSeconds
+            _ = model.eta
         } onChange: {
             published.fulfill()
         }
@@ -569,7 +569,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         await fulfillment(of: [published], timeout: 2)
         load.cancel()
         await load.value
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
+        XCTAssertEqual(model.eta, .remaining(120))
     }
 
     func testDisappearanceCancellationDoesNotInvalidateRenderedCardMedia() async throws {
@@ -591,7 +591,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         withObservationTracking {
             _ = model.request
             _ = model.image
-            _ = model.printTimeLeftSeconds
+            _ = model.eta
         } onChange: {
             XCTFail("Disappearance cancellation must not invalidate a placed lazy row")
         }
@@ -600,8 +600,8 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, request)
         XCTAssertTrue(model.image === renderedImage)
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
-        XCTAssertEqual(model.printTimeLeftSeconds(for: request), 120)
+        XCTAssertEqual(model.eta, .remaining(120))
+        XCTAssertEqual(model.eta(for: request), .remaining(120))
     }
 
     func testDisappearanceCancellationRejectsLateThumbnailAndETA() async throws {
@@ -649,7 +649,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, request)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .loading)
     }
 
     func testNewLoadClearsCancelledMediaBeforeReplacementResponse() async throws {
@@ -668,7 +668,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         )
         await seedRenderedETA(model: model, request: request, service: service)
         XCTAssertNotNil(model.image)
-        XCTAssertEqual(model.printTimeLeftSeconds, 120)
+        XCTAssertEqual(model.eta, .remaining(120))
         model.cancel()
 
         let thumbnailBarrier = AsyncBarrier()
@@ -704,7 +704,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, replacement)
         XCTAssertNil(model.image, "Old thumbnail must clear before replacement responds")
-        XCTAssertNil(model.printTimeLeftSeconds, "Old ETA must clear before replacement responds")
+        XCTAssertEqual(model.eta, .loading, "Old ETA must clear before replacement responds")
 
         model.cancel()
         thumbnailBarrier.release()
@@ -713,7 +713,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
 
         XCTAssertEqual(model.request, replacement)
         XCTAssertNil(model.image)
-        XCTAssertNil(model.printTimeLeftSeconds)
+        XCTAssertEqual(model.eta, .loading)
     }
 
     func testRetainedETAIsOnlyPresentedForCurrentRequest() async {
@@ -726,7 +726,7 @@ final class PrinterCardSnapshotTests: XCTestCase {
         let model = PrinterCardMediaModel()
         await seedRenderedETA(model: model, request: request, service: service)
         model.cancel()
-        XCTAssertEqual(model.printTimeLeftSeconds(for: request), 120)
+        XCTAssertEqual(model.eta(for: request), .remaining(120))
 
         let changedJob = PrinterCardRequestID(
             printerID: request.printerID, path: nil,
@@ -738,9 +738,9 @@ final class PrinterCardSnapshotTests: XCTestCase {
             jobName: request.jobName, state: request.state, isFailureSuspected: false,
             serviceID: nil
         )
-        XCTAssertNil(model.printTimeLeftSeconds(for: changedJob))
-        XCTAssertNil(model.printTimeLeftSeconds(for: changedService))
-        XCTAssertEqual(model.printTimeLeftSeconds, 120, "Qualifying ETA must not mutate retained media")
+        XCTAssertEqual(model.eta(for: changedJob), .loading)
+        XCTAssertEqual(model.eta(for: changedService), .loading)
+        XCTAssertEqual(model.eta, .remaining(120), "Qualifying ETA must not mutate retained media")
     }
 
     func testAuthenticatedThumbnailIsDecodedAndDownsampledForCurrentRevision() async throws {

@@ -1687,13 +1687,14 @@ final class CatalogVisualAccessibilityUITests: ScreenshotCaptureUITestCase {
             destination.tap()
             XCTAssertTrue(destination.isSelected, "\(name) must remain reachable")
             let visible: XCUIElement
-            if destination.identifier.hasPrefix("tab.") {
+            let sidebar = app.buttons["sidebar.\(name)"]
+            if sidebar.exists {
+                visible = sidebar.staticTexts[name.capitalized]
+                XCTAssertTrue(visible.exists)
+            } else {
                 // Accessibility-size tabs show icons only; the button names its destination (#4435).
                 XCTAssertEqual(destination.label, name.capitalized)
                 visible = destination
-            } else {
-                visible = destination.staticTexts[name.capitalized]
-                XCTAssertTrue(visible.exists)
             }
             XCTAssertGreaterThanOrEqual(visible.frame.minX, app.windows.firstMatch.frame.minX)
             XCTAssertLessThanOrEqual(visible.frame.maxX, app.windows.firstMatch.frame.maxX)

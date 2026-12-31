@@ -34,7 +34,7 @@ All notable changes to PrintFarmer iOS will be documented in this file.
   "Loading ETA…" until its first status arrives, instead of "ETA unavailable".
   "ETA unavailable" is now shown only when PrintFarmer can't get an estimate. A
   card that scrolls well out of view also drops its old ETA, so it never shows
-  an out-of-date time when it comes back.
+  an out-of-date time when you scroll back to it.
 
 - **Filament filter row (#4418)** — On an iPhone held upright, the Filament
   filter row now shows one material chip (PLA), so More fits on screen at the
