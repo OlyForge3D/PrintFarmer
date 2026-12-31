@@ -306,6 +306,52 @@ final class OperatorShellUITests: QueueUITestBase {
         }
     }
 
+    func testCompactTabsStayOnScreenAndSelectableAtLargestText() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let titles = ["tab.farm": "Farm", "tab.queue": "Queue", "tab.filament": "Filament"]
+        let shell = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier IN %@", ["navigation.tabBar", "sidebar.farm"])
+        ).firstMatch
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertEqual(app.frame.width > app.frame.height, orientation == .landscapeLeft)
+            XCTAssertTrue(shell.waitForExistence(timeout: 8))
+            // A regular-width landscape iPhone shows the sidebar instead of the tab bar.
+            guard shell.identifier == "navigation.tabBar" else { continue }
+            // Filament first: the old scrolling bar pushed Farm off-screen once it was selected (#4435).
+            for selectedID in ["tab.filament", "tab.queue", "tab.farm"] {
+                app.buttons[selectedID].tap()
+                XCTAssertTrue(app.buttons[selectedID].wait(for: \.isSelected, toEqual: true, timeout: 5), selectedID)
+                for (id, title) in titles {
+                    let tab = app.buttons[id]
+                    let context = "\(id) with \(selectedID) selected in \(orientation.rawValue): \(tab.frame)"
+                    XCTAssertEqual(tab.label, title, context)
+                    XCTAssertTrue(tab.isHittable, context)
+                    XCTAssertGreaterThanOrEqual(tab.frame.minX, app.frame.minX, context)
+                    XCTAssertLessThanOrEqual(tab.frame.maxX, app.frame.maxX, context)
+                }
+            }
+            try app.performAccessibilityAudit(for: .all) { issue in
+                !(issue.element?.identifier.hasPrefix("tab.") ?? false)
+            }
+        }
+    }
+
+    func testFarmCardSaysItsETAIsLoadingUntilStatusArrives() {
+        relaunchAppForTest(additionalArguments: [
+            "--uitesting-issue3259-visual-acceptance", "--uitesting-app-store-screenshots",
+            "--uitesting-hold-printer-status"
+        ])
+        let card = app.buttons["farm-card-32590000-0000-0000-0000-000000000003"]
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertTrue(card.label.contains("47% complete, Loading ETA,"), card.label)
+        XCTAssertFalse(card.label.contains("ETA unavailable"), card.label)
+    }
+
     func testReturningToFilteredInventoryRetriesTheScannedSpoolWithoutRescanning() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         relaunchAppForTest(additionalArguments: [

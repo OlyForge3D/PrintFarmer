@@ -539,8 +539,8 @@ struct ShellSnapshotFailure: Error, CustomStringConvertible {
                 }
                 let nodes = buttons.filter(isVisible)
                 state = nodes.isEmpty ? .notReady : .compact(nodes)
-                // At accessibility sizes this bar scrolls horizontally and centers
-                // the selection, leaving other tabs beside its visible row (#4129).
+                // A tab beside the bar's visible row is hidden, not a destination. The
+                // accessibility-size bar scrolled that way until #4435 made it fit (#4129).
                 compactViewport = tabBar.frame.intersection(root.frame)
                 hiddenCompactNodes = buttons.filter { !isVisible($0) }
                 applicationOrigin = root.frame.origin
@@ -1295,7 +1295,7 @@ final class UIWaitBudgetTests: XCTestCase {
                   enabled: enabled, frame: CGRect(x: x, y: y, width: 150, height: 50))
     }
 
-    /// The accessibility-size custom bar: one horizontally scrolled row (#4129).
+    /// A custom bar scrolled along one row, as the accessibility-size bar was before #4435 (#4129).
     private func scrolledCompactBar(
         _ tabs: [ShellNode], loading: Bool = false, origin: CGPoint = .zero
     ) -> ShellObservation {

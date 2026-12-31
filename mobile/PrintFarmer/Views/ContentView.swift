@@ -290,21 +290,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             scanFooter
 
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            compactShellTabs
-                        }
-                        .onAppear { proxy.scrollTo(router.selectedTab, anchor: .center) }
-                        .onChange(of: router.selectedTab) { _, selected in
-                            proxy.scrollTo(selected, anchor: .center)
-                        }
-                    }
-                } else {
-                    compactShellTabs
-                }
-            }
+            compactShellTabs
             .padding(.horizontal, 8)
             .padding(.top, 4)
             .padding(.bottom, 2)
@@ -322,8 +308,12 @@ struct ContentView: View {
     }
 
     private var compactShellTabs: some View {
-        HStack(spacing: 0) {
+        // At accessibility sizes even one label overflows a third of the bar, so the bar
+        // keeps three fixed icons and the Large Content Viewer names each on a long press.
+        let showsIconsOnly = dynamicTypeSize.isAccessibilitySize
+        return HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { tab in
+                let isSelected = router.selectedTab == tab
                 Button {
                     router.selectedTab = tab
                 } label: {
@@ -331,29 +321,38 @@ struct ContentView: View {
                         Image(systemName: tab.systemImage)
                             .font(.system(size: 18, weight: .semibold))
                             .frame(height: 21)
-                        Text(tab.title)
-                            .font(
-                                (dynamicTypeSize.isAccessibilitySize ? Font.body : Font.caption)
-                                    .weight(router.selectedTab == tab ? .semibold : .regular)
-                            )
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: dynamicTypeSize.isAccessibilitySize, vertical: true)
+                            .padding(.horizontal, showsIconsOnly ? 16 : 0)
+                            .padding(.vertical, showsIconsOnly ? 6 : 0)
+                            .background {
+                                if showsIconsOnly, isSelected {
+                                    // Like the selected filter chip, selection doesn't rely on colour alone.
+                                    Capsule().fill(Color.pfTabSelected.opacity(0.18))
+                                    Capsule().strokeBorder(Color.pfTabSelected, lineWidth: 1.5)
+                                }
+                            }
+                        if !showsIconsOnly {
+                            Text(tab.title)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .foregroundStyle(
-                        router.selectedTab == tab
+                        isSelected
                             ? Color.pfTabSelected
                             : Color.pfTextSecondary
                     )
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityShowsLargeContentViewer {
+                    Label(tab.title, systemImage: tab.systemImage)
+                }
                 .badge(tab == .farm ? router.pendingReadyCount : 0)
                 .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(router.selectedTab == tab ? .isSelected : [])
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .accessibilityIdentifier(tab.tabAccessibilityIdentifier)
-                .id(tab)
             }
         }
     }

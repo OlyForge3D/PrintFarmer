@@ -676,6 +676,10 @@ authorize navigation, and disabled, title-only, off-row, loading and system
 tab bar nodes never scroll. Compact diagnostics list `hidden=` nodes with
 their frames.
 
+Since #4435 the accessibility-size bar shows three fixed icon tabs and no
+longer scrolls, so this reveal should not trigger. It remains as a bounded
+guard for any custom bar row that hides a tab.
+
 ### Login and cold-offline readiness (#2829)
 
 Navigation readiness has a 60-second child budget, bounded by the existing

@@ -1793,6 +1793,11 @@ enum UITestBootstrap {
                CommandLine.arguments.contains("--uitesting-hold-queue-rerun") {
                 return
             }
+            // Leaves Farm cards waiting for their first status response (#4435).
+            if request.httpMethod == "GET", url.path.hasPrefix("/api/printers/"), url.path.hasSuffix("/status"),
+               CommandLine.arguments.contains("--uitesting-hold-printer-status") {
+                return
+            }
             let (statusCode, contentType, body) = Self.response(for: request)
             guard let response = HTTPURLResponse(
                 url: url,
