@@ -13077,6 +13077,49 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
 
     [Fact]
     [Trait("Category", "DbHeavy")]
+    public async Task BedClearAcknowledgement_RedundantPromptCheckFails_StillAccepts()
+    {
+        await using AppDbContext seed = CreateContext();
+        Fixture fixture = await SeedCalibrationAsync(seed, withAck: false);
+        Guid previousPrint = await SeedTerminalPrintAsync(seed, fixture, DateTime.UtcNow.AddMinutes(-10));
+        await SeedBedClearEvaluationAsync(seed, fixture, "operator-2", DateTime.UtcNow.AddMinutes(-1), previousPrint);
+
+        var failing = new FailFirstConfirmationLookupInterceptor();
+        await using AppDbContext context = CreateContext(failing);
+        PrintJob job = await context.PrintJobs.SingleAsync(candidate => candidate.Id == fixture.JobId);
+        Printer printer = await context.Printers.SingleAsync(candidate => candidate.Id == fixture.PrinterId);
+        PrinterDispatchState dispatchState = await context.PrinterDispatchStates.SingleAsync(
+            candidate => candidate.PrinterId == fixture.PrinterId);
+        var logger = new StructuredLogCapture<BedClearAcknowledgementService>();
+        var acknowledgement = new BedClearAcknowledgementService(
+            context,
+            new DbOutboxSequenceAllocator(),
+            CompleteReader(fixture.PrinterId, DateTime.UtcNow.AddMinutes(-9)),
+            logger,
+            DispatchTestDoubles.TelemetryFreshnessPolicy(),
+            DispatchTestDoubles.ValidByteIntegrityVerifier());
+
+        AcknowledgeBedClearResult result = await acknowledgement.AcknowledgeAsync(
+            new AcknowledgeBedClearRequest(
+                fixture.JobId,
+                fixture.PrinterId,
+                "operator-1",
+                "post-print-ack",
+                dispatchState.RowVersion,
+                printer.ConfigurationRevision,
+                job.RowVersion));
+
+        result.Outcome.Should().Be(BedClearAckOutcome.Accepted, result.ErrorDetail);
+        failing.Failures.Should().Be(1);
+        logger.Entries.Should().ContainSingle(entry =>
+            entry.Message.StartsWith("BedClearRedundantPrompt check failed", StringComparison.Ordinal));
+        logger.Entries.Should().NotContain(entry =>
+            entry.Message.StartsWith("BedClearRedundantPrompt ", StringComparison.Ordinal) &&
+            !entry.Message.StartsWith("BedClearRedundantPrompt check failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "DbHeavy")]
     public async Task BedClearAcknowledgement_CancelledAfterCommit_StillLogsRedundantPrompt()
     {
         await using AppDbContext seed = CreateContext();
@@ -18428,6 +18471,29 @@ public sealed class QueueProductionCallChainTests : IAsyncDisposable
                 DispatchTestDoubles.TelemetryFreshnessPolicy(),
             DispatchTestDoubles.ValidByteIntegrityVerifier(),
             timeProvider: timeProvider);
+
+    /// <summary>Fails the first printer-level bed-clear confirmation lookup.</summary>
+    private sealed class FailFirstConfirmationLookupInterceptor : DbCommandInterceptor
+    {
+        public int Failures { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Failures == 0 &&
+                command.CommandText.Contains("BedClearEvaluations", StringComparison.Ordinal) &&
+                command.CommandText.Contains("ConfirmsPrinterBedClear", StringComparison.Ordinal))
+            {
+                Failures++;
+                throw new InvalidOperationException("confirmation lookup unavailable");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     /// <summary>Cancels a token as soon as a transaction commits.</summary>
     private sealed class CancelOnCommitInterceptor(CancellationTokenSource cancellation) : DbTransactionInterceptor
